@@ -1,5 +1,7 @@
 # 几何真源·几何级DFM核验引擎（GeoTruth）
 
+仓库：https://github.com/caiminqian/geotruth
+
 #嘉立创EDA AI生态热身赛
 
 **不看网络名、不看符号名，只按坐标几何实况核验嘉立创EDA专业版工程。**
