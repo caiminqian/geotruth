@@ -1,0 +1,121 @@
+"""检查①（网络名与几何连通一致性）测试。
+
+好样本：Demo 闭环原理图（VCC→R1→LED→GND，网表已验证）应零发现。
+坏样本：对好样本源文件做真实格式变异（逐行记录 head||body| 格式不变）：
+1. 删掉 VCC 线桩 LINE —— 复刻 Demo 历史缺陷（标号仅与引脚重合、无导线穿过）；
+2. 在主连线上克隆第二个 VCC 标号 —— 同名异岛；
+3. 主连线起点平移 5 单位 —— 引脚脱接 + 端点 near-miss。
+
+运行：python -m pytest tests/ -q，或用纯 python runner 逐个调用 test_* 函数。
+"""
+import json
+import sys
+import tempfile
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
+
+from geotruth.check1 import check_connectivity
+
+FIXTURE = Path(__file__).parent / "fixtures" / "demo" / "P1.esch2"
+
+VCC_STUB_LINE_ID = "fa4da7def2e1dcee"   # LINE: (280,300)->(250,300)
+MAIN_WIRE_LINE_ID = "c864037b41fab945"  # LINE: (320,300)->(480,300)
+VCC_FLAG_COMP_ID = "d28a8ade45cd0fed"   # COMPONENT: VCC 标号 @ (280,300)
+
+
+def _read_lines() -> list[str]:
+    return FIXTURE.read_text(encoding="utf-8").splitlines()
+
+
+def _split(line: str) -> tuple[dict, dict]:
+    """与 parse.iter_records 同等宽容：空 body 或坏 JSON 返回空 dict。"""
+    try:
+        head_s, body_s = line.split("||", 1)
+        body_s = body_s.rstrip("|")
+        return json.loads(head_s), (json.loads(body_s) if body_s else {})
+    except (ValueError, json.JSONDecodeError):
+        return {}, {}
+
+
+def _join(head: dict, body: dict) -> str:
+    return json.dumps(head, ensure_ascii=False) + "||" + \
+        json.dumps(body, ensure_ascii=False) + "|"
+
+
+def _write_tmp(lines: list[str]) -> Path:
+    f = tempfile.NamedTemporaryFile(
+        "w", suffix=".esch2", delete=False, encoding="utf-8")
+    f.write("\n".join(lines))
+    f.close()
+    return Path(f.name)
+
+
+def _kinds(findings) -> list[str]:
+    return [f.kind for f in findings]
+
+
+def test_good_fixture_zero_findings():
+    findings = check_connectivity(FIXTURE)
+    assert findings == [], f"好样本应零发现，实际：{findings}"
+
+
+def test_missing_vcc_stub_flag_unattached():
+    lines = [ln for ln in _read_lines()
+             if not (ln.strip().startswith("{")
+                     and _split(ln)[0].get("id") == VCC_STUB_LINE_ID)]
+    assert len(lines) == len(_read_lines()) - 1  # 确实删掉了一行
+    findings = check_connectivity(_write_tmp(lines))
+    kinds = _kinds(findings)
+    assert "NET_FLAG_UNATTACHED" in kinds
+    flag_hit = [f for f in findings if f.kind == "NET_FLAG_UNATTACHED"]
+    assert any(f.net == "VCC" and (f.x, f.y) == (280.0, 300.0)
+               for f in flag_hit)
+    # 同一脱接点也是 R1 的引脚，应同时报引脚未连接
+    assert "PIN_UNCONNECTED" in kinds
+    pin_hit = [f for f in findings if f.kind == "PIN_UNCONNECTED"]
+    assert any((f.x, f.y) == (280.0, 300.0)
+               and f.detail.get("designator") == "R1" for f in pin_hit)
+
+
+def test_duplicate_vcc_flag_creates_islands():
+    lines = _read_lines()
+    new_comp_id = "testvccflag0000001"
+    extra: list[str] = []
+    n_attr = 0
+    for ln in lines:
+        if "||" not in ln:
+            continue
+        head, body = _split(ln)
+        if head.get("type") == "COMPONENT" and head.get("id") == VCC_FLAG_COMP_ID:
+            body = dict(body, x=400)  # 落在主连线 (320..480,300) 上
+            extra.append(_join(dict(head, id=new_comp_id), body))
+        elif head.get("type") == "ATTR" and body.get("parentId") == VCC_FLAG_COMP_ID:
+            n_attr += 1
+            extra.append(_join(
+                dict(head, id=f"testvccattr{n_attr:04d}"),
+                dict(body, parentId=new_comp_id)))
+    assert extra and n_attr >= 1  # 克隆确实生成
+    findings = check_connectivity(_write_tmp(lines + extra))
+    hits = [f for f in findings
+            if f.kind == "SAME_NET_DISCONNECTED_ISLANDS"]
+    assert hits and hits[0].net == "VCC", f"实际发现：{findings}"
+
+
+def test_shifted_wire_start_near_miss():
+    lines = []
+    for ln in _read_lines():
+        if "||" in ln and _split(ln)[0].get("id") == MAIN_WIRE_LINE_ID:
+            head, body = _split(ln)
+            assert body["startX"] == 320
+            ln = _join(head, dict(body, startX=325))
+        lines.append(ln)
+    findings = check_connectivity(_write_tmp(lines))
+    kinds = _kinds(findings)
+    assert "WIRE_ENDPOINT_NEAR_MISS" in kinds
+    nm = [f for f in findings if f.kind == "WIRE_ENDPOINT_NEAR_MISS"]
+    assert any((f.x, f.y) == (325.0, 300.0)
+               and f.detail.get("target") == [320.0, 300.0] for f in nm)
+    assert "PIN_UNCONNECTED" in kinds
+    pin_hit = [f for f in findings if f.kind == "PIN_UNCONNECTED"]
+    assert any((f.x, f.y) == (320.0, 300.0) for f in pin_hit)
