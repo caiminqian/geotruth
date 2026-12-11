@@ -1,0 +1,1227 @@
+"""检查④：生产包一致性对账（Gerber / BOM / 坐标文件）。
+
+对一份生产包目录（Gerber zip + BOM csv + Pick-and-Place csv + 可选钻孔文件）与源
+工程 ``.epcb2`` 做一致性对账，并分开报告覆盖项与未覆盖项。v1 的口径是“声明的制造
+输入是否与源工程一致”；不声称逐面等价，也不把生产包当成 DRC。
+
+## 格式盘点（2026-12-11 实测）
+
+- Gerber：RS-274X 文本。顶层铜皮头为 ``%FSLAX45Y45*%``、``%MOMM*%``，即绝对
+  坐标、4 位整数 + 5 位小数、毫米、省略前导零。``X449956Y-582807`` 从右数 5 位
+  还原为 ``4.49956, -5.82807 mm``。顶层铜皮带有 ``Pad Start`` / ``Via Start`` /
+  ``Track Start`` 注释分区；同一个 zip 还包含丝印、钢网、Paste、板框等层。
+- Gerber 图元形态（当前语料）：SMD 在 ``Pad Start`` 区块是一条开放线段，两端
+  分别落在该器件两个焊盘中心；过孔在 ``Via Start`` 区块是一条单点；走线在
+  ``Track Start`` 区块是多段折线。因此可以做“焊盘中心点”级对账，不能可靠
+  比较焊盘外形、面积或 pad outline 的闭合方式。
+- 钻孔：``Drill_PTH_Through.DRL`` 等为 Excellon 变体，头为
+  ``METRIC,LZ,0000.00000``，工具行 ``T01C0.50800``，坐标为
+  ``X5.08Y-4.699``。同一工程的 ``Drill_PTH_Through_Via.DRL`` 内容重复，按
+  同一坐标+直径去重。
+- BOM：``BOM_cli-demo.csv`` 为 UTF-16LE + TAB；表头含 ``No.``、``Quantity``、
+  ``Comment``、``Designator``、``Footprint``、``Value``。位号对应键取
+  ``Designator``，不是「No.」或 ``Manufacturer Part``。
+- 坐标文件：``PickAndPlace_cli-demo.csv`` 为 UTF-16LE + TAB、CRLF；表头含
+  ``Designator``、``Device``、``Footprint``、``Mid X``、``Mid Y``、
+  ``Ref X``、``Ref Y``、``Pad X`` …。本实现用 ``Mid X/Mid Y`` 作为元件中心；
+  数值带 "mm" 后缀，例如 ``5.25mm``。
+
+## 坐标标定（实测锚点，不猜）
+
+源 ``.epcb2`` 的 COMPONENT/PAD 为 mil（1 mil = 0.0254 mm），PnP/Gerber 为 mm，
+转换固定为 ``mm = mil * 0.0254``。实测锚点：
+
+| 锚点 | 源工程（mil） | 换算（mm） | 生产包（mm） |
+|---|---|---|---|
+| D1 pad 1 中心 | ``177.148, -229.4514`` | ``4.4995592, -5.82806556`` | Gerber pad 线端点 ``4.49956, -5.82807`` |
+| R1 pad 1 | ``27.871, -229.4494`` | ``0.7079234, -5.82801476`` | Gerber pad 线端点 ``0.70792, -5.82801`` |
+| D1 元件中心 | ``206.676, -229.4494`` | ``5.2496244, -5.82805496`` | PnP Mid X/Y ``5.25, -5.828`` |
+| R1 元件中心 | ``57.531, -229.4494`` | ``1.4612874, -5.82805496`` | PnP Mid X/Y ``1.461, -5.828`` |
+| 通孔中心 | ``200, -185`` | ``5.08, -4.699`` | 钻孔文件 ``X5.08Y-4.699`` |
+
+这些差异都在导出精度（PnP 打印到 0.001 mm，钻孔到 5 位小数）内。
+
+## 容差
+
+``DEFAULT_TOLERANCE_MM = 0.01``（= 0.3937 mil）。依据是 PnP 只打印到 0.001 mm、
+钻孔文件按 mm 取整；取 0.01 mm，而不是逐案调到 0。``--tolerance`` 单位为 mm，
+覆盖所有线性尺寸；位置判定使用 ``deviation <= tolerance``，detail 里同时给出实际
+偏差值，不把零误差当成“已验证”。
+
+## 覆盖边界
+
+- Gerber 侧只解析顶层铜皮的线段和点；Pad 区块的端点用于焊盘中心对账。没有把任意
+  闭合路径硬当焊盘外形，也没有用圆/矩形遮罩反算面积。
+- 弧线（G02/G03）、多环铜渗、FILL/POUR、异形焊盘、底层铜皮、丝印/钢网/过孔 mask
+  不进入 v1 的 pad-level 几何比对。Gerber 不含网络名，因此不做同网/异网判定。
+- 钻孔只与源工程实际存在的孔（通孔 + 带孔焊盘）比较；不把无钻孔文件误报成
+  ``DRILL_HOLE_MISSING``。
+- BOM 的库存、价格、供应商、LCSC 编号等不参与一致性判定，只取位号集合/数量。
+"""
+
+from __future__ import annotations
+
+import codecs
+import csv
+import io
+import json
+import math
+import re
+import zipfile
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Sequence
+
+from .check1 import Finding
+from .parse import iter_records
+
+
+Point = tuple[float, float]
+DEFAULT_TOLERANCE_MM = 0.01
+
+
+@dataclass
+class _Stroke:
+    points: tuple[float, ...]  # flattened x/y pairs
+    aperture: int | None
+
+    @property
+    def n(self) -> int:
+        return len(self.points) // 2
+
+    def point(self, i: int) -> Point:
+        return (self.points[2 * i], self.points[2 * i + 1])
+
+
+@dataclass
+class GerberLayer:
+    path: str
+    display_name: str
+    units: str
+    decimal_places: int
+    apertures: dict[int, dict[str, object]]
+    pad_strokes: tuple[_Stroke, ...]
+    pad_section_present: bool
+    via_points: tuple[Point, ...] = ()
+    track_segments: tuple[tuple[Point, Point], ...] = ()
+
+    @property
+    def pad_endpoints(self) -> list[Point]:
+        out: list[Point] = []
+        for stroke in self.pad_strokes:
+            if stroke.n == 0:
+                continue
+            out.append(stroke.point(0))
+            if stroke.n > 1:
+                out.append(stroke.point(stroke.n - 1))
+        return out
+
+
+@dataclass
+class PadSource:
+    designator: str
+    number: str
+    net: str
+    center_mil: Point
+    center_mm: Point
+    width_mm: float
+    height_mm: float
+    hole_diameter_mm: float | None = None
+    pad_id: str = ""
+
+
+@dataclass
+class ComponentSource:
+    designator: str
+    center_mil: Point
+    center_mm: Point
+    rotation: float
+    mirror: bool
+
+
+@dataclass
+class PcbModel:
+    path: str
+    components: dict[str, ComponentSource]
+    pads: list[PadSource]
+    holes: list[tuple[str, str, Point, float | None]]
+
+
+@dataclass
+class DrillPoint:
+    x: float
+    y: float
+    diameter: float | None
+    source: str
+
+
+# ---------------------------------------------------------------------------
+# 文本 / CSV helpers
+# ---------------------------------------------------------------------------
+
+
+def _read_csv_text(path: str | Path) -> tuple[str, str]:
+    raw = Path(path).read_bytes()
+    if raw.startswith(codecs.BOM_UTF32_LE) or raw.startswith(codecs.BOM_UTF32_BE):
+        return raw.decode("utf-32"), "utf-32"
+    if raw.startswith(codecs.BOM_UTF16_LE):
+        return raw.decode("utf-16"), "utf-16"
+    if raw.startswith(codecs.BOM_UTF16_BE):
+        return raw.decode("utf-16"), "utf-16"
+    if raw.startswith(codecs.BOM_UTF8):
+        return raw.decode("utf-8-sig"), "utf-8"
+    try:
+        return raw.decode("utf-8"), "utf-8"
+    except UnicodeDecodeError:
+        return raw.decode("cp1252"), "cp1252"
+
+
+def _header_key(value: object) -> str:
+    return re.sub(r"\s+", "", str(value)).casefold()
+
+
+def _split_designators(value: object) -> list[str]:
+    if value is None:
+        return []
+    text = str(value).strip().strip('"')
+    if not text:
+        return []
+    return [part.strip() for part in re.split(r"[,;]", text) if part.strip()]
+
+
+def _parse_length_mm(value: object) -> float | None:
+    if value is None:
+        return None
+    text = str(value).strip().strip('"')
+    if not text:
+        return None
+    match = re.search(r"[-+]?(?:\d+(?:\.\d*)?|\.\d+)", text.replace(",", "."))
+    if not match:
+        return None
+    number = float(match.group(0))
+    tail = text[match.end():].lower()
+    if "mil" in tail:
+        return number * 0.0254
+    return number
+
+
+def _delimited_table(path: str | Path) -> dict[str, object]:
+    text, encoding = _read_csv_text(path)
+    lines = [line for line in text.splitlines() if line.strip()]
+    if not lines:
+        raise ValueError(f"空表格：{path}")
+    delimiter = "\t" if "\t" in lines[0] else ","
+    parsed = list(csv.reader(io.StringIO(text), delimiter=delimiter))
+    if not parsed:
+        raise ValueError(f"空表格：{path}")
+    header = [str(cell).strip() for cell in parsed[0]]
+    body: list[dict[str, str]] = []
+    for row in parsed[1:]:
+        if not any(str(cell).strip() for cell in row):
+            continue
+        cells = list(row)
+        if len(cells) < len(header):
+            cells.extend([""] * (len(header) - len(cells)))
+        body.append(dict(zip(header, [str(cell) for cell in cells])))
+    return {
+        "text": text,
+        "encoding": encoding,
+        "delimiter": delimiter,
+        "header": header,
+        "rows": body,
+    }
+# ---------------------------------------------------------------------------
+# BOM / Pick-and-Place
+# ---------------------------------------------------------------------------
+
+_PICKPLACE_KEYS = ("pick", "place", "coordinate", "pnp")
+
+
+def _find_csv(production_dir: Path, *, bom: bool) -> Path | None:
+    files = sorted(p for p in production_dir.rglob("*") if p.is_file())
+    candidates: list[Path] = []
+    for path in files:
+        if path.suffix.lower() not in {".csv", ".tsv", ".txt"}:
+            continue
+        try:
+            table = _delimited_table(path)
+        except (ValueError, csv.Error, UnicodeError):
+            continue
+        rows = table["rows"]  # type: ignore[assignment]
+        header = table["header"]  # type: ignore[assignment]
+        if not rows or "Designator" not in header:
+            continue
+        lower = path.name.lower()
+        keys = {_header_key(cell) for cell in header}
+        if bom:
+            if "bom" in lower or "bill" in lower:
+                candidates.append(path)
+            elif "quantity" in keys or "comment" in keys:
+                candidates.append(path)
+        else:
+            if any(tag in lower for tag in _PICKPLACE_KEYS) or "midx" in keys:
+                candidates.append(path)
+    return candidates[0] if candidates else None
+
+
+def parse_bom(path: str | Path) -> dict[str, object]:
+    table = _delimited_table(path)
+    designators: list[str] = []
+    for row in table["rows"]:  # type: ignore[union-attr]
+        designators.extend(_split_designators(row.get("Designator", "")))
+    return {
+        "path": str(path),
+        "encoding": table["encoding"],  # type: ignore[union-attr]
+        "delimiter": table["delimiter"],  # type: ignore[union-attr]
+        "columns": table["header"],  # type: ignore[union-attr]
+        "row_count": len(table["rows"]),  # type: ignore[union-attr]
+        "designators": designators,
+    }
+
+
+def parse_pick_and_place(path: str | Path) -> dict[str, object]:
+    table = _delimited_table(path)
+    positions: dict[str, Point] = {}
+    for row in table["rows"]:  # type: ignore[union-attr]
+        designators = _split_designators(row.get("Designator", ""))
+        if not designators:
+            continue
+        x = _parse_length_mm(row.get("Mid X", ""))
+        y = _parse_length_mm(row.get("Mid Y", ""))
+        if x is None or y is None:
+            continue
+        for name in designators:
+            positions.setdefault(name, (x, y))
+    return {
+        "path": str(path),
+        "encoding": table["encoding"],  # type: ignore[union-attr]
+        "delimiter": table["delimiter"],  # type: ignore[union-attr]
+        "columns": table["header"],  # type: ignore[union-attr]
+        "row_count": len(table["rows"]),  # type: ignore[union-attr]
+        "designators": list(positions),
+        "positions_mm": {name: [round(pos[0], 6), round(pos[1], 6)]
+                         for name, pos in positions.items()},
+    }
+# ---------------------------------------------------------------------------
+# 源 PCB
+# ---------------------------------------------------------------------------
+
+
+def _json_id(value: object) -> list:
+    if not isinstance(value, str) or not value.startswith("["):
+        return []
+    try:
+        out = json.loads(value)
+    except (TypeError, ValueError):
+        return []
+    return out if isinstance(out, list) else []
+
+
+def _float(value: object, default: float = 0.0) -> float:
+    try:
+        result = float(value)  # type: ignore[arg-type]
+    except (TypeError, ValueError):
+        return default
+    if not math.isfinite(result):
+        return default
+    return result
+
+
+def _absolute_for_pad(
+    component_x: float,
+    component_y: float,
+    rotation_deg: float,
+    mirror: bool,
+    local_x: float,
+    local_y: float,
+) -> Point:
+    """把 PAD 的相对坐标换算为画布绝对坐标（与 check3 的约定一致）。"""
+    if mirror:
+        local_x = -local_x
+        local_y = -local_y
+    rad = math.radians(rotation_deg)
+    cosr = math.cos(rad)
+    sinr = math.sin(rad)
+    return (
+        component_x + local_x * cosr - local_y * sinr,
+        component_y + local_x * sinr + local_y * cosr,
+    )
+
+
+def load_pcb(path: str | Path) -> PcbModel:
+    """读取 ``.epcb2`` 的元件绝对位置、焊盘中心和孔。"""
+    components_raw: dict[str, tuple[float, float, float, bool]] = {}
+    pads_raw: dict[str, dict[str, object]] = {}
+    pad_nets: dict[str, tuple[str, str, str]] = {}
+    vias: list[tuple[Point, float]] = []
+    designator_attrs: dict[str, str] = {}
+    doc_type = ""
+
+    for rec in iter_records(path):
+        kind = rec.type
+        body = rec.body
+        if kind == "DOCHEAD":
+            doc_type = str(body.get("docType", ""))
+            continue
+        if kind == "ATTR":
+            key = str(body.get("key", ""))
+            parent = str(body.get("parentId") or "")
+            if parent and key == "Designator":
+                designator_attrs.setdefault(parent, str(body.get("value") or ""))
+            continue
+        if kind == "COMPONENT" and doc_type == "PCB":
+            component_id = str(rec.head.get("id", body.get("id", "")))
+            if not component_id:
+                continue
+            x = _float(body.get("x"))
+            y = _float(body.get("y"))
+            angle = _float(body.get("angle", body.get("rotation", 0)))
+            mirror = bool(body.get("isMirror", body.get("mirror", False)))
+            components_raw[component_id] = (x, y, angle, mirror)
+            continue
+        if kind == "PAD":
+            pad_id = str(rec.head.get("id", body.get("id", "")))
+            if not pad_id:
+                continue
+            default_pad = body.get("defaultPad")
+            if not isinstance(default_pad, dict):
+                default_pad = {}
+            width_mil = _float(default_pad.get("width"))
+            height_mil = _float(default_pad.get("height"))
+            hole = body.get("hole")
+            hole_mm: float | None = None
+            if isinstance(hole, dict):
+                hole_w = _float(hole.get("width"))
+                hole_h = _float(hole.get("height"))
+                hole_mm = max(hole_w, hole_h) * 0.0254
+                if hole_mm <= 0:
+                    hole_mm = None
+            pads_raw[pad_id] = {
+                "number": str(body.get("num", "")),
+                "local": (_float(body.get("centerX")), _float(body.get("centerY"))),
+                "width": width_mil * 0.0254,
+                "height": height_mil * 0.0254,
+                "hole": hole_mm,
+            }
+            continue
+        if kind == "PAD_NET" and doc_type == "PCB":
+            parts = _json_id(rec.head.get("id"))
+            if len(parts) >= 4:
+                pad_nets[str(parts[3])] = (
+                    str(parts[1]),
+                    str(parts[2]),
+                    str(body.get("padNet") or ""),
+                )
+            continue
+        if kind == "VIA" and doc_type == "PCB":
+            diameter = _float(body.get("holeDiameter"))
+            if diameter <= 0:
+                continue
+            center = (_float(body.get("centerX")), _float(body.get("centerY")))
+            vias.append((center, diameter * 0.0254))
+
+    components: dict[str, ComponentSource] = {}
+    for component_id, (x, y, angle, mirror) in components_raw.items():
+        designator = designator_attrs.get(component_id, "")
+        if not designator:
+            continue
+        components[component_id] = ComponentSource(
+            designator=designator,
+            center_mil=(x, y),
+            center_mm=(x * 0.0254, y * 0.0254),
+            rotation=angle,
+            mirror=mirror,
+        )
+
+    pads: list[PadSource] = []
+    for pad_id, raw in pads_raw.items():
+        link = pad_nets.get(pad_id)
+        if not link:
+            continue
+        component_id, number, net = link
+        component = components.get(component_id)
+        if component is None:
+            continue
+        local_x, local_y = raw["local"]  # type: ignore[misc]
+        absolute = _absolute_for_pad(
+            component.center_mil[0],
+            component.center_mil[1],
+            component.rotation,
+            component.mirror,
+            float(local_x),
+            float(local_y),
+        )
+        pads.append(
+            PadSource(
+                designator=component.designator,
+                number=number or str(raw["number"]),
+                net=net,
+                center_mil=absolute,
+                center_mm=(absolute[0] * 0.0254, absolute[1] * 0.0254),
+                width_mm=float(raw["width"]),   # type: ignore[arg-type]
+                height_mm=float(raw["height"]),  # type: ignore[arg-type]
+                hole_diameter_mm=(
+                    float(raw["hole"]) if raw["hole"] is not None else None  # type: ignore[arg-type]
+                ),
+                pad_id=pad_id,
+            )
+        )
+    holes: list[tuple[str, str, Point, float | None]] = []
+    for center, diameter in vias:
+        holes.append(("", "", (center[0] * 0.0254, center[1] * 0.0254), diameter))
+    for pad in pads:
+        if pad.hole_diameter_mm is not None and pad.hole_diameter_mm > 0:
+            holes.append((pad.designator, pad.number, pad.center_mm, pad.hole_diameter_mm))
+    return PcbModel(path=str(path), components=components, pads=pads, holes=holes)
+# ---------------------------------------------------------------------------
+# Gerber
+# ---------------------------------------------------------------------------
+
+
+def _section_after_comment(comment: str, current: str | None) -> str | None:
+    """更新 G-code 区段；无关 G04 注释（如 Layer/Layer Config）不改变区段。"""
+    text = comment.casefold()
+    if "pad end" in text or "via end" in text or "track end" in text:
+        return None
+    if "pad start" in text:
+        return "pad"
+    if "via start" in text:
+        return "via"
+    if "track start" in text:
+        return "track"
+    if "polygon model start" in text:
+        return "polygon"
+    if "text start" in text:
+        return "text"
+    return current
+
+
+def _decode_axis(raw: str, decimals: int) -> float:
+    text = raw.strip()
+    negative = text.startswith("-")
+    if text[:1] in ("+", "-"):
+        text = text[1:]
+    if "." in text:
+        value = float(text)
+    elif len(text) <= decimals:
+        value = int(text) / (10 ** decimals)
+    else:
+        value = (
+            float(text[:-decimals])
+            + int(text[-decimals:] or "0") / (10 ** decimals)
+        )
+    return -value if negative else value
+
+
+def parse_gerber(text: str, path: str) -> GerberLayer:
+    units = "mm"
+    decimals = 5
+    apertures: dict[int, dict[str, object]] = {}
+    current_section: str | None = None
+    pad_strokes: list[_Stroke] = []
+    via_points: list[Point] = []
+    track_segments: list[tuple[Point, Point]] = []
+    current_points: list[Point] = []
+    current_aperture: int | None = None
+    previous: Point | None = None
+    has_pad_section = False
+
+    def flush_stroke() -> None:
+        nonlocal current_points, current_aperture
+        if current_points:
+            if current_section == "pad":
+                pad_strokes.append(
+                    _Stroke(
+                        tuple(coordinate for point in current_points for coordinate in point),
+                        current_aperture,
+                    )
+                )
+            elif current_section == "via":
+                via_points.extend(current_points)
+        current_points = []
+        current_aperture = None
+
+    for raw_line in text.splitlines():
+        line = raw_line.strip()
+        if not line:
+            continue
+        if line.startswith("%"):
+            if line.startswith("%FS") and line.endswith("*%"):
+                info = line[3:-2]
+                match = re.match(r"(?:[A-Z]{2})?X(\d)(\d)Y(\d)(\d)$", info)
+                if match:
+                    decimals = int(match.group(2))
+            elif line == "%MOMM*%":
+                units = "mm"
+            elif line == "%MOIN*%":
+                units = "inch"
+            else:
+                m = re.match(r"%ADD(\d+)([A-Za-z]+)\s*,\s*(.+?)\*%$", line)
+                if m:
+                    apertures[int(m.group(1))] = {
+                        "shape": m.group(2),
+                        "raw": m.group(3),
+                    }
+            continue
+
+        if line.startswith("G04"):
+            comment = line[3:].strip().strip("*").strip()
+            new_section = _section_after_comment(comment, current_section)
+            if new_section != current_section:
+                flush_stroke()
+                if current_section == "pad":
+                    has_pad_section = True
+                current_section = new_section
+                previous = None
+            continue
+
+        if re.search(r"\bD02\b", line, re.IGNORECASE):
+            previous = None
+
+        for match in re.finditer(r"D(\d+)", line):
+            value = int(match.group(1))
+            if value >= 4:
+                if current_section == "pad" and current_points and current_aperture != value:
+                    flush_stroke()
+                current_aperture = value
+                break
+
+        coordinate_x: float | None = None
+        coordinate_y: float | None = None
+        for match in re.finditer(r"([XY])\s*([+-]?(?:\d+(?:\.\d*)?|\.\d+))", line):
+            axis = match.group(1)
+            value = _decode_axis(match.group(2), decimals)
+            if axis == "X":
+                coordinate_x = value
+            else:
+                coordinate_y = value
+            if coordinate_x is not None and coordinate_y is not None:
+                point = (coordinate_x, coordinate_y)
+                if previous is not None:
+                    if current_section == "track":
+                        track_segments.append((previous, point))
+                    previous = point
+                else:
+                    previous = point
+                current_points.append(point)
+
+    if current_section == "pad":
+        has_pad_section = True
+    flush_stroke()
+    return GerberLayer(
+        path=path,
+        display_name=path,
+        units=units,
+        decimal_places=decimals,
+        apertures=apertures,
+        pad_strokes=tuple(pad_strokes),
+        pad_section_present=has_pad_section,
+        via_points=tuple(via_points),
+        track_segments=tuple(track_segments),
+    )
+# ---------------------------------------------------------------------------
+# Gerber 输出包选择 / 钻孔
+# ---------------------------------------------------------------------------
+
+
+def _top_gerber_rank(name: str) -> int | None:
+    low = name.lower()
+    if low.endswith((".drl", ".json", ".txt", ".7z")):
+        return None
+    sensitive = ("silk", "mask", "paste", "outline", "cutout", "fpc", "stiffener", "document")
+    if any(tag in low for tag in sensitive):
+        return None
+    if low.endswith(".gtl"):
+        return 0
+    if "top" in low and "layer" in low:
+        return 1
+    if low.endswith(".gbr"):
+        return 2
+    return None
+
+
+def _pick_top_name(names: Sequence[str]) -> str | None:
+    ranked = [(rank, name) for name in names if (rank := _top_gerber_rank(name)) is not None]
+    if not ranked:
+        return None
+    return min(ranked, key=lambda item: item[0])[1]
+
+
+def _zip_member_text(archive: zipfile.ZipFile, name: str) -> str:
+    return archive.read(name).decode("latin-1", errors="replace")
+
+
+def _parse_drill_text(text: str, source: str) -> list[DrillPoint]:
+    metric = "METRIC" in text.upper()
+    tool_re = re.compile(
+        r"\bT(\d+)\s*C\s*([+-]?(?:\d+(?:\.\d*)?|\.\d+))", re.IGNORECASE
+    )
+    tools = {int(m.group(1)): float(m.group(2)) for m in tool_re.finditer(text)}
+    points: list[DrillPoint] = []
+    current_tool: int | None = None
+    for line in text.splitlines():
+        value = line.strip()
+        if not value or value.startswith((";", "%")):
+            continue
+        tm = re.search(r"\bT(\d+)\b", value, re.IGNORECASE)
+        if tm:
+            current_tool = int(tm.group(1))
+        cm = re.search(
+            r"X\s*([+-]?(?:\d+(?:\.\d*)?|\.\d+))\s*Y\s*"
+            r"([+-]?(?:\d+(?:\.\d*)?|\.\d+))",
+            value,
+        )
+        if not cm:
+            continue
+        x = float(cm.group(1))
+        y = float(cm.group(2))
+        if not metric:
+            x /= 25.4
+            y /= 25.4
+        diameter = tools.get(current_tool)
+        points.append(DrillPoint(x, y, diameter, source))
+    return points
+
+
+def _dedupe_drill_points(points: Iterable[DrillPoint]) -> list[DrillPoint]:
+    seen: set[tuple[float, float, float | None]] = set()
+    out: list[DrillPoint] = []
+    for point in points:
+        diameter = None if point.diameter is None else round(point.diameter, 6)
+        key = (round(point.x, 6), round(point.y, 6), diameter)
+        if key in seen:
+            continue
+        seen.add(key)
+        out.append(point)
+    return out
+
+
+def _pick_zip(directory: Path) -> Path | None:
+    if directory.is_file() and directory.suffix.lower() == ".zip":
+        return directory
+    zips = sorted(p for p in directory.rglob("*.zip") if p.is_file())
+    for path in zips:
+        try:
+            with zipfile.ZipFile(path) as archive:
+                names = archive.namelist()
+        except (OSError, zipfile.BadZipFile):
+            continue
+        if any(_top_gerber_rank(name) is not None for name in names):
+            return path
+    return zips[0] if zips else None
+
+
+def _read_gerber_package(production_dir: Path) -> dict:
+    """返回顶层 Gerber、钻孔点、文件清单与来源描述。"""
+    drill_points: list[DrillPoint] = []
+    drill_files: list[str] = []
+    archive = _pick_zip(production_dir)
+    if archive is not None:
+        with zipfile.ZipFile(archive) as loaded:
+            names = [name for name in loaded.namelist() if not name.endswith("/")]
+            top_name = _pick_top_name(names)
+            top = (
+                parse_gerber(
+                    _zip_member_text(loaded, top_name),
+                    f"{archive.name}::{top_name}",
+                )
+                if top_name is not None
+                else None
+            )
+            for name in names:
+                if name.lower().endswith(".drl"):
+                    drill_files.append(name)
+                    drill_points.extend(_parse_drill_text(_zip_member_text(loaded, name), name))
+            gerber_files = [name for name in names if _top_gerber_rank(name) is not None]
+            return {
+                "top": top,
+                "drill_points": _dedupe_drill_points(drill_points),
+                "drill_files": drill_files,
+                "gerber_files": gerber_files,
+                "gerber_source": str(archive),
+                "archive": str(archive),
+                "top_source": f"{archive.name}::{top_name}" if top_name else "",
+            }
+
+    candidates = sorted(
+        p for p in production_dir.rglob("*")
+        if p.is_file() and _top_gerber_rank(p.name) is not None
+    )
+    top = None
+    top_source = ""
+    if candidates:
+        top_path = min(candidates, key=lambda p: (_top_gerber_rank(p.name) or 99))
+        top = parse_gerber(top_path.read_text(encoding="latin-1", errors="replace"), str(top_path))
+        top_source = str(top_path)
+    for path in sorted(
+        p for p in production_dir.rglob("*") if p.is_file() and p.suffix.lower() == ".drl"
+    ):
+        drill_files.append(path.name)
+        drill_points.extend(
+            _parse_drill_text(path.read_text(encoding="latin-1", errors="replace"), path.name)
+        )
+    return {
+        "top": top,
+        "drill_points": _dedupe_drill_points(drill_points),
+        "drill_files": drill_files,
+        "gerber_files": [p.name for p in candidates],
+        "gerber_source": str(production_dir),
+        "archive": None,
+        "top_source": top_source,
+    }
+# ---------------------------------------------------------------------------
+# 匹配与检查入口
+# ---------------------------------------------------------------------------
+
+
+def _nearest_candidate(
+    point: Point, candidates: Sequence[Point]
+) -> tuple[int, float]:
+    best_index = -1
+    best_distance = math.inf
+    for index, candidate in enumerate(candidates):
+        dx = point[0] - candidate[0]
+        dy = point[1] - candidate[1]
+        distance = math.hypot(dx, dy)
+        if distance < best_distance:
+            best_index = index
+            best_distance = distance
+    return best_index, best_distance
+
+
+def _dedupe_points(points: Iterable[Point]) -> list[Point]:
+    seen: set[tuple[float, float]] = set()
+    out: list[Point] = []
+    for point in points:
+        key = (round(point[0], 6), round(point[1], 6))
+        if key in seen:
+            continue
+        seen.add(key)
+        out.append(point)
+    return out
+
+
+def _bbox(points: Iterable[Point]) -> list[float] | None:
+    sources = list(points)
+    if not sources:
+        return None
+    xs = [point[0] for point in sources]
+    ys = [point[1] for point in sources]
+    return [round(min(xs), 6), round(min(ys), 6), round(max(xs), 6), round(max(ys), 6)]
+
+
+def _top_layer_summary(layer: GerberLayer | None) -> dict[str, object]:
+    if layer is None:
+        return {
+            "available": False,
+            "pad_strokes": 0,
+            "pad_endpoints": 0,
+            "via_points": 0,
+            "track_segments": 0,
+        }
+    points: list[Point] = list(layer.pad_endpoints) + list(layer.via_points)
+    for first, second in layer.track_segments:
+        points.extend((first, second))
+    return {
+        "available": True,
+        "file": layer.display_name,
+        "units": layer.units,
+        "decimal_places": layer.decimal_places,
+        "apertures": {
+            str(key): value for key, value in sorted(layer.apertures.items())
+        },
+        "pad_section_present": layer.pad_section_present,
+        "counts": {
+            "pad_strokes": len(layer.pad_strokes),
+            "pad_endpoints": len(layer.pad_endpoints),
+            "via_points": len(layer.via_points),
+            "track_segments": len(layer.track_segments),
+        },
+        "bbox_mm": _bbox(points),
+    }
+
+
+def _append_finding(
+    findings: list[Finding],
+    kind: str,
+    message: str,
+    designator: str | None = None,
+    *,
+    net: str | None = None,
+    x: float | None = None,
+    y: float | None = None,
+    detail: dict | None = None,
+) -> None:
+    findings.append(
+        Finding(
+            kind=kind,
+            message=message,
+            net=net or None,
+            x=x,
+            y=y,
+            detail=detail or {},
+        )
+    )
+
+
+def _designator_component(model: PcbModel) -> dict[str, ComponentSource]:
+    return {component.designator: component for component in model.components.values()}
+
+
+def _match_pad_endpoints(
+    model: PcbModel,
+    layer: GerberLayer,
+    tolerance_mm: float,
+) -> tuple[list[Finding], dict[str, object]]:
+    pad_notes: dict[str, object] = {
+        "method": "pad-stroke-endpoints",
+        "pad_endpoint_count": len(layer.pad_endpoints),
+        "source_pad_count": sum(1 for pad in model.pads if pad.designator),
+    }
+    if not layer.pad_section_present or not layer.pad_strokes:
+        return (
+            [],
+            {
+                **pad_notes,
+                "status": "unavailable",
+                "reason": "no Pad Start region in top Gerber",
+            },
+        )
+    candidates = _dedupe_points(layer.pad_endpoints)
+    pads = [pad for pad in model.pads if pad.designator]
+    missing = []
+    for pad in pads:
+        nearest_index, distance = _nearest_candidate(pad.center_mm, candidates)
+        if distance > tolerance_mm:
+            nearest = candidates[nearest_index] if nearest_index >= 0 else None
+            missing.append((pad, distance, nearest))
+    extra: list[tuple[Point, float]] = []
+    for candidate in candidates:
+        _, distance = _nearest_candidate(candidate, [pad.center_mm for pad in pads])
+        if distance > tolerance_mm:
+            extra.append((candidate, distance))
+    pad_notes.update(
+        {
+            "status": "degraded" if extra or missing else "matched",
+            "source_pad_count": len(pads),
+            "candidate_count": len(candidates),
+            "missing_count": len(missing),
+            "extra_count": len(extra),
+            "note": (
+                "未比较 pad 外形：当前导出器把两焊脚 SMD 的 Pad 写成一条开放连线，"
+                "端点才对应焊盘中心；闭合 pad 外形的其他导出格式不在 v1 验证范围。"
+            ),
+        }
+    )
+    findings: list[Finding] = []
+    for pad, distance, nearest in missing:
+        _append_finding(
+            findings,
+            "GERBER_PAD_MISSING",
+            f"顶层 Gerber 缺少 {pad.designator} {pad.number} 焊盘"
+            f"（源中心 {pad.center_mm[0]:.3f},{pad.center_mm[1]:.3f} mm）",
+            designator=pad.designator,
+            net=pad.net or None,
+            x=pad.center_mm[0],
+            y=pad.center_mm[1],
+            detail={
+                "designator": pad.designator,
+                "pad": pad.number,
+                "net": pad.net,
+                "source_center_mm": [round(pad.center_mm[0], 6), round(pad.center_mm[1], 6)],
+                "nearest_gerber_endpoint_mm": (
+                    [round(nearest[0], 6), round(nearest[1], 6)]
+                    if nearest is not None
+                    else None
+                ),
+                "nearest_distance_mm": round(distance, 6),
+                "match_mode": "pad-stroke-endpoints",
+            },
+        )
+    for candidate, distance in extra:
+        _append_finding(
+            findings,
+            "GERBER_PAD_EXTRA",
+            f"顶层 Gerber Pad stroke 端点没有对应的源工程焊盘（{candidate[0]:.3f},{candidate[1]:.3f} mm）",
+            x=float(candidate[0]),
+            y=float(candidate[1]),
+            detail={
+                "source": "gerber",
+                "point_mm": [round(candidate[0], 6), round(candidate[1], 6)],
+                "nearest_source_distance_mm": round(distance, 6),
+                "match_mode": "pad-stroke-endpoints",
+            },
+        )
+    return findings, pad_notes
+# ---------------------------------------------------------------------------
+# 检查入口 + 报告结构
+# ---------------------------------------------------------------------------
+
+
+def _source_summary(model: PcbModel) -> dict[str, object]:
+    pad_counts: dict[str, int] = {}
+    for pad in model.pads:
+        if pad.designator:
+            pad_counts[pad.designator] = pad_counts.get(pad.designator, 0) + 1
+    return {
+        "file": model.path,
+        "designators": sorted({component.designator for component in model.components.values()}),
+        "components": [
+            {
+                "designator": component.designator,
+                "x_mm": round(component.center_mm[0], 6),
+                "y_mm": round(component.center_mm[1], 6),
+                "pad_count": pad_counts.get(component.designator, 0),
+            }
+            for component in sorted(
+                model.components.values(), key=lambda item: item.designator
+            )
+            if component.designator
+        ],
+        "pad_count": len(model.pads),
+        "hole_count": len(model.holes),
+    }
+
+
+def _coverage(package: dict, bom_info: dict | None,
+            pnp_info: dict | None, tolerance_mm: float) -> dict[str, object]:
+    return {
+        "bom": "by Designator set" if bom_info is not None else "not present",
+        "pick_and_place": "by Designator set + Mid X/Mid Y" if pnp_info is not None else "not present",
+        "gerber_top_copper": "line primitives" if package.get("top") is not None else "unavailable",
+        "gerber_pad_geometry": "stroke endpoints as pad centres" if package.get("top") else "unavailable",
+        "drill": "Excellon holes" if package.get("drill_points") else (
+            "referenced but zero holes" if package.get("drill_files") else "no drill file"
+        ),
+        "tolerance_mm": tolerance_mm,
+    }
+
+
+def check_production(
+    production_dir: str | Path,
+    pcb_path: str | Path,
+    tolerance_mm: float = DEFAULT_TOLERANCE_MM,
+) -> dict:
+    """对账一份生产包与一份 ``*.epcb2``，返回可 JSON 序列化的报告。"""
+    production_path = Path(production_dir)
+    if not production_path.exists():
+        raise FileNotFoundError(production_path)
+    try:
+        tolerance = float(tolerance_mm)
+    except (TypeError, ValueError) as exc:
+        raise ValueError("tolerance_mm 必须是数字") from exc
+    if not math.isfinite(tolerance) or tolerance < 0:
+        raise ValueError("tolerance_mm 必须是非负有限数")
+
+    model = load_pcb(pcb_path)
+    package = _read_gerber_package(production_path)
+    top = package.get("top")
+    top_summary = _top_layer_summary(top)
+
+    findings: list[Finding] = []
+    bom_info: dict | None = None
+    bom_path = _find_csv(production_path, bom=True)
+    if bom_path is not None:
+        bom_info = parse_bom(bom_path)
+    pnp_info: dict | None = None
+    pnp_path = _find_csv(production_path, bom=False)
+    if pnp_path is not None:
+        pnp_info = parse_pick_and_place(pnp_path)
+
+    source_components = _designator_component(model)
+    source_ids = set(source_components)
+
+    if bom_info is not None:
+        bom_ids = set(bom_info["designators"])  # type: ignore[arg-type]
+        for designator in sorted(source_ids - bom_ids):
+            _append_finding(
+                findings,
+                "BOM_DEVICE_MISSING",
+                f"BOM 中没有源工程器件 {designator} 的位号",
+                designator=designator,
+                detail={"designator": designator, "source": "pcb"},
+            )
+        for designator in sorted(bom_ids - source_ids):
+            _append_finding(
+                findings,
+                "BOM_DEVICE_EXTRA",
+                f"BOM 中有 {designator}，但源工程 PCB 没有该器件",
+                designator=designator,
+                detail={"designator": designator, "source": "bom"},
+            )
+
+    pnp_positions: dict[str, Point] = {}
+    if pnp_info is not None:
+        raw_positions = pnp_info.get("positions_mm", {})
+        if isinstance(raw_positions, dict):
+            for designator, value in raw_positions.items():
+                if (
+                    isinstance(value, (list, tuple))
+                    and len(value) >= 2
+                    and isinstance(value[0], (int, float))
+                    and isinstance(value[1], (int, float))
+                ):
+                    pnp_positions[designator] = (float(value[0]), float(value[1]))
+        for designator in sorted(source_ids - set(pnp_positions)):
+            _append_finding(
+                findings,
+                "PICKPLACE_DEVICE_MISSING",
+                f"坐标文件中没有源工程器件 {designator} 的装配位置",
+                designator=designator,
+                detail={"designator": designator, "source": "pcb"},
+            )
+        for designator in sorted(set(pnp_positions) - source_ids):
+            _append_finding(
+                findings,
+                "PICKPLACE_DEVICE_EXTRA",
+                f"坐标文件中存在 {designator}，但源工程 PCB 没有该器件",
+                designator=designator,
+                detail={"designator": designator, "source": "pick_and_place"},
+            )
+        for designator, (x, y) in sorted(pnp_positions.items()):
+            component = source_components.get(designator)
+            if component is None:
+                continue
+            delta_x = float(x) - component.center_mm[0]
+            delta_y = float(y) - component.center_mm[1]
+            deviation = math.hypot(delta_x, delta_y)
+            if deviation > tolerance:
+                _append_finding(
+                    findings,
+                    "PICKPLACE_POSITION_DEVIATION",
+                    f"坐标文件中 {designator} 的位置偏离源工程"
+                    f"（{component.center_mm[0]:.3f},{component.center_mm[1]:.3f} "
+                    f"mm → {x:.3f},{y:.3f} mm）",
+                    designator=designator,
+                    x=component.center_mm[0],
+                    y=component.center_mm[1],
+                    detail={
+                        "designator": designator,
+                        "source_mm": [round(component.center_mm[0], 6), round(component.center_mm[1], 6)],
+                        "file_mm": [round(float(x), 6), round(float(y), 6)],
+                        "delta_x_mm": round(delta_x, 6),
+                        "delta_y_mm": round(delta_y, 6),
+                        "deviation_mm": round(deviation, 6),
+                        "tolerance_mm": tolerance,
+                    },
+                )
+
+    pad_notes: dict[str, object] = {
+        "status": "unavailable",
+        "reason": "no top copper Gerber layer",
+    }
+    if top is not None:
+        pad_findings, pad_notes = _match_pad_endpoints(model, top, tolerance)
+        findings.extend(pad_findings)
+
+    drill_points = package.get("drill_points", [])
+    if drill_points:
+        drill_centers = [(point.x, point.y) for point in drill_points]
+        for designator, number, center, diameter in model.holes:
+            nearest_index, distance = _nearest_candidate(center, drill_centers)
+            if distance > tolerance:
+                label = f"{designator} {number}" if designator else "via/TH hole"
+                _append_finding(
+                    findings,
+                    "DRILL_HOLE_MISSING",
+                    f"源工程孔 {label} 在钻孔文件中没有对应坐标（中心 {center[0]:.3f},{center[1]:.3f} mm）",
+                    designator=designator or None,
+                    x=center[0],
+                    y=center[1],
+                    detail={
+                        "designator": designator or None,
+                        "pad": number or None,
+                        "source_center_mm": [round(center[0], 6), round(center[1], 6)],
+                        "nearest_drill_distance_mm": round(distance, 6),
+                    },
+                )
+        for point in drill_points:
+            _, distance = _nearest_candidate(
+                (point.x, point.y), [hole[2] for hole in model.holes]
+            )
+            if distance > tolerance:
+                _append_finding(
+                    findings,
+                    "DRILL_HOLE_EXTRA",
+                    f"钻孔文件中 (x={point.x:.3f}, y={point.y:.3f} mm) 在源工程没有对应孔",
+                    detail={
+                        "source": "drill",
+                        "center_mm": [round(point.x, 6), round(point.y, 6)],
+                        "diameter_mm": None if point.diameter is None else round(point.diameter, 6),
+                        "nearest_source_distance_mm": round(distance, 6),
+                    },
+                )
+
+    sort_order = {
+        "BOM_DEVICE_MISSING": 0,
+        "BOM_DEVICE_EXTRA": 0,
+        "PICKPLACE_DEVICE_MISSING": 1,
+        "PICKPLACE_DEVICE_EXTRA": 1,
+        "PICKPLACE_POSITION_DEVIATION": 2,
+        "GERBER_PAD_MISSING": 3,
+        "GERBER_PAD_EXTRA": 3,
+        "DRILL_HOLE_MISSING": 4,
+        "DRILL_HOLE_EXTRA": 4,
+    }
+    findings.sort(
+        key=lambda finding: (sort_order.get(finding.kind, 9), finding.message)
+    )
+    finding_dicts = [finding.to_dict() for finding in findings]
+    summary = {
+        "total_findings": len(finding_dicts),
+    }
+    for kind in sort_order:
+        summary[kind.lower()] = sum(1 for finding in finding_dicts if finding["kind"] == kind)
+
+    not_covered = [
+        "Gerber 的 G02/G03 圆弧没有按曲线重建",
+        "Gerber 的 FILL/POUR/SOLID_REGION/多环铜网没有折成独立长条",
+        "异形焊盘槽孔、倒角、异形 pad 外形没有按 pad outline 逐轮廓比较",
+        "底层铜皮、丝印、钢网、Paste/Mask 开口不参与几何对账",
+        "Gerber 不含网络名；本检查不做 DRC 同网/异网判定",
+        "坐标文件只用 Mid X/Mid Y；Ref/Pad/分飞机位字段不参与位置校核",
+        "钻孔只按坐标匹配，不把某一孔强行映射到具体器件/焊盘",
+    ]
+    if top is None:
+        not_covered.append("没有找到顶层铜皮 Gerber，焊盘级对账未执行")
+
+    return {
+        "production_dir": str(production_path),
+        "source_pcb": str(pcb_path),
+        "tolerance_mm": tolerance,
+        "package": {
+            "gerber": {
+                "archive": package.get("archive"),
+                "top_layer_file": package.get("top_source") or (
+                    top.display_name if top is not None else None
+                ),
+                "copper_files": package.get("gerber_files", []),
+            },
+            "bom": bom_info if bom_info is not None else {"status": "not found"},
+            "pick_and_place": pnp_info if pnp_info is not None else {"status": "not found"},
+            "drill": {
+                "files": package.get("drill_files", []),
+                "holes": [
+                    {
+                        "x_mm": round(point.x, 6),
+                        "y_mm": round(point.y, 6),
+                        "diameter_mm": (
+                            None if point.diameter is None else round(point.diameter, 6)
+                        ),
+                    }
+                    for point in drill_points
+                ],
+            },
+        },
+        "source": _source_summary(model),
+        "top_layer": top_summary,
+        "pad_comparison": pad_notes,
+        "coverage": _coverage(package, bom_info, pnp_info, tolerance),
+        "not_covered": not_covered,
+        "summary": summary,
+        "findings": finding_dicts,
+    }
+
+
+# 供按检查名直接导入的简写；CLI 用 check_production。
+check4 = check_production
