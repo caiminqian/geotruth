@@ -36,7 +36,7 @@ AI/Agent 画出的板子，网表可以自洽、DRC 可以全过，但几何层�
 | # | 检查 | 说明 | 状态 |
 |---|---|---|---|
 | 1 | 网络名与几何连通一致性 | 标号/引脚附着、同名异岛、导线端点 near-miss、悬空导线 | **v1 已落地** |
-| 2 | 引脚映射核验 | 符号引脚 ↔ 封装焊盘 ↔ 手册引脚定义三方比对，查 pin swap | 规划（顺序第三） |
+| 2 | 引脚映射核验 | 符号引脚 ↔ 封装焊盘 ↔ 手册引脚定义三方比对，查 pin swap | **v1 已落地（2026-12-11）**：`check2.py` + 仓内策展表 `pin_refs.json`；LED 功能/编号对调、焊盘编号集合不一致、参考表缺失均可检出，覆盖与未覆盖边界见 `CHECK2_REPORT.md` |
 | 3 | 几何短路与间距 | 异网元素坐标级间距与实际接触扫描 | **v1 已落地（2026-12-10）**：`.epcb2` 铜走线/过孔/焊盘还原 + 接触与间距判定，见 `check3.py`；当前语料为 1 块真实 2 层 Demo 板，后续扩六层板 |
 | 4 | 生产包一致性对账 | Gerber/BOM/坐标文件与源工程对账（含几何偏差容差） | **v1 已落地（2026-12-11）**：`tests/fixtures/production/` 是当前 PCB2 的真实重新导出语料；位号集合、焊盘中心点、孔位逐项对账，覆盖边界见 `check4.py` 与 `CHECK4_REPORT.md` |
 
@@ -72,6 +72,7 @@ AI/Agent 画出的板子，网表可以自洽、DRC 可以全过，但几何层�
 # 源文件直解路（无需启动 EDA）
 PYTHONPATH=src python3 -m geotruth.cli scan path/to/Page.esch2
 PYTHONPATH=src python3 -m geotruth.cli check1 path/to/Page.esch2
+PYTHONPATH=src python3 -m geotruth.cli check2 path/to/Page.esch2 path/to/PCB2.epcb2
 PYTHONPATH=src python3 -m geotruth.cli check3 path/to/PCB2.epcb2 [--min-spacing 6]
 PYTHONPATH=src python3 -m geotruth.cli check4 path/to/production_package path/to/PCB2.epcb2 [--tolerance 0.01]
 
