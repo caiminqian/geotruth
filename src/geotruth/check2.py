@@ -1,0 +1,785 @@
+"""检查②：符号引脚 ↔ 封装焊盘 ↔ 参照表引脚定义三方映射核验（v1，直解路）。
+
+对同一工程的 ``.esch2``（原理图）与 ``.epcb2``（PCB）做逐器件对账：先把
+符号引脚的编号/名称/网络、焊盘的编号/几何/网络对齐，再与仓内策展的
+``pin_refs.json`` 比对，报告编号集合不一致、功能定义不一致或极性网络可疑等
+发现。检查②只证明“实现是否符合所声明的引脚定义”；它不判断网络拓扑（检查①）
+或异网几何间距（检查③），也不把“未找到参考表”当作错误。
+
+格式盘点（2026-12-11，客户端 4.1.126，以下字段名均为实测值，不另造命名）：
+
+符号侧（``tests/fixtures/demo/P1.esch2``）：
+
+- ``PIN`` 记录即符号引脚模板：body 有 ``partId``、相对坐标 ``x``/``y``、
+  ``rotation`` 与导线外观字段；**编号与名称不在 ``PIN`` body 里**。实测它们是
+  ``ATTR`` 记录：``parentId`` 指向 ``PIN`` 的 head id，``key`` 分别为
+  ``"Pin Number"`` 与 ``"Pin Name"``，``value`` 为字符串。``ATTR`` 还带
+  ``partId``；同一文件中不同符号文档可能复用 head id（例如 ``e11`` 同时出现在
+  LED 与电源符号），因此按 ``(partId, parentId)`` 关联，不能只按 parentId 关联。
+- ``COMPONENT`` 实例 body 给出 ``partId``、画布绝对坐标 ``x``/``y``、
+  ``rotation``、``isMirror``。实例的 ``Designator`` ATTR 为位号；型号不直接
+  放在实例 body 上。本实现从同文件 ``SYMBOL`` 文档里的 ``ATTR key="Symbol"``
+  （其 ``partId`` 为库内型号）取到型号；若缺失，则回退到 ``partId`` 中最后一个
+  点号之前的部分（``0603WAF1002T5E.1`` → ``0603WAF1002T5E``）。
+- PIN 所在网络不在 ``PIN`` 上。按几何推导：把 PIN 模板经实例
+  ``(x,y,rotation,isMirror)`` 变换到画布后，若落在某条 ``LINE`` 上，再取这条
+  线段上网络标号实例的 ``Global Net Name``。Demo 中只有 VCC/GND 两个网络标号，
+  ``$1N1`` 线段没有标号，因此这条线的符号引脚网络保持 None（未知）；本工具
+  不把 PCB 侧网络名回填到符号侧。
+
+封装侧（``tests/fixtures/pcb_wired/PCB2.epcb2``）：
+
+- PCB ``COMPONENT`` 记录的 body 有 ``x``/``y``/``angle``、``isMirror``，但**没有
+  ``partId``**；型号在 ``attrs.DeviceName`` 的 JSON 字符串里（如
+  ``{"name":"KT-0603R",...}``），位号另存于 ``Designator`` ATTR。
+- ``PAD`` 几何位于 ``FOOTPRINT`` 文档：body 的 ``num`` 是焊盘编号（字符串），
+  ``centerX``/``centerY`` 是相对器件原点的偏移；``PAD`` 自身的 ``netName``
+  实测为空。
+- 网络来自 PCB 文档的 ``PAD_NET``：head id 是组合串
+  ``["PAD_NET", 元件 uuid, 焊盘编号, pad 图元 id]``，body 的 ``padNet`` 为网络
+  名。本实现以第四段的 pad 图元 id 把网络关联到对应的 ``PAD``；第二段的编号在
+  detail 中记录，不覆盖 ``PAD.num``。``PAD`` 的绝对中心按
+  ``(centerX, centerY)`` 与 ``COMPONENT`` 的 ``x/y/angle`` 换算，在输出中给出；
+  形状/面积不参与判定。
+- 器件两侧以 ``Designator`` 精确配对（忽略大小写和首尾空白）。无位号的符号
+  实例（如电源标号）与 PCB 器件不强配对；它们只计入 coverage，不产生错误。
+
+覆盖边界（与本模块的输出保持一致）：
+
+- BGA/异形封装没有专门分支：只要 ``PAD.num`` 与参照表键可读，就按编号集合
+  对账；本语料没有 BGA。多单元符号没有按 unit 分组，匹配单位仍以
+  ``Designator``/``partId`` 为准；本语料的器件均为单物理实例。
+- PCB 侧的 ``isMirror`` 坐标分支没有独立语料实测：Demo 的 D1/R1 在两个
+  fixture 中均为非镜像，因此绝对中心换算只在非镜像路径上与真实导出比对过。
+  镜像分支仍按现有约定参与中心输出，本语料不把该分支的坐标结果当作已验证事实。
+- 参照表不在线抓取 datasheet。``pin_refs.json`` 是仓内策展数据，每条显式写
+  来源；没有条目时只给 ``NO_REFERENCE`` 信息级结果，绝不猜测引脚功能。
+- 不把焊盘几何图形与引用表联结；引脚功能/极性判断只使用编号、名称与网络名。
+"""
+
+from __future__ import annotations
+
+import json
+import math
+import re
+from dataclasses import dataclass, field, replace
+from pathlib import Path
+from typing import Mapping, Sequence
+
+from .check1 import point_on_segment
+from .parse import iter_records
+
+
+DEFAULT_REFERENCE_PATH = Path(__file__).with_name("pin_refs.json")
+
+_PIN_NUMBER_KEY = "Pin Number"
+_PIN_NAME_KEY = "Pin Name"
+_NET_NAME_ATTR = "Global Net Name"
+
+# 网络名判据：只识别常见的电源/地类命名。判据覆盖不到时返回 None，绝不猜。
+_SUPPLY_NET_RE = re.compile(
+    r"^(?:VCC|VDD|VDDIO|AVCC|DVCC)(?:[_\-./].*)?$", re.IGNORECASE)
+_GROUND_NET_RE = re.compile(
+    r"^(?:GND|AGND|DGND|PGND|SGND|VSS|0V)(?:[_\-./].*)?$",
+    re.IGNORECASE)
+
+
+@dataclass
+class Finding:
+    kind: str
+    message: str
+    severity: str = "error"
+    net: str | None = None
+    x: float | None = None
+    y: float | None = None
+    detail: dict = field(default_factory=dict)
+
+    def to_dict(self) -> dict:
+        return {
+            "kind": self.kind,
+            "severity": self.severity,
+            "message": self.message,
+            "net": self.net,
+            "x": self.x,
+            "y": self.y,
+            "detail": self.detail,
+        }
+
+
+@dataclass
+class _SchematicPin:
+    pin_id: str
+    part_id: str
+    number: str | None
+    name: str | None
+    x: float
+    y: float
+    rotation: float
+    net: str | None = None
+
+
+@dataclass
+class _SchematicComponent:
+    component_id: str
+    part_id: str
+    model: str | None
+    designator: str | None
+    x: float
+    y: float
+    rotation: float
+    mirror: bool
+    pins: list[_SchematicPin]
+
+
+@dataclass
+class _PcbPad:
+    pad_id: str
+    number: str | None
+    net: str | None
+    local_x: float
+    local_y: float
+    center: tuple[float, float] | None
+
+
+@dataclass
+class _PcbComponent:
+    component_id: str
+    designator: str | None
+    model: str | None
+    x: float
+    y: float
+    angle: float
+    mirror: bool
+    pads: dict[str, _PcbPad]
+
+
+@dataclass(frozen=True)
+class _Reference:
+    model: str
+    pins: Mapping[str, str]
+    symmetric: bool
+    polarity_sensitive: bool
+    polarity_roles: Mapping[str, str]
+    lcsc_number: str | None
+    source: str
+
+
+def _as_text(value: object) -> str | None:
+    if value is None or isinstance(value, bool):
+        return None
+    text = value if isinstance(value, str) else str(value)
+    text = text.strip()
+    return text or None
+
+
+def _network_class(net: str | None) -> str | None:
+    """把网络名归入 ``supply`` / ``ground``；无法判定返回 None。"""
+    text = (net or "").strip()
+    if not text:
+        return None
+    if _GROUND_NET_RE.match(text):
+        return "ground"
+    if _SUPPLY_NET_RE.match(text):
+        return "supply"
+    return None
+
+
+def _component_model(part_id: str | None) -> str | None:
+    if not part_id:
+        return None
+    return part_id.rsplit(".", 1)[0] if "." in part_id else part_id
+
+
+def _transform(tx: float, ty: float, rotation: float, mirror: bool,
+               cx: float, cy: float) -> tuple[float, float]:
+    """符号模板相对坐标 → 画布绝对坐标（先镜像、后旋转、再平移）。"""
+    if mirror:
+        tx = -tx
+    rad = math.radians(rotation)
+    cosr, sinr = math.cos(rad), math.sin(rad)
+    return (cx + tx * cosr - ty * sinr, cy + tx * sinr + ty * cosr)
+
+
+def _load_schematic(path: str | Path) -> list[_SchematicComponent]:
+    attrs: dict[str, dict[str, object]] = {}
+    pin_attrs: dict[tuple[str, str], dict[str, object]] = {}
+    symbol_models: dict[str, str] = {}
+    symbol_models_by_doc: dict[str, str] = {}
+    current_doc_uuid: str | None = None
+    raw_components: list[tuple[str, dict]] = []
+    raw_pins: list[tuple[str, str, dict]] = []
+    segments: list[tuple[tuple[float, float], tuple[float, float]]] = []
+
+    for rec in iter_records(path):
+        body = rec.body
+        if rec.type == "DOCHEAD":
+            current_doc_uuid = _as_text(body.get("uuid"))
+            continue
+        if rec.type == "ATTR":
+            key = str(body.get("key") or "")
+            parent = body.get("parentId")
+            if parent and key and body.get("value") is not None:
+                attrs.setdefault(str(parent), {})[key] = body["value"]
+            symbol_part = body.get("partId")
+            if key == "Symbol" and symbol_part is not None:
+                value = _as_text(body.get("value"))
+                if value:
+                    symbol_models[str(symbol_part)] = value
+                    if current_doc_uuid:
+                        symbol_models_by_doc[current_doc_uuid] = value
+            if (key in (_PIN_NUMBER_KEY, _PIN_NAME_KEY) and parent is not None
+                    and body.get("partId") is not None):
+                pin_attrs.setdefault(
+                    (str(body.get("partId")), str(parent)), {})[key] = \
+                    body.get("value")
+        elif rec.type == "PIN":
+            if "x" in body and "y" in body and body.get("partId"):
+                raw_pins.append((
+                    str(rec.head.get("id") or ""),
+                    str(body.get("partId")),
+                    body,
+                ))
+        elif rec.type == "COMPONENT":
+            # ATTR 与 COMPONENT 在文件中的先后不保证；实例化推迟到读完。
+            if "x" in body and "y" in body and body.get("partId"):
+                raw_components.append((str(rec.head.get("id") or ""), body))
+        elif rec.type == "LINE":
+            try:
+                start = (float(body["startX"]), float(body["startY"]))
+                end = (float(body["endX"]), float(body["endY"]))
+            except (KeyError, TypeError, ValueError):
+                continue
+            if start != end:
+                segments.append((start, end))
+
+    pins: list[_SchematicPin] = []
+    for pin_id, part_id, body in raw_pins:
+        values = pin_attrs.get((part_id, pin_id))
+        if values is None:
+            values = attrs.get(pin_id, {})
+        try:
+            rotation = float(body.get("rotation", 0.0))
+        except (TypeError, ValueError):
+            rotation = 0.0
+        pins.append(_SchematicPin(
+            pin_id=pin_id,
+            part_id=part_id,
+            number=_as_text(values.get(_PIN_NUMBER_KEY)),
+            name=_as_text(values.get(_PIN_NAME_KEY)),
+            x=float(body["x"]),
+            y=float(body["y"]),
+            rotation=rotation,
+        ))
+
+    pins_by_part: dict[str, list[_SchematicPin]] = {}
+    for pin in pins:
+        pins_by_part.setdefault(pin.part_id, []).append(pin)
+
+    components: list[_SchematicComponent] = []
+    for component_id, body in raw_components:
+        part_id = str(body.get("partId") or "")
+        a = attrs.get(component_id, {})
+        try:
+            rotation = float(body.get("rotation", 0.0))
+        except (TypeError, ValueError):
+            rotation = 0.0
+        # 同一符号模板可被多个实例复用。网络是逐实例推导的，不能让各实例
+        # 共用同一批可变 pin 对象，否则后一个实例的网络会覆盖前一个实例。
+        instance_pins = [replace(pin) for pin in pins_by_part.get(part_id, [])]
+        components.append(_SchematicComponent(
+            component_id=component_id,
+            part_id=part_id,
+            model=(symbol_models_by_doc.get(str(a.get("Symbol")))
+                   or symbol_models.get(part_id) or _component_model(part_id)),
+            designator=_as_text(a.get("Designator")),
+            x=float(body["x"]),
+            y=float(body["y"]),
+            rotation=rotation,
+            mirror=bool(body.get("isMirror", False)),
+            pins=instance_pins,
+        ))
+
+    net_points: list[tuple[_SchematicComponent, str]] = []
+    for component in components:
+        net_name = _as_text(attrs.get(component.component_id, {}).get(
+            _NET_NAME_ATTR))
+        if net_name:
+            net_points.append((component, net_name))
+
+    # 一条线段上的网络标号唯一时，该线段才有明确网络；多标号不猜。
+    wire_net: dict[int, str] = {}
+    for idx, (start, end) in enumerate(segments):
+        names = {net_name for component, net_name in net_points
+                 if point_on_segment((component.x, component.y), start, end)}
+        if len(names) == 1:
+            wire_net[idx] = next(iter(names))
+
+    for component in components:
+        for pin in component.pins:
+            point = _transform(pin.x, pin.y, component.rotation, component.mirror,
+                               component.x, component.y)
+            attached = [i for i, (start, end) in enumerate(segments)
+                        if point_on_segment(point, start, end)]
+            nets = {wire_net[i] for i in attached if i in wire_net}
+            pin.net = next(iter(nets)) if len(nets) == 1 else None
+
+    return components
+
+
+def _model_from_device_name(value: object) -> str | None:
+    if value is None:
+        return None
+    if isinstance(value, dict):
+        return _as_text(value.get("name"))
+    if not isinstance(value, str):
+        return _as_text(value)
+    text = value.strip()
+    if not text:
+        return None
+    if text.startswith("{"):
+        try:
+            parsed = json.loads(text)
+        except (json.JSONDecodeError, TypeError):
+            parsed = None
+        if isinstance(parsed, dict):
+            return _as_text(parsed.get("name"))
+    return text
+
+
+def _load_pcb_components(path: str | Path) -> list[_PcbComponent]:
+    attrs: dict[str, dict[str, object]] = {}
+    components: dict[str, dict] = {}
+    pad_defs: dict[str, dict] = {}
+    pad_links: dict[str, tuple[str, str, str]] = {}
+
+    for rec in iter_records(path):
+        body = rec.body
+        if rec.type == "DOCHEAD":
+            current_doc_uuid = _as_text(body.get("uuid"))
+            continue
+        if rec.type == "ATTR":
+            parent = body.get("parentId")
+            if parent and body.get("key") and body.get("value") is not None:
+                attrs.setdefault(str(parent), {})[str(body["key"])] = \
+                    body["value"]
+        elif rec.type == "COMPONENT":
+            component_id = str(rec.head.get("id") or body.get("id") or "")
+            if component_id:
+                components[component_id] = body
+        elif rec.type == "PAD":
+            pad_id = str(rec.head.get("id") or body.get("id") or "")
+            if not pad_id:
+                continue
+            try:
+                pad_defs[pad_id] = {
+                    "center_x": float(body.get("centerX", 0.0)),
+                    "center_y": float(body.get("centerY", 0.0)),
+                    "number": _as_text(body.get("num")),
+                    "net": _as_text(body.get("netName")),
+                }
+            except (TypeError, ValueError):
+                continue
+        elif rec.type == "PAD_NET":
+            raw_id = rec.head.get("id")
+            if not isinstance(raw_id, str) or not raw_id.startswith("["):
+                continue
+            try:
+                link_parts = json.loads(raw_id)
+            except (json.JSONDecodeError, ValueError):
+                continue
+            if (isinstance(link_parts, list) and len(link_parts) >= 4
+                    and str(link_parts[3]).strip()):
+                pad_links[str(link_parts[3])] = (
+                    str(link_parts[1]),
+                    str(link_parts[2]) if link_parts[2] is not None else "",
+                    _as_text(body.get("padNet")) or "",
+                )
+
+    result: list[_PcbComponent] = []
+    for component_id, body in components.items():
+        a = attrs.get(component_id, {})
+        body_attrs = body.get("attrs", {})
+        if not isinstance(body_attrs, dict):
+            body_attrs = {}
+        device_name = body_attrs.get("DeviceName", a.get("DeviceName"))
+        try:
+            angle = float(body.get("angle", body.get("rotation", 0.0)))
+        except (TypeError, ValueError):
+            angle = 0.0
+        mirror = bool(body.get("isMirror", body.get("mirror", False)))
+        x = float(body.get("x", 0.0))
+        y = float(body.get("y", 0.0))
+        rad = math.radians(angle)
+
+        pads: dict[str, _PcbPad] = {}
+        for pad_id, pad in pad_defs.items():
+            link = pad_links.get(pad_id)
+            if link is None or link[0] != component_id:
+                continue
+            net = (link[2] if link else None) or pad["net"] or None
+            local_x = -pad["center_x"] if mirror else pad["center_x"]
+            local_y = -pad["center_y"] if mirror else pad["center_y"]
+            center = (
+                x + local_x * math.cos(rad) - local_y * math.sin(rad),
+                y + local_x * math.sin(rad) + local_y * math.cos(rad),
+            )
+            pads[pad_id] = _PcbPad(
+                pad_id=pad_id,
+                number=pad["number"],
+                net=net,
+                local_x=pad["center_x"],
+                local_y=pad["center_y"],
+                center=center,
+            )
+
+        result.append(_PcbComponent(
+            component_id=component_id,
+            designator=_as_text(a.get("Designator")),
+            model=_model_from_device_name(device_name),
+            x=x,
+            y=y,
+            angle=angle,
+            mirror=mirror,
+            pads=pads,
+        ))
+    return result
+
+
+def _reference_from_row(row: Mapping) -> _Reference | None:
+    model = _as_text(row.get("model"))
+    pins = row.get("pins")
+    if not model or not isinstance(pins, dict):
+        return None
+    clean_pins: dict[str, str] = {}
+    for number, function in pins.items():
+        number_text = _as_text(number)
+        function_text = _as_text(function)
+        if number_text and function_text:
+            clean_pins[number_text] = function_text
+    if not clean_pins:
+        return None
+
+    roles = row.get("polarity_roles", {})
+    clean_roles: dict[str, str] = {}
+    if isinstance(roles, dict):
+        for name, role in roles.items():
+            name_text = _as_text(name)
+            role_text = _as_text(role)
+            if name_text and role_text:
+                clean_roles[name_text] = role_text.casefold()
+
+    return _Reference(
+        model=model,
+        pins=clean_pins,
+        symmetric=bool(row.get("symmetric", False)),
+        polarity_sensitive=bool(row.get("polarity_sensitive", False)),
+        polarity_roles=clean_roles,
+        lcsc_number=_as_text(row.get("lcsc_number")),
+        source=str(row.get("source") or ""),
+    )
+
+
+def _load_references(path: str | Path = DEFAULT_REFERENCE_PATH) -> list[_Reference]:
+    raw = json.loads(Path(path).read_text(encoding="utf-8"))
+    rows = raw.get("parts") if isinstance(raw, dict) else None
+    if not isinstance(rows, list):
+        raise ValueError(f"{path}: 参照表必须是带 'parts' 数组的 JSON")
+    references = []
+    for row in rows:
+        if not isinstance(row, dict):
+            continue
+        reference = _reference_from_row(row)
+        if reference is not None:
+            references.append(reference)
+    return references
+
+
+def _reference_map(references: Sequence[_Reference]) -> dict[str, _Reference]:
+    return {reference.model: reference for reference in references}
+
+
+def _role_for_name(name: str | None, roles: Mapping[str, str]) -> str | None:
+    if not name:
+        return None
+    key = name.strip()
+    if key in roles:
+        return roles[key]
+    target = key.casefold()
+    for candidate, role in roles.items():
+        if candidate.strip().casefold() == target:
+            return role
+    return None
+
+
+def _pin_by_number(pins: Sequence[_SchematicPin]) -> dict[str, _SchematicPin]:
+    return {pin.number: pin for pin in pins if pin.number}
+
+
+def _pads_by_number(pads: Mapping[str, _PcbPad]) -> dict[str, _PcbPad]:
+    return {pad.number: pad for pad in pads.values() if pad.number}
+
+
+def _detect_errors(sym: _SchematicComponent, pcb: _PcbComponent,
+                   reference: _Reference | None,
+                   findings: list[Finding]) -> None:
+    pins = _pin_by_number(sym.pins)
+    pads = _pads_by_number(pcb.pads)
+    label = sym.designator or pcb.designator or sym.component_id
+
+    if set(pins) != set(pads):
+        only_pins = sorted(set(pins) - set(pads))
+        only_pads = sorted(set(pads) - set(pins))
+        findings.append(Finding(
+            "PIN_PAD_NUMBER_MISMATCH",
+            f"器件 {label}：符号引脚编号 {sorted(pins)} 与焊盘编号 "
+            f"{sorted(pads)} 不一致；仅符号={only_pins}，仅焊盘={only_pads}",
+            detail={
+                "designator": sym.designator,
+                "symbol_pins": sorted(pins),
+                "pad_numbers": sorted(pads),
+                "symbol_only": only_pins,
+                "pad_only": only_pads,
+            },
+        ))
+
+    # 功能名对照只适用于非对称器件。电阻这类对称两端把引脚号对调视为不可检，
+    # 不是错误；不能在这里制造一个假阳性。
+    if reference is not None and not reference.symmetric:
+        common_numbers = set(pins) & set(pads) & set(reference.pins)
+        for number in sorted(common_numbers):
+            symbol_name = _as_text(pins[number].name)
+            expected = _as_text(reference.pins.get(number))
+            if (symbol_name and expected
+                    and symbol_name.casefold() != expected.casefold()):
+                findings.append(Finding(
+                    "PIN_FUNCTION_MISMATCH",
+                    f"器件 {label}：焊盘 {number} 的符号功能 {symbol_name!r} "
+                    f"与参考定义 {expected!r} 不一致",
+                    net=pads[number].net,
+                    detail={
+                        "designator": sym.designator,
+                        "number": number,
+                        "symbol_name": symbol_name,
+                        "reference": expected,
+                    },
+                ))
+
+    # 极性只在参考表明确标为极性器件、且网络落在明确电源/地类时报告；
+    # 判据覆盖不到的网络（例如 $1N1）不猜。
+    if reference is not None and reference.polarity_sensitive:
+        for number in sorted(set(pins) & set(pads)):
+            pad = pads[number]
+            symbol_name = _as_text(pins[number].name)
+            expected = _as_text(reference.pins.get(number))
+            role = _role_for_name(symbol_name, reference.polarity_roles)
+            if role is None:
+                role = _role_for_name(expected, reference.polarity_roles)
+            net_class = _network_class(pad.net)
+            if role == "anode" and net_class == "ground":
+                findings.append(Finding(
+                    "POLARITY_NET_SUSPECT",
+                    f"极性器件 {label}：阳极引脚 {number} 接到 GND 类网络 "
+                    f"{pad.net!r}",
+                    net=pad.net,
+                    detail={
+                        "designator": sym.designator,
+                        "number": number,
+                        "function": symbol_name or expected or "",
+                        "net": pad.net,
+                        "reason": "anode_on_ground_like_net",
+                    },
+                ))
+            elif role == "cathode" and net_class == "supply":
+                findings.append(Finding(
+                    "POLARITY_NET_SUSPECT",
+                    f"极性器件 {label}：阴极引脚 {number} 接到 VCC 类网络 "
+                    f"{pad.net!r}",
+                    net=pad.net,
+                    detail={
+                        "designator": sym.designator,
+                        "number": number,
+                        "function": symbol_name or expected or "",
+                        "net": pad.net,
+                        "reason": "cathode_on_supply_like_net",
+                    },
+                ))
+
+
+def _component_summary(sym: _SchematicComponent, pcb: _PcbComponent,
+                       reference: _Reference | None) -> dict:
+    return {
+        "designator": sym.designator,
+        "model": sym.model or pcb.model,
+        "schematic_model": sym.model,
+        "pcb_model": pcb.model,
+        "schematic_part_id": sym.part_id,
+        "pcb_component_id": pcb.component_id,
+        "reference_model": reference.model if reference else None,
+        "symbol_pins": [
+            {
+                "number": pin.number,
+                "name": pin.name,
+                "net": pin.net,
+                "position": _transform(pin.x, pin.y, sym.rotation,
+                                      sym.mirror, sym.x, sym.y),
+            }
+            for pin in sym.pins
+        ],
+        "pcb_pads": [
+            {
+                "number": pad.number,
+                "net": pad.net,
+                "local_center": [round(pad.local_x, 6), round(pad.local_y, 6)],
+                "center": ([round(pad.center[0], 6), round(pad.center[1], 6)]
+                           if pad.center is not None else None),
+            }
+            for pad in pcb.pads.values()
+        ],
+    }
+
+
+def check_pin_mapping(schematic_path: str | Path, pcb_path: str | Path,
+                      references: Sequence[Mapping] | None = None,
+                      reference_path: str | Path = DEFAULT_REFERENCE_PATH
+                      ) -> dict:
+    """执行检查②；返回 JSON 可序列化的对账报告。
+
+    ``references`` 可选。传入显式列表时按该列表比较（测试用例可构造空表），
+    否则从 ``reference_path``（默认 ``pin_refs.json``）加载。
+    """
+    if references is None:
+        source_refs = _load_references(reference_path)
+        reference_file = str(Path(reference_path))
+    else:
+        source_refs = []
+        for row in references:
+            if isinstance(row, dict):
+                reference = _reference_from_row(row)
+                if reference is not None:
+                    source_refs.append(reference)
+        reference_file = None
+
+    symbol_components = _load_schematic(schematic_path)
+    pcb_components = _load_pcb_components(pcb_path)
+    references_by_model = _reference_map(source_refs)
+
+    symbol_by_designator: dict[str, list[_SchematicComponent]] = {}
+    pcb_by_designator: dict[str, list[_PcbComponent]] = {}
+    for entry in symbol_components:
+        if entry.designator:
+            symbol_by_designator.setdefault(entry.designator.casefold(),
+                                            []).append(entry)
+    for entry in pcb_components:
+        if entry.designator:
+            pcb_by_designator.setdefault(entry.designator.casefold(), []) \
+                .append(entry)
+
+    findings: list[Finding] = []
+    components: list[dict] = []
+    matched_symbol_ids: set[str] = set()
+    matched_pcb_ids: set[str] = set()
+    no_reference_count = 0
+
+    for key in sorted(set(symbol_by_designator) & set(pcb_by_designator)):
+        symbol_matches = symbol_by_designator[key]
+        pcb_matches = pcb_by_designator[key]
+        if len(symbol_matches) != 1 or len(pcb_matches) != 1:
+            # 重复位号无法安全猜测一对一归属；必须显式报告，不能静默跳过。
+            findings.append(Finding(
+                "DUPLICATE_DESIGNATOR",
+                f"位号 {key!r} 实例数量不唯一（符号侧 "
+                f"{len(symbol_matches)} 个、PCB 侧 {len(pcb_matches)} 个），"
+                "无法唯一配对，该位号不进入逐器件对账",
+                detail={
+                    "designator": key,
+                    "schematic_count": len(symbol_matches),
+                    "pcb_count": len(pcb_matches),
+                    "schematic_component_ids":
+                        [entry.component_id for entry in symbol_matches],
+                    "pcb_component_ids":
+                        [entry.component_id for entry in pcb_matches],
+                },
+            ))
+            continue
+        sym = symbol_matches[0]
+        pcb = pcb_matches[0]
+        matched_symbol_ids.add(sym.component_id)
+        matched_pcb_ids.add(pcb.component_id)
+
+        reference = references_by_model.get(sym.model or "")
+        if reference is None:
+            reference = references_by_model.get(pcb.model or "")
+        if reference is None:
+            no_reference_count += 1
+            findings.append(Finding(
+                "NO_REFERENCE",
+                f"器件 {sym.designator}（型号 {sym.model or pcb.model or '?'}）"
+                "不在 pins.json 参照表中，未启用功能/极性判定",
+                severity="info",
+                detail={
+                    "designator": sym.designator,
+                    "model": sym.model or pcb.model or "",
+                    "schematic_part_id": sym.part_id,
+                },
+            ))
+
+        _detect_errors(sym, pcb, reference, findings)
+        components.append(_component_summary(sym, pcb, reference))
+
+    unmatched_schematic = [
+        {
+            "designator": entry.designator,
+            "model": entry.model,
+            "part_id": entry.part_id,
+            "reason": "no PCB component with this designator",
+        }
+        for entry in symbol_components if entry.component_id not in matched_symbol_ids
+    ]
+    unmatched_pcb = [
+        {
+            "designator": entry.designator,
+            "model": entry.model,
+            "component_id": entry.component_id,
+            "reason": "no schematic component with this designator",
+        }
+        for entry in pcb_components if entry.component_id not in matched_pcb_ids
+    ]
+
+    by_kind: dict[str, int] = {}
+    for finding in findings:
+        by_kind[finding.kind] = by_kind.get(finding.kind, 0) + 1
+    error_count = sum(1 for finding in findings if finding.severity == "error")
+    info_count = sum(1 for finding in findings if finding.severity == "info")
+
+    return {
+        "schematic": str(Path(schematic_path)),
+        "pcb": str(Path(pcb_path)),
+        "reference_file": reference_file,
+        "components": components,
+        "matched": len(components),
+        "unmatched_schematic": unmatched_schematic,
+        "unmatched_pcb": unmatched_pcb,
+        "findings": [finding.to_dict() for finding in findings],
+        "summary": {
+            "matched": len(components),
+            "error_findings": error_count,
+            "info_findings": info_count,
+            "no_reference": no_reference_count,
+            "by_kind": by_kind,
+        },
+        "coverage": {
+            "schematic_instances": len(symbol_components),
+            "physical_components_matched": len(components),
+            "schematic_instances_without_pcb": len(unmatched_schematic),
+            "pcb_components_without_schematic": len(unmatched_pcb),
+            "reference_entries": len(source_refs),
+            "matched_components_with_reference":
+                len(components) - no_reference_count,
+        },
+    }
+
+
+def check_mapping(schematic_path: str | Path, pcb_path: str | Path,
+                  references: Sequence[Mapping] | None = None) -> dict:
+    """``check_pin_mapping`` 的短别名。"""
+    return check_pin_mapping(schematic_path, pcb_path, references)
