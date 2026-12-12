@@ -1,0 +1,35 @@
+{
+  "schema_version": 1,
+  "description": "GeoTruth 检查②的仓内策展引脚参照表。v1 不在线抓取 datasheet：每条记录显式写来源；未收录的器件只产生 NO_REFERENCE 信息项，不猜测引脚功能。",
+  "curated_on": "2026-12-11",
+  "parts": [
+    {
+      "model": "KT-0603R",
+      "lcsc_number": "C2286",
+      "symmetric": false,
+      "polarity_sensitive": true,
+      "polarity_roles": {
+        "A": "anode",
+        "K": "cathode"
+      },
+      "pins": {
+        "1": "A",
+        "2": "K"
+      },
+      "note": "两端 LED；符号名称采用 A=阳极、K=阴极，引脚 1=A、2=K。",
+      "source": "嘉立创EDA 4.1.126 实测工程 tests/fixtures/demo/P1.esch2 的库内 SYMBOL 文档：KT-0603R.1 的 ATTR Pin Number/Pin Name 实测为 1→A、2→K（2026-12-11）。LCSC 编号 C2286 与 tests/fixtures/production/BOM_cli-demo.csv 中 D1 的 Supplier Part 一致；v1 未另抓取在线 datasheet，功能以库内符号定义为准。"
+    },
+    {
+      "model": "0603WAF1002T5E",
+      "lcsc_number": "C25804",
+      "symmetric": true,
+      "polarity_sensitive": false,
+      "pins": {
+        "1": "1",
+        "2": "2"
+      },
+      "note": "0603 厚膜片电阻，10 kΩ，双端对称、非极性；引脚 1/2 对调在电气上等价，检查②不把这种对调当错误。",
+      "source": "tests/fixtures/demo/P1.esch2 的库内 SYMBOL 文档：0603WAF1002T5E.1 的 ATTR Pin Number/Pin Name 实测均为 1、2（2026-12-11）。LCSC 编号 C25804 与 tests/fixtures/production/BOM_cli-demo.csv 中 R1 的 Supplier Part 一致；未据在线资料扩展到其他电阻型号。"
+    }
+  ]
+}
