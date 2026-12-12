@@ -1,0 +1,226 @@
+"""检查②（符号引脚 ↔ 封装焊盘 ↔ 参照表引脚定义）测试。
+
+基线：Demo 工程 ``P1.esch2`` 与 PCB2 ``tests/fixtures/pcb_wired/PCB2.epcb2``
+的真实对应器件 R1/D1 应无错误发现；两个语料器件都已在 ``pin_refs.json`` 中。
+
+变异（只改写临时副本，fixture 原件不动）：
+
+1. 交换 D1 的符号引脚 1/2 的 Pin Number 属性 → 功能名对调或引脚极性网络
+   可疑；
+2. 把 D1 的 PAD ``num`` 从 2 改成 3 → 焊盘编号集合不再等于符号编号集合；
+3. （对照）交换 R1 对称电阻的 Pin Number → 不算错误；
+4. 空参照表 → 只产生信息级 NO_REFERENCE，不混入错误数。
+
+运行：python -m pytest tests/（若已安装）或用纯 Python runner 逐项调用
+``test_*`` 函数。
+"""
+
+import json
+import sys
+import tempfile
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
+
+from geotruth.check2 import _load_schematic, check_pin_mapping
+from geotruth import cli
+
+
+SCHEMATIC = Path(__file__).parent / "fixtures" / "demo" / "P1.esch2"
+PCB = Path(__file__).parent / "fixtures" / "pcb_wired" / "PCB2.epcb2"
+
+D1_PART_ID = "KT-0603R.1"
+R1_PART_ID = "0603WAF1002T5E.1"
+D1_COMPONENT_ID = "24945e43db35f4d7"
+# PCB2 中 D1 的下脚（num 2、GND）图元 id；修改其 num 即等价于把焊盘编号改错一位。
+D1_PAD_2_ID = "e15"
+
+
+def _split_line(line: str) -> tuple[dict, dict]:
+    """与 parse.iter_records 同等宽容的单行拆分，供测试改写。"""
+    try:
+        head_s, body_s = line.split("||", 1)
+        body_s = body_s.rstrip("|")
+        return json.loads(head_s), (json.loads(body_s) if body_s else {})
+    except (ValueError, json.JSONDecodeError):
+        return {}, {}
+
+
+def _join(head: dict, body: dict) -> str:
+    return (json.dumps(head, ensure_ascii=False) + "||" +
+            json.dumps(body, ensure_ascii=False) + "|")
+
+
+def _write_tmp(lines: list[str], suffix: str) -> Path:
+    f = tempfile.NamedTemporaryFile("w", suffix=suffix, delete=False,
+                                   encoding="utf-8")
+    f.write("\n".join(lines))
+    f.close()
+    return Path(f.name)
+
+
+def _replace_pad_num(lines: list[str], pad_id: str, new_number: str) -> list[str]:
+    hits = 0
+    out = []
+    for line in lines:
+        head, body = _split_line(line)
+        if head.get("type") == "PAD" and head.get("id") == pad_id:
+            body = dict(body, num=new_number)
+            line = _join(head, body)
+            hits += 1
+        out.append(line)
+    assert hits == 1, f"PAD {pad_id} 应出现一次，实际 {hits}"
+    return out
+
+
+def _swap_pin_numbers(lines: list[str], part_id: str,
+                      mapping: dict[str, str]) -> list[str]:
+    """按 (partId, Pin Number) 标签改写某个符号的编号属性。"""
+    hits = []
+    out = []
+    for line in lines:
+        head, body = _split_line(line)
+        if (head.get("type") == "ATTR"
+                and body.get("key") == "Pin Number"
+                and body.get("partId") == part_id
+                and body.get("value") in mapping):
+            hits.append(body["value"])
+            body = dict(body, value=mapping[body["value"]])
+            line = _join(head, body)
+        out.append(line)
+    assert len(hits) == 2, f"{part_id} 的 Pin Number 变异应同时命中两个引脚"
+    return out
+
+
+def _duplicate_designator(lines: list[str], component_id: str,
+                         new_component_id: str) -> list[str]:
+    """Clone an instance and its Designator ATTR under a new component id.
+
+    The duplicate keeps the same Designator and partId, which is the invalid
+    condition that pairing must not guess through.
+    """
+    cloned = []
+    for line in lines:
+        head, body = _split_line(line)
+        if head.get("type") == "COMPONENT" and head.get("id") == component_id:
+            cloned.append(_join(dict(head, id=new_component_id), dict(body)))
+        elif (head.get("type") == "ATTR"
+              and body.get("key") == "Designator"
+              and body.get("parentId") == component_id):
+            cloned.append(_join(
+                dict(head, id=f"{new_component_id}-attr"),
+                dict(body, parentId=new_component_id)))
+    assert len(cloned) == 2, cloned
+    return lines + cloned
+
+
+def _error_kinds(result: dict) -> list[str]:
+    return [f["kind"] for f in result["findings"] if f.get("severity", "error") == "error"]
+
+
+def _all_kinds(result: dict) -> list[str]:
+    return [f["kind"] for f in result["findings"]]
+
+
+def _component(result: dict, designator: str) -> dict:
+    return next(c for c in result["components"] if c["designator"] == designator)
+
+
+def test_baseline_is_handoff_clean():
+    result = check_pin_mapping(SCHEMATIC, PCB)
+    assert result["matched"] == 2, result["matched"]
+    assert _error_kinds(result) == [], result["findings"]
+    assert result["summary"]["no_reference"] == 0
+    assert result["coverage"]["physical_components_matched"] == 2
+    assert result["coverage"]["matched_components_with_reference"] == 2
+
+
+def test_duplicate_designator_is_reported_not_silently_skipped():
+    lines = SCHEMATIC.read_text(encoding="utf-8").splitlines()
+    lines = _duplicate_designator(lines, D1_COMPONENT_ID, "e9900001")
+    result = check_pin_mapping(_write_tmp(lines, ".esch2"), PCB)
+    hits = [f for f in result["findings"]
+            if f["kind"] == "DUPLICATE_DESIGNATOR"]
+    assert len(hits) == 1, result["findings"]
+    hit = hits[0]
+    assert hit["severity"] == "error"
+    assert hit["detail"]["schematic_count"] == 2
+    assert hit["detail"]["pcb_count"] == 1
+    assert result["summary"]["by_kind"]["DUPLICATE_DESIGNATOR"] == 1
+    assert result["summary"]["error_findings"] == 1
+    # D1 不再参与配对；唯一的其余配对 R1 仍保持干净。
+    assert result["matched"] == 1, result["matched"]
+    assert result["summary"]["info_findings"] == 0
+
+
+def test_symbol_pins_are_not_shared_between_instances():
+    components = _load_schematic(SCHEMATIC)
+    network_symbols = [c for c in components
+                       if c.part_id == "pid8a0e77bacb214e"]
+    assert len(network_symbols) >= 2
+    first, second = network_symbols[0], network_symbols[1]
+    assert first.pins is not second.pins
+    assert not any(a is b for a in first.pins for b in second.pins)
+    assert len(first.pins) == len(second.pins) == 2
+
+
+def test_pin_number_name_and_net_fields_are_readable():
+    result = check_pin_mapping(SCHEMATIC, PCB)
+    d1 = _component(result, "D1")
+    pins = {pin["number"]: pin for pin in d1["symbol_pins"]}
+    pads = {pin["number"]: pin for pin in d1["pcb_pads"]}
+    assert pins["1"]["name"] == "A"
+    assert pins["2"]["name"] == "K"
+    # PIN 模板本身没有网络；$1N1 线段在 Schematic 无网络标号，保持未知。
+    assert pins["1"]["net"] is None
+    assert pins["2"]["net"] == "GND"
+    # PCB 侧由 PAD_NET 给出网络，且几何中心可读。
+    assert pads["1"]["net"] == "$1N1"
+    assert pads["2"]["net"] == "GND"
+    assert d1["reference_model"] == "KT-0603R"
+    assert d1["schematic_model"] == d1["pcb_model"] == "KT-0603R"
+
+
+def test_swapping_d1_pin_numbers_is_found():
+    lines = SCHEMATIC.read_text(encoding="utf-8").splitlines()
+    lines = _swap_pin_numbers(lines, D1_PART_ID, {"1": "2", "2": "1"})
+    result = check_pin_mapping(_write_tmp(lines, ".esch2"), PCB)
+    kinds = _error_kinds(result)
+    assert "PIN_FUNCTION_MISMATCH" in kinds or "POLARITY_NET_SUSPECT" in kinds, kinds
+
+
+def test_mutated_pad_number_breaks_number_set():
+    lines = PCB.read_text(encoding="utf-8").splitlines()
+    lines = _replace_pad_num(lines, D1_PAD_2_ID, "3")
+    result = check_pin_mapping(SCHEMATIC, _write_tmp(lines, ".epcb2"))
+    kinds = _error_kinds(result)
+    assert "PIN_PAD_NUMBER_MISMATCH" in kinds, kinds
+    hits = [f for f in result["findings"]
+            if f["kind"] == "PIN_PAD_NUMBER_MISMATCH"]
+    assert any(f["detail"]["pad_only"] == ["3"] for f in hits), hits
+
+
+def test_symmetric_resistor_number_swap_is_not_an_error():
+    # 对称电阻的 1/2 对调在电气上等价；不应因为名称/编号交换产生功能误报。
+    lines = SCHEMATIC.read_text(encoding="utf-8").splitlines()
+    lines = _swap_pin_numbers(lines, R1_PART_ID, {"1": "2", "2": "1"})
+    result = check_pin_mapping(_write_tmp(lines, ".esch2"), PCB)
+    assert "PIN_FUNCTION_MISMATCH" not in _error_kinds(result), result["findings"]
+    assert _error_kinds(result) == [], result["findings"]
+
+
+def test_missing_reference_is_info_not_error():
+    result = check_pin_mapping(SCHEMATIC, PCB, references=[])
+    assert _error_kinds(result) == [], result["findings"]
+    assert _all_kinds(result) == ["NO_REFERENCE", "NO_REFERENCE"]
+    assert result["summary"]["error_findings"] == 0
+    assert result["summary"]["info_findings"] == 2
+    assert result["summary"]["no_reference"] == 2
+
+
+def test_cli_check2_baseline_and_usage():
+    result = cli.check2(str(SCHEMATIC), str(PCB))
+    assert result["matched"] == 2
+    assert _error_kinds(result) == []
+    assert cli.main(["check2"]) == 2
+    assert cli.main(["check2", str(SCHEMATIC)]) == 2
