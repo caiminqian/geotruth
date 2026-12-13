@@ -73,7 +73,7 @@ AI/Agent 画出的板子，网表可以自洽、DRC 可以全过，但几何层�
 PYTHONPATH=src python3 -m geotruth.cli scan path/to/Page.esch2
 PYTHONPATH=src python3 -m geotruth.cli check1 path/to/Page.esch2
 PYTHONPATH=src python3 -m geotruth.cli check2 path/to/Page.esch2 path/to/PCB2.epcb2
-PYTHONPATH=src python3 -m geotruth.cli check3 path/to/PCB2.epcb2 [--min-spacing 6]
+PYTHONPATH=src python3 -m geotruth.cli check3 path/to/PCB2.epcb2 [--min-spacing 6] [--pour-clearance 6]
 PYTHONPATH=src python3 -m geotruth.cli check4 path/to/production_package path/to/PCB2.epcb2 [--tolerance 0.01]
 
 # 测试
