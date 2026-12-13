@@ -51,6 +51,26 @@ def _join(head: dict, body: dict) -> str:
             json.dumps(body, ensure_ascii=False) + "|")
 
 
+def _replace_pad_net(lines: list[str], pad_id: str, net: str) -> list[str]:
+    hits = 0
+    out = []
+    for line in lines:
+        head, body = _split_line(line)
+        if head.get("type") == "PAD_NET" and body.get("padNet") is not None:
+            try:
+                link = json.loads(head["id"])
+            except (KeyError, TypeError, ValueError, json.JSONDecodeError):
+                link = None
+            if isinstance(link, list) and len(link) >= 4 \
+                    and str(link[3]) == str(pad_id):
+                body = dict(body, padNet=net)
+                line = _join(head, body)
+                hits += 1
+        out.append(line)
+    assert hits == 1, f"PAD_NET {pad_id} 应出现一次，实际 {hits}"
+    return out
+
+
 def _write_tmp(lines: list[str], suffix: str) -> Path:
     f = tempfile.NamedTemporaryFile("w", suffix=suffix, delete=False,
                                    encoding="utf-8")
@@ -207,6 +227,21 @@ def test_symmetric_resistor_number_swap_is_not_an_error():
     result = check_pin_mapping(_write_tmp(lines, ".esch2"), PCB)
     assert "PIN_FUNCTION_MISMATCH" not in _error_kinds(result), result["findings"]
     assert _error_kinds(result) == [], result["findings"]
+
+
+def test_two_pad_component_with_both_pads_on_same_net_collapses():
+    # D1 的两个焊盘都落到 $1N1：LED 两端被旁路，属于可客观复核的映射错误。
+    lines = PCB.read_text(encoding="utf-8").splitlines()
+    lines = _replace_pad_net(lines, D1_PAD_2_ID, "$1N1")
+    result = check_pin_mapping(SCHEMATIC, _write_tmp(lines, ".epcb2"))
+    hits = [f for f in result["findings"]
+            if f["kind"] == "PIN_NET_COLLAPSE"]
+    assert len(hits) == 1, result["findings"]
+    assert hits[0]["severity"] == "error"
+    assert hits[0]["net"] == "$1N1"
+    assert hits[0]["detail"]["designator"] == "D1"
+    assert sorted(hits[0]["detail"]["numbers"]) == ["1", "2"]
+    assert result["summary"]["error_findings"] == 1
 
 
 def test_missing_reference_is_info_not_error():
