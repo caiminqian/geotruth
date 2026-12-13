@@ -1,0 +1,123 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>GeoTruth 检查报告 — PCB2.epcb2</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;font-family:system-ui,-apple-system,"Segoe UI","Noto Sans CJK SC",sans-serif;
+ background:#eef0f3;color:#1c1e21;font-size:14px;line-height:1.5}
+.page{max-width:1200px;margin:0 auto;padding:16px}
+h1{font-size:20px;margin:0 0 4px}
+.meta{color:#555;font-size:12px;word-break:break-all;margin-bottom:12px}
+.cards{display:flex;gap:12px;flex-wrap:wrap;margin-bottom:12px}
+.card{flex:1;min-width:140px;background:#fff;border-radius:10px;padding:12px 16px;
+ border:1px solid #d8dbe0;border-top:4px solid #999}
+.card .n{font-size:30px;font-weight:700}
+.card .t{font-size:12px;color:#555;letter-spacing:.08em}
+.card-HARD{border-top-color:#c0392b}.card-HARD .n{color:#c0392b}
+.card-WARN{border-top-color:#e67e22}.card-WARN .n{color:#e67e22}
+.card-INFO{border-top-color:#2980b9}.card-INFO .n{color:#2980b9}
+.card-TOTAL{border-top-color:#555}
+.verdict{padding:10px 14px;border-radius:8px;margin-bottom:14px;font-weight:600}
+.verdict-HARD{background:#fdecea;color:#922b21;border:1px solid #f5b7b1}
+.verdict-WARN{background:#fef5e7;color:#9c640c;border:1px solid #f8c471}
+.verdict-OK{background:#eafaf1;color:#1e8449;border:1px solid #a9dfbf}
+.panel{background:#fff;border:1px solid #d8dbe0;border-radius:10px;padding:12px;margin-bottom:14px}
+.legend{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-bottom:8px;font-size:12px}
+.lg-title{color:#555}
+.lg-item{display:inline-flex;align-items:center;gap:5px;border:1px solid #c8ccd2;
+ background:#fff;border-radius:14px;padding:3px 10px;cursor:pointer;font-size:12px}
+.lg-item.off{opacity:.4;text-decoration:line-through}
+.lg-static{display:inline-flex;align-items:center;gap:5px;color:#555}
+.sw{display:inline-block;width:11px;height:11px;border-radius:3px}
+.cnt{color:#777}
+.filters{display:flex;gap:8px;margin-bottom:8px;font-size:12px;align-items:center}
+.lvl-chip{border:1px solid #c8ccd2;background:#fff;border-radius:14px;padding:3px 12px;
+ cursor:pointer;font-weight:600}
+.lvl-chip.off{opacity:.4;text-decoration:line-through}
+.chip-HARD{color:#c0392b}.chip-WARN{color:#e67e22}.chip-INFO{color:#2980b9}
+#board-svg{width:100%;height:auto;max-height:72vh;display:block;border:1px solid #e3e6ea;
+ border-radius:6px;background:#fff}
+.mark{cursor:pointer}
+.mark:hover{fill:rgba(224,0,0,0.18)}
+.mark.active{fill:rgba(224,0,0,0.30);filter:drop-shadow(0 0 5px rgba(224,0,0,.9));
+ animation:pulse .9s ease-in-out infinite alternate}
+@keyframes pulse{from{opacity:1}to{opacity:.45}}
+.hidden{display:none}
+.tablewrap{max-height:52vh;overflow:auto;border:1px solid #e3e6ea;border-radius:6px}
+table{border-collapse:collapse;width:100%;font-size:13px}
+thead th{position:sticky;top:0;background:#f4f5f7;text-align:left;padding:7px 9px;
+ border-bottom:2px solid #d8dbe0;white-space:nowrap;z-index:1}
+tbody td{padding:6px 9px;border-bottom:1px solid #eceef1;vertical-align:top}
+tr.frow{cursor:pointer}
+tr.frow:hover{background:#f6f8fa}
+tr.frow.active{background:#fff3cd;outline:2px solid #e00000;outline-offset:-2px}
+td.num{color:#888;white-space:nowrap}
+td.coord{white-space:nowrap;font-variant-numeric:tabular-nums}
+td.kind{white-space:nowrap;font-family:ui-monospace,Consolas,monospace;font-size:12px}
+td.msg{min-width:280px}
+.lvl{display:inline-block;padding:1px 8px;border-radius:10px;font-size:11px;font-weight:700;color:#fff}
+.lvl-HARD{background:#c0392b}.lvl-WARN{background:#e67e22}.lvl-INFO{background:#2980b9}
+tr.empty td{color:#555;padding:14px}
+footer{color:#666;font-size:12px;margin-top:4px}
+</style>
+</head>
+<body>
+<div class="page">
+<h1>GeoTruth 检查报告 — PCB2.epcb2</h1>
+<div class="meta">源文件：tests/fixtures/pcb_wired/PCB2.epcb2 ｜ min_spacing = 6.0 mil ｜ pour_clearance = 6.0 mil ｜ 几何元素：12（LINE×7, PAD×4, VIA×1） ｜ 铜层：1, 2, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46</div>
+<div class="cards"><div class="card card-HARD"><div class="n">0</div><div class="t">HARD</div></div><div class="card card-WARN"><div class="n">0</div><div class="t">WARN</div></div><div class="card card-INFO"><div class="n">0</div><div class="t">INFO</div></div><div class="card card-TOTAL"><div class="n">0</div><div class="t">FINDINGS 合计</div></div></div>
+<div class="verdict verdict-OK">结论：本次检查范围内未见异常（零发现仅限该检查覆盖口径，不代表整板无缺陷）。</div>
+<div class="panel">
+<div class="legend" id="legend"><span class="lg-title">图层（点击开关）：</span><button type="button" class="lg-item" data-layer="1"><span class="sw" style="background:#d62728"></span>Top Layer (id 1) <span class="cnt">11</span></button><button type="button" class="lg-item" data-layer="multi"><span class="sw" style="background:#b8860b"></span>多层贯穿 (MULTI) <span class="cnt">1</span></button></div>
+<div class="filters"><span>级别筛选：</span><button type="button" class="lvl-chip chip-HARD" data-level="HARD">HARD 0</button><button type="button" class="lvl-chip chip-WARN" data-level="WARN">WARN 0</button><button type="button" class="lvl-chip chip-INFO" data-level="INFO">INFO 0</button></div>
+<svg id="board-svg" viewBox="-4.517 150.483 270.991 124.035" preserveAspectRatio="xMidYMid meet" role="img" aria-label="PCB board geometry with finding markers"><rect x="-4.517" y="150.483" width="270.991" height="124.035" fill="#ffffff"/><rect x="-4.517" y="150.483" width="270.991" height="124.035" fill="#f7f7f2"/><g class="cu" data-layer="1"><line x1="27.900" y1="229.400" x2="10.000" y2="229.400" stroke="#d62728" stroke-width="10.000" stroke-linecap="round"><title>LINE aea348dcead51a73 net=VCC</title></line><line x1="87.200" y1="229.400" x2="87.200" y2="185.000" stroke="#d62728" stroke-width="10.000" stroke-linecap="round"><title>LINE 41e89457aba326d9 net=$1N1</title></line><line x1="87.200" y1="185.000" x2="200.000" y2="185.000" stroke="#d62728" stroke-width="10.000" stroke-linecap="round"><title>LINE eac46fcae6f8a8f5 net=$1N1</title></line><line x1="200.000" y1="185.000" x2="250.000" y2="185.000" stroke="#d62728" stroke-width="10.000" stroke-linecap="round"><title>LINE 135d43e0da851640 net=$1N1</title></line><line x1="250.000" y1="185.000" x2="250.000" y2="229.500" stroke="#d62728" stroke-width="10.000" stroke-linecap="round"><title>LINE 9818c327e7b39094 net=$1N1</title></line><line x1="250.000" y1="229.500" x2="236.200" y2="229.500" stroke="#d62728" stroke-width="10.000" stroke-linecap="round"><title>LINE 2d70ba12e580effd net=$1N1</title></line><line x1="177.100" y1="229.500" x2="177.100" y2="260.000" stroke="#d62728" stroke-width="10.000" stroke-linecap="round"><title>LINE 7a3077466510ddd9 net=GND</title></line><polygon points="161.400,245.199 192.896,245.199 192.896,213.703 161.400,213.703" fill="#d62728" fill-opacity="0.9" stroke="#222222" stroke-width="0.325"><title>PAD e15 net=GND</title></polygon><polygon points="220.460,245.199 251.956,245.199 251.956,213.703 220.460,213.703" fill="#d62728" fill-opacity="0.9" stroke="#222222" stroke-width="0.325"><title>PAD e16 net=$1N1</title></polygon><polygon points="104.199,245.325 104.199,213.574 70.183,213.574 70.183,245.325" fill="#d62728" fill-opacity="0.9" stroke="#222222" stroke-width="0.325"><title>PAD e7 net=$1N1</title></polygon><polygon points="44.879,245.325 44.879,213.574 10.863,213.574 10.863,245.325" fill="#d62728" fill-opacity="0.9" stroke="#222222" stroke-width="0.325"><title>PAD e8 net=VCC</title></polygon></g><g class="cu" data-layer="multi"><circle cx="200.000" cy="185.000" r="20.000" fill="#b8860b" fill-opacity="0.9" stroke="#222222" stroke-width="0.325"><title>VIA 521e6f62e8a0c5d3 net=$1N1</title></circle></g><g id="marks"></g></svg>
+<div class="meta">红圈 = finding 锚点（可点击定位表格行）；虚线小圈 = detail.center_b 异网元素中心（与锚点不同时画出）。Y 轴已翻转为屏幕坐标；坐标单位 mil。走线宽度取源记录 width；孔洞不画出（与 check③ 保守口径一致）。</div>
+</div>
+<div class="panel">
+<div class="tablewrap"><table id="findings-table"><thead><tr><th>#</th><th>级别</th><th>类型</th><th>网络</th><th>坐标 (mil)</th><th>说明</th></tr></thead><tbody><tr class="empty"><td colspan="6">本次检查未发现异常项（仅限该检查覆盖的口径，不代表整板无缺陷）。</td></tr></tbody></table></div>
+</div>
+<footer>由 geotruth.report_html 渲染（自包含单文件，零外部资源，输出确定可复现）。几何发现按检查③口径：POUR 为声明铜包络，完整包络内 PAD/VIA/LINE 轴心包络重叠按假定 keepout 降为 WARN，不是对编辑器最终铜皮已短路的断言；详见 check3.py 模块说明。</footer>
+</div>
+<script>
+(function(){
+"use strict";
+function all(sel){return Array.prototype.slice.call(document.querySelectorAll(sel));}
+function activate(idx,scrollTable){
+  all(".active").forEach(function(el){el.classList.remove("active");});
+  all('[data-idx="'+idx+'"]').forEach(function(el){el.classList.add("active");});
+  if(scrollTable){
+    var row=document.getElementById("frow-"+idx);
+    if(row){row.scrollIntoView({block:"nearest"});}
+  }
+}
+all(".mark").forEach(function(m){
+  m.addEventListener("click",function(){activate(this.getAttribute("data-idx"),true);});
+});
+all("tr.frow").forEach(function(r){
+  r.addEventListener("click",function(){activate(this.getAttribute("data-idx"),false);});
+});
+all(".lg-item").forEach(function(b){
+  b.addEventListener("click",function(){
+    var key=this.getAttribute("data-layer");
+    var off=this.classList.toggle("off");
+    all('g.cu[data-layer="'+key+'"]').forEach(function(g){
+      g.classList.toggle("hidden",off);
+    });
+  });
+});
+all(".lvl-chip").forEach(function(b){
+  b.addEventListener("click",function(){
+    var lvl=this.getAttribute("data-level");
+    var off=this.classList.toggle("off");
+    all('.frow[data-level="'+lvl+'"],.mark[data-level="'+lvl+'"]').forEach(function(el){
+      el.classList.toggle("hidden",off);
+    });
+  });
+});
+})();
+</script>
+</body>
+</html>
