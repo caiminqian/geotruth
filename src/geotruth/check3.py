@@ -1,53 +1,229 @@
-"""检查③：PCB 侧异网几何间距与短路扫描（v1，直解路）。
+"""检查③ v2：PCB 编辑器源文件的异网几何间距与短路扫描（直解路）。
 
-对一份 .epcb2 做坐标级几何扫描：把网络名不同的铜图元还原成
-线段 / 圆（过孔）/ 多边形（焊盘），逐对计算最小间距，并给出两种发现：
+对一份 .epcb2 / .epru 的 PCB 文档做坐标级几何扫描。把不带板框、丝印等
+非网络图形的铜图元还原成线段、圆（过孔）或多边形（焊盘 / 铺铜），逐对
+计算最小间距，并给出两种发现：
 
-- ``FOREIGN_NET_SHORT``：异网元素实际接触或重叠（间距 ≤ 0）；
+- ``FOREIGN_NET_SHORT``：异网元素实际接触或重叠（XY 投影间距 <= 0）；
 - ``SPACING_VIOLATION``：异网间距 > 0 但小于给定的最小间距阈值。
 
-同网元素永远不报；``netName`` 为空的图元（板框、丝印、机械辅助线等非网络
-图形）跳过，不参与判定。阈值默认 ``DEFAULT_MIN_SPACING = 6.0`` mil，取嘉立创
-EDA 常规两层板的最小线间距量级（约 0.15 mm / 6 mil，即嘉立创工艺能力表里的
-细线最小间距）；它是可配置参数，调用方可用 ``min_spacing`` 覆盖。
+同网元素永远不报。只有同一个物理铜层才进行间距比较；带 ``layerId`` 为
+12（MULTI）且 ``plated=True`` 的通孔 / 多层焊盘除外，它是贯穿铜柱，按覆盖
+的全部铜层参与判定，不会因为“12 不等于 15 / 16 / 18”而被错误跳过。
 
-语料与记录盘点（本机 EDA 4.1.126，2026-12-10 实测导出，非手工拼写的 fixture）：
-一份真实 .epcb2 由多份块级文档拼成，DOCHEAD 的 docType 决定所在文档。
-本语料含 SYMBOL / FOOTPRINT / DEVICE / PCB 四类文档，经路径解析后：
+默认阈值 ``DEFAULT_MIN_SPACING = 6.0`` mil，取嘉立创 EDA 常规板的细线最小
+间距量级（约 0.15 mm）；它是工艺通用值，不是任何一块板的 DRC 规则现算值。
+调用方可用 ``min_spacing`` / ``--min-spacing`` 覆盖。
 
-- PCB 文档：18 条 ``LINE``（其中 11 条因多轮撤销/重布线留下的空 body 删除
-  标记，不会进入几何计算；最终有效 7 条）、3 条 ``VIA``（2 条空体删除标记、
-  最终有效 1 条）、4 条 ``PAD_NET``、4 条 ``COMPONENT``、4 条 ``NET``（其中
-  一个为空 body 的网名清空标记）；另有板框/规则/图层等非网络记录。
-- 走线与过孔的网络名直接在记录的 ``netName`` 字段上，例如
-  ``LINE`` 的 ``netName`` 为 ``VCC`` / ``$1N1`` / ``GND``；
-- 焊盘记录在 **FOOTPRINT 文档**里（``PAD`` 记录给出 centerX/centerY、
-  默认外形宽高；``PAD`` 自身 ``netName`` 为空），网络归属由 PCB 文档里
-  的 ``PAD_NET`` 以复合 id（``["PAD_NET", 元件 uuid, 焊盘编号, pad 图元 id]``）
-  给出。本实现先按 ``PAD`` 图元 id 收集几何，再用 ``PAD_NET`` 的第四段索引
-  回填网络、并由第二段索引找到 ``COMPONENT`` 的摆放。
-- ``COMPONENT`` 的 ``x`` / ``y`` / ``angle`` 是相对画布的绝对坐标；``PAD``
-  的 ``centerX`` / ``centerY`` 是**相对元件原点**的偏移，因此换算绝对坐标
-  时需按元件旋转（本语料两个元件 angle 均为 0），焊盘外形朝向另取
-  ``relativeAngle``（R1 的焊盘相对元件旋转 90°，D1 为 0°）。
+## POUR 的语义（v2.1）
 
-覆盖边界（如实说明，不假装）：
-- 线段（LINE）与圆形过孔（VIA）是完整支持面；
-- 焊盘按「带旋转的矩形」近似，孔洞、倒角、异形焊盘不从矩形里挖掉：孔洞
-  和倒角会把焊盘包络略微放大，因此相对焊盘真空洞的几何判定偏保守（更容易
-  报出靠近焊盘边缘的邻近金属）；若后续需要严格按孔壁判定，需单独建模。
-- 圆弧（``ARC``）不采样折线，本批语料无 ARC 故不影响本语料结论；简单直线
-  ``POLY`` 若带网络名且至少 3 个点，按闭合多边形近似参与判定（复杂曲线段
-  会在第一个曲线指令处停止，可能只取其中一段）。``FILL``/``POUR``/
-  ``REGION`` 等多环或电镀填充不承诺等价于覆铜，本轮不当作电气铜区。
-  FOOTPRINT 文档里的 ``POLY``/``FILL`` 属于封装内部图形，按 ``docType``
-  排除，避免把封装图形误当成 PCB 上的铜皮。
-- 本检查只判「异网铜是否接触/是否过近」，不判断电气连接是否正确
-  （连接拓扑、同网贯通、netlist 一致性仍由检查①负责），也不做 DRC 规则库
-  （宽度、铜皮净距、板边距离等），只做几何阈值判定。
-- 距离计算为 O(n²)：每个几何体与后续每个异网几何体配对一次；本语料几十个
-  几何体的规模可以接受。未来语料量级上升时可改为网格空间索引。
+``FOREIGN_NET_SHORT`` 描述的是**实体铜包络**的交集；一条 ``POUR`` 记录只声明
+intended copper area，并不是编辑器算完覆盖后的最终铜皮。源记录实测没有
+``clearance`` / ``antipad`` / ``spoke`` / ``thermal`` 字段，也没有
+``POURED`` 结果层。若该平面几何包络完全包住另一网络的 PAD/VIA，真实 EDA 在铺铜
+时有可能按间距规则先挖出 keepout，再填充；这种“声明意图”占位不能靠只看一条
+POUR 多边形就断言最终有金属短路。
+
+因此 v2.1 对**完全位于 POUR 包络内、且外包络到 POUR 外边框至少保留
+``pour_clearance`` mil 余量**的 PAD / VIA 重叠，降为 WARN，并在
+``detail`` 标注 ``pour-clearance-assumed``；LINE 走线的铜包络同样适用
+（扣掉 ``LINE.width / 2`` 后再比较）。这个余量表示假定的 anti-pad /
+keepout 至少可以完整落在声明的平面范围里；不足以容纳该 keepout 时不再
+假设，按几何接触保留 HARD。POUR 外框切穿 PAD、PAD 只露出边缘、LINE
+只部分落入/沿边界、网络化 POLY 穿过平面等非完整包络情形不降级。
+``pour_clearance`` 是默认 ``6.0`` mil、可用 ``--pour-clearance``
+覆盖的假设参数；它不是几何判定阈值，也不改变 ``min_spacing``。同网元素
+仍在成对循环前直接跳过。
+
+## 语料与记录盘点（2026-12-12 实测）
+
+### 五份 fixture 与本文件的范围
+
+v1 的 `tests/fixtures/pcb_wired/PCB2.epcb2` 仍是逐条证据；本文件新增
+`tests/fixtures/sixlayer/fixed-node-6l.epru` 作为六层验收语料。后者与生成器的
+`~/workspace/xiangshu/fixed-node-pcb/gen_eda.py` 输出逐字节一致，640 行、
+184,609 字节，SHA-256
+`b62f80f4dbf9d3dee3e87ebe55f9a7adff9de29112e442a22251e589c25c74d8`。
+
+### 文档切片
+
+640 行按 ``DOCHEAD.docType`` 分成四类：
+
+- 12 个 ``FOOTPRINT`` 块（397 行）：封装定义；镶脚几何在这里；
+- 1 个 ``PCB`` 块（237 行）：网络、元件实例、``PAD_NET``、铺铜与板框；
+- 1 个 ``BOARD`` 块（3 行）与 1 个 ``CONFIG`` 块（3 行）：非几何配置；
+- 首尾 ``DOCHEAD`` 行把块围起来。
+
+几何记录总数：``PAD`` 86、``POLY`` 12、``ATTR`` 90、``LAYER`` 251、
+``PAD_NET`` 64、``COMPONENT`` 33、``POUR`` 4、``NET`` 25；另有 ``META``、
+``CANVAS``、``META_MODIFY``、``LAYER_PHYS``、``ACTIVE_LAYER``、``UNIVERSAL``
+等非几何记录（``geotruth scan`` 的完整分类计数见 `CHECK3_V2_REPORT.md`）。
+不要把 12 个 FOOTPRINT 块里的 ``LAYER`` / ``CANVAS`` 重复记录当成 12 套
+物理层。
+
+### 层表与 layerId 映射
+
+PCB 块 23 条 ``LAYER`` 记录（逐条实测）：
+
+| layerId | layerType | layerName | 几何用途 |
+|---:|---|---|---|
+| 1 | TOP | Top Layer | L1 外层铜 |
+| 2 | BOTTOM | Bottom Layer | L6 外层铜 |
+| 3 / 4 | TOP_SILK / BOT_SILK | 丝印 | 非铜、无网络；不参与电气判定 |
+| 5 / 6 | TOP_SOLDER_MASK / BOT_SOLDER_MASK | 阻焊 | 非铜、无网络 |
+| 7 / 8 | TOP_PASTE_MASK / BOT_PASTE_MASK | 台浆 | 非铜、无网络 |
+| 9 / 10 | TOP_ASSEMBLY / BOT_ASSEMBLY | 预装 | 非铜、无网络 |
+| 11 | OUTLINE | Board Outline | 板框几何；本板唯一 `POLY`，`netName` 为空 |
+| 12 | MULTI | Multi-Layer | 焊盘可用的“多层”选择位，**不是**一层物理铜；不是 copper layer |
+| 13 / 14 | DOCUMENT / MECHANICAL | 文档 / 机械 | 非铜、无网络 |
+| 15 | SIGNAL | In1.Cu (GND) | 内层 L2（电气地） |
+| 16 | SIGNAL | In2.Cu (Power) | 内层 L3（5V / 3V3） |
+| 17 | SIGNAL | In3.Cu | 内层 L4（信号） |
+| 18 | SIGNAL | In4.Cu (GND) | 内层 L5（电气地） |
+| 361–365 | SUBSTRATE | Dielectric 1–5 | 介质层；不产生铜几何 |
+
+因此物理铜层集合由 LAYER 表推导为 {1, 2, 15, 16, 17, 18}，而不是使用层号
+区间或硬编码 1..N。代码只读 PCB 块的 LAYER；FOOTPRINT 块里同样出现的 23 条
+LAYER 表只定义封装内图层，不能作为电路层证据。
+
+同一 PCB 块另有 17 条 ``LAYER_PHYS`` 记录，给出 6 层铜 + 5 层介质的堆叠
+（1 / 15 / 16 / 17 / 18 / 2，以及 361–365）、厚度特征只用于解释材质堆叠；
+几何判定只使用 LAYER 的铜层类型，不把 LAYER_PHYS 当作形状输入。
+
+### 元件位置与变换
+
+33 条 ``COMPONENT`` 记录：29 个器件 + 4 个 M3 安装孔。所有 33 条的
+``layerId=1``、``angle=0``；没有 mirror / rotation 字段，也没有任何非零
+旋转。这意味着本 fixture 的元件矩阵是恒等变换；本代码仍按
+``absolute = COMPONENT(x,y) + R(angle)·local_pad_offset`` 实现，后续语料
+带旋转时不会退化。壁纸/组件外框不参与判定。
+
+### PAD 与 PAD_NET 关联（与 v1 的环-板设计不同）
+
+64 条 ``PAD_NET``（head 形如
+``["PAD_NET", 元件id, 网络编号, PAD图元id]``）全部有非空 ``padNet``；
+涉及 22 个不同网络名。22 条 PAD 没有 ``PAD_NET``，不能被默认接成任何
+网络；按“未分配网络”处理，不参与异网判定（其中包括未绑网的开发板 / 扩展器的
+功能引脚和 4 个非镀铜安装孔）。PAD_NET 的第四段是**封装内部 PAD id**，不是全球唯一图元 id；例如
+12 个封装中很多都使用 ``e1`` / ``e2`` … 作为第一个焊脚。因此 v1 按
+``pad_id`` 全局建表的做法会把多个封装的焊盘互相覆盖，六层文件因此只留下
+8 个几何元素。v2 改为按 FOOTPRINT 文档 UUID 分桶；组件到封装的链接来自
+PCB 块 ATTR（``key="Footprint"``、``parentId=组件id``、值是封装文档 UUID，
+本文件 33 条都存在），再用 ``PAD_NET`` 的 PAD id（或 pad number）在该封装
+内回查。若后来的源文件没有 Footprint ATTR，仍保留“该 PAD id 全局唯一”
+的兼容回退；否则宁可不猜，也不把 A 器件的焊盘算到 B 器件。
+
+``PAD`` 共 86 条：
+
+- 80 条 ``layerId=12``：79 条 ``plated=True`` 的通孔焊盘 + 1 条
+  ``plated=False`` 的 3.2 mm 安装孔；
+- 6 条 ``layerId=1``：贴片 / 端子表面的矩形 `RECT` 焊盘；
+- 形状：15 条 `RECT`，71 条 `ELLIPSE`；其中 71 条椭圆均为宽≈高（圆形）。
+
+本检查只把分配了网络、且具有电镀铜的焊盘纳入几何元素；未配网 PAD 保留在
+结构盘点中但不参与判定，非电镀安装孔不生成铜画。79 条通孔 PAD 的
+`defaultPad` 均为圆形或矩形外轮廓；孔洞仍按 v1 的保守口径**不从外轮廓中
+挖掉**，因此真实孔壁附近的距离偏保守。这里不扩展到异形/多角焊盘：没有
+证据证明它们在本 fixture 中出现，也不把未知形状猜成矩形。
+
+### POUR / POLY 几何与网络
+
+4 条 `POUR`（全部真实电镀实心平面，`pourType` 为 SOLID）：
+
+| 记录 | netName | layerId | 外框 |
+|---|---|---|---|
+| e33 | GND | 15 (L2) | 39.3701 .. 3503.9389 mil，即 1 .. 89 mm |
+| e34 | GND | 18 (L5) | 39.3701 .. 3503.9389 mil |
+| e35 | 5V | 16 (L3) | x 39.3701 .. 2401.5761（1 .. 61 mm） |
+| e36 | 3V3 | 16 (L3) | x 2480.3163 .. 3503.9389（63 .. 89 mm） |
+
+路径均为一个闭合 `L` 多边形（V3 的 `POUR.path` 是“多边形列表”的嵌套格式，
+本 fixture 每条只有一条单环壳体），所以可以无损取外环。两个不同网络的
+POUR 同层：5V / 3V3 之间是 2 mm = 78.74 mil 的实际间隙；不同层的 GND
+L2/L5 不是同层判定对象。POUR 参与同一套 `FOREIGN_NET_SHORT` /
+`SPACING_VIOLATION` 判定；同网的 POUR-焊盘 / POUR-POUR 组合直接跳过。
+   带网络名且落在真实铜层的 `FILL`（本 fixture 无）同样按 Polygon
+   参与；无网络名的 `FILL` 不入判定，因为无法确定网络归属。
+
+实测 POUR body 的键只有 ``partitionId``、``groupId``、``netName``、
+ ``layerId``、``width``、``name``、``order``、``path``、
+ ``pourType {pourType: SOLID, fineness: 8}``、``keepIsland``、``locked``、
+ ``zIndex``；不存在 ``clearance`` / ``antipad`` / ``spoke`` / ``thermal``，
+ 也没有 ``POURED`` 结果层。``width`` 是勾边宽度而非开槽。
+
+### POUR 避让语义的 LINE / VIA / PAD 形状差异
+
+``POUR`` 只声明铺铜意图，不是编辑器 DRC/翻空之后的最终铜皮。对一个
+**完全落在 POUR 外包络内**的异网元素，如果从元素铜包络到 POUR 边框
+仍留有不少于 ``pour_clearance``（默认 6.0 mil）的余量，就能在 POUR
+声明范围内完整挖出 anti-pad，因此只记录为 ``WARN`` +
+``pour-clearance-assumed``，不把“铺铜意图”误写成最终铜皮接触。判定用的
+包络与元素形状有关：
+
+- PAD：圆形焊盘取圆半径；矩形焊盘取旋转后四顶点构成的凸多边形；
+- VIA/圆形过孔：取 ``viaDiameter / 2``；``VIA`` 记录本身没有 ``layerId``
+  （``layer_a`` 为 ``null``），但 ``layers`` 已列出全部铜层；
+- LINE 走线：取线段到 POUR 边框的最短距离减去 ``LINE.width / 2``；
+  只有线宽存在时才把线心距换算成铜包络距离。``LINE.width`` 来自源
+  记录，单位 mil，也是后续报告的铜宽证据。
+
+完全落入但剩余余量小于 keepout、POUR 边界切穿元素/部分落入、LINE
+沿 POUR 边界或越过边界、以及不同网络 POUR 之间的直接相交仍保持
+``HARD``。VIA 与 PAD 的判断复用同一套包络逻辑；新旧 fixture 的
+PAD-only 数字不因 LINE/VIA 分支而改变。
+
+12 条 `POLY`：11 条在 FOOTPRINT 块、`layerId=3`（TOP_SILK）、`netName`
+全空，是封装轮廓 / 丝印；1 条在 PCB 块、`layerId=11`（OUTLINE），是 90×90mm
+板框。因此本 fixture 没有“网络化的简单多边形”可参与异网几何；模具里出现
+的 `POLY` 不能仅因名字就当铜。这里仍保留对 PCB 块中“带网名、图层是铜层”
+的简单多边形的支持，以免以后语料扩大时静默退化；丝印/贴盘/板框因无网且
+（本语料）非铜层被排除。FOOTPRINT 块中的 `POLY` / `FILL` 只有在同时
+提供可用网络与真实铜层时才参与；本 fixture 中无。
+
+### POUR / 方向与可比较性
+
+- 5V 与 3V3 同在 L3，矩形外框相距 2mm；不构成接触。它们都与某些不同网络的
+  通孔焊盘发生几何重叠（见下节的基线说明），这是本 fixture 在布局阶段的真实
+  几何关系，不是检查代码把层号取错的产物；报告会逐条列出。
+- 5V / 3V3 平面与 GND 焊盘的关系：通孔焊盘因贯穿，物理上也出现在 L3；
+  若 PAD 的 NET 不同，矩形/圆形外轮廓落在平面内即报
+  `FOREIGN_NET_SHORT`。若把所有 `layerId=12` 盲目比作“层号 12”，
+  该类对就在前一版被跳过；二者取舍见 `CHECK3_V2_REPORT.md` 的“成本与
+  假设”一节。
+- 两块 GND POUR（L2 / L5）覆盖全板内区；任何不同网络的通孔焊盘在这些
+   层上的铜圈都与之同域。v2 的几何发现仍保留 64 条 ``FOREIGN_NET_SHORT``；
+   它们是“原始 POUR 包络与异网焊盘包络相交”的几何事实，不是对编辑器最终
+   铜皮已短路的断言。完整闭合的 PAD 的发现降为 WARN，并带
+   ``pour-clearance-assumed``；该标签值得在编辑器 DRC/铜皮回读里抽查，不能
+   把零告警写成已验证的干净铜皮。
+- LINE 走线若完整落在 POUR 内、且线宽扣除后仍保留至少 keepout 的余量，
+   同样可按 anti-pad 临时解释并降为 WARN；POUR 边缘切穿或剩余余量不足
+   仍按 HARD 处理。VIA 与 PAD 的余量口径相同。
+- `POUR` 的线宽字段（0.2）是勾边宽度而非电镀开槽；本检查用其中孔/多边形
+  包络计算，不把描边向外扩，避免虚增铜。
+- 平铺区域中的孔、异网落岛、有效铜清除（`island` / clearance）目前没有在
+  path 中显式表达，或后续 source 会单独记录；本语料没有这类结构，因此
+  多边形外轮廓可当作完整铜区。后续出现孔洞时，直接用外环会偏保守并可能
+  报假阳性；必须按“外轮廓包含孔洞”另行建模，而不是本次把外框缩小。
+- 目前仍与 v1 一致：FX / REGION / 无网络名的 FILL 不作为等价铜区；
+  ARC / CARC 不折线采样；`NGON`/`POLY`-形焊盘未专门建模。不把这些
+  “未知”伪装成零风险。带网络名且位于真实铜层的 FILL 已按闭合
+  多边形参与；绘图样式不决定电气语义，网络名和铜层才是判别依据。
+
+### 距离与复杂度
+
+距离计算沿用 v1 的无依赖实现：线段-线段、圆-圆、圆-线段、圆/线段-
+多边形、多边形-多边形（含边相交、点在多边形内）；使用“点到线段最短
+距离”及奇偶规则。本 fixture 约 68 个几何元素（64 个有网焊盘 + 4 个 POUR），
+成对约 2,300 次；没有增加 shapely 这类可选依赖。
+
+对真实板的 ``scan_elements`` 采用粗筛双通道：先用包围盒长宽切分
+``max(1, threshold)`` 的网格单元（长薄走线按实际占用单元落桶，不把所有
+长线路都当“大元”；大面积多边形单独放进大元素列表），再对“包围盒
+外扩阈值后相交”的候选做精确距离计算。候选表只做候选，绝不直接给
+判定；大元素逐一比对与精确几何的最终结论保持不变。
 """
+
 
 from __future__ import annotations
 
@@ -63,9 +239,68 @@ from .parse import iter_records
 EPS = 1e-6
 # mil，嘉立创 EDA 常规两层板细线最小间距量级（约 0.15 mm）；可经参数覆盖
 DEFAULT_MIN_SPACING = 6.0
+# mil，POUR 与异网 PAD/VIA/LINE 被假定为 EDA 翻空/antipad 时要求的 keepout 宽度
+DEFAULT_POUR_CLEARANCE = 6.0
 _TOUCH_EPS = 1e-6
 
 Point = tuple[float, float]
+
+
+def _point_polygon_boundary_distance(point: Point,
+                                     poly: Sequence[Point]) -> float:
+    """Return the shortest distance from an interior point to a polygon edge."""
+    return min(_point_segment_closest(point, a, b)[1]
+               for a, b in zip(poly, poly[1:] + poly[:1]))
+
+
+def _pour_containment_margin(element, pour) -> float | None:
+    """Return the edge-to-pour-boundary margin when ``element`` is enclosed.
+
+    ``None`` means the foreign element is not wholly inside ``pour`` (its
+    boundary intersects the pour envelope or lies outside).  For a circle the
+    margin is the shortest center-to-edge distance minus the radius; for a
+    convex pad polygon it is the shortest pad-vertex-to-pour-edge distance.
+    The latter is exact for the rectangles used here; for a general non-convex
+    foreign polygon it still gives a conservative lower-bound-style margin.
+    """
+    if isinstance(element, Circle):
+        if not _point_in_polygon(element.center, pour.points):
+            return None
+        boundary = _point_polygon_boundary_distance(element.center,
+                                                    pour.points)
+        return boundary - element.radius
+    if isinstance(element, Segment):
+        if not _point_in_polygon(element.a, pour.points) or not _point_in_polygon(element.b, pour.points):
+            return None
+        boundary = min(_segment_segment_distance(element.a, element.b, a, b)
+                       for a, b in zip(pour.points,
+                                       pour.points[1:] + pour.points[:1]))
+        if boundary <= _TOUCH_EPS:
+            return None
+        # The line's copper envelope, not its centreline, is what must keep
+        # the anti-pad inside the declared plane.
+        return boundary - max(0.0, float(element.width)) / 2.0
+    if isinstance(element, Polygon):
+        if all(_point_in_polygon(p, pour.points) for p in element.points):
+            return min(_point_polygon_boundary_distance(v, pour.points)
+                       for v in element.points)
+    return None
+
+
+@dataclass
+class PourFinding(Finding):
+    """Finding with an explicit grading level.
+
+    ``HARD`` is a defect assertion; ``WARN`` is a cue for manual review, not a
+    silence.  The default keeps ordinary geometry findings conservative.
+    """
+
+    level: str = "HARD"
+
+    @property
+    def severity(self) -> str:
+        """Alias for callers that use the check①/② vocabulary."""
+        return self.level
 
 
 # --------------------------------------------------------------------------
@@ -205,6 +440,11 @@ class Segment:
     layer: int | None = None
     primitive_id: str = ""
     kind: str = "LINE"
+    # 覆盖的若干物理铜层；为空时回退到 ``layer``，仅表示“那一层”。
+    layers: tuple[int, ...] = ()
+    # 圆/多边形都没有线宽；LINE 的铜包络宽度（mil），POUR 避让余量
+    # 与线宽夹角判定用。缺省 0 只表示源文件没有给宽度。
+    width: float = 0.0
 
 
 @dataclass(frozen=True)
@@ -216,16 +456,20 @@ class Circle:
     layer: int | None = None
     primitive_id: str = ""
     kind: str = "VIA"
+    # 给出全部覆盖铜层；为空时回退到 ``layer``（VIA 允许无显式层）。
+    layers: tuple[int, ...] = ()
 
 
 @dataclass(frozen=True)
 class Polygon:
-    """多边形元素：矩形焊盘或带网络的 POLY 轮廓近似。"""
+    """多边形元素：矩形焊盘、带网络的 POLY 轮廓或 POUR 平面。"""
     net: str
     points: tuple[Point, ...]
     layer: int | None = None
     primitive_id: str = ""
     kind: str = "PAD"
+    # 背景/矩形、圆焊盘或 POUR 平面覆盖的铜层；同上，空值回退到 ``layer``。
+    layers: tuple[int, ...] = ()
 
     def center(self) -> Point:
         xs = [p[0] for p in self.points]
@@ -250,6 +494,7 @@ class _PadDef:
     angle: float
     layer: int | None
     number: str
+    plated: bool
     hole_diameter: float | None
     shape: str
 
@@ -258,7 +503,9 @@ class _PadDef:
 class _PadLink:
     component_id: str
     number: str
+    pad_id: str
     net: str
+    footprint_id: str | None = None
 
 
 def _json_id(value: object) -> list:
@@ -296,13 +543,23 @@ def _pad_polygon(center: Point, width: float, height: float,
 
 
 def _parse_polyline(raw: object) -> list[Point] | None:
-    """解析本语料的可选简单 POLY path；不处理 ARC/C/椭圆等曲线段。"""
-    if not isinstance(raw, list) or len(raw) < 4:
+    """解析简单闭合多边形 path。
+
+    V3 的 ``POUR`` / ``POLY`` 在复杂多边形时用“多边形列表”的嵌套路径；
+    这里只取第一条外环壳体，把常见的矩形/外框转换为闭合点序列。ARC/C 等
+    曲线段仍不采样；因此该函数不会把曲线路径误当成直线多边形。
+    """
+    if not isinstance(raw, list) or not raw:
+        return None
+    if isinstance(raw[0], list):
+        if not raw[0]:
+            return None
+        raw = raw[0]
+    if len(raw) < 4:
         return None
     points: list[Point] = []
-    i = 0
-    # 形态 R 会给出 x,y,width,height,rot；本项目目前只靠接长线段，
-    # 这里把 R 转成四个角点；其他曲线指令不做无损近似。
+    # 矩形快捷写法 R 会给出 x,y,width,height,rot；当前只用角点，
+    # 其余曲线指令不做无损近似。
     if raw and raw[0] == "R":
         try:
             if len(raw) >= 7:
@@ -317,6 +574,8 @@ def _parse_polyline(raw: object) -> list[Point] | None:
         return None
     if raw and not isinstance(raw[0], (int, float)):
         i = 1 if raw[0] in ("M", "L", "ARC", "CARC", "C") else 0
+    else:
+        i = 0
     x, y = _float(raw[i]) if i < len(raw) else 0.0, _float(raw[i + 1]) if i + 1 < len(raw) else 0.0
     points.append((x, y))
     i += 2
@@ -352,18 +611,110 @@ class _Model:
         self.elements = elements
 
 
+def _pad_copper_layers(layer_id: int | None, plated: bool,
+                       copper_layers: set[int]) -> tuple[int, ...]:
+    """返回焊盘覆盖的物理铜层。
+
+    ``MULTI`` (12) 是多层通孔的选择位；若 PAD 明确 ``plated=True``，它
+    贯穿 PCB 的铜层，按全部铜层参与判定。非电镀孔没有铜，不返回铜层。
+    层号 1 / 2 / 15 / 16 等才是一层物理铜。
+    """
+    if plated and layer_id == 12 and copper_layers:
+        return tuple(sorted(copper_layers))
+    if layer_id is not None and layer_id in copper_layers:
+        return (layer_id,)
+    return ()
+
+
+def _pad_element(net: str, pad: _PadDef, comp: _Component,
+                 copper_layers: tuple[int, ...], pad_id: str) -> Segment | Circle | Polygon | None:
+    """把一个 PAD 定义落到画布，并按其外形选最小的几何基元。"""
+    if not pad.plated or not (pad.width > 0 and pad.height > 0):
+        return None
+    local = (-pad.center_x if comp.mirror else pad.center_x,
+             -pad.center_y if comp.mirror else pad.center_y)
+    rad = math.radians(comp.angle)
+    cosr, sinr = math.cos(rad), math.sin(rad)
+    center = (comp.x + local[0] * cosr - local[1] * sinr,
+              comp.y + local[0] * sinr + local[1] * cosr)
+    layers = _pad_copper_layers(pad.layer, pad.plated, set(copper_layers))
+    shape = pad.shape.upper()
+    if shape in ("ELLIPSE", "ROUND") and abs(pad.width - pad.height) <= EPS:
+        # 圆形 / 正圆焊盘；矩形外接口径会把方位角 45° 的角点算进去，
+        # 导致与远处平面之间出现并不存在的接触。这里直接用圆半径。
+        return Circle(net, center, pad.width / 2.0, pad.layer,
+                      pad_id, "PAD", layers)
+    if shape == "RECT":
+        poly = _pad_polygon(center, pad.width, pad.height,
+                            comp.angle + pad.angle)
+        if len(poly) >= 3:
+            return Polygon(net, poly, pad.layer,
+                           pad_id, "PAD", layers)
+        return None
+    # NGON / POLY / 其他异形焊盘：不猜外形，宁可不判，也不把未知形状当成
+    # 最大内切圆或外接矩形（后者会虚增 SHORT 面积）。
+    return None
+
+
+def _resolve_pad_link(link: _PadLink, components: dict[str, _Component],
+                      footprint_pads: dict[str, dict[str, _PadDef]],
+                      component_footprints: dict[str, str],
+                      unqualified_pads: dict[str, _PadDef]) -> tuple[_Component, _PadDef] | None:
+    """按封装文档 UUID → PAD id / pad number 的顺序解析 PAD_NET。"""
+    comp = components.get(link.component_id)
+    if comp is None:
+        return None
+    pad_maps: list[dict[str, _PadDef]] = []
+    footprint_id = link.footprint_id or component_footprints.get(link.component_id)
+    if footprint_id:
+        pads = footprint_pads.get(footprint_id)
+        if pads:
+            pad_maps.append(pads)
+    # 兼容没有 Footprint ATTR 的旧源文件：只在该 PAD id 全局唯一时采用。
+    if link.pad_id and not pad_maps:
+        matches = [pads for pads in footprint_pads.values()
+                  if link.pad_id in pads]
+        if len(matches) == 1:
+            pad_maps.extend(matches)
+    if not pad_maps:
+        pad = unqualified_pads.get(link.pad_id)
+        if pad is not None:
+            return comp, pad
+        if link.pad_id:
+            matches = [pads[link.pad_id] for pads in footprint_pads.values()
+                       if link.pad_id in pads]
+            if len(matches) == 1:
+                return comp, matches[0]
+        return None
+    for pads in pad_maps:
+        if link.pad_id in pads:
+            return comp, pads[link.pad_id]
+    # PAD id 对不上时，封装内按 pad number 找（仍限定在同一 footprint）。
+    for pads in pad_maps:
+        by_number = [p for p in pads.values() if p.number == link.number]
+        if len(by_number) == 1:
+            return comp, by_number[0]
+    return None
+
+
 def _load_elements(path: str | Path) -> list:
     path = Path(path)
     components: dict[str, _Component] = {}
-    pad_defs: dict[str, _PadDef] = {}
-    pad_links: dict[str, _PadLink] = {}
+    footprint_pads: dict[str, dict[str, _PadDef]] = {}
+    unqualified_pads: dict[str, _PadDef] = {}
+    component_footprints: dict[str, str] = {}
+    pad_links: list[_PadLink] = []
+    layer_types: dict[int, str] = {}
+    copper_ids: set[int] = set()
     elements: list = []
     doc_type = ""
+    doc_uuid = ""
     for rec in iter_records(path):
         kind = rec.type
         body = rec.body
         if kind == "DOCHEAD":
             doc_type = str(body.get("docType", ""))
+            doc_uuid = str(body.get("uuid") or "") if doc_type == "FOOTPRINT" else ""
             continue
         if kind == "COMPONENT" and doc_type == "PCB":
             component_id = str(rec.head.get("id", body.get("id", "")))
@@ -375,8 +726,16 @@ def _load_elements(path: str | Path) -> list:
             except (TypeError, ValueError):
                 pass
             continue
-        # PAD 几何来自 FOOTPRINT 文档，也可能在某些导出里直接落在 PCB 文档，
-        # 因此不依赖 doc_type 先收齐；是否真正生效由 PAD_NET 与 COMPONENT 决定。
+        if kind == "ATTR" and doc_type == "PCB":
+            # Footprint 是“元件实例 → 封装文档”的链接。本 fixture 的 value
+            # 是 FOOTPRINT 块的 uuid；保留原始字符串，解析时按 uuid 查。
+            parent = str(body.get("parentId") or "")
+            key = str(body.get("key") or "").strip().lower()
+            if parent and key in ("footprint", "footprintuuid", "footprintid"):
+                value = str(body.get("value") or "").strip()
+                if value:
+                    component_footprints[parent] = value
+            continue
         if kind == "PAD":
             primitive_id = str(rec.head.get("id", body.get("id", "")))
             if not primitive_id:
@@ -386,36 +745,61 @@ def _load_elements(path: str | Path) -> list:
                 default_pad = {}
             width = _float(default_pad.get("width"))
             height = _float(default_pad.get("height"))
-            center_x = _float(body.get("centerX"))
             hole = body.get("hole")
             hole_diameter = (_float(hole.get("width"))
                              if isinstance(hole, dict) and hole.get("width") is not None
                              else None)
-            pad_defs[primitive_id] = _PadDef(
-                center_x=center_x,
+            raw_layer = body.get("layerId")
+            try:
+                layer_id = int(_float(raw_layer)) if raw_layer is not None else None
+            except (TypeError, ValueError):
+                layer_id = None
+            if layer_id == 0:
+                layer_id = None
+            pad = _PadDef(
+                center_x=_float(body.get("centerX")),
                 center_y=_float(body.get("centerY")),
                 width=width,
                 height=height,
                 angle=_float(body.get("padAngle")) + _float(body.get("relativeAngle")),
-                layer=(None if _float(body.get("layerId")) in (14.0, 0.0)
-                       else int(_float(body.get("layerId"))) or None),
+                layer=layer_id,
                 number=str(body.get("num", "")),
+                plated=bool(body.get("plated", True)),
                 hole_diameter=hole_diameter,
                 shape=str(default_pad.get("padType", "")),
             )
+            # PAD 图元实际归封装文档所有。没有 DOCHEAD uuid 的异常源文件
+            # 仍放在匿名桶里，后续只有“全局 ID 唯一”时才会采用。
+            if doc_type == "FOOTPRINT":
+                footprint_pads.setdefault(doc_uuid, {})[primitive_id] = pad
+            else:
+                unqualified_pads[primitive_id] = pad
             continue
         if doc_type != "PCB":
+            continue
+        if kind == "LAYER":
+            refs = _json_id(rec.head.get("id"))
+            try:
+                layer_id = int(refs[-1]) if refs else int(_float(body.get("layerId")))
+            except (TypeError, ValueError, IndexError):
+                layer_id = int(_float(body.get("layerId")))
+            layer_type = str(body.get("layerType") or "")
+            layer_types[layer_id] = layer_type
+            if layer_type in ("TOP", "BOTTOM", "SIGNAL"):
+                copper_ids.add(layer_id)
             continue
         if kind == "PAD_NET":
             parts = _json_id(rec.head.get("id"))
             if len(parts) >= 4:
                 pad_id = str(parts[3]) if parts[3] is not None else ""
                 if pad_id:
-                    pad_links[pad_id] = _PadLink(
+                    pad_links.append(_PadLink(
                         component_id=str(parts[1]),
                         number=str(parts[2]) if parts[2] is not None else "",
+                        pad_id=pad_id,
                         net=str(body.get("padNet") or ""),
-                    )
+                        footprint_id=component_footprints.get(str(parts[1])),
+                    ))
             continue
         if kind == "LINE":
             net = str(body.get("netName") or "")
@@ -424,14 +808,18 @@ def _load_elements(path: str | Path) -> list:
             try:
                 a = (_float(body.get("startX")), _float(body.get("startY")))
                 b = (_float(body.get("endX")), _float(body.get("endY")))
-                layer = body.get("layerId")
-                layer_i = int(_float(layer)) if layer is not None else None
+                raw_layer = body.get("layerId")
+                layer_i = (int(_float(raw_layer)) if raw_layer is not None
+                           else None)
             except (TypeError, ValueError):
                 continue
             if a == b:
                 continue
+            layers = (layer_i,) if layer_i in copper_ids else ()
+            width = _float(body.get("width"), 0.0)
             elements.append(Segment(net, a, b, layer_i,
-                                    str(rec.head.get("id", "")), "LINE"))
+                                    str(rec.head.get("id", "")), "LINE", layers,
+                                    width))
         elif kind == "VIA":
             net = str(body.get("netName") or "")
             diameter = _float(body.get("viaDiameter"))
@@ -441,54 +829,141 @@ def _load_elements(path: str | Path) -> list:
                 center = (_float(body.get("centerX")), _float(body.get("centerY")))
             except (TypeError, ValueError):
                 continue
+            # 目前 EDA 记录没有可靠的盲孔/埋孔层字段；VIA 按贯穿铜柱处理，
+            # 覆盖全部铜层。不得的 blind/buried via 以后另行建模。
+            layers = tuple(sorted(copper_ids))
             elements.append(Circle(net, center, diameter / 2.0, None,
-                                   str(rec.head.get("id", "")), "VIA"))
-        elif kind == "POLY" and str(body.get("netName") or ""):
-            # 填充/覆铜多边形：按闭合多边形近似。路径含曲线段时 _parse_polyline
-            # 会停在最后一个可用点，因此结果可能偏保守，文档里同样标注。
+                                   str(rec.head.get("id", "")), "VIA", layers))
+        elif kind in ("POLY", "POUR", "FILL"):
+            net = str(body.get("netName") or "")
+            if not net:
+                continue
+            raw_layer = body.get("layerId")
+            try:
+                layer_i = int(_float(raw_layer)) if raw_layer is not None else None
+            except (TypeError, ValueError):
+                layer_i = None
+            # POUR 是声明铺铜意图的平面；FILL 只有带网络名且落在真实铜层时
+            # 才把它当作铜皮。空网名的 FILL（多落在焊盘描画层 50/51）不是网络图元。
+            if layer_i not in copper_ids:
+                continue
             poly = _parse_polyline(body.get("path"))
             if poly and len(poly) >= 3:
-                layer = body.get("layerId")
-                layer_i = int(_float(layer)) if layer is not None else None
-                elements.append(Polygon(str(body.get("netName")),
-                                        tuple(poly), layer_i,
-                                        str(rec.head.get("id", "")), "POLY"))
-        elif kind == "FILL" and str(body.get("netName") or ""):
-            # FILL 在 PCB 里可能是电镀/溢流填充，不承诺与覆铜等价；本轮不
-            # 把 FILL 当作铜区，避免把非导电装饰误当几何障碍。
-            continue
+                elements.append(Polygon(net, tuple(poly), layer_i,
+                                        str(rec.head.get("id", "")), kind,
+                                        (layer_i,)))
 
-    # ---- 焊盘：由 PAD_NET + COMPONENT 把相对坐标落到画布 ----
-    for pad_id, pad in pad_defs.items():
-        link = pad_links.get(pad_id)
-        if not link or not link.net:
+    # ---- 焊盘：按封装 → PAD 图元 → 网络的顺序同步到画布 ----
+    for link in pad_links:
+        if not link.net:
             continue
-        comp = components.get(link.component_id)
-        if comp is None:
+        pair = _resolve_pad_link(link, components, footprint_pads,
+                                 component_footprints, unqualified_pads)
+        if pair is None:
             continue
-        if not (pad.width > 0 and pad.height > 0):
-            continue
-        local = (-pad.center_x if comp.mirror else pad.center_x,
-                 -pad.center_y if comp.mirror else pad.center_y)
-        rad = math.radians(comp.angle)
-        cosr, sinr = math.cos(rad), math.sin(rad)
-        x = comp.x + local[0] * cosr - local[1] * sinr
-        y = comp.y + local[0] * sinr + local[1] * cosr
-        orientation = comp.angle + pad.angle
-        poly = _pad_polygon((x, y), pad.width, pad.height, orientation)
-        elements.append(Polygon(link.net, poly, pad.layer,
-                                str(pad_id), "PAD"))
+        comp, pad = pair
+        poly = _pad_element(link.net, pad, comp, tuple(sorted(copper_ids)), link.pad_id)
+        if poly is not None:
+            elements.append(poly)
     return elements
 
 
+def _element_layer_set(element) -> frozenset[int] | None:
+    """元素覆盖的单层或多层物理铜层；``None`` 表示源记录没有给出层。"""
+    layers = getattr(element, "layers", ())
+    if layers:
+        return frozenset(layers)
+    layer = getattr(element, "layer", None)
+    if layer is None:
+        return None
+    return frozenset((layer,))
+
+
 def _layers_compatible(a, b) -> bool:
-    if isinstance(a, Circle) or isinstance(b, Circle):
-        # 过孔贯穿层；与其它层的铜同等对待。
-        return True
-    la, lb = getattr(a, "layer", None), getattr(b, "layer", None)
+    """两个几何元素有没有同一物理铜层。
+
+    多层通孔 / 加铜过孔用 ``layers`` 显式列出全部覆盖铜层；单层元素只带
+    一个 ``layer``。某一侧完全未知层（``None``）时保持兼容，按“无法证明
+    异层”处理，避免对缺层记录的旧源文件静默判死。
+    """
+    la = _element_layer_set(a)
+    lb = _element_layer_set(b)
     if la is None or lb is None:
         return True
-    return la == lb
+    return bool(la & lb)
+
+
+def _element_bbox(element) -> tuple[float, float, float, float]:
+    """返回 ``(min_x, min_y, max_x, max_y)`` 的几何包围盒。"""
+    if isinstance(element, Segment):
+        xs = (element.a[0], element.b[0])
+        ys = (element.a[1], element.b[1])
+    elif isinstance(element, Circle):
+        cx, cy = element.center
+        xs = (cx - element.radius, cx + element.radius)
+        ys = (cy - element.radius, cy + element.radius)
+    else:
+        xs = tuple(p[0] for p in element.points)
+        ys = tuple(p[1] for p in element.points)
+    return (min(xs), min(ys), max(xs), max(ys))
+
+
+def _bbox_gap(a, b) -> float:
+    """两个包围盒在 x/y 方向的最小欧氏间隔；重叠时为 0。"""
+    dx = max(a[0] - b[2], b[0] - a[2], 0.0)
+    dy = max(a[1] - b[3], b[1] - a[3], 0.0)
+    return math.hypot(dx, dy)
+
+
+def _candidate_indices(elements: Sequence, threshold: float) -> list[set[int]]:
+    """返回每个元素的候选近邻下标集（粗筛，返回后仍做精确距离）。
+
+    统一网格按包围盒分桶；跨度远大于一个阈值单元的大元素（铺铜
+    多边形、长走线）单独放在 ``large`` 列表里，避免一个大包围盒
+    插入成千个网格单元。查询时对每个元素扫描它包围盒外扩一个
+    ``threshold`` 范围内的网格单元，并补上所有大元素；后续仍用精确
+    几何距离判定，因此不会因分桶漏掉候选。
+    """
+    if not elements:
+        return []
+    cell = max(1.0, float(threshold))
+    buckets: dict[tuple[int, int], list[int]] = {}
+    large: list[int] = []
+    boxes = [_element_bbox(element) for element in elements]
+    for i, box in enumerate(boxes):
+        width = box[2] - box[0]
+        height = box[3] - box[1]
+        # 一个横向很长的细走线只有几十个单元，直接入桶更省；只有
+        # 真正的大面积多边形（铺铜 / 大块 FILL）才进 large 列表。
+        cells_covered = (max(1, math.ceil(width / cell))
+                         * max(1, math.ceil(height / cell)))
+        if cells_covered > 1024:
+            large.append(i)
+            continue
+        x0 = math.floor(box[0] / cell)
+        x1 = math.floor(box[2] / cell)
+        y0 = math.floor(box[1] / cell)
+        y1 = math.floor(box[3] / cell)
+        for ix in range(x0, x1 + 1):
+            for iy in range(y0, y1 + 1):
+                buckets.setdefault((ix, iy), []).append(i)
+    large_set = set(large)
+    candidates: list[set[int]] = []
+    for i, box in enumerate(boxes):
+        found: set[int] = set()
+        x0 = math.floor((box[0] - threshold) / cell)
+        x1 = math.floor((box[2] + threshold) / cell)
+        y0 = math.floor((box[1] - threshold) / cell)
+        y1 = math.floor((box[3] + threshold) / cell)
+        for ix in range(x0, x1 + 1):
+            for iy in range(y0, y1 + 1):
+                found.update(buckets.get((ix, iy), ()))
+        found.difference_update(large_set)
+        if large:
+            found.update(large)
+        found.discard(i)
+        candidates.append(found)
+    return candidates
 
 
 def _distance(a, b) -> float:
@@ -521,18 +996,41 @@ def _anchor(geom) -> Point:
     return geom.center()
 
 
-# --------------------------------------------------------------------------
-# 检查入口
-# --------------------------------------------------------------------------
+def check_spacing(path: str | Path,
+                  min_spacing: float = DEFAULT_MIN_SPACING,
+                  pour_clearance: float = DEFAULT_POUR_CLEARANCE
+                  ) -> list[Finding]:
+    """扫描 ``path`` 的异网元素，返回 Finding 列表（按几何发现顺序）。
+
+    ``min_spacing`` 是普通距离型规则阈值；``pour_clearance`` 只用于 POUR
+    的 anti-pad 假设，二者单位均为 mil，不能互换。
+    """
+    return scan_elements(_load_elements(path), min_spacing, pour_clearance)
 
 
-def check_spacing(path: str | Path, min_spacing: float = DEFAULT_MIN_SPACING) -> list[Finding]:
-    """扫描 ``path`` 的异网元素，返回 Finding 列表（按几何发现顺序）。"""
+def scan_elements(elements: Sequence,
+                  min_spacing: float = DEFAULT_MIN_SPACING,
+                  pour_clearance: float = DEFAULT_POUR_CLEARANCE
+                  ) -> list[Finding]:
+    """对已还原的几何元素列表跑同一套异网间距/短路判定。
+
+    与 ``check_spacing`` 共用判定语义（同网跳过、铜层兼容、POUR 降级），
+    供其它源格式（如 KiCad .kicad_pcb，见 kicad.py）复用：调用方负责把
+    自己的记录还原成 Segment/Circle/Polygon（坐标单位 mil），本函数只判
+    几何，不关心来源格式。``min_spacing`` / ``pour_clearance`` 单位 mil。
+    """
     threshold = max(0.0, float(min_spacing))
-    elements = _load_elements(path)
+    keepout = max(0.0, float(pour_clearance))
+    boxes = [_element_bbox(element) for element in elements]
+    candidates = _candidate_indices(elements, threshold)
     findings: list[Finding] = []
     for i, a in enumerate(elements):
-        for b in elements[i + 1:]:
+        for j in sorted(candidates[i]):
+            if j <= i:
+                continue
+            b = elements[j]
+            if _bbox_gap(boxes[i], boxes[j]) > threshold + _TOUCH_EPS:
+                continue
             if a.net == b.net:
                 continue
             if not _layers_compatible(a, b):
@@ -544,25 +1042,64 @@ def check_spacing(path: str | Path, min_spacing: float = DEFAULT_MIN_SPACING) ->
                 kind = "SPACING_VIOLATION"
             else:
                 continue
+            pour = a if a.kind == "POUR" else (b if b.kind == "POUR" else None)
+            foreign = b if pour is a else a
+            margin = None
+            level = "HARD"
+            tag = None
+            if (pour is not None and d <= _TOUCH_EPS
+                    and foreign.kind in ("PAD", "VIA", "LINE")):
+                margin = _pour_containment_margin(foreign, pour)
+                if (margin is not None
+                        and margin + _TOUCH_EPS >= keepout):
+                    # A keepout of at least ``pour_clearance`` can be carved
+                    # wholly inside the declared plane; the fill is only an
+                    # intention until the editor's DRC/reserved-area pass runs.
+                    level = "WARN"
+                    tag = "pour-clearance-assumed"
             anchor = _anchor(a)
             detail = {
                 "kind_a": a.kind,
                 "primitive_id_a": a.primitive_id,
                 "net_a": a.net,
+                "layer_a": getattr(a, "layer", None),
+                "layers_a": sorted(set(a.layers)) or (
+                    ([a.layer] if a.layer is not None else [])),
+                "center_a": [round(_anchor(a)[0], 3), round(_anchor(a)[1], 3)],
                 "kind_b": b.kind,
                 "primitive_id_b": b.primitive_id,
                 "net_b": b.net,
+                "layer_b": getattr(b, "layer", None),
+                "layers_b": sorted(set(b.layers)) or (
+                    ([b.layer] if b.layer is not None else [])),
+                "center_b": [round(_anchor(b)[0], 3), round(_anchor(b)[1], 3)],
                 "clearance": round(d, 3),
                 "threshold": threshold,
+                "level": level,
+                "pour_clearance": keepout,
             }
+            if pour is not None:
+                detail["containment_margin"] = (
+                    None if margin is None else round(margin, 3))
+            if tag is not None:
+                detail["tag"] = tag
+                detail["pour_clearance_assumed"] = True
+                detail["assumed_keepout_mil"] = keepout
             if kind == "FOREIGN_NET_SHORT":
-                message = (f"异网元素 {a.kind} {a.net!r} 与 {b.kind} {b.net!r} "
-                           f"接触/重叠（间距 {d:.3g} mil）")
+                if level == "WARN":
+                    message = (f"POUR {pour.primitive_id!r} 的 {pour.net!r} "
+                               f"铜包络与 {foreign.kind} {foreign.primitive_id!r} "
+                               f"（{foreign.net!r}）重叠；按假定 keepout "
+                               f"{keepout:g} mil 处理由 fill 意图叠合，待人工复核")
+                else:
+                    message = (f"异网元素 {a.kind} {a.net!r} 与 {b.kind} {b.net!r} "
+                               f"接触/重叠（间距 {d:.3g} mil）")
             else:
                 message = (f"异网间距 {d:.3f} mil 小于阈值 {threshold:g} mil："
                            f"{a.net!r} 的 {a.kind} 与 {b.net!r} 的 {b.kind}")
-            findings.append(Finding(kind, message, net=a.net,
-                                    x=anchor[0], y=anchor[1], detail=detail))
+            findings.append(PourFinding(kind, message,
+                                        net=a.net, x=anchor[0], y=anchor[1],
+                                        level=level, detail=detail))
     return findings
 
 
