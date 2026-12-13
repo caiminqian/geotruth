@@ -1,0 +1,4397 @@
+{
+  "schema_version": 1,
+  "report_type": "T4-injected-defect-recall",
+  "generated_at_utc": "2026-12-13T11:58:52+00:00",
+  "checker_commit": "988084ee67cd3cf190c45f9f9563381dcb5aaa00",
+  "parameters_sha256": "50d1ff3b4a8fb46b10140071cb41dff2b28036a167ba95efef0b82ef12aedc14",
+  "corpus_manifest_sha256": "c13301232ac304734f78b78b05a926d3b7387f688efd28a43f3f3739971a3c37",
+  "python_version": "3.12.3",
+  "seed": 8675309,
+  "workdir": "/tmp/opencode/geotruth-t4-kme1am5j",
+  "thresholds": {
+    "per_class_min": 0.8,
+    "overall_min": 0.9,
+    "source": "docs/metrics.md §4"
+  },
+  "sample_counts": {
+    "open_circuit": 5,
+    "foreign_short": 5,
+    "pin_swap": 5,
+    "via_failure": 5,
+    "package_drift": 5
+  },
+  "baseline": {
+    "check1_clean_demo": [],
+    "check2_clean_pair": [],
+    "check3_clean_demo": [],
+    "check4_clean_package": []
+  },
+  "manifest": {
+    "schema_version": 1,
+    "generator": "geotruth.inject",
+    "generator_seed": 8675309,
+    "fixtures": [
+      {
+        "role": "schematic",
+        "kind": "file",
+        "path": "/home/hatch/workspace/jlceda-ai-competition/geotruth/tests/fixtures/demo/P1.esch2",
+        "sha256": "b8f20b42b7f0825fca938ce9ff6486478859689a35596eeeffe78cd8dd98b0e7"
+      },
+      {
+        "role": "pcb",
+        "kind": "file",
+        "path": "/home/hatch/workspace/jlceda-ai-competition/geotruth/tests/fixtures/pcb_wired/PCB2.epcb2",
+        "sha256": "419841fd501997f6d35555f116c8578977e533d33cd4aa8da53377763e87b0ed"
+      },
+      {
+        "role": "sixlayer",
+        "kind": "file",
+        "path": "/home/hatch/workspace/jlceda-ai-competition/geotruth/tests/fixtures/sixlayer/fixed-node-6l.epru",
+        "sha256": "b62f80f4dbf9d3dee3e87ebe55f9a7adff9de29112e442a22251e589c25c74d8"
+      },
+      {
+        "role": "production_package",
+        "kind": "directory",
+        "path": "/home/hatch/workspace/jlceda-ai-competition/geotruth/tests/fixtures/production"
+      }
+    ],
+    "sample_counts": {
+      "open_circuit": 5,
+      "foreign_short": 5,
+      "pin_swap": 5,
+      "via_failure": 5,
+      "package_drift": 5
+    },
+    "cases": [
+      {
+        "case_id": "open_circuit-01",
+        "failure_class": "open_circuit",
+        "failure_class_label": "开路（删/移走线段）",
+        "mechanism": "delete_line",
+        "seed": 8675309,
+        "target": {
+          "kind": "schematic-line",
+          "line_id": "fa4da7def2e1dcee",
+          "coordinates": [
+            [
+              280.0,
+              300.0
+            ],
+            [
+              250.0,
+              300.0
+            ]
+          ],
+          "line_bbox": [
+            250.0,
+            300.0,
+            280.0,
+            300.0
+          ]
+        },
+        "magnitude": {
+          "action": "delete"
+        },
+        "check": "check1",
+        "detection": {
+          "kinds": [
+            "NET_FLAG_UNATTACHED",
+            "PIN_UNCONNECTED",
+            "WIRE_ENDPOINT_NEAR_MISS"
+          ],
+          "near_coordinates": [
+            [
+              280.0,
+              300.0
+            ],
+            [
+              250.0,
+              300.0
+            ]
+          ],
+          "near_tol": 20.0
+        },
+        "artifacts": [
+          {
+            "path": "open_circuit/open_circuit-01.esch2",
+            "sha256": "45dd4eac0cacaf2acf77a869bb054f77325b589ffbc0c89cd706ef9d107428c2",
+            "bytes": 182338
+          }
+        ],
+        "note": "原理图删除或平移有效 LINE；不改 WIRE 分组壳。"
+      },
+      {
+        "case_id": "open_circuit-02",
+        "failure_class": "open_circuit",
+        "failure_class_label": "开路（删/移走线段）",
+        "mechanism": "delete_line",
+        "seed": 8675310,
+        "target": {
+          "kind": "schematic-line",
+          "line_id": "c864037b41fab945",
+          "coordinates": [
+            [
+              320.0,
+              300.0
+            ],
+            [
+              480.0,
+              300.0
+            ]
+          ],
+          "line_bbox": [
+            320.0,
+            300.0,
+            480.0,
+            300.0
+          ]
+        },
+        "magnitude": {
+          "action": "delete"
+        },
+        "check": "check1",
+        "detection": {
+          "kinds": [
+            "NET_FLAG_UNATTACHED",
+            "PIN_UNCONNECTED",
+            "WIRE_ENDPOINT_NEAR_MISS"
+          ],
+          "near_coordinates": [
+            [
+              320.0,
+              300.0
+            ],
+            [
+              480.0,
+              300.0
+            ]
+          ],
+          "near_tol": 20.0
+        },
+        "artifacts": [
+          {
+            "path": "open_circuit/open_circuit-02.esch2",
+            "sha256": "a6dc770af8b56f84b94f86a806e9a2dc76fd52162182671a74431f62ecd706fe",
+            "bytes": 182338
+          }
+        ],
+        "note": "原理图删除或平移有效 LINE；不改 WIRE 分组壳。"
+      },
+      {
+        "case_id": "open_circuit-03",
+        "failure_class": "open_circuit",
+        "failure_class_label": "开路（删/移走线段）",
+        "mechanism": "delete_line",
+        "seed": 8675311,
+        "target": {
+          "kind": "schematic-line",
+          "line_id": "2581fcb147c905ca",
+          "coordinates": [
+            [
+              520.0,
+              300.0
+            ],
+            [
+              550.0,
+              300.0
+            ]
+          ],
+          "line_bbox": [
+            520.0,
+            300.0,
+            550.0,
+            300.0
+          ]
+        },
+        "magnitude": {
+          "action": "delete"
+        },
+        "check": "check1",
+        "detection": {
+          "kinds": [
+            "NET_FLAG_UNATTACHED",
+            "PIN_UNCONNECTED",
+            "WIRE_ENDPOINT_NEAR_MISS"
+          ],
+          "near_coordinates": [
+            [
+              520.0,
+              300.0
+            ],
+            [
+              550.0,
+              300.0
+            ]
+          ],
+          "near_tol": 20.0
+        },
+        "artifacts": [
+          {
+            "path": "open_circuit/open_circuit-03.esch2",
+            "sha256": "f6ef2a89860a8b41cc9564366133b76edb306270819d0d273df0a12ee778663a",
+            "bytes": 182339
+          }
+        ],
+        "note": "原理图删除或平移有效 LINE；不改 WIRE 分组壳。"
+      },
+      {
+        "case_id": "open_circuit-04",
+        "failure_class": "open_circuit",
+        "failure_class_label": "开路（删/移走线段）",
+        "mechanism": "translate_line_endpoint",
+        "seed": 8675312,
+        "target": {
+          "kind": "schematic-line",
+          "line_id": "c864037b41fab945",
+          "coordinates": [
+            [
+              326.0,
+              300.0
+            ],
+            [
+              320.0,
+              300.0
+            ]
+          ],
+          "pins_affected": [
+            [
+              320.0,
+              300.0
+            ]
+          ]
+        },
+        "magnitude": {
+          "field": "startX",
+          "from": 320.0,
+          "to": 326.0,
+          "delta_canvas_units": 6.0
+        },
+        "check": "check1",
+        "detection": {
+          "kinds": [
+            "NET_FLAG_UNATTACHED",
+            "PIN_UNCONNECTED",
+            "WIRE_ENDPOINT_NEAR_MISS"
+          ],
+          "near_coordinates": [
+            [
+              326.0,
+              300.0
+            ],
+            [
+              320.0,
+              300.0
+            ]
+          ],
+          "near_tol": 20.0
+        },
+        "artifacts": [
+          {
+            "path": "open_circuit/open_circuit-04.esch2",
+            "sha256": "39fa79836427b0e9cc551831d066488a49534cef1a1d1163c44b314d7c55990d",
+            "bytes": 182589
+          }
+        ],
+        "note": "原理图删除或平移有效 LINE；不改 WIRE 分组壳。"
+      },
+      {
+        "case_id": "open_circuit-05",
+        "failure_class": "open_circuit",
+        "failure_class_label": "开路（删/移走线段）",
+        "mechanism": "translate_line_endpoint",
+        "seed": 8675313,
+        "target": {
+          "kind": "schematic-line",
+          "line_id": "2581fcb147c905ca",
+          "coordinates": [
+            [
+              526.0,
+              300.0
+            ],
+            [
+              520.0,
+              300.0
+            ]
+          ],
+          "pins_affected": [
+            [
+              520.0,
+              300.0
+            ]
+          ]
+        },
+        "magnitude": {
+          "field": "startX",
+          "from": 520.0,
+          "to": 526.0,
+          "delta_canvas_units": 6.0
+        },
+        "check": "check1",
+        "detection": {
+          "kinds": [
+            "NET_FLAG_UNATTACHED",
+            "PIN_UNCONNECTED",
+            "WIRE_ENDPOINT_NEAR_MISS"
+          ],
+          "near_coordinates": [
+            [
+              526.0,
+              300.0
+            ],
+            [
+              520.0,
+              300.0
+            ]
+          ],
+          "near_tol": 20.0
+        },
+        "artifacts": [
+          {
+            "path": "open_circuit/open_circuit-05.esch2",
+            "sha256": "05051d24560f0071175bb92fd8390161134f8e9d6800714cf4bca379e986e54c",
+            "bytes": 182590
+          }
+        ],
+        "note": "原理图删除或平移有效 LINE；不改 WIRE 分组壳。"
+      },
+      {
+        "case_id": "foreign_short-01",
+        "failure_class": "foreign_short",
+        "failure_class_label": "异网短路",
+        "mechanism": "relocate_line_onto_foreign_net",
+        "seed": 8675309,
+        "target": {
+          "kind": "line-relocated",
+          "source_line_id": "7a3077466510ddd9",
+          "target_line_id": "eac46fcae6f8a8f5",
+          "source_net": "GND",
+          "target_net": "$1N1",
+          "target_segment": [
+            [
+              87.2,
+              -185.0
+            ],
+            [
+              200.0,
+              -185.0
+            ]
+          ]
+        },
+        "magnitude": {
+          "action": "full_segment_overlap",
+          "target_segment": [
+            [
+              87.2,
+              -185.0
+            ],
+            [
+              200.0,
+              -185.0
+            ]
+          ]
+        },
+        "check": "check3",
+        "detection": {
+          "kinds": [
+            "FOREIGN_NET_SHORT"
+          ],
+          "source_line_id": "7a3077466510ddd9",
+          "target_line_id": "eac46fcae6f8a8f5",
+          "source_net": "GND",
+          "target_net": "$1N1"
+        },
+        "artifacts": [
+          {
+            "path": "foreign_short/foreign_short-01.epcb2",
+            "sha256": "ba8245f78913e74b4d0a73881fd0206b51e136957b66a104e70b0c8cf3df855c",
+            "bytes": 96141
+          }
+        ],
+        "note": ""
+      },
+      {
+        "case_id": "foreign_short-02",
+        "failure_class": "foreign_short",
+        "failure_class_label": "异网短路",
+        "mechanism": "relocate_line_onto_foreign_net",
+        "seed": 8675310,
+        "target": {
+          "kind": "line-relocated",
+          "source_line_id": "7a3077466510ddd9",
+          "target_line_id": "aea348dcead51a73",
+          "source_net": "GND",
+          "target_net": "VCC",
+          "target_segment": [
+            [
+              27.9,
+              -229.4
+            ],
+            [
+              10.0,
+              -229.4
+            ]
+          ]
+        },
+        "magnitude": {
+          "action": "full_segment_overlap",
+          "target_segment": [
+            [
+              27.9,
+              -229.4
+            ],
+            [
+              10.0,
+              -229.4
+            ]
+          ]
+        },
+        "check": "check3",
+        "detection": {
+          "kinds": [
+            "FOREIGN_NET_SHORT"
+          ],
+          "source_line_id": "7a3077466510ddd9",
+          "target_line_id": "aea348dcead51a73",
+          "source_net": "GND",
+          "target_net": "VCC"
+        },
+        "artifacts": [
+          {
+            "path": "foreign_short/foreign_short-02.epcb2",
+            "sha256": "44ccd46ec74c2e753f39a1dd639540fc9f4519cccca1b11e48bfb9bd5e2c4fe1",
+            "bytes": 96140
+          }
+        ],
+        "note": ""
+      },
+      {
+        "case_id": "foreign_short-03",
+        "failure_class": "foreign_short",
+        "failure_class_label": "异网短路",
+        "mechanism": "relocate_line_onto_foreign_net",
+        "seed": 8675311,
+        "target": {
+          "kind": "line-relocated",
+          "source_line_id": "aea348dcead51a73",
+          "target_line_id": "41e89457aba326d9",
+          "source_net": "VCC",
+          "target_net": "$1N1",
+          "target_segment": [
+            [
+              87.2,
+              -229.4
+            ],
+            [
+              87.2,
+              -185.0
+            ]
+          ]
+        },
+        "magnitude": {
+          "action": "full_segment_overlap",
+          "target_segment": [
+            [
+              87.2,
+              -229.4
+            ],
+            [
+              87.2,
+              -185.0
+            ]
+          ]
+        },
+        "check": "check3",
+        "detection": {
+          "kinds": [
+            "FOREIGN_NET_SHORT"
+          ],
+          "source_line_id": "aea348dcead51a73",
+          "target_line_id": "41e89457aba326d9",
+          "source_net": "VCC",
+          "target_net": "$1N1"
+        },
+        "artifacts": [
+          {
+            "path": "foreign_short/foreign_short-03.epcb2",
+            "sha256": "6687d056ce955405a89048cd24d096942f38c7e0e2b69ab0d85aca1f225b48f1",
+            "bytes": 96141
+          }
+        ],
+        "note": ""
+      },
+      {
+        "case_id": "foreign_short-04",
+        "failure_class": "foreign_short",
+        "failure_class_label": "异网短路",
+        "mechanism": "relocate_line_onto_foreign_net",
+        "seed": 8675312,
+        "target": {
+          "kind": "line-relocated",
+          "source_line_id": "41e89457aba326d9",
+          "target_line_id": "7a3077466510ddd9",
+          "source_net": "$1N1",
+          "target_net": "GND",
+          "target_segment": [
+            [
+              177.1,
+              -229.5
+            ],
+            [
+              177.1,
+              -260.0
+            ]
+          ]
+        },
+        "magnitude": {
+          "action": "full_segment_overlap",
+          "target_segment": [
+            [
+              177.1,
+              -229.5
+            ],
+            [
+              177.1,
+              -260.0
+            ]
+          ]
+        },
+        "check": "check3",
+        "detection": {
+          "kinds": [
+            "FOREIGN_NET_SHORT"
+          ],
+          "source_line_id": "41e89457aba326d9",
+          "target_line_id": "7a3077466510ddd9",
+          "source_net": "$1N1",
+          "target_net": "GND"
+        },
+        "artifacts": [
+          {
+            "path": "foreign_short/foreign_short-04.epcb2",
+            "sha256": "840954b2d426c2386b1ec41efb53fd1eec23b743d5a679cb42e51e8e340becf8",
+            "bytes": 96143
+          }
+        ],
+        "note": ""
+      },
+      {
+        "case_id": "foreign_short-05",
+        "failure_class": "foreign_short",
+        "failure_class_label": "异网短路",
+        "mechanism": "relocate_line_onto_foreign_net",
+        "seed": 8675313,
+        "target": {
+          "kind": "line-relocated",
+          "source_line_id": "eac46fcae6f8a8f5",
+          "target_line_id": "aea348dcead51a73",
+          "source_net": "$1N1",
+          "target_net": "VCC",
+          "target_segment": [
+            [
+              27.9,
+              -229.4
+            ],
+            [
+              10.0,
+              -229.4
+            ]
+          ]
+        },
+        "magnitude": {
+          "action": "full_segment_overlap",
+          "target_segment": [
+            [
+              27.9,
+              -229.4
+            ],
+            [
+              10.0,
+              -229.4
+            ]
+          ]
+        },
+        "check": "check3",
+        "detection": {
+          "kinds": [
+            "FOREIGN_NET_SHORT"
+          ],
+          "source_line_id": "eac46fcae6f8a8f5",
+          "target_line_id": "aea348dcead51a73",
+          "source_net": "$1N1",
+          "target_net": "VCC"
+        },
+        "artifacts": [
+          {
+            "path": "foreign_short/foreign_short-05.epcb2",
+            "sha256": "d4d7018d5db0e0f78e55d13422e8bede7aa959746be93f5a57444cf413cba41a",
+            "bytes": 96144
+          }
+        ],
+        "note": ""
+      },
+      {
+        "case_id": "pin_swap-01",
+        "failure_class": "pin_swap",
+        "failure_class_label": "引脚对调（交换 PAD_NET / 网络名）",
+        "mechanism": "exchange_pad_net",
+        "seed": 8675309,
+        "target": {
+          "kind": "pad-net-name-exchange",
+          "a": {
+            "designator": "D1",
+            "pad": "2",
+            "pad_id": "e15",
+            "from_net": "GND",
+            "to_net": "$1N1"
+          },
+          "b": {
+            "designator": "D1",
+            "pad": "1",
+            "pad_id": "e16",
+            "from_net": "$1N1",
+            "to_net": "GND"
+          }
+        },
+        "magnitude": {
+          "action": "swap_network_names",
+          "network_a": "GND",
+          "network_b": "$1N1"
+        },
+        "check": "check2",
+        "detection": {
+          "kinds": [
+            "POLARITY_NET_SUSPECT",
+            "PIN_NET_COLLAPSE"
+          ],
+          "designators": [
+            "D1"
+          ]
+        },
+        "artifacts": [
+          {
+            "path": "pin_swap/pin_swap-01.epcb2",
+            "sha256": "6ab14f4eb7dcf012d953d91734096db5a23f3c9707add4a8463e944236e72d76",
+            "bytes": 96139
+          },
+          {
+            "path": "pin_swap/pin_swap-01.esch2",
+            "sha256": "6de224117ec0d483bd00a3df4c0c6030506df024f56d35e087e83622372bd8b4",
+            "bytes": 182587
+          }
+        ],
+        "note": "通过 PAD_NET.body.padNet 交换网络；不改 PAD 几何、焊盘编号或原理图。"
+      },
+      {
+        "case_id": "pin_swap-02",
+        "failure_class": "pin_swap",
+        "failure_class_label": "引脚对调（交换 PAD_NET / 网络名）",
+        "mechanism": "exchange_pad_net",
+        "seed": 8675310,
+        "target": {
+          "kind": "pad-net-name-exchange",
+          "a": {
+            "designator": "D1",
+            "pad": "2",
+            "pad_id": "e15",
+            "from_net": "GND",
+            "to_net": "VCC"
+          },
+          "b": {
+            "designator": "R1",
+            "pad": "1",
+            "pad_id": "e8",
+            "from_net": "VCC",
+            "to_net": "GND"
+          }
+        },
+        "magnitude": {
+          "action": "swap_network_names",
+          "network_a": "GND",
+          "network_b": "VCC"
+        },
+        "check": "check2",
+        "detection": {
+          "kinds": [
+            "POLARITY_NET_SUSPECT",
+            "PIN_NET_COLLAPSE"
+          ],
+          "designators": [
+            "D1",
+            "R1"
+          ]
+        },
+        "artifacts": [
+          {
+            "path": "pin_swap/pin_swap-02.epcb2",
+            "sha256": "966dcc16b428d15e3bee30e85984c83ca6e84d1b13c29464be53f522240cc464",
+            "bytes": 96139
+          },
+          {
+            "path": "pin_swap/pin_swap-02.esch2",
+            "sha256": "6de224117ec0d483bd00a3df4c0c6030506df024f56d35e087e83622372bd8b4",
+            "bytes": 182587
+          }
+        ],
+        "note": "通过 PAD_NET.body.padNet 交换网络；不改 PAD 几何、焊盘编号或原理图。"
+      },
+      {
+        "case_id": "pin_swap-03",
+        "failure_class": "pin_swap",
+        "failure_class_label": "引脚对调（交换 PAD_NET / 网络名）",
+        "mechanism": "exchange_pad_net",
+        "seed": 8675311,
+        "target": {
+          "kind": "pad-net-name-exchange",
+          "a": {
+            "designator": "D1",
+            "pad": "1",
+            "pad_id": "e16",
+            "from_net": "$1N1",
+            "to_net": "VCC"
+          },
+          "b": {
+            "designator": "R1",
+            "pad": "1",
+            "pad_id": "e8",
+            "from_net": "VCC",
+            "to_net": "$1N1"
+          }
+        },
+        "magnitude": {
+          "action": "swap_network_names",
+          "network_a": "$1N1",
+          "network_b": "VCC"
+        },
+        "check": "check2",
+        "detection": {
+          "kinds": [
+            "POLARITY_NET_SUSPECT",
+            "PIN_NET_COLLAPSE"
+          ],
+          "designators": [
+            "D1",
+            "R1"
+          ]
+        },
+        "artifacts": [
+          {
+            "path": "pin_swap/pin_swap-03.epcb2",
+            "sha256": "aefce3ef8bdd72e7b77c410322f3a34201c18e800d8a438a8027b4f4d715c99b",
+            "bytes": 96139
+          },
+          {
+            "path": "pin_swap/pin_swap-03.esch2",
+            "sha256": "6de224117ec0d483bd00a3df4c0c6030506df024f56d35e087e83622372bd8b4",
+            "bytes": 182587
+          }
+        ],
+        "note": "通过 PAD_NET.body.padNet 交换网络；不改 PAD 几何、焊盘编号或原理图。"
+      },
+      {
+        "case_id": "pin_swap-04",
+        "failure_class": "pin_swap",
+        "failure_class_label": "引脚对调（交换 PAD_NET / 网络名）",
+        "mechanism": "exchange_pad_net",
+        "seed": 8675312,
+        "target": {
+          "kind": "pad-net-name-exchange",
+          "a": {
+            "designator": "D1",
+            "pad": "2",
+            "pad_id": "e15",
+            "from_net": "GND",
+            "to_net": "$1N1"
+          },
+          "b": {
+            "designator": "R1",
+            "pad": "2",
+            "pad_id": "e7",
+            "from_net": "$1N1",
+            "to_net": "GND"
+          }
+        },
+        "magnitude": {
+          "action": "swap_network_names",
+          "network_a": "GND",
+          "network_b": "$1N1"
+        },
+        "check": "check2",
+        "detection": {
+          "kinds": [
+            "POLARITY_NET_SUSPECT",
+            "PIN_NET_COLLAPSE"
+          ],
+          "designators": [
+            "D1",
+            "R1"
+          ]
+        },
+        "artifacts": [
+          {
+            "path": "pin_swap/pin_swap-04.epcb2",
+            "sha256": "5f3d13397d10162c31ba5f31bedf93de421db1de43bb4413f825e8d9c8971945",
+            "bytes": 96139
+          },
+          {
+            "path": "pin_swap/pin_swap-04.esch2",
+            "sha256": "6de224117ec0d483bd00a3df4c0c6030506df024f56d35e087e83622372bd8b4",
+            "bytes": 182587
+          }
+        ],
+        "note": "通过 PAD_NET.body.padNet 交换网络；不改 PAD 几何、焊盘编号或原理图。"
+      },
+      {
+        "case_id": "pin_swap-05",
+        "failure_class": "pin_swap",
+        "failure_class_label": "引脚对调（交换 PAD_NET / 网络名）",
+        "mechanism": "exchange_symbol_pin_numbers",
+        "seed": 8675313,
+        "target": {
+          "kind": "symbol-pin-number-exchange",
+          "designator": "D1",
+          "part_id": "KT-0603R.1",
+          "a": {
+            "pin": "1"
+          },
+          "b": {
+            "pin": "2"
+          }
+        },
+        "magnitude": {
+          "action": "exchange_pin_number_labels",
+          "pins": [
+            "1",
+            "2"
+          ]
+        },
+        "check": "check2",
+        "detection": {
+          "kinds": [
+            "PIN_FUNCTION_MISMATCH",
+            "POLARITY_NET_SUSPECT"
+          ],
+          "designators": [
+            "D1"
+          ]
+        },
+        "artifacts": [
+          {
+            "path": "pin_swap/pin_swap-05.epcb2",
+            "sha256": "034c99b76936d73732273de37c48457b7acbc252480969d027d71846aff1c6ba",
+            "bytes": 96139
+          },
+          {
+            "path": "pin_swap/pin_swap-05.esch2",
+            "sha256": "7353e9dfe6b6394d5cd4cd22547d3b11084e1c0c8e9d1e5daa68d1f7fbff6d7f",
+            "bytes": 182587
+          }
+        ],
+        "note": "交换 D1 符号引脚 1/2 的 Pin Number 属性；不改 PAD 网络与几何。仅对非对称极性器件注入，避免对称电阻的等价交换。"
+      },
+      {
+        "case_id": "via_failure-01",
+        "failure_class": "via_failure",
+        "failure_class_label": "过孔失效（删 VIA / 位置漂移）",
+        "mechanism": "delete_via",
+        "seed": 8675309,
+        "target": {
+          "kind": "via",
+          "via_id": "521e6f62e8a0c5d3",
+          "net": "$1N1",
+          "center_mil": [
+            200.0,
+            -185.0
+          ],
+          "action": "delete"
+        },
+        "magnitude": {
+          "action": "delete"
+        },
+        "check": "check4",
+        "detection": {
+          "kinds": [
+            "DRILL_HOLE_EXTRA",
+            "DRILL_HOLE_MISSING"
+          ],
+          "near_coordinates_mm": [
+            [
+              5.08,
+              -4.699
+            ]
+          ],
+          "near_tol_mm": 0.02
+        },
+        "artifacts": [
+          {
+            "path": "via_failure/via_failure-01.epcb2",
+            "sha256": "e0f56bf13120544940378df6a063be25a34e8827c280726ee40c88372e07d433",
+            "bytes": 95826
+          }
+        ],
+        "note": "删除 VIA 后生产包钻孔点没有同步删除；检查④把它判为多余孔。"
+      },
+      {
+        "case_id": "via_failure-02",
+        "failure_class": "via_failure",
+        "failure_class_label": "过孔失效（删 VIA / 位置漂移）",
+        "mechanism": "drift_px_positive",
+        "seed": 8675310,
+        "target": {
+          "kind": "via",
+          "via_id": "521e6f62e8a0c5d3",
+          "net": "$1N1",
+          "center_mil": [
+            200.0,
+            -185.0
+          ],
+          "new_center_mil": [
+            205.0,
+            -185.0
+          ]
+        },
+        "magnitude": {
+          "dx_mil": 5.0,
+          "dy_mil": 0.0,
+          "delta_mm": 0.127
+        },
+        "check": "check4",
+        "detection": {
+          "kinds": [
+            "DRILL_HOLE_EXTRA",
+            "DRILL_HOLE_MISSING"
+          ],
+          "near_coordinates_mm": [
+            [
+              5.08,
+              -4.699
+            ],
+            [
+              5.207,
+              -4.699
+            ]
+          ],
+          "near_tol_mm": 0.02
+        },
+        "artifacts": [
+          {
+            "path": "via_failure/via_failure-02.epcb2",
+            "sha256": "caeccb87a7d4c1256d9f752a78c23441a25451719d7b4df67bd1d0cdee1118c2",
+            "bytes": 96143
+          }
+        ],
+        "note": "VIA 保留；新旧坐标都可能成为源工程与钻孔文件的错配。"
+      },
+      {
+        "case_id": "via_failure-03",
+        "failure_class": "via_failure",
+        "failure_class_label": "过孔失效（删 VIA / 位置漂移）",
+        "mechanism": "drift_py_positive",
+        "seed": 8675311,
+        "target": {
+          "kind": "via",
+          "via_id": "521e6f62e8a0c5d3",
+          "net": "$1N1",
+          "center_mil": [
+            200.0,
+            -185.0
+          ],
+          "new_center_mil": [
+            200.0,
+            -180.0
+          ]
+        },
+        "magnitude": {
+          "dx_mil": 0.0,
+          "dy_mil": 5.0,
+          "delta_mm": 0.127
+        },
+        "check": "check4",
+        "detection": {
+          "kinds": [
+            "DRILL_HOLE_EXTRA",
+            "DRILL_HOLE_MISSING"
+          ],
+          "near_coordinates_mm": [
+            [
+              5.08,
+              -4.699
+            ],
+            [
+              5.08,
+              -4.572
+            ]
+          ],
+          "near_tol_mm": 0.02
+        },
+        "artifacts": [
+          {
+            "path": "via_failure/via_failure-03.epcb2",
+            "sha256": "92b44e5c2783c48defee70ca22b0a8302e9eae7cf6d972b42749b8cc9cffd777",
+            "bytes": 96143
+          }
+        ],
+        "note": "VIA 保留；新旧坐标都可能成为源工程与钻孔文件的错配。"
+      },
+      {
+        "case_id": "via_failure-04",
+        "failure_class": "via_failure",
+        "failure_class_label": "过孔失效（删 VIA / 位置漂移）",
+        "mechanism": "drift_px_negative",
+        "seed": 8675312,
+        "target": {
+          "kind": "via",
+          "via_id": "521e6f62e8a0c5d3",
+          "net": "$1N1",
+          "center_mil": [
+            200.0,
+            -185.0
+          ],
+          "new_center_mil": [
+            195.0,
+            -185.0
+          ]
+        },
+        "magnitude": {
+          "dx_mil": -5.0,
+          "dy_mil": 0.0,
+          "delta_mm": 0.127
+        },
+        "check": "check4",
+        "detection": {
+          "kinds": [
+            "DRILL_HOLE_EXTRA",
+            "DRILL_HOLE_MISSING"
+          ],
+          "near_coordinates_mm": [
+            [
+              5.08,
+              -4.699
+            ],
+            [
+              4.953,
+              -4.699
+            ]
+          ],
+          "near_tol_mm": 0.02
+        },
+        "artifacts": [
+          {
+            "path": "via_failure/via_failure-04.epcb2",
+            "sha256": "6a535adb284d5afc94b50b69168e394f3bcbe1b6209680fec213625950b25cf4",
+            "bytes": 96143
+          }
+        ],
+        "note": "VIA 保留；新旧坐标都可能成为源工程与钻孔文件的错配。"
+      },
+      {
+        "case_id": "via_failure-05",
+        "failure_class": "via_failure",
+        "failure_class_label": "过孔失效（删 VIA / 位置漂移）",
+        "mechanism": "drift_py_negative",
+        "seed": 8675313,
+        "target": {
+          "kind": "via",
+          "via_id": "521e6f62e8a0c5d3",
+          "net": "$1N1",
+          "center_mil": [
+            200.0,
+            -185.0
+          ],
+          "new_center_mil": [
+            200.0,
+            -190.0
+          ]
+        },
+        "magnitude": {
+          "dx_mil": 0.0,
+          "dy_mil": -5.0,
+          "delta_mm": 0.127
+        },
+        "check": "check4",
+        "detection": {
+          "kinds": [
+            "DRILL_HOLE_EXTRA",
+            "DRILL_HOLE_MISSING"
+          ],
+          "near_coordinates_mm": [
+            [
+              5.08,
+              -4.699
+            ],
+            [
+              5.08,
+              -4.826
+            ]
+          ],
+          "near_tol_mm": 0.02
+        },
+        "artifacts": [
+          {
+            "path": "via_failure/via_failure-05.epcb2",
+            "sha256": "4204d8fb9508768ee1d6fd60ec5aea13c28bd120c2a937fc69c260e94f5b26bc",
+            "bytes": 96143
+          }
+        ],
+        "note": "VIA 保留；新旧坐标都可能成为源工程与钻孔文件的错配。"
+      },
+      {
+        "case_id": "package_drift-01",
+        "failure_class": "package_drift",
+        "failure_class_label": "生产包漂移",
+        "mechanism": "delete_bom_row",
+        "seed": 8675309,
+        "target": {
+          "kind": "bom",
+          "path": "BOM_cli-demo.csv",
+          "action": "delete_row",
+          "deleted_designator": "D1"
+        },
+        "magnitude": {
+          "info": {
+            "action": "delete_row",
+            "deleted_designator": "D1"
+          }
+        },
+        "check": "check4",
+        "detection": {
+          "kinds": [
+            "BOM_DEVICE_MISSING"
+          ],
+          "designators": [
+            "D1"
+          ]
+        },
+        "artifacts": [
+          {
+            "path": "package_drift/package_drift-01/BOM_cli-demo.csv",
+            "sha256": "a9ab2eb2b5bb90a57a415f7c1c104e518908e186abdfba3b14e678962ada73b6",
+            "bytes": 334
+          },
+          {
+            "path": "package_drift/package_drift-01/Gerber_cli-demo.zip",
+            "sha256": "ef46fb49c998e8c046e3b79fc7751e4344758149f72ce7969851ea92c26ee34d",
+            "bytes": 7955
+          },
+          {
+            "path": "package_drift/package_drift-01/PickAndPlace_cli-demo.csv",
+            "sha256": "7bd25713f78506371618d08b8b03792ee559d81edd8824643f390d60ed48c0e1",
+            "bytes": 1052
+          },
+          {
+            "path": "package_drift/package_drift-01/README.md",
+            "sha256": "128a8eab266983a75620a2c10970781014c31de0e8387f540aa6d8357c18ee91",
+            "bytes": 3246
+          }
+        ],
+        "note": ""
+      },
+      {
+        "case_id": "package_drift-02",
+        "failure_class": "package_drift",
+        "failure_class_label": "生产包漂移",
+        "mechanism": "rename_bom_designator",
+        "seed": 8675310,
+        "target": {
+          "kind": "bom",
+          "path": "BOM_cli-demo.csv",
+          "action": "rename_row",
+          "from": "D1",
+          "to": "D1X"
+        },
+        "magnitude": {
+          "info": {
+            "action": "rename_row",
+            "from": "D1",
+            "to": "D1X"
+          }
+        },
+        "check": "check4",
+        "detection": {
+          "kinds": [
+            "BOM_DEVICE_MISSING",
+            "BOM_DEVICE_EXTRA"
+          ],
+          "designators": [
+            "D1",
+            "D1X"
+          ]
+        },
+        "artifacts": [
+          {
+            "path": "package_drift/package_drift-02/BOM_cli-demo.csv",
+            "sha256": "99ebd7cd237bc57f0d188432a9ff1bd22aab9a3ba2bea964daa6a64f16deb7c4",
+            "bytes": 468
+          },
+          {
+            "path": "package_drift/package_drift-02/Gerber_cli-demo.zip",
+            "sha256": "ef46fb49c998e8c046e3b79fc7751e4344758149f72ce7969851ea92c26ee34d",
+            "bytes": 7955
+          },
+          {
+            "path": "package_drift/package_drift-02/PickAndPlace_cli-demo.csv",
+            "sha256": "7bd25713f78506371618d08b8b03792ee559d81edd8824643f390d60ed48c0e1",
+            "bytes": 1052
+          },
+          {
+            "path": "package_drift/package_drift-02/README.md",
+            "sha256": "128a8eab266983a75620a2c10970781014c31de0e8387f540aa6d8357c18ee91",
+            "bytes": 3246
+          }
+        ],
+        "note": ""
+      },
+      {
+        "case_id": "package_drift-03",
+        "failure_class": "package_drift",
+        "failure_class_label": "生产包漂移",
+        "mechanism": "shift_pick_and_place_position",
+        "seed": 8675311,
+        "target": {
+          "kind": "pick_and_place",
+          "path": "PickAndPlace_cli-demo.csv",
+          "action": "shift_mid_x",
+          "from_mm": 5.25,
+          "to_mm": 6.25,
+          "delta_mm": 1.0
+        },
+        "magnitude": {
+          "delta_mm": 1.0
+        },
+        "check": "check4",
+        "detection": {
+          "kinds": [
+            "PICKPLACE_POSITION_DEVIATION"
+          ],
+          "designators": [
+            "D1"
+          ]
+        },
+        "artifacts": [
+          {
+            "path": "package_drift/package_drift-03/BOM_cli-demo.csv",
+            "sha256": "f9521fd1fcbb0cd7f74028765d42b600f3b250807d887a8f3dbce86141ba2a58",
+            "bytes": 466
+          },
+          {
+            "path": "package_drift/package_drift-03/Gerber_cli-demo.zip",
+            "sha256": "ef46fb49c998e8c046e3b79fc7751e4344758149f72ce7969851ea92c26ee34d",
+            "bytes": 7955
+          },
+          {
+            "path": "package_drift/package_drift-03/PickAndPlace_cli-demo.csv",
+            "sha256": "9b8f6257720a6ece852e3aa551478a9130359209b3282430e26b3c52f5a22ef4",
+            "bytes": 1054
+          },
+          {
+            "path": "package_drift/package_drift-03/README.md",
+            "sha256": "128a8eab266983a75620a2c10970781014c31de0e8387f540aa6d8357c18ee91",
+            "bytes": 3246
+          }
+        ],
+        "note": ""
+      },
+      {
+        "case_id": "package_drift-04",
+        "failure_class": "package_drift",
+        "failure_class_label": "生产包漂移",
+        "mechanism": "gerber_pad_endpoint_shift",
+        "seed": 8675312,
+        "target": {
+          "kind": "gerber",
+          "path": "Gerber_cli-demo.zip",
+          "member": "Gerber_TopLayer.GTL",
+          "action": "shift_pad_endpoint",
+          "line": "G01X449956Y-582807D03*",
+          "from_mm": [
+            4.49956,
+            -5.82807
+          ],
+          "to_mm": [
+            4.99956,
+            -5.82807
+          ],
+          "delta_mm": 0.5
+        },
+        "magnitude": {
+          "delta_mm": 0.5
+        },
+        "check": "check4",
+        "detection": {
+          "kinds": [
+            "GERBER_PAD_MISSING",
+            "GERBER_PAD_EXTRA"
+          ]
+        },
+        "artifacts": [
+          {
+            "path": "package_drift/package_drift-04/BOM_cli-demo.csv",
+            "sha256": "f9521fd1fcbb0cd7f74028765d42b600f3b250807d887a8f3dbce86141ba2a58",
+            "bytes": 466
+          },
+          {
+            "path": "package_drift/package_drift-04/Gerber_cli-demo.zip",
+            "sha256": "10f99431c4b682a142e03485de7f6e5ef50ae1d8cf852f5e0882b0adb12d47d7",
+            "bytes": 7925
+          },
+          {
+            "path": "package_drift/package_drift-04/PickAndPlace_cli-demo.csv",
+            "sha256": "7bd25713f78506371618d08b8b03792ee559d81edd8824643f390d60ed48c0e1",
+            "bytes": 1052
+          },
+          {
+            "path": "package_drift/package_drift-04/README.md",
+            "sha256": "128a8eab266983a75620a2c10970781014c31de0e8387f540aa6d8357c18ee91",
+            "bytes": 3246
+          }
+        ],
+        "note": ""
+      },
+      {
+        "case_id": "package_drift-05",
+        "failure_class": "package_drift",
+        "failure_class_label": "生产包漂移",
+        "mechanism": "gerber_pad_endpoint_shift",
+        "seed": 8675313,
+        "target": {
+          "kind": "gerber",
+          "path": "Gerber_cli-demo.zip",
+          "member": "Gerber_TopLayer.GTL",
+          "action": "shift_pad_endpoint",
+          "line": "G01X599968Y-582807D03*",
+          "from_mm": [
+            5.99968,
+            -5.82807
+          ],
+          "to_mm": [
+            5.49968,
+            -5.82807
+          ],
+          "delta_mm": -0.5
+        },
+        "magnitude": {
+          "delta_mm": -0.5
+        },
+        "check": "check4",
+        "detection": {
+          "kinds": [
+            "GERBER_PAD_MISSING",
+            "GERBER_PAD_EXTRA"
+          ]
+        },
+        "artifacts": [
+          {
+            "path": "package_drift/package_drift-05/BOM_cli-demo.csv",
+            "sha256": "f9521fd1fcbb0cd7f74028765d42b600f3b250807d887a8f3dbce86141ba2a58",
+            "bytes": 466
+          },
+          {
+            "path": "package_drift/package_drift-05/Gerber_cli-demo.zip",
+            "sha256": "2400ac429577f67fe0570991e98075107c0128a2af5808ed1a7e0aa87f8bba99",
+            "bytes": 7925
+          },
+          {
+            "path": "package_drift/package_drift-05/PickAndPlace_cli-demo.csv",
+            "sha256": "7bd25713f78506371618d08b8b03792ee559d81edd8824643f390d60ed48c0e1",
+            "bytes": 1052
+          },
+          {
+            "path": "package_drift/package_drift-05/README.md",
+            "sha256": "128a8eab266983a75620a2c10970781014c31de0e8387f540aa6d8357c18ee91",
+            "bytes": 3246
+          }
+        ],
+        "note": ""
+      }
+    ]
+  },
+  "cases": [
+    {
+      "case_id": "open_circuit-01",
+      "failure_class": "open_circuit",
+      "failure_class_label": "开路（删/移走线段）",
+      "mechanism": "delete_line",
+      "check": "check1",
+      "seed": 8675309,
+      "target": {
+        "kind": "schematic-line",
+        "line_id": "fa4da7def2e1dcee",
+        "coordinates": [
+          [
+            280.0,
+            300.0
+          ],
+          [
+            250.0,
+            300.0
+          ]
+        ],
+        "line_bbox": [
+          250.0,
+          300.0,
+          280.0,
+          300.0
+        ]
+      },
+      "magnitude": {
+        "action": "delete"
+      },
+      "expected_kinds": [
+        "NET_FLAG_UNATTACHED",
+        "PIN_UNCONNECTED",
+        "WIRE_ENDPOINT_NEAR_MISS"
+      ],
+      "detected": true,
+      "matched_findings": [
+        {
+          "kind": "NET_FLAG_UNATTACHED",
+          "severity": null,
+          "net": "VCC",
+          "designator": null,
+          "message": "网络标号 VCC 在 (280,300) 未落在任何导线段上——仅与引脚坐标重合不构成连接",
+          "detail": {
+            "component_id": "d28a8ade45cd0fed"
+          }
+        },
+        {
+          "kind": "PIN_UNCONNECTED",
+          "severity": null,
+          "net": null,
+          "designator": null,
+          "message": "器件 R1 有引脚在 (280,300) 未落在任何导线段上",
+          "detail": {
+            "designator": "R1",
+            "part_id": "0603WAF1002T5E.1",
+            "component_id": "082aed1b23535510"
+          }
+        }
+      ],
+      "findings": [
+        {
+          "kind": "NET_FLAG_UNATTACHED",
+          "severity": null,
+          "net": "VCC",
+          "designator": null,
+          "message": "网络标号 VCC 在 (280,300) 未落在任何导线段上——仅与引脚坐标重合不构成连接",
+          "detail": {
+            "component_id": "d28a8ade45cd0fed"
+          }
+        },
+        {
+          "kind": "PIN_UNCONNECTED",
+          "severity": null,
+          "net": null,
+          "designator": null,
+          "message": "器件 R1 有引脚在 (280,300) 未落在任何导线段上",
+          "detail": {
+            "designator": "R1",
+            "part_id": "0603WAF1002T5E.1",
+            "component_id": "082aed1b23535510"
+          }
+        }
+      ],
+      "summary": null,
+      "note": "原理图删除或平移有效 LINE；不改 WIRE 分组壳。"
+    },
+    {
+      "case_id": "open_circuit-02",
+      "failure_class": "open_circuit",
+      "failure_class_label": "开路（删/移走线段）",
+      "mechanism": "delete_line",
+      "check": "check1",
+      "seed": 8675310,
+      "target": {
+        "kind": "schematic-line",
+        "line_id": "c864037b41fab945",
+        "coordinates": [
+          [
+            320.0,
+            300.0
+          ],
+          [
+            480.0,
+            300.0
+          ]
+        ],
+        "line_bbox": [
+          320.0,
+          300.0,
+          480.0,
+          300.0
+        ]
+      },
+      "magnitude": {
+        "action": "delete"
+      },
+      "expected_kinds": [
+        "NET_FLAG_UNATTACHED",
+        "PIN_UNCONNECTED",
+        "WIRE_ENDPOINT_NEAR_MISS"
+      ],
+      "detected": true,
+      "matched_findings": [
+        {
+          "kind": "PIN_UNCONNECTED",
+          "severity": null,
+          "net": null,
+          "designator": null,
+          "message": "器件 R1 有引脚在 (320,300) 未落在任何导线段上",
+          "detail": {
+            "designator": "R1",
+            "part_id": "0603WAF1002T5E.1",
+            "component_id": "082aed1b23535510"
+          }
+        },
+        {
+          "kind": "PIN_UNCONNECTED",
+          "severity": null,
+          "net": null,
+          "designator": null,
+          "message": "器件 D1 有引脚在 (480,300) 未落在任何导线段上",
+          "detail": {
+            "designator": "D1",
+            "part_id": "KT-0603R.1",
+            "component_id": "24945e43db35f4d7"
+          }
+        }
+      ],
+      "findings": [
+        {
+          "kind": "PIN_UNCONNECTED",
+          "severity": null,
+          "net": null,
+          "designator": null,
+          "message": "器件 R1 有引脚在 (320,300) 未落在任何导线段上",
+          "detail": {
+            "designator": "R1",
+            "part_id": "0603WAF1002T5E.1",
+            "component_id": "082aed1b23535510"
+          }
+        },
+        {
+          "kind": "PIN_UNCONNECTED",
+          "severity": null,
+          "net": null,
+          "designator": null,
+          "message": "器件 D1 有引脚在 (480,300) 未落在任何导线段上",
+          "detail": {
+            "designator": "D1",
+            "part_id": "KT-0603R.1",
+            "component_id": "24945e43db35f4d7"
+          }
+        }
+      ],
+      "summary": null,
+      "note": "原理图删除或平移有效 LINE；不改 WIRE 分组壳。"
+    },
+    {
+      "case_id": "open_circuit-03",
+      "failure_class": "open_circuit",
+      "failure_class_label": "开路（删/移走线段）",
+      "mechanism": "delete_line",
+      "check": "check1",
+      "seed": 8675311,
+      "target": {
+        "kind": "schematic-line",
+        "line_id": "2581fcb147c905ca",
+        "coordinates": [
+          [
+            520.0,
+            300.0
+          ],
+          [
+            550.0,
+            300.0
+          ]
+        ],
+        "line_bbox": [
+          520.0,
+          300.0,
+          550.0,
+          300.0
+        ]
+      },
+      "magnitude": {
+        "action": "delete"
+      },
+      "expected_kinds": [
+        "NET_FLAG_UNATTACHED",
+        "PIN_UNCONNECTED",
+        "WIRE_ENDPOINT_NEAR_MISS"
+      ],
+      "detected": true,
+      "matched_findings": [
+        {
+          "kind": "NET_FLAG_UNATTACHED",
+          "severity": null,
+          "net": "GND",
+          "designator": null,
+          "message": "网络标号 GND 在 (520,300) 未落在任何导线段上——仅与引脚坐标重合不构成连接",
+          "detail": {
+            "component_id": "f9dd88adc262fe6b"
+          }
+        },
+        {
+          "kind": "PIN_UNCONNECTED",
+          "severity": null,
+          "net": null,
+          "designator": null,
+          "message": "器件 D1 有引脚在 (520,300) 未落在任何导线段上",
+          "detail": {
+            "designator": "D1",
+            "part_id": "KT-0603R.1",
+            "component_id": "24945e43db35f4d7"
+          }
+        }
+      ],
+      "findings": [
+        {
+          "kind": "NET_FLAG_UNATTACHED",
+          "severity": null,
+          "net": "GND",
+          "designator": null,
+          "message": "网络标号 GND 在 (520,300) 未落在任何导线段上——仅与引脚坐标重合不构成连接",
+          "detail": {
+            "component_id": "f9dd88adc262fe6b"
+          }
+        },
+        {
+          "kind": "PIN_UNCONNECTED",
+          "severity": null,
+          "net": null,
+          "designator": null,
+          "message": "器件 D1 有引脚在 (520,300) 未落在任何导线段上",
+          "detail": {
+            "designator": "D1",
+            "part_id": "KT-0603R.1",
+            "component_id": "24945e43db35f4d7"
+          }
+        }
+      ],
+      "summary": null,
+      "note": "原理图删除或平移有效 LINE；不改 WIRE 分组壳。"
+    },
+    {
+      "case_id": "open_circuit-04",
+      "failure_class": "open_circuit",
+      "failure_class_label": "开路（删/移走线段）",
+      "mechanism": "translate_line_endpoint",
+      "check": "check1",
+      "seed": 8675312,
+      "target": {
+        "kind": "schematic-line",
+        "line_id": "c864037b41fab945",
+        "coordinates": [
+          [
+            326.0,
+            300.0
+          ],
+          [
+            320.0,
+            300.0
+          ]
+        ],
+        "pins_affected": [
+          [
+            320.0,
+            300.0
+          ]
+        ]
+      },
+      "magnitude": {
+        "field": "startX",
+        "from": 320.0,
+        "to": 326.0,
+        "delta_canvas_units": 6.0
+      },
+      "expected_kinds": [
+        "NET_FLAG_UNATTACHED",
+        "PIN_UNCONNECTED",
+        "WIRE_ENDPOINT_NEAR_MISS"
+      ],
+      "detected": true,
+      "matched_findings": [
+        {
+          "kind": "PIN_UNCONNECTED",
+          "severity": null,
+          "net": null,
+          "designator": null,
+          "message": "器件 R1 有引脚在 (320,300) 未落在任何导线段上",
+          "detail": {
+            "designator": "R1",
+            "part_id": "0603WAF1002T5E.1",
+            "component_id": "082aed1b23535510"
+          }
+        },
+        {
+          "kind": "WIRE_ENDPOINT_NEAR_MISS",
+          "severity": null,
+          "net": null,
+          "designator": null,
+          "message": "导线端点 (326,300) 距连接点 (320,300) 仅 6.0 单位却未接上（疑似差一点没连上）",
+          "detail": {
+            "wire_id": "502da926e2406f5c",
+            "target": [
+              320.0,
+              300.0
+            ],
+            "distance": 6.0
+          }
+        }
+      ],
+      "findings": [
+        {
+          "kind": "PIN_UNCONNECTED",
+          "severity": null,
+          "net": null,
+          "designator": null,
+          "message": "器件 R1 有引脚在 (320,300) 未落在任何导线段上",
+          "detail": {
+            "designator": "R1",
+            "part_id": "0603WAF1002T5E.1",
+            "component_id": "082aed1b23535510"
+          }
+        },
+        {
+          "kind": "WIRE_ENDPOINT_NEAR_MISS",
+          "severity": null,
+          "net": null,
+          "designator": null,
+          "message": "导线端点 (326,300) 距连接点 (320,300) 仅 6.0 单位却未接上（疑似差一点没连上）",
+          "detail": {
+            "wire_id": "502da926e2406f5c",
+            "target": [
+              320.0,
+              300.0
+            ],
+            "distance": 6.0
+          }
+        }
+      ],
+      "summary": null,
+      "note": "原理图删除或平移有效 LINE；不改 WIRE 分组壳。"
+    },
+    {
+      "case_id": "open_circuit-05",
+      "failure_class": "open_circuit",
+      "failure_class_label": "开路（删/移走线段）",
+      "mechanism": "translate_line_endpoint",
+      "check": "check1",
+      "seed": 8675313,
+      "target": {
+        "kind": "schematic-line",
+        "line_id": "2581fcb147c905ca",
+        "coordinates": [
+          [
+            526.0,
+            300.0
+          ],
+          [
+            520.0,
+            300.0
+          ]
+        ],
+        "pins_affected": [
+          [
+            520.0,
+            300.0
+          ]
+        ]
+      },
+      "magnitude": {
+        "field": "startX",
+        "from": 520.0,
+        "to": 526.0,
+        "delta_canvas_units": 6.0
+      },
+      "expected_kinds": [
+        "NET_FLAG_UNATTACHED",
+        "PIN_UNCONNECTED",
+        "WIRE_ENDPOINT_NEAR_MISS"
+      ],
+      "detected": true,
+      "matched_findings": [
+        {
+          "kind": "NET_FLAG_UNATTACHED",
+          "severity": null,
+          "net": "GND",
+          "designator": null,
+          "message": "网络标号 GND 在 (520,300) 未落在任何导线段上——仅与引脚坐标重合不构成连接",
+          "detail": {
+            "component_id": "f9dd88adc262fe6b"
+          }
+        },
+        {
+          "kind": "PIN_UNCONNECTED",
+          "severity": null,
+          "net": null,
+          "designator": null,
+          "message": "器件 D1 有引脚在 (520,300) 未落在任何导线段上",
+          "detail": {
+            "designator": "D1",
+            "part_id": "KT-0603R.1",
+            "component_id": "24945e43db35f4d7"
+          }
+        },
+        {
+          "kind": "WIRE_ENDPOINT_NEAR_MISS",
+          "severity": null,
+          "net": null,
+          "designator": null,
+          "message": "导线端点 (526,300) 距连接点 (520,300) 仅 6.0 单位却未接上（疑似差一点没连上）",
+          "detail": {
+            "wire_id": "2cdbb4f2fd006e0d",
+            "target": [
+              520.0,
+              300.0
+            ],
+            "distance": 6.0
+          }
+        }
+      ],
+      "findings": [
+        {
+          "kind": "NET_FLAG_UNATTACHED",
+          "severity": null,
+          "net": "GND",
+          "designator": null,
+          "message": "网络标号 GND 在 (520,300) 未落在任何导线段上——仅与引脚坐标重合不构成连接",
+          "detail": {
+            "component_id": "f9dd88adc262fe6b"
+          }
+        },
+        {
+          "kind": "PIN_UNCONNECTED",
+          "severity": null,
+          "net": null,
+          "designator": null,
+          "message": "器件 D1 有引脚在 (520,300) 未落在任何导线段上",
+          "detail": {
+            "designator": "D1",
+            "part_id": "KT-0603R.1",
+            "component_id": "24945e43db35f4d7"
+          }
+        },
+        {
+          "kind": "WIRE_ENDPOINT_NEAR_MISS",
+          "severity": null,
+          "net": null,
+          "designator": null,
+          "message": "导线端点 (526,300) 距连接点 (520,300) 仅 6.0 单位却未接上（疑似差一点没连上）",
+          "detail": {
+            "wire_id": "2cdbb4f2fd006e0d",
+            "target": [
+              520.0,
+              300.0
+            ],
+            "distance": 6.0
+          }
+        },
+        {
+          "kind": "FLOATING_WIRE",
+          "severity": null,
+          "net": null,
+          "designator": null,
+          "message": "导线分量上既无器件引脚也无网络标号（悬空导线）",
+          "detail": {
+            "wire_ids": [
+              "2cdbb4f2fd006e0d"
+            ]
+          }
+        }
+      ],
+      "summary": null,
+      "note": "原理图删除或平移有效 LINE；不改 WIRE 分组壳。"
+    },
+    {
+      "case_id": "foreign_short-01",
+      "failure_class": "foreign_short",
+      "failure_class_label": "异网短路",
+      "mechanism": "relocate_line_onto_foreign_net",
+      "check": "check3",
+      "seed": 8675309,
+      "target": {
+        "kind": "line-relocated",
+        "source_line_id": "7a3077466510ddd9",
+        "target_line_id": "eac46fcae6f8a8f5",
+        "source_net": "GND",
+        "target_net": "$1N1",
+        "target_segment": [
+          [
+            87.2,
+            -185.0
+          ],
+          [
+            200.0,
+            -185.0
+          ]
+        ]
+      },
+      "magnitude": {
+        "action": "full_segment_overlap",
+        "target_segment": [
+          [
+            87.2,
+            -185.0
+          ],
+          [
+            200.0,
+            -185.0
+          ]
+        ]
+      },
+      "expected_kinds": [
+        "FOREIGN_NET_SHORT"
+      ],
+      "detected": true,
+      "matched_findings": [
+        {
+          "kind": "FOREIGN_NET_SHORT",
+          "severity": null,
+          "net": "$1N1",
+          "designator": null,
+          "message": "异网元素 LINE '$1N1' 与 LINE 'GND' 接触/重叠（间距 0 mil）",
+          "detail": {
+            "kind_a": "LINE",
+            "primitive_id_a": "41e89457aba326d9",
+            "net_a": "$1N1",
+            "layer_a": 1,
+            "center_a": [
+              87.2,
+              -207.2
+            ],
+            "kind_b": "LINE",
+            "primitive_id_b": "7a3077466510ddd9",
+            "net_b": "GND",
+            "layer_b": 1,
+            "center_b": [
+              143.6,
+              -185.0
+            ],
+            "clearance": 0.0,
+            "threshold": 6.0,
+            "level": "HARD",
+            "pour_clearance": 6.0
+          }
+        },
+        {
+          "kind": "FOREIGN_NET_SHORT",
+          "severity": null,
+          "net": "$1N1",
+          "designator": null,
+          "message": "异网元素 LINE '$1N1' 与 LINE 'GND' 接触/重叠（间距 0 mil）",
+          "detail": {
+            "kind_a": "LINE",
+            "primitive_id_a": "eac46fcae6f8a8f5",
+            "net_a": "$1N1",
+            "layer_a": 1,
+            "center_a": [
+              143.6,
+              -185.0
+            ],
+            "kind_b": "LINE",
+            "primitive_id_b": "7a3077466510ddd9",
+            "net_b": "GND",
+            "layer_b": 1,
+            "center_b": [
+              143.6,
+              -185.0
+            ],
+            "clearance": 0.0,
+            "threshold": 6.0,
+            "level": "HARD",
+            "pour_clearance": 6.0
+          }
+        },
+        {
+          "kind": "FOREIGN_NET_SHORT",
+          "severity": null,
+          "net": "$1N1",
+          "designator": null,
+          "message": "异网元素 VIA '$1N1' 与 LINE 'GND' 接触/重叠（间距 -20 mil）",
+          "detail": {
+            "kind_a": "VIA",
+            "primitive_id_a": "521e6f62e8a0c5d3",
+            "net_a": "$1N1",
+            "layer_a": null,
+            "center_a": [
+              200.0,
+              -185.0
+            ],
+            "kind_b": "LINE",
+            "primitive_id_b": "7a3077466510ddd9",
+            "net_b": "GND",
+            "layer_b": 1,
+            "center_b": [
+              143.6,
+              -185.0
+            ],
+            "clearance": -20.0,
+            "threshold": 6.0,
+            "level": "HARD",
+            "pour_clearance": 6.0
+          }
+        },
+        {
+          "kind": "FOREIGN_NET_SHORT",
+          "severity": null,
+          "net": "$1N1",
+          "designator": null,
+          "message": "异网元素 LINE '$1N1' 与 LINE 'GND' 接触/重叠（间距 0 mil）",
+          "detail": {
+            "kind_a": "LINE",
+            "primitive_id_a": "135d43e0da851640",
+            "net_a": "$1N1",
+            "layer_a": 1,
+            "center_a": [
+              225.0,
+              -185.0
+            ],
+            "kind_b": "LINE",
+            "primitive_id_b": "7a3077466510ddd9",
+            "net_b": "GND",
+            "layer_b": 1,
+            "center_b": [
+              143.6,
+              -185.0
+            ],
+            "clearance": 0.0,
+            "threshold": 6.0,
+            "level": "HARD",
+            "pour_clearance": 6.0
+          }
+        }
+      ],
+      "findings": [
+        {
+          "kind": "FOREIGN_NET_SHORT",
+          "severity": null,
+          "net": "$1N1",
+          "designator": null,
+          "message": "异网元素 LINE '$1N1' 与 LINE 'GND' 接触/重叠（间距 0 mil）",
+          "detail": {
+            "kind_a": "LINE",
+            "primitive_id_a": "41e89457aba326d9",
+            "net_a": "$1N1",
+            "layer_a": 1,
+            "center_a": [
+              87.2,
+              -207.2
+            ],
+            "kind_b": "LINE",
+            "primitive_id_b": "7a3077466510ddd9",
+            "net_b": "GND",
+            "layer_b": 1,
+            "center_b": [
+              143.6,
+              -185.0
+            ],
+            "clearance": 0.0,
+            "threshold": 6.0,
+            "level": "HARD",
+            "pour_clearance": 6.0
+          }
+        },
+        {
+          "kind": "FOREIGN_NET_SHORT",
+          "severity": null,
+          "net": "$1N1",
+          "designator": null,
+          "message": "异网元素 LINE '$1N1' 与 LINE 'GND' 接触/重叠（间距 0 mil）",
+          "detail": {
+            "kind_a": "LINE",
+            "primitive_id_a": "eac46fcae6f8a8f5",
+            "net_a": "$1N1",
+            "layer_a": 1,
+            "center_a": [
+              143.6,
+              -185.0
+            ],
+            "kind_b": "LINE",
+            "primitive_id_b": "7a3077466510ddd9",
+            "net_b": "GND",
+            "layer_b": 1,
+            "center_b": [
+              143.6,
+              -185.0
+            ],
+            "clearance": 0.0,
+            "threshold": 6.0,
+            "level": "HARD",
+            "pour_clearance": 6.0
+          }
+        },
+        {
+          "kind": "FOREIGN_NET_SHORT",
+          "severity": null,
+          "net": "$1N1",
+          "designator": null,
+          "message": "异网元素 VIA '$1N1' 与 LINE 'GND' 接触/重叠（间距 -20 mil）",
+          "detail": {
+            "kind_a": "VIA",
+            "primitive_id_a": "521e6f62e8a0c5d3",
+            "net_a": "$1N1",
+            "layer_a": null,
+            "center_a": [
+              200.0,
+              -185.0
+            ],
+            "kind_b": "LINE",
+            "primitive_id_b": "7a3077466510ddd9",
+            "net_b": "GND",
+            "layer_b": 1,
+            "center_b": [
+              143.6,
+              -185.0
+            ],
+            "clearance": -20.0,
+            "threshold": 6.0,
+            "level": "HARD",
+            "pour_clearance": 6.0
+          }
+        },
+        {
+          "kind": "FOREIGN_NET_SHORT",
+          "severity": null,
+          "net": "$1N1",
+          "designator": null,
+          "message": "异网元素 LINE '$1N1' 与 LINE 'GND' 接触/重叠（间距 0 mil）",
+          "detail": {
+            "kind_a": "LINE",
+            "primitive_id_a": "135d43e0da851640",
+            "net_a": "$1N1",
+            "layer_a": 1,
+            "center_a": [
+              225.0,
+              -185.0
+            ],
+            "kind_b": "LINE",
+            "primitive_id_b": "7a3077466510ddd9",
+            "net_b": "GND",
+            "layer_b": 1,
+            "center_b": [
+              143.6,
+              -185.0
+            ],
+            "clearance": 0.0,
+            "threshold": 6.0,
+            "level": "HARD",
+            "pour_clearance": 6.0
+          }
+        }
+      ],
+      "summary": null,
+      "note": ""
+    },
+    {
+      "case_id": "foreign_short-02",
+      "failure_class": "foreign_short",
+      "failure_class_label": "异网短路",
+      "mechanism": "relocate_line_onto_foreign_net",
+      "check": "check3",
+      "seed": 8675310,
+      "target": {
+        "kind": "line-relocated",
+        "source_line_id": "7a3077466510ddd9",
+        "target_line_id": "aea348dcead51a73",
+        "source_net": "GND",
+        "target_net": "VCC",
+        "target_segment": [
+          [
+            27.9,
+            -229.4
+          ],
+          [
+            10.0,
+            -229.4
+          ]
+        ]
+      },
+      "magnitude": {
+        "action": "full_segment_overlap",
+        "target_segment": [
+          [
+            27.9,
+            -229.4
+          ],
+          [
+            10.0,
+            -229.4
+          ]
+        ]
+      },
+      "expected_kinds": [
+        "FOREIGN_NET_SHORT"
+      ],
+      "detected": true,
+      "matched_findings": [
+        {
+          "kind": "FOREIGN_NET_SHORT",
+          "severity": null,
+          "net": "VCC",
+          "designator": null,
+          "message": "异网元素 LINE 'VCC' 与 LINE 'GND' 接触/重叠（间距 0 mil）",
+          "detail": {
+            "kind_a": "LINE",
+            "primitive_id_a": "aea348dcead51a73",
+            "net_a": "VCC",
+            "layer_a": 1,
+            "center_a": [
+              18.95,
+              -229.4
+            ],
+            "kind_b": "LINE",
+            "primitive_id_b": "7a3077466510ddd9",
+            "net_b": "GND",
+            "layer_b": 1,
+            "center_b": [
+              18.95,
+              -229.4
+            ],
+            "clearance": 0.0,
+            "threshold": 6.0,
+            "level": "HARD",
+            "pour_clearance": 6.0
+          }
+        },
+        {
+          "kind": "FOREIGN_NET_SHORT",
+          "severity": null,
+          "net": "GND",
+          "designator": null,
+          "message": "异网元素 LINE 'GND' 与 PAD 'VCC' 接触/重叠（间距 0 mil）",
+          "detail": {
+            "kind_a": "LINE",
+            "primitive_id_a": "7a3077466510ddd9",
+            "net_a": "GND",
+            "layer_a": 1,
+            "center_a": [
+              18.95,
+              -229.4
+            ],
+            "kind_b": "PAD",
+            "primitive_id_b": "e8",
+            "net_b": "VCC",
+            "layer_b": 1,
+            "center_b": [
+              27.871,
+              -229.449
+            ],
+            "clearance": 0.0,
+            "threshold": 6.0,
+            "level": "HARD",
+            "pour_clearance": 6.0
+          }
+        }
+      ],
+      "findings": [
+        {
+          "kind": "FOREIGN_NET_SHORT",
+          "severity": null,
+          "net": "VCC",
+          "designator": null,
+          "message": "异网元素 LINE 'VCC' 与 LINE 'GND' 接触/重叠（间距 0 mil）",
+          "detail": {
+            "kind_a": "LINE",
+            "primitive_id_a": "aea348dcead51a73",
+            "net_a": "VCC",
+            "layer_a": 1,
+            "center_a": [
+              18.95,
+              -229.4
+            ],
+            "kind_b": "LINE",
+            "primitive_id_b": "7a3077466510ddd9",
+            "net_b": "GND",
+            "layer_b": 1,
+            "center_b": [
+              18.95,
+              -229.4
+            ],
+            "clearance": 0.0,
+            "threshold": 6.0,
+            "level": "HARD",
+            "pour_clearance": 6.0
+          }
+        },
+        {
+          "kind": "FOREIGN_NET_SHORT",
+          "severity": null,
+          "net": "GND",
+          "designator": null,
+          "message": "异网元素 LINE 'GND' 与 PAD 'VCC' 接触/重叠（间距 0 mil）",
+          "detail": {
+            "kind_a": "LINE",
+            "primitive_id_a": "7a3077466510ddd9",
+            "net_a": "GND",
+            "layer_a": 1,
+            "center_a": [
+              18.95,
+              -229.4
+            ],
+            "kind_b": "PAD",
+            "primitive_id_b": "e8",
+            "net_b": "VCC",
+            "layer_b": 1,
+            "center_b": [
+              27.871,
+              -229.449
+            ],
+            "clearance": 0.0,
+            "threshold": 6.0,
+            "level": "HARD",
+            "pour_clearance": 6.0
+          }
+        }
+      ],
+      "summary": null,
+      "note": ""
+    },
+    {
+      "case_id": "foreign_short-03",
+      "failure_class": "foreign_short",
+      "failure_class_label": "异网短路",
+      "mechanism": "relocate_line_onto_foreign_net",
+      "check": "check3",
+      "seed": 8675311,
+      "target": {
+        "kind": "line-relocated",
+        "source_line_id": "aea348dcead51a73",
+        "target_line_id": "41e89457aba326d9",
+        "source_net": "VCC",
+        "target_net": "$1N1",
+        "target_segment": [
+          [
+            87.2,
+            -229.4
+          ],
+          [
+            87.2,
+            -185.0
+          ]
+        ]
+      },
+      "magnitude": {
+        "action": "full_segment_overlap",
+        "target_segment": [
+          [
+            87.2,
+            -229.4
+          ],
+          [
+            87.2,
+            -185.0
+          ]
+        ]
+      },
+      "expected_kinds": [
+        "FOREIGN_NET_SHORT"
+      ],
+      "detected": true,
+      "matched_findings": [
+        {
+          "kind": "FOREIGN_NET_SHORT",
+          "severity": null,
+          "net": "VCC",
+          "designator": null,
+          "message": "异网元素 LINE 'VCC' 与 LINE '$1N1' 接触/重叠（间距 0 mil）",
+          "detail": {
+            "kind_a": "LINE",
+            "primitive_id_a": "aea348dcead51a73",
+            "net_a": "VCC",
+            "layer_a": 1,
+            "center_a": [
+              87.2,
+              -207.2
+            ],
+            "kind_b": "LINE",
+            "primitive_id_b": "41e89457aba326d9",
+            "net_b": "$1N1",
+            "layer_b": 1,
+            "center_b": [
+              87.2,
+              -207.2
+            ],
+            "clearance": 0.0,
+            "threshold": 6.0,
+            "level": "HARD",
+            "pour_clearance": 6.0
+          }
+        },
+        {
+          "kind": "FOREIGN_NET_SHORT",
+          "severity": null,
+          "net": "VCC",
+          "designator": null,
+          "message": "异网元素 LINE 'VCC' 与 LINE '$1N1' 接触/重叠（间距 0 mil）",
+          "detail": {
+            "kind_a": "LINE",
+            "primitive_id_a": "aea348dcead51a73",
+            "net_a": "VCC",
+            "layer_a": 1,
+            "center_a": [
+              87.2,
+              -207.2
+            ],
+            "kind_b": "LINE",
+            "primitive_id_b": "eac46fcae6f8a8f5",
+            "net_b": "$1N1",
+            "layer_b": 1,
+            "center_b": [
+              143.6,
+              -185.0
+            ],
+            "clearance": 0.0,
+            "threshold": 6.0,
+            "level": "HARD",
+            "pour_clearance": 6.0
+          }
+        },
+        {
+          "kind": "FOREIGN_NET_SHORT",
+          "severity": null,
+          "net": "VCC",
+          "designator": null,
+          "message": "异网元素 LINE 'VCC' 与 PAD '$1N1' 接触/重叠（间距 0 mil）",
+          "detail": {
+            "kind_a": "LINE",
+            "primitive_id_a": "aea348dcead51a73",
+            "net_a": "VCC",
+            "layer_a": 1,
+            "center_a": [
+              87.2,
+              -207.2
+            ],
+            "kind_b": "PAD",
+            "primitive_id_b": "e7",
+            "net_b": "$1N1",
+            "layer_b": 1,
+            "center_b": [
+              87.191,
+              -229.449
+            ],
+            "clearance": 0.0,
+            "threshold": 6.0,
+            "level": "HARD",
+            "pour_clearance": 6.0
+          }
+        }
+      ],
+      "findings": [
+        {
+          "kind": "FOREIGN_NET_SHORT",
+          "severity": null,
+          "net": "VCC",
+          "designator": null,
+          "message": "异网元素 LINE 'VCC' 与 LINE '$1N1' 接触/重叠（间距 0 mil）",
+          "detail": {
+            "kind_a": "LINE",
+            "primitive_id_a": "aea348dcead51a73",
+            "net_a": "VCC",
+            "layer_a": 1,
+            "center_a": [
+              87.2,
+              -207.2
+            ],
+            "kind_b": "LINE",
+            "primitive_id_b": "41e89457aba326d9",
+            "net_b": "$1N1",
+            "layer_b": 1,
+            "center_b": [
+              87.2,
+              -207.2
+            ],
+            "clearance": 0.0,
+            "threshold": 6.0,
+            "level": "HARD",
+            "pour_clearance": 6.0
+          }
+        },
+        {
+          "kind": "FOREIGN_NET_SHORT",
+          "severity": null,
+          "net": "VCC",
+          "designator": null,
+          "message": "异网元素 LINE 'VCC' 与 LINE '$1N1' 接触/重叠（间距 0 mil）",
+          "detail": {
+            "kind_a": "LINE",
+            "primitive_id_a": "aea348dcead51a73",
+            "net_a": "VCC",
+            "layer_a": 1,
+            "center_a": [
+              87.2,
+              -207.2
+            ],
+            "kind_b": "LINE",
+            "primitive_id_b": "eac46fcae6f8a8f5",
+            "net_b": "$1N1",
+            "layer_b": 1,
+            "center_b": [
+              143.6,
+              -185.0
+            ],
+            "clearance": 0.0,
+            "threshold": 6.0,
+            "level": "HARD",
+            "pour_clearance": 6.0
+          }
+        },
+        {
+          "kind": "FOREIGN_NET_SHORT",
+          "severity": null,
+          "net": "VCC",
+          "designator": null,
+          "message": "异网元素 LINE 'VCC' 与 PAD '$1N1' 接触/重叠（间距 0 mil）",
+          "detail": {
+            "kind_a": "LINE",
+            "primitive_id_a": "aea348dcead51a73",
+            "net_a": "VCC",
+            "layer_a": 1,
+            "center_a": [
+              87.2,
+              -207.2
+            ],
+            "kind_b": "PAD",
+            "primitive_id_b": "e7",
+            "net_b": "$1N1",
+            "layer_b": 1,
+            "center_b": [
+              87.191,
+              -229.449
+            ],
+            "clearance": 0.0,
+            "threshold": 6.0,
+            "level": "HARD",
+            "pour_clearance": 6.0
+          }
+        }
+      ],
+      "summary": null,
+      "note": ""
+    },
+    {
+      "case_id": "foreign_short-04",
+      "failure_class": "foreign_short",
+      "failure_class_label": "异网短路",
+      "mechanism": "relocate_line_onto_foreign_net",
+      "check": "check3",
+      "seed": 8675312,
+      "target": {
+        "kind": "line-relocated",
+        "source_line_id": "41e89457aba326d9",
+        "target_line_id": "7a3077466510ddd9",
+        "source_net": "$1N1",
+        "target_net": "GND",
+        "target_segment": [
+          [
+            177.1,
+            -229.5
+          ],
+          [
+            177.1,
+            -260.0
+          ]
+        ]
+      },
+      "magnitude": {
+        "action": "full_segment_overlap",
+        "target_segment": [
+          [
+            177.1,
+            -229.5
+          ],
+          [
+            177.1,
+            -260.0
+          ]
+        ]
+      },
+      "expected_kinds": [
+        "FOREIGN_NET_SHORT"
+      ],
+      "detected": true,
+      "matched_findings": [
+        {
+          "kind": "FOREIGN_NET_SHORT",
+          "severity": null,
+          "net": "$1N1",
+          "designator": null,
+          "message": "异网元素 LINE '$1N1' 与 LINE 'GND' 接触/重叠（间距 0 mil）",
+          "detail": {
+            "kind_a": "LINE",
+            "primitive_id_a": "41e89457aba326d9",
+            "net_a": "$1N1",
+            "layer_a": 1,
+            "center_a": [
+              177.1,
+              -244.75
+            ],
+            "kind_b": "LINE",
+            "primitive_id_b": "7a3077466510ddd9",
+            "net_b": "GND",
+            "layer_b": 1,
+            "center_b": [
+              177.1,
+              -244.75
+            ],
+            "clearance": 0.0,
+            "threshold": 6.0,
+            "level": "HARD",
+            "pour_clearance": 6.0
+          }
+        },
+        {
+          "kind": "FOREIGN_NET_SHORT",
+          "severity": null,
+          "net": "$1N1",
+          "designator": null,
+          "message": "异网元素 LINE '$1N1' 与 PAD 'GND' 接触/重叠（间距 0 mil）",
+          "detail": {
+            "kind_a": "LINE",
+            "primitive_id_a": "41e89457aba326d9",
+            "net_a": "$1N1",
+            "layer_a": 1,
+            "center_a": [
+              177.1,
+              -244.75
+            ],
+            "kind_b": "PAD",
+            "primitive_id_b": "e15",
+            "net_b": "GND",
+            "layer_b": 1,
+            "center_b": [
+              177.148,
+              -229.451
+            ],
+            "clearance": 0.0,
+            "threshold": 6.0,
+            "level": "HARD",
+            "pour_clearance": 6.0
+          }
+        }
+      ],
+      "findings": [
+        {
+          "kind": "FOREIGN_NET_SHORT",
+          "severity": null,
+          "net": "$1N1",
+          "designator": null,
+          "message": "异网元素 LINE '$1N1' 与 LINE 'GND' 接触/重叠（间距 0 mil）",
+          "detail": {
+            "kind_a": "LINE",
+            "primitive_id_a": "41e89457aba326d9",
+            "net_a": "$1N1",
+            "layer_a": 1,
+            "center_a": [
+              177.1,
+              -244.75
+            ],
+            "kind_b": "LINE",
+            "primitive_id_b": "7a3077466510ddd9",
+            "net_b": "GND",
+            "layer_b": 1,
+            "center_b": [
+              177.1,
+              -244.75
+            ],
+            "clearance": 0.0,
+            "threshold": 6.0,
+            "level": "HARD",
+            "pour_clearance": 6.0
+          }
+        },
+        {
+          "kind": "FOREIGN_NET_SHORT",
+          "severity": null,
+          "net": "$1N1",
+          "designator": null,
+          "message": "异网元素 LINE '$1N1' 与 PAD 'GND' 接触/重叠（间距 0 mil）",
+          "detail": {
+            "kind_a": "LINE",
+            "primitive_id_a": "41e89457aba326d9",
+            "net_a": "$1N1",
+            "layer_a": 1,
+            "center_a": [
+              177.1,
+              -244.75
+            ],
+            "kind_b": "PAD",
+            "primitive_id_b": "e15",
+            "net_b": "GND",
+            "layer_b": 1,
+            "center_b": [
+              177.148,
+              -229.451
+            ],
+            "clearance": 0.0,
+            "threshold": 6.0,
+            "level": "HARD",
+            "pour_clearance": 6.0
+          }
+        }
+      ],
+      "summary": null,
+      "note": ""
+    },
+    {
+      "case_id": "foreign_short-05",
+      "failure_class": "foreign_short",
+      "failure_class_label": "异网短路",
+      "mechanism": "relocate_line_onto_foreign_net",
+      "check": "check3",
+      "seed": 8675313,
+      "target": {
+        "kind": "line-relocated",
+        "source_line_id": "eac46fcae6f8a8f5",
+        "target_line_id": "aea348dcead51a73",
+        "source_net": "$1N1",
+        "target_net": "VCC",
+        "target_segment": [
+          [
+            27.9,
+            -229.4
+          ],
+          [
+            10.0,
+            -229.4
+          ]
+        ]
+      },
+      "magnitude": {
+        "action": "full_segment_overlap",
+        "target_segment": [
+          [
+            27.9,
+            -229.4
+          ],
+          [
+            10.0,
+            -229.4
+          ]
+        ]
+      },
+      "expected_kinds": [
+        "FOREIGN_NET_SHORT"
+      ],
+      "detected": true,
+      "matched_findings": [
+        {
+          "kind": "FOREIGN_NET_SHORT",
+          "severity": null,
+          "net": "VCC",
+          "designator": null,
+          "message": "异网元素 LINE 'VCC' 与 LINE '$1N1' 接触/重叠（间距 0 mil）",
+          "detail": {
+            "kind_a": "LINE",
+            "primitive_id_a": "aea348dcead51a73",
+            "net_a": "VCC",
+            "layer_a": 1,
+            "center_a": [
+              18.95,
+              -229.4
+            ],
+            "kind_b": "LINE",
+            "primitive_id_b": "eac46fcae6f8a8f5",
+            "net_b": "$1N1",
+            "layer_b": 1,
+            "center_b": [
+              18.95,
+              -229.4
+            ],
+            "clearance": 0.0,
+            "threshold": 6.0,
+            "level": "HARD",
+            "pour_clearance": 6.0
+          }
+        },
+        {
+          "kind": "FOREIGN_NET_SHORT",
+          "severity": null,
+          "net": "$1N1",
+          "designator": null,
+          "message": "异网元素 LINE '$1N1' 与 PAD 'VCC' 接触/重叠（间距 0 mil）",
+          "detail": {
+            "kind_a": "LINE",
+            "primitive_id_a": "eac46fcae6f8a8f5",
+            "net_a": "$1N1",
+            "layer_a": 1,
+            "center_a": [
+              18.95,
+              -229.4
+            ],
+            "kind_b": "PAD",
+            "primitive_id_b": "e8",
+            "net_b": "VCC",
+            "layer_b": 1,
+            "center_b": [
+              27.871,
+              -229.449
+            ],
+            "clearance": 0.0,
+            "threshold": 6.0,
+            "level": "HARD",
+            "pour_clearance": 6.0
+          }
+        }
+      ],
+      "findings": [
+        {
+          "kind": "FOREIGN_NET_SHORT",
+          "severity": null,
+          "net": "VCC",
+          "designator": null,
+          "message": "异网元素 LINE 'VCC' 与 LINE '$1N1' 接触/重叠（间距 0 mil）",
+          "detail": {
+            "kind_a": "LINE",
+            "primitive_id_a": "aea348dcead51a73",
+            "net_a": "VCC",
+            "layer_a": 1,
+            "center_a": [
+              18.95,
+              -229.4
+            ],
+            "kind_b": "LINE",
+            "primitive_id_b": "eac46fcae6f8a8f5",
+            "net_b": "$1N1",
+            "layer_b": 1,
+            "center_b": [
+              18.95,
+              -229.4
+            ],
+            "clearance": 0.0,
+            "threshold": 6.0,
+            "level": "HARD",
+            "pour_clearance": 6.0
+          }
+        },
+        {
+          "kind": "FOREIGN_NET_SHORT",
+          "severity": null,
+          "net": "$1N1",
+          "designator": null,
+          "message": "异网元素 LINE '$1N1' 与 PAD 'VCC' 接触/重叠（间距 0 mil）",
+          "detail": {
+            "kind_a": "LINE",
+            "primitive_id_a": "eac46fcae6f8a8f5",
+            "net_a": "$1N1",
+            "layer_a": 1,
+            "center_a": [
+              18.95,
+              -229.4
+            ],
+            "kind_b": "PAD",
+            "primitive_id_b": "e8",
+            "net_b": "VCC",
+            "layer_b": 1,
+            "center_b": [
+              27.871,
+              -229.449
+            ],
+            "clearance": 0.0,
+            "threshold": 6.0,
+            "level": "HARD",
+            "pour_clearance": 6.0
+          }
+        }
+      ],
+      "summary": null,
+      "note": ""
+    },
+    {
+      "case_id": "pin_swap-01",
+      "failure_class": "pin_swap",
+      "failure_class_label": "引脚对调（交换 PAD_NET / 网络名）",
+      "mechanism": "exchange_pad_net",
+      "check": "check2",
+      "seed": 8675309,
+      "target": {
+        "kind": "pad-net-name-exchange",
+        "a": {
+          "designator": "D1",
+          "pad": "2",
+          "pad_id": "e15",
+          "from_net": "GND",
+          "to_net": "$1N1"
+        },
+        "b": {
+          "designator": "D1",
+          "pad": "1",
+          "pad_id": "e16",
+          "from_net": "$1N1",
+          "to_net": "GND"
+        }
+      },
+      "magnitude": {
+        "action": "swap_network_names",
+        "network_a": "GND",
+        "network_b": "$1N1"
+      },
+      "expected_kinds": [
+        "POLARITY_NET_SUSPECT",
+        "PIN_NET_COLLAPSE"
+      ],
+      "detected": true,
+      "matched_findings": [
+        {
+          "kind": "POLARITY_NET_SUSPECT",
+          "severity": "error",
+          "net": "GND",
+          "designator": null,
+          "message": "极性器件 D1：阳极引脚 1 接到 GND 类网络 'GND'",
+          "detail": {
+            "designator": "D1",
+            "number": "1",
+            "function": "A",
+            "net": "GND",
+            "reason": "anode_on_ground_like_net"
+          }
+        }
+      ],
+      "findings": [
+        {
+          "kind": "POLARITY_NET_SUSPECT",
+          "severity": "error",
+          "net": "GND",
+          "designator": null,
+          "message": "极性器件 D1：阳极引脚 1 接到 GND 类网络 'GND'",
+          "detail": {
+            "designator": "D1",
+            "number": "1",
+            "function": "A",
+            "net": "GND",
+            "reason": "anode_on_ground_like_net"
+          }
+        }
+      ],
+      "summary": {
+        "matched": 2,
+        "error_findings": 1,
+        "info_findings": 0,
+        "no_reference": 0,
+        "by_kind": {
+          "POLARITY_NET_SUSPECT": 1
+        }
+      },
+      "note": "通过 PAD_NET.body.padNet 交换网络；不改 PAD 几何、焊盘编号或原理图。"
+    },
+    {
+      "case_id": "pin_swap-02",
+      "failure_class": "pin_swap",
+      "failure_class_label": "引脚对调（交换 PAD_NET / 网络名）",
+      "mechanism": "exchange_pad_net",
+      "check": "check2",
+      "seed": 8675310,
+      "target": {
+        "kind": "pad-net-name-exchange",
+        "a": {
+          "designator": "D1",
+          "pad": "2",
+          "pad_id": "e15",
+          "from_net": "GND",
+          "to_net": "VCC"
+        },
+        "b": {
+          "designator": "R1",
+          "pad": "1",
+          "pad_id": "e8",
+          "from_net": "VCC",
+          "to_net": "GND"
+        }
+      },
+      "magnitude": {
+        "action": "swap_network_names",
+        "network_a": "GND",
+        "network_b": "VCC"
+      },
+      "expected_kinds": [
+        "POLARITY_NET_SUSPECT",
+        "PIN_NET_COLLAPSE"
+      ],
+      "detected": true,
+      "matched_findings": [
+        {
+          "kind": "POLARITY_NET_SUSPECT",
+          "severity": "error",
+          "net": "VCC",
+          "designator": null,
+          "message": "极性器件 D1：阴极引脚 2 接到 VCC 类网络 'VCC'",
+          "detail": {
+            "designator": "D1",
+            "number": "2",
+            "function": "K",
+            "net": "VCC",
+            "reason": "cathode_on_supply_like_net"
+          }
+        }
+      ],
+      "findings": [
+        {
+          "kind": "POLARITY_NET_SUSPECT",
+          "severity": "error",
+          "net": "VCC",
+          "designator": null,
+          "message": "极性器件 D1：阴极引脚 2 接到 VCC 类网络 'VCC'",
+          "detail": {
+            "designator": "D1",
+            "number": "2",
+            "function": "K",
+            "net": "VCC",
+            "reason": "cathode_on_supply_like_net"
+          }
+        }
+      ],
+      "summary": {
+        "matched": 2,
+        "error_findings": 1,
+        "info_findings": 0,
+        "no_reference": 0,
+        "by_kind": {
+          "POLARITY_NET_SUSPECT": 1
+        }
+      },
+      "note": "通过 PAD_NET.body.padNet 交换网络；不改 PAD 几何、焊盘编号或原理图。"
+    },
+    {
+      "case_id": "pin_swap-03",
+      "failure_class": "pin_swap",
+      "failure_class_label": "引脚对调（交换 PAD_NET / 网络名）",
+      "mechanism": "exchange_pad_net",
+      "check": "check2",
+      "seed": 8675311,
+      "target": {
+        "kind": "pad-net-name-exchange",
+        "a": {
+          "designator": "D1",
+          "pad": "1",
+          "pad_id": "e16",
+          "from_net": "$1N1",
+          "to_net": "VCC"
+        },
+        "b": {
+          "designator": "R1",
+          "pad": "1",
+          "pad_id": "e8",
+          "from_net": "VCC",
+          "to_net": "$1N1"
+        }
+      },
+      "magnitude": {
+        "action": "swap_network_names",
+        "network_a": "$1N1",
+        "network_b": "VCC"
+      },
+      "expected_kinds": [
+        "POLARITY_NET_SUSPECT",
+        "PIN_NET_COLLAPSE"
+      ],
+      "detected": true,
+      "matched_findings": [
+        {
+          "kind": "PIN_NET_COLLAPSE",
+          "severity": "error",
+          "net": "$1N1",
+          "designator": null,
+          "message": "器件 R1：焊盘 ['1', '2'] 同接同一网络 '$1N1'，两端被旁路",
+          "detail": {
+            "designator": "R1",
+            "numbers": [
+              "1",
+              "2"
+            ],
+            "net": "$1N1"
+          }
+        }
+      ],
+      "findings": [
+        {
+          "kind": "PIN_NET_COLLAPSE",
+          "severity": "error",
+          "net": "$1N1",
+          "designator": null,
+          "message": "器件 R1：焊盘 ['1', '2'] 同接同一网络 '$1N1'，两端被旁路",
+          "detail": {
+            "designator": "R1",
+            "numbers": [
+              "1",
+              "2"
+            ],
+            "net": "$1N1"
+          }
+        }
+      ],
+      "summary": {
+        "matched": 2,
+        "error_findings": 1,
+        "info_findings": 0,
+        "no_reference": 0,
+        "by_kind": {
+          "PIN_NET_COLLAPSE": 1
+        }
+      },
+      "note": "通过 PAD_NET.body.padNet 交换网络；不改 PAD 几何、焊盘编号或原理图。"
+    },
+    {
+      "case_id": "pin_swap-04",
+      "failure_class": "pin_swap",
+      "failure_class_label": "引脚对调（交换 PAD_NET / 网络名）",
+      "mechanism": "exchange_pad_net",
+      "check": "check2",
+      "seed": 8675312,
+      "target": {
+        "kind": "pad-net-name-exchange",
+        "a": {
+          "designator": "D1",
+          "pad": "2",
+          "pad_id": "e15",
+          "from_net": "GND",
+          "to_net": "$1N1"
+        },
+        "b": {
+          "designator": "R1",
+          "pad": "2",
+          "pad_id": "e7",
+          "from_net": "$1N1",
+          "to_net": "GND"
+        }
+      },
+      "magnitude": {
+        "action": "swap_network_names",
+        "network_a": "GND",
+        "network_b": "$1N1"
+      },
+      "expected_kinds": [
+        "POLARITY_NET_SUSPECT",
+        "PIN_NET_COLLAPSE"
+      ],
+      "detected": true,
+      "matched_findings": [
+        {
+          "kind": "PIN_NET_COLLAPSE",
+          "severity": "error",
+          "net": "$1N1",
+          "designator": null,
+          "message": "器件 D1：焊盘 ['1', '2'] 同接同一网络 '$1N1'，两端被旁路",
+          "detail": {
+            "designator": "D1",
+            "numbers": [
+              "1",
+              "2"
+            ],
+            "net": "$1N1"
+          }
+        }
+      ],
+      "findings": [
+        {
+          "kind": "PIN_NET_COLLAPSE",
+          "severity": "error",
+          "net": "$1N1",
+          "designator": null,
+          "message": "器件 D1：焊盘 ['1', '2'] 同接同一网络 '$1N1'，两端被旁路",
+          "detail": {
+            "designator": "D1",
+            "numbers": [
+              "1",
+              "2"
+            ],
+            "net": "$1N1"
+          }
+        }
+      ],
+      "summary": {
+        "matched": 2,
+        "error_findings": 1,
+        "info_findings": 0,
+        "no_reference": 0,
+        "by_kind": {
+          "PIN_NET_COLLAPSE": 1
+        }
+      },
+      "note": "通过 PAD_NET.body.padNet 交换网络；不改 PAD 几何、焊盘编号或原理图。"
+    },
+    {
+      "case_id": "pin_swap-05",
+      "failure_class": "pin_swap",
+      "failure_class_label": "引脚对调（交换 PAD_NET / 网络名）",
+      "mechanism": "exchange_symbol_pin_numbers",
+      "check": "check2",
+      "seed": 8675313,
+      "target": {
+        "kind": "symbol-pin-number-exchange",
+        "designator": "D1",
+        "part_id": "KT-0603R.1",
+        "a": {
+          "pin": "1"
+        },
+        "b": {
+          "pin": "2"
+        }
+      },
+      "magnitude": {
+        "action": "exchange_pin_number_labels",
+        "pins": [
+          "1",
+          "2"
+        ]
+      },
+      "expected_kinds": [
+        "PIN_FUNCTION_MISMATCH",
+        "POLARITY_NET_SUSPECT"
+      ],
+      "detected": true,
+      "matched_findings": [
+        {
+          "kind": "PIN_FUNCTION_MISMATCH",
+          "severity": "error",
+          "net": "$1N1",
+          "designator": null,
+          "message": "器件 D1：焊盘 1 的符号功能 'K' 与参考定义 'A' 不一致",
+          "detail": {
+            "designator": "D1",
+            "number": "1",
+            "symbol_name": "K",
+            "reference": "A"
+          }
+        },
+        {
+          "kind": "PIN_FUNCTION_MISMATCH",
+          "severity": "error",
+          "net": "GND",
+          "designator": null,
+          "message": "器件 D1：焊盘 2 的符号功能 'A' 与参考定义 'K' 不一致",
+          "detail": {
+            "designator": "D1",
+            "number": "2",
+            "symbol_name": "A",
+            "reference": "K"
+          }
+        },
+        {
+          "kind": "POLARITY_NET_SUSPECT",
+          "severity": "error",
+          "net": "GND",
+          "designator": null,
+          "message": "极性器件 D1：阳极引脚 2 接到 GND 类网络 'GND'",
+          "detail": {
+            "designator": "D1",
+            "number": "2",
+            "function": "A",
+            "net": "GND",
+            "reason": "anode_on_ground_like_net"
+          }
+        }
+      ],
+      "findings": [
+        {
+          "kind": "PIN_FUNCTION_MISMATCH",
+          "severity": "error",
+          "net": "$1N1",
+          "designator": null,
+          "message": "器件 D1：焊盘 1 的符号功能 'K' 与参考定义 'A' 不一致",
+          "detail": {
+            "designator": "D1",
+            "number": "1",
+            "symbol_name": "K",
+            "reference": "A"
+          }
+        },
+        {
+          "kind": "PIN_FUNCTION_MISMATCH",
+          "severity": "error",
+          "net": "GND",
+          "designator": null,
+          "message": "器件 D1：焊盘 2 的符号功能 'A' 与参考定义 'K' 不一致",
+          "detail": {
+            "designator": "D1",
+            "number": "2",
+            "symbol_name": "A",
+            "reference": "K"
+          }
+        },
+        {
+          "kind": "POLARITY_NET_SUSPECT",
+          "severity": "error",
+          "net": "GND",
+          "designator": null,
+          "message": "极性器件 D1：阳极引脚 2 接到 GND 类网络 'GND'",
+          "detail": {
+            "designator": "D1",
+            "number": "2",
+            "function": "A",
+            "net": "GND",
+            "reason": "anode_on_ground_like_net"
+          }
+        }
+      ],
+      "summary": {
+        "matched": 2,
+        "error_findings": 3,
+        "info_findings": 0,
+        "no_reference": 0,
+        "by_kind": {
+          "PIN_FUNCTION_MISMATCH": 2,
+          "POLARITY_NET_SUSPECT": 1
+        }
+      },
+      "note": "交换 D1 符号引脚 1/2 的 Pin Number 属性；不改 PAD 网络与几何。仅对非对称极性器件注入，避免对称电阻的等价交换。"
+    },
+    {
+      "case_id": "via_failure-01",
+      "failure_class": "via_failure",
+      "failure_class_label": "过孔失效（删 VIA / 位置漂移）",
+      "mechanism": "delete_via",
+      "check": "check4",
+      "seed": 8675309,
+      "target": {
+        "kind": "via",
+        "via_id": "521e6f62e8a0c5d3",
+        "net": "$1N1",
+        "center_mil": [
+          200.0,
+          -185.0
+        ],
+        "action": "delete"
+      },
+      "magnitude": {
+        "action": "delete"
+      },
+      "expected_kinds": [
+        "DRILL_HOLE_EXTRA",
+        "DRILL_HOLE_MISSING"
+      ],
+      "detected": true,
+      "matched_findings": [
+        {
+          "kind": "DRILL_HOLE_EXTRA",
+          "severity": null,
+          "net": null,
+          "designator": null,
+          "message": "钻孔文件中 (x=5.080, y=-4.699 mm) 在源工程没有对应孔",
+          "detail": {
+            "source": "drill",
+            "center_mm": [
+              5.08,
+              -4.699
+            ],
+            "diameter_mm": 0.508,
+            "nearest_source_distance_mm": Infinity
+          }
+        }
+      ],
+      "findings": [
+        {
+          "kind": "DRILL_HOLE_EXTRA",
+          "severity": null,
+          "net": null,
+          "designator": null,
+          "message": "钻孔文件中 (x=5.080, y=-4.699 mm) 在源工程没有对应孔",
+          "detail": {
+            "source": "drill",
+            "center_mm": [
+              5.08,
+              -4.699
+            ],
+            "diameter_mm": 0.508,
+            "nearest_source_distance_mm": Infinity
+          }
+        }
+      ],
+      "summary": {
+        "total_findings": 1,
+        "bom_device_missing": 0,
+        "bom_device_extra": 0,
+        "pickplace_device_missing": 0,
+        "pickplace_device_extra": 0,
+        "pickplace_position_deviation": 0,
+        "gerber_pad_missing": 0,
+        "gerber_pad_extra": 0,
+        "drill_hole_missing": 0,
+        "drill_hole_extra": 1
+      },
+      "note": "删除 VIA 后生产包钻孔点没有同步删除；检查④把它判为多余孔。"
+    },
+    {
+      "case_id": "via_failure-02",
+      "failure_class": "via_failure",
+      "failure_class_label": "过孔失效（删 VIA / 位置漂移）",
+      "mechanism": "drift_px_positive",
+      "check": "check4",
+      "seed": 8675310,
+      "target": {
+        "kind": "via",
+        "via_id": "521e6f62e8a0c5d3",
+        "net": "$1N1",
+        "center_mil": [
+          200.0,
+          -185.0
+        ],
+        "new_center_mil": [
+          205.0,
+          -185.0
+        ]
+      },
+      "magnitude": {
+        "dx_mil": 5.0,
+        "dy_mil": 0.0,
+        "delta_mm": 0.127
+      },
+      "expected_kinds": [
+        "DRILL_HOLE_EXTRA",
+        "DRILL_HOLE_MISSING"
+      ],
+      "detected": true,
+      "matched_findings": [
+        {
+          "kind": "DRILL_HOLE_MISSING",
+          "severity": null,
+          "net": null,
+          "designator": null,
+          "message": "源工程孔 via/TH hole 在钻孔文件中没有对应坐标（中心 5.207,-4.699 mm）",
+          "detail": {
+            "designator": null,
+            "pad": null,
+            "source_center_mm": [
+              5.207,
+              -4.699
+            ],
+            "nearest_drill_distance_mm": 0.127
+          }
+        },
+        {
+          "kind": "DRILL_HOLE_EXTRA",
+          "severity": null,
+          "net": null,
+          "designator": null,
+          "message": "钻孔文件中 (x=5.080, y=-4.699 mm) 在源工程没有对应孔",
+          "detail": {
+            "source": "drill",
+            "center_mm": [
+              5.08,
+              -4.699
+            ],
+            "diameter_mm": 0.508,
+            "nearest_source_distance_mm": 0.127
+          }
+        }
+      ],
+      "findings": [
+        {
+          "kind": "DRILL_HOLE_MISSING",
+          "severity": null,
+          "net": null,
+          "designator": null,
+          "message": "源工程孔 via/TH hole 在钻孔文件中没有对应坐标（中心 5.207,-4.699 mm）",
+          "detail": {
+            "designator": null,
+            "pad": null,
+            "source_center_mm": [
+              5.207,
+              -4.699
+            ],
+            "nearest_drill_distance_mm": 0.127
+          }
+        },
+        {
+          "kind": "DRILL_HOLE_EXTRA",
+          "severity": null,
+          "net": null,
+          "designator": null,
+          "message": "钻孔文件中 (x=5.080, y=-4.699 mm) 在源工程没有对应孔",
+          "detail": {
+            "source": "drill",
+            "center_mm": [
+              5.08,
+              -4.699
+            ],
+            "diameter_mm": 0.508,
+            "nearest_source_distance_mm": 0.127
+          }
+        }
+      ],
+      "summary": {
+        "total_findings": 2,
+        "bom_device_missing": 0,
+        "bom_device_extra": 0,
+        "pickplace_device_missing": 0,
+        "pickplace_device_extra": 0,
+        "pickplace_position_deviation": 0,
+        "gerber_pad_missing": 0,
+        "gerber_pad_extra": 0,
+        "drill_hole_missing": 1,
+        "drill_hole_extra": 1
+      },
+      "note": "VIA 保留；新旧坐标都可能成为源工程与钻孔文件的错配。"
+    },
+    {
+      "case_id": "via_failure-03",
+      "failure_class": "via_failure",
+      "failure_class_label": "过孔失效（删 VIA / 位置漂移）",
+      "mechanism": "drift_py_positive",
+      "check": "check4",
+      "seed": 8675311,
+      "target": {
+        "kind": "via",
+        "via_id": "521e6f62e8a0c5d3",
+        "net": "$1N1",
+        "center_mil": [
+          200.0,
+          -185.0
+        ],
+        "new_center_mil": [
+          200.0,
+          -180.0
+        ]
+      },
+      "magnitude": {
+        "dx_mil": 0.0,
+        "dy_mil": 5.0,
+        "delta_mm": 0.127
+      },
+      "expected_kinds": [
+        "DRILL_HOLE_EXTRA",
+        "DRILL_HOLE_MISSING"
+      ],
+      "detected": true,
+      "matched_findings": [
+        {
+          "kind": "DRILL_HOLE_MISSING",
+          "severity": null,
+          "net": null,
+          "designator": null,
+          "message": "源工程孔 via/TH hole 在钻孔文件中没有对应坐标（中心 5.080,-4.572 mm）",
+          "detail": {
+            "designator": null,
+            "pad": null,
+            "source_center_mm": [
+              5.08,
+              -4.572
+            ],
+            "nearest_drill_distance_mm": 0.127
+          }
+        },
+        {
+          "kind": "DRILL_HOLE_EXTRA",
+          "severity": null,
+          "net": null,
+          "designator": null,
+          "message": "钻孔文件中 (x=5.080, y=-4.699 mm) 在源工程没有对应孔",
+          "detail": {
+            "source": "drill",
+            "center_mm": [
+              5.08,
+              -4.699
+            ],
+            "diameter_mm": 0.508,
+            "nearest_source_distance_mm": 0.127
+          }
+        }
+      ],
+      "findings": [
+        {
+          "kind": "DRILL_HOLE_MISSING",
+          "severity": null,
+          "net": null,
+          "designator": null,
+          "message": "源工程孔 via/TH hole 在钻孔文件中没有对应坐标（中心 5.080,-4.572 mm）",
+          "detail": {
+            "designator": null,
+            "pad": null,
+            "source_center_mm": [
+              5.08,
+              -4.572
+            ],
+            "nearest_drill_distance_mm": 0.127
+          }
+        },
+        {
+          "kind": "DRILL_HOLE_EXTRA",
+          "severity": null,
+          "net": null,
+          "designator": null,
+          "message": "钻孔文件中 (x=5.080, y=-4.699 mm) 在源工程没有对应孔",
+          "detail": {
+            "source": "drill",
+            "center_mm": [
+              5.08,
+              -4.699
+            ],
+            "diameter_mm": 0.508,
+            "nearest_source_distance_mm": 0.127
+          }
+        }
+      ],
+      "summary": {
+        "total_findings": 2,
+        "bom_device_missing": 0,
+        "bom_device_extra": 0,
+        "pickplace_device_missing": 0,
+        "pickplace_device_extra": 0,
+        "pickplace_position_deviation": 0,
+        "gerber_pad_missing": 0,
+        "gerber_pad_extra": 0,
+        "drill_hole_missing": 1,
+        "drill_hole_extra": 1
+      },
+      "note": "VIA 保留；新旧坐标都可能成为源工程与钻孔文件的错配。"
+    },
+    {
+      "case_id": "via_failure-04",
+      "failure_class": "via_failure",
+      "failure_class_label": "过孔失效（删 VIA / 位置漂移）",
+      "mechanism": "drift_px_negative",
+      "check": "check4",
+      "seed": 8675312,
+      "target": {
+        "kind": "via",
+        "via_id": "521e6f62e8a0c5d3",
+        "net": "$1N1",
+        "center_mil": [
+          200.0,
+          -185.0
+        ],
+        "new_center_mil": [
+          195.0,
+          -185.0
+        ]
+      },
+      "magnitude": {
+        "dx_mil": -5.0,
+        "dy_mil": 0.0,
+        "delta_mm": 0.127
+      },
+      "expected_kinds": [
+        "DRILL_HOLE_EXTRA",
+        "DRILL_HOLE_MISSING"
+      ],
+      "detected": true,
+      "matched_findings": [
+        {
+          "kind": "DRILL_HOLE_MISSING",
+          "severity": null,
+          "net": null,
+          "designator": null,
+          "message": "源工程孔 via/TH hole 在钻孔文件中没有对应坐标（中心 4.953,-4.699 mm）",
+          "detail": {
+            "designator": null,
+            "pad": null,
+            "source_center_mm": [
+              4.953,
+              -4.699
+            ],
+            "nearest_drill_distance_mm": 0.127
+          }
+        },
+        {
+          "kind": "DRILL_HOLE_EXTRA",
+          "severity": null,
+          "net": null,
+          "designator": null,
+          "message": "钻孔文件中 (x=5.080, y=-4.699 mm) 在源工程没有对应孔",
+          "detail": {
+            "source": "drill",
+            "center_mm": [
+              5.08,
+              -4.699
+            ],
+            "diameter_mm": 0.508,
+            "nearest_source_distance_mm": 0.127
+          }
+        }
+      ],
+      "findings": [
+        {
+          "kind": "DRILL_HOLE_MISSING",
+          "severity": null,
+          "net": null,
+          "designator": null,
+          "message": "源工程孔 via/TH hole 在钻孔文件中没有对应坐标（中心 4.953,-4.699 mm）",
+          "detail": {
+            "designator": null,
+            "pad": null,
+            "source_center_mm": [
+              4.953,
+              -4.699
+            ],
+            "nearest_drill_distance_mm": 0.127
+          }
+        },
+        {
+          "kind": "DRILL_HOLE_EXTRA",
+          "severity": null,
+          "net": null,
+          "designator": null,
+          "message": "钻孔文件中 (x=5.080, y=-4.699 mm) 在源工程没有对应孔",
+          "detail": {
+            "source": "drill",
+            "center_mm": [
+              5.08,
+              -4.699
+            ],
+            "diameter_mm": 0.508,
+            "nearest_source_distance_mm": 0.127
+          }
+        }
+      ],
+      "summary": {
+        "total_findings": 2,
+        "bom_device_missing": 0,
+        "bom_device_extra": 0,
+        "pickplace_device_missing": 0,
+        "pickplace_device_extra": 0,
+        "pickplace_position_deviation": 0,
+        "gerber_pad_missing": 0,
+        "gerber_pad_extra": 0,
+        "drill_hole_missing": 1,
+        "drill_hole_extra": 1
+      },
+      "note": "VIA 保留；新旧坐标都可能成为源工程与钻孔文件的错配。"
+    },
+    {
+      "case_id": "via_failure-05",
+      "failure_class": "via_failure",
+      "failure_class_label": "过孔失效（删 VIA / 位置漂移）",
+      "mechanism": "drift_py_negative",
+      "check": "check4",
+      "seed": 8675313,
+      "target": {
+        "kind": "via",
+        "via_id": "521e6f62e8a0c5d3",
+        "net": "$1N1",
+        "center_mil": [
+          200.0,
+          -185.0
+        ],
+        "new_center_mil": [
+          200.0,
+          -190.0
+        ]
+      },
+      "magnitude": {
+        "dx_mil": 0.0,
+        "dy_mil": -5.0,
+        "delta_mm": 0.127
+      },
+      "expected_kinds": [
+        "DRILL_HOLE_EXTRA",
+        "DRILL_HOLE_MISSING"
+      ],
+      "detected": true,
+      "matched_findings": [
+        {
+          "kind": "DRILL_HOLE_MISSING",
+          "severity": null,
+          "net": null,
+          "designator": null,
+          "message": "源工程孔 via/TH hole 在钻孔文件中没有对应坐标（中心 5.080,-4.826 mm）",
+          "detail": {
+            "designator": null,
+            "pad": null,
+            "source_center_mm": [
+              5.08,
+              -4.826
+            ],
+            "nearest_drill_distance_mm": 0.127
+          }
+        },
+        {
+          "kind": "DRILL_HOLE_EXTRA",
+          "severity": null,
+          "net": null,
+          "designator": null,
+          "message": "钻孔文件中 (x=5.080, y=-4.699 mm) 在源工程没有对应孔",
+          "detail": {
+            "source": "drill",
+            "center_mm": [
+              5.08,
+              -4.699
+            ],
+            "diameter_mm": 0.508,
+            "nearest_source_distance_mm": 0.127
+          }
+        }
+      ],
+      "findings": [
+        {
+          "kind": "DRILL_HOLE_MISSING",
+          "severity": null,
+          "net": null,
+          "designator": null,
+          "message": "源工程孔 via/TH hole 在钻孔文件中没有对应坐标（中心 5.080,-4.826 mm）",
+          "detail": {
+            "designator": null,
+            "pad": null,
+            "source_center_mm": [
+              5.08,
+              -4.826
+            ],
+            "nearest_drill_distance_mm": 0.127
+          }
+        },
+        {
+          "kind": "DRILL_HOLE_EXTRA",
+          "severity": null,
+          "net": null,
+          "designator": null,
+          "message": "钻孔文件中 (x=5.080, y=-4.699 mm) 在源工程没有对应孔",
+          "detail": {
+            "source": "drill",
+            "center_mm": [
+              5.08,
+              -4.699
+            ],
+            "diameter_mm": 0.508,
+            "nearest_source_distance_mm": 0.127
+          }
+        }
+      ],
+      "summary": {
+        "total_findings": 2,
+        "bom_device_missing": 0,
+        "bom_device_extra": 0,
+        "pickplace_device_missing": 0,
+        "pickplace_device_extra": 0,
+        "pickplace_position_deviation": 0,
+        "gerber_pad_missing": 0,
+        "gerber_pad_extra": 0,
+        "drill_hole_missing": 1,
+        "drill_hole_extra": 1
+      },
+      "note": "VIA 保留；新旧坐标都可能成为源工程与钻孔文件的错配。"
+    },
+    {
+      "case_id": "package_drift-01",
+      "failure_class": "package_drift",
+      "failure_class_label": "生产包漂移",
+      "mechanism": "delete_bom_row",
+      "check": "check4",
+      "seed": 8675309,
+      "target": {
+        "kind": "bom",
+        "path": "BOM_cli-demo.csv",
+        "action": "delete_row",
+        "deleted_designator": "D1"
+      },
+      "magnitude": {
+        "info": {
+          "action": "delete_row",
+          "deleted_designator": "D1"
+        }
+      },
+      "expected_kinds": [
+        "BOM_DEVICE_MISSING"
+      ],
+      "detected": true,
+      "matched_findings": [
+        {
+          "kind": "BOM_DEVICE_MISSING",
+          "severity": null,
+          "net": null,
+          "designator": null,
+          "message": "BOM 中没有源工程器件 D1 的位号",
+          "detail": {
+            "designator": "D1",
+            "source": "pcb"
+          }
+        }
+      ],
+      "findings": [
+        {
+          "kind": "BOM_DEVICE_MISSING",
+          "severity": null,
+          "net": null,
+          "designator": null,
+          "message": "BOM 中没有源工程器件 D1 的位号",
+          "detail": {
+            "designator": "D1",
+            "source": "pcb"
+          }
+        }
+      ],
+      "summary": {
+        "total_findings": 1,
+        "bom_device_missing": 1,
+        "bom_device_extra": 0,
+        "pickplace_device_missing": 0,
+        "pickplace_device_extra": 0,
+        "pickplace_position_deviation": 0,
+        "gerber_pad_missing": 0,
+        "gerber_pad_extra": 0,
+        "drill_hole_missing": 0,
+        "drill_hole_extra": 0
+      },
+      "note": ""
+    },
+    {
+      "case_id": "package_drift-02",
+      "failure_class": "package_drift",
+      "failure_class_label": "生产包漂移",
+      "mechanism": "rename_bom_designator",
+      "check": "check4",
+      "seed": 8675310,
+      "target": {
+        "kind": "bom",
+        "path": "BOM_cli-demo.csv",
+        "action": "rename_row",
+        "from": "D1",
+        "to": "D1X"
+      },
+      "magnitude": {
+        "info": {
+          "action": "rename_row",
+          "from": "D1",
+          "to": "D1X"
+        }
+      },
+      "expected_kinds": [
+        "BOM_DEVICE_MISSING",
+        "BOM_DEVICE_EXTRA"
+      ],
+      "detected": true,
+      "matched_findings": [
+        {
+          "kind": "BOM_DEVICE_EXTRA",
+          "severity": null,
+          "net": null,
+          "designator": null,
+          "message": "BOM 中有 D1X，但源工程 PCB 没有该器件",
+          "detail": {
+            "designator": "D1X",
+            "source": "bom"
+          }
+        },
+        {
+          "kind": "BOM_DEVICE_MISSING",
+          "severity": null,
+          "net": null,
+          "designator": null,
+          "message": "BOM 中没有源工程器件 D1 的位号",
+          "detail": {
+            "designator": "D1",
+            "source": "pcb"
+          }
+        }
+      ],
+      "findings": [
+        {
+          "kind": "BOM_DEVICE_EXTRA",
+          "severity": null,
+          "net": null,
+          "designator": null,
+          "message": "BOM 中有 D1X，但源工程 PCB 没有该器件",
+          "detail": {
+            "designator": "D1X",
+            "source": "bom"
+          }
+        },
+        {
+          "kind": "BOM_DEVICE_MISSING",
+          "severity": null,
+          "net": null,
+          "designator": null,
+          "message": "BOM 中没有源工程器件 D1 的位号",
+          "detail": {
+            "designator": "D1",
+            "source": "pcb"
+          }
+        }
+      ],
+      "summary": {
+        "total_findings": 2,
+        "bom_device_missing": 1,
+        "bom_device_extra": 1,
+        "pickplace_device_missing": 0,
+        "pickplace_device_extra": 0,
+        "pickplace_position_deviation": 0,
+        "gerber_pad_missing": 0,
+        "gerber_pad_extra": 0,
+        "drill_hole_missing": 0,
+        "drill_hole_extra": 0
+      },
+      "note": ""
+    },
+    {
+      "case_id": "package_drift-03",
+      "failure_class": "package_drift",
+      "failure_class_label": "生产包漂移",
+      "mechanism": "shift_pick_and_place_position",
+      "check": "check4",
+      "seed": 8675311,
+      "target": {
+        "kind": "pick_and_place",
+        "path": "PickAndPlace_cli-demo.csv",
+        "action": "shift_mid_x",
+        "from_mm": 5.25,
+        "to_mm": 6.25,
+        "delta_mm": 1.0
+      },
+      "magnitude": {
+        "delta_mm": 1.0
+      },
+      "expected_kinds": [
+        "PICKPLACE_POSITION_DEVIATION"
+      ],
+      "detected": true,
+      "matched_findings": [
+        {
+          "kind": "PICKPLACE_POSITION_DEVIATION",
+          "severity": null,
+          "net": null,
+          "designator": null,
+          "message": "坐标文件中 D1 的位置偏离源工程（5.250,-5.828 mm → 6.250,-5.828 mm）",
+          "detail": {
+            "designator": "D1",
+            "source_mm": [
+              5.24957,
+              -5.828015
+            ],
+            "file_mm": [
+              6.25,
+              -5.828
+            ],
+            "delta_x_mm": 1.00043,
+            "delta_y_mm": 1.5e-05,
+            "deviation_mm": 1.00043,
+            "tolerance_mm": 0.01
+          }
+        }
+      ],
+      "findings": [
+        {
+          "kind": "PICKPLACE_POSITION_DEVIATION",
+          "severity": null,
+          "net": null,
+          "designator": null,
+          "message": "坐标文件中 D1 的位置偏离源工程（5.250,-5.828 mm → 6.250,-5.828 mm）",
+          "detail": {
+            "designator": "D1",
+            "source_mm": [
+              5.24957,
+              -5.828015
+            ],
+            "file_mm": [
+              6.25,
+              -5.828
+            ],
+            "delta_x_mm": 1.00043,
+            "delta_y_mm": 1.5e-05,
+            "deviation_mm": 1.00043,
+            "tolerance_mm": 0.01
+          }
+        }
+      ],
+      "summary": {
+        "total_findings": 1,
+        "bom_device_missing": 0,
+        "bom_device_extra": 0,
+        "pickplace_device_missing": 0,
+        "pickplace_device_extra": 0,
+        "pickplace_position_deviation": 1,
+        "gerber_pad_missing": 0,
+        "gerber_pad_extra": 0,
+        "drill_hole_missing": 0,
+        "drill_hole_extra": 0
+      },
+      "note": ""
+    },
+    {
+      "case_id": "package_drift-04",
+      "failure_class": "package_drift",
+      "failure_class_label": "生产包漂移",
+      "mechanism": "gerber_pad_endpoint_shift",
+      "check": "check4",
+      "seed": 8675312,
+      "target": {
+        "kind": "gerber",
+        "path": "Gerber_cli-demo.zip",
+        "member": "Gerber_TopLayer.GTL",
+        "action": "shift_pad_endpoint",
+        "line": "G01X449956Y-582807D03*",
+        "from_mm": [
+          4.49956,
+          -5.82807
+        ],
+        "to_mm": [
+          4.99956,
+          -5.82807
+        ],
+        "delta_mm": 0.5
+      },
+      "magnitude": {
+        "delta_mm": 0.5
+      },
+      "expected_kinds": [
+        "GERBER_PAD_MISSING",
+        "GERBER_PAD_EXTRA"
+      ],
+      "detected": true,
+      "matched_findings": [
+        {
+          "kind": "GERBER_PAD_EXTRA",
+          "severity": null,
+          "net": null,
+          "designator": null,
+          "message": "顶层 Gerber Pad stroke 端点没有对应的源工程焊盘（5.000,-5.828 mm）",
+          "detail": {
+            "source": "gerber",
+            "point_mm": [
+              4.99956,
+              -5.82807
+            ],
+            "nearest_source_distance_mm": 0.500001,
+            "match_mode": "pad-stroke-endpoints"
+          }
+        },
+        {
+          "kind": "GERBER_PAD_MISSING",
+          "severity": null,
+          "net": "GND",
+          "designator": null,
+          "message": "顶层 Gerber 缺少 D1 2 焊盘（源中心 4.500,-5.828 mm）",
+          "detail": {
+            "designator": "D1",
+            "pad": "2",
+            "net": "GND",
+            "source_center_mm": [
+              4.499559,
+              -5.828066
+            ],
+            "nearest_gerber_endpoint_mm": [
+              4.99956,
+              -5.82807
+            ],
+            "nearest_distance_mm": 0.500001,
+            "match_mode": "pad-stroke-endpoints"
+          }
+        }
+      ],
+      "findings": [
+        {
+          "kind": "GERBER_PAD_EXTRA",
+          "severity": null,
+          "net": null,
+          "designator": null,
+          "message": "顶层 Gerber Pad stroke 端点没有对应的源工程焊盘（5.000,-5.828 mm）",
+          "detail": {
+            "source": "gerber",
+            "point_mm": [
+              4.99956,
+              -5.82807
+            ],
+            "nearest_source_distance_mm": 0.500001,
+            "match_mode": "pad-stroke-endpoints"
+          }
+        },
+        {
+          "kind": "GERBER_PAD_MISSING",
+          "severity": null,
+          "net": "GND",
+          "designator": null,
+          "message": "顶层 Gerber 缺少 D1 2 焊盘（源中心 4.500,-5.828 mm）",
+          "detail": {
+            "designator": "D1",
+            "pad": "2",
+            "net": "GND",
+            "source_center_mm": [
+              4.499559,
+              -5.828066
+            ],
+            "nearest_gerber_endpoint_mm": [
+              4.99956,
+              -5.82807
+            ],
+            "nearest_distance_mm": 0.500001,
+            "match_mode": "pad-stroke-endpoints"
+          }
+        }
+      ],
+      "summary": {
+        "total_findings": 2,
+        "bom_device_missing": 0,
+        "bom_device_extra": 0,
+        "pickplace_device_missing": 0,
+        "pickplace_device_extra": 0,
+        "pickplace_position_deviation": 0,
+        "gerber_pad_missing": 1,
+        "gerber_pad_extra": 1,
+        "drill_hole_missing": 0,
+        "drill_hole_extra": 0
+      },
+      "note": ""
+    },
+    {
+      "case_id": "package_drift-05",
+      "failure_class": "package_drift",
+      "failure_class_label": "生产包漂移",
+      "mechanism": "gerber_pad_endpoint_shift",
+      "check": "check4",
+      "seed": 8675313,
+      "target": {
+        "kind": "gerber",
+        "path": "Gerber_cli-demo.zip",
+        "member": "Gerber_TopLayer.GTL",
+        "action": "shift_pad_endpoint",
+        "line": "G01X599968Y-582807D03*",
+        "from_mm": [
+          5.99968,
+          -5.82807
+        ],
+        "to_mm": [
+          5.49968,
+          -5.82807
+        ],
+        "delta_mm": -0.5
+      },
+      "magnitude": {
+        "delta_mm": -0.5
+      },
+      "expected_kinds": [
+        "GERBER_PAD_MISSING",
+        "GERBER_PAD_EXTRA"
+      ],
+      "detected": true,
+      "matched_findings": [
+        {
+          "kind": "GERBER_PAD_EXTRA",
+          "severity": null,
+          "net": null,
+          "designator": null,
+          "message": "顶层 Gerber Pad stroke 端点没有对应的源工程焊盘（5.500,-5.828 mm）",
+          "detail": {
+            "source": "gerber",
+            "point_mm": [
+              5.49968,
+              -5.82807
+            ],
+            "nearest_source_distance_mm": 0.500003,
+            "match_mode": "pad-stroke-endpoints"
+          }
+        },
+        {
+          "kind": "GERBER_PAD_MISSING",
+          "severity": null,
+          "net": "$1N1",
+          "designator": null,
+          "message": "顶层 Gerber 缺少 D1 1 焊盘（源中心 6.000,-5.828 mm）",
+          "detail": {
+            "designator": "D1",
+            "pad": "1",
+            "net": "$1N1",
+            "source_center_mm": [
+              5.999683,
+              -5.828066
+            ],
+            "nearest_gerber_endpoint_mm": [
+              5.49968,
+              -5.82807
+            ],
+            "nearest_distance_mm": 0.500003,
+            "match_mode": "pad-stroke-endpoints"
+          }
+        }
+      ],
+      "findings": [
+        {
+          "kind": "GERBER_PAD_EXTRA",
+          "severity": null,
+          "net": null,
+          "designator": null,
+          "message": "顶层 Gerber Pad stroke 端点没有对应的源工程焊盘（5.500,-5.828 mm）",
+          "detail": {
+            "source": "gerber",
+            "point_mm": [
+              5.49968,
+              -5.82807
+            ],
+            "nearest_source_distance_mm": 0.500003,
+            "match_mode": "pad-stroke-endpoints"
+          }
+        },
+        {
+          "kind": "GERBER_PAD_MISSING",
+          "severity": null,
+          "net": "$1N1",
+          "designator": null,
+          "message": "顶层 Gerber 缺少 D1 1 焊盘（源中心 6.000,-5.828 mm）",
+          "detail": {
+            "designator": "D1",
+            "pad": "1",
+            "net": "$1N1",
+            "source_center_mm": [
+              5.999683,
+              -5.828066
+            ],
+            "nearest_gerber_endpoint_mm": [
+              5.49968,
+              -5.82807
+            ],
+            "nearest_distance_mm": 0.500003,
+            "match_mode": "pad-stroke-endpoints"
+          }
+        }
+      ],
+      "summary": {
+        "total_findings": 2,
+        "bom_device_missing": 0,
+        "bom_device_extra": 0,
+        "pickplace_device_missing": 0,
+        "pickplace_device_extra": 0,
+        "pickplace_position_deviation": 0,
+        "gerber_pad_missing": 1,
+        "gerber_pad_extra": 1,
+        "drill_hole_missing": 0,
+        "drill_hole_extra": 0
+      },
+      "note": ""
+    }
+  ],
+  "summary": {
+    "open_circuit": {
+      "injected": 5,
+      "detected": 5,
+      "missed": 0,
+      "rate": 1.0,
+      "per_class_threshold": 0.8,
+      "pass": true
+    },
+    "foreign_short": {
+      "injected": 5,
+      "detected": 5,
+      "missed": 0,
+      "rate": 1.0,
+      "per_class_threshold": 0.8,
+      "pass": true
+    },
+    "pin_swap": {
+      "injected": 5,
+      "detected": 5,
+      "missed": 0,
+      "rate": 1.0,
+      "per_class_threshold": 0.8,
+      "pass": true
+    },
+    "via_failure": {
+      "injected": 5,
+      "detected": 5,
+      "missed": 0,
+      "rate": 1.0,
+      "per_class_threshold": 0.8,
+      "pass": true
+    },
+    "package_drift": {
+      "injected": 5,
+      "detected": 5,
+      "missed": 0,
+      "rate": 1.0,
+      "per_class_threshold": 0.8,
+      "pass": true
+    },
+    "overall": {
+      "injected": 25,
+      "detected": 25,
+      "missed": 0,
+      "rate": 1.0,
+      "overall_threshold": 0.9,
+      "pass": true
+    },
+    "pass": true
+  }
+}
