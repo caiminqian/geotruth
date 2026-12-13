@@ -5,9 +5,13 @@ check1：检查①（网络名与几何连通一致性），输出 Finding 列�
 check2：检查②（符号引脚 ↔ 封装焊盘 ↔ 参照表引脚定义三方映射），
          JSON 输出；参数为 <file.esch2> <file.epcb2>。
 check3：检查③（PCB 异网几何间距 / 短路扫描），输出 Finding 列表（JSON）；
-        可用 ``--min-spacing N`` 覆盖默认最小间距阈值（mil）。
+        可用 ``--min-spacing N`` 覆盖默认最小间距阈值（mil），可用
+        ``--pour-clearance N`` 覆盖 POUR anti-pad 假设宽度（mil）。
 check4：检查④（生产包一致性对账），输出 Finding 列表与覆盖范围（JSON）；
         可用 ``--tolerance MM`` 覆盖默认线性容差。
+report：对 PCB 源文件内部跑 check3 并渲染自包含单文件 HTML 报告
+        （内嵌 CSS/JS/SVG，零外部资源）；``-o out.html`` 指定输出路径，
+        阈值参数与 check3 相同。
 """
 
 from __future__ import annotations
@@ -18,10 +22,17 @@ from pathlib import Path
 
 from .check1 import check_connectivity
 from .check2 import check_pin_mapping
-from .check3 import DEFAULT_MIN_SPACING, check_spacing, load_elements, summarize_elements
+from .check3 import (
+    DEFAULT_MIN_SPACING,
+    DEFAULT_POUR_CLEARANCE,
+    check_spacing,
+    load_elements,
+    summarize_elements,
+)
 from .check4 import DEFAULT_TOLERANCE_MM, check_production
 from .extract import placements
 from .parse import inventory
+from .report_html import build_report, count_levels
 
 
 def scan(path: str) -> dict:
@@ -45,13 +56,15 @@ def check2(schematic_path: str, pcb_path: str) -> dict:
     return check_pin_mapping(schematic_path, pcb_path)
 
 
-def check3(path: str, min_spacing: float = DEFAULT_MIN_SPACING) -> dict:
+def check3(path: str, min_spacing: float = DEFAULT_MIN_SPACING,
+           pour_clearance: float = DEFAULT_POUR_CLEARANCE) -> dict:
     p = Path(path)
     elements = load_elements(p)
-    findings = check_spacing(p, min_spacing)
+    findings = check_spacing(p, min_spacing, pour_clearance)
     return {
         "file": str(p),
         "min_spacing": min_spacing,
+        "pour_clearance": pour_clearance,
         "elements": len(elements),
         "element_counts": summarize_elements(elements),
         "findings": [f.to_dict() for f in findings],
@@ -81,6 +94,53 @@ def _parse_tolerance(rest: list[str]) -> float | None:
     return None
 
 
+def _parse_check3_options(rest: list[str]) -> tuple[float | None, float | None]:
+    """Parse check3's optional spacing / pour-keepout thresholds."""
+    min_spacing = DEFAULT_MIN_SPACING
+    pour_clearance = DEFAULT_POUR_CLEARANCE
+    i = 0
+    while i < len(rest):
+        token = rest[i]
+        if token in ("--min-spacing", "-s", "--pour-clearance",
+                     "--pour-clear", "-p"):
+            if i + 1 >= len(rest) or rest[i + 1].startswith("--"):
+                return None, None
+            try:
+                value = float(rest[i + 1])
+            except ValueError:
+                return None, None
+            if value < 0.0:
+                return None, None
+            if token in ("--min-spacing", "-s"):
+                min_spacing = value
+            else:
+                pour_clearance = value
+            i += 2
+            continue
+        if token.startswith("--min-spacing="):
+            try:
+                value = float(token.split("=", 1)[1])
+            except ValueError:
+                return None, None
+            if value < 0.0:
+                return None, None
+            min_spacing = value
+            i += 1
+            continue
+        if token.startswith("--pour-clearance="):
+            try:
+                value = float(token.split("=", 1)[1])
+            except ValueError:
+                return None, None
+            if value < 0.0:
+                return None, None
+            pour_clearance = value
+            i += 1
+            continue
+        return None, None
+    return min_spacing, pour_clearance
+
+
 def _parse_min_spacing(rest: list[str]) -> float | None:
     """解析 check3 的可选 --min-spacing 参数；语法不合法返回 None。"""
     if not rest:
@@ -96,6 +156,52 @@ def _parse_min_spacing(rest: list[str]) -> float | None:
         except ValueError:
             return None
     return None
+
+
+def _parse_report_options(rest: list[str]) -> tuple[str | None, float | None, float | None]:
+    """解析 report 的 -o/--output 与 check3 同款阈值参数。"""
+    output: str | None = None
+    threshold_rest: list[str] = []
+    i = 0
+    while i < len(rest):
+        token = rest[i]
+        if token in ("-o", "--output"):
+            if i + 1 >= len(rest):
+                return None, None, None
+            output = rest[i + 1]
+            i += 2
+            continue
+        if token.startswith("--output="):
+            output = token.split("=", 1)[1]
+            i += 1
+            continue
+        threshold_rest.append(token)
+        i += 1
+    if not output:
+        return None, None, None
+    min_spacing, pour_clearance = _parse_check3_options(threshold_rest)
+    return output, min_spacing, pour_clearance
+
+
+def report(path: str, output: str,
+           min_spacing: float = DEFAULT_MIN_SPACING,
+           pour_clearance: float = DEFAULT_POUR_CLEARANCE) -> dict:
+    """跑 check3 并写单文件 HTML 报告，返回摘要（供 CLI 打印）。"""
+    result, text = build_report(path, min_spacing, pour_clearance)
+    out = Path(output)
+    if out.parent and not out.parent.exists():
+        out.parent.mkdir(parents=True, exist_ok=True)
+    out.write_text(text, encoding="utf-8")
+    counts = count_levels(result["findings"])
+    return {
+        "file": str(path),
+        "output": str(out),
+        "bytes": out.stat().st_size,
+        "findings": len(result["findings"]),
+        "hard": counts["HARD"],
+        "warn": counts["WARN"],
+        "info": counts["INFO"],
+    }
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -121,16 +227,16 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     if argv and argv[0] == "check3":
         if len(argv) < 2:
-            print("usage: geotruth check3 <file.epcb2> [--min-spacing N]",
-                  file=sys.stderr)
+            print("usage: geotruth check3 <file.epcb2> [--min-spacing N] "
+                  "[--pour-clearance N]", file=sys.stderr)
             return 2
-        min_spacing = _parse_min_spacing(argv[2:])
-        if min_spacing is None:
-            print("usage: geotruth check3 <file.epcb2> [--min-spacing N]",
-                  file=sys.stderr)
+        min_spacing, pour_clearance = _parse_check3_options(argv[2:])
+        if min_spacing is None or pour_clearance is None:
+            print("usage: geotruth check3 <file.epcb2> [--min-spacing N] "
+                  "[--pour-clearance N]", file=sys.stderr)
             return 2
-        print(json.dumps(check3(argv[1], min_spacing), ensure_ascii=False,
-                         indent=2))
+        print(json.dumps(check3(argv[1], min_spacing, pour_clearance),
+                         ensure_ascii=False, indent=2))
         return 0
     if argv and argv[0] == "check4":
         if len(argv) < 3:
@@ -145,11 +251,30 @@ def main(argv: list[str] | None = None) -> int:
         print(json.dumps(check4(argv[1], argv[2], tolerance), ensure_ascii=False,
                          indent=2))
         return 0
+    if argv and argv[0] == "report":
+        if len(argv) < 2:
+            print("usage: geotruth report <file.epcb2> -o out.html "
+                  "[--min-spacing N] [--pour-clearance N]", file=sys.stderr)
+            return 2
+        output, min_spacing, pour_clearance = _parse_report_options(argv[2:])
+        if output is None or min_spacing is None or pour_clearance is None:
+            print("usage: geotruth report <file.epcb2> -o out.html "
+                  "[--min-spacing N] [--pour-clearance N]", file=sys.stderr)
+            return 2
+        try:
+            summary = report(argv[1], output, min_spacing, pour_clearance)
+        except OSError as exc:
+            print(f"report: 写入失败：{exc}", file=sys.stderr)
+            return 1
+        print(json.dumps(summary, ensure_ascii=False, indent=2))
+        return 0
     print("usage: geotruth scan <file.esch2|file.epcb2>\n"
           "       geotruth check1 <file.esch2>\n"
           "       geotruth check2 <file.esch2> <file.epcb2>\n"
-          "       geotruth check3 <file.epcb2> [--min-spacing N]\n"
-          "       geotruth check4 <production_dir> <file.epcb2> [--tolerance MM]",
+          "       geotruth check3 <file.epcb2> [--min-spacing N] [--pour-clearance N]\n"
+          "       geotruth check4 <production_dir> <file.epcb2> [--tolerance MM]\n"
+          "       geotruth report <file.epcb2> -o out.html "
+          "[--min-spacing N] [--pour-clearance N]",
           file=sys.stderr)
     return 2
 
