@@ -55,6 +55,9 @@
 - 参照表不在线抓取 datasheet。``pin_refs.json`` 是仓内策展数据，每条显式写
   来源；没有条目时只给 ``NO_REFERENCE`` 信息级结果，绝不猜测引脚功能。
 - 不把焊盘几何图形与引用表联结；引脚功能/极性判断只使用编号、名称与网络名。
+- 两焊脚器件的两个焊盘同接同一网络时单独报 ``PIN_NET_COLLAPSE``（HARD）；
+  这是网络落点本身的旁路，不依赖功能名或极性，也不会用于对称电阻
+  “1/2 对调”这类等价交换的判定。
 """
 
 from __future__ import annotations
@@ -539,6 +542,27 @@ def _detect_errors(sym: _SchematicComponent, pcb: _PcbComponent,
                 "pad_numbers": sorted(pads),
                 "symbol_only": only_pins,
                 "pad_only": only_pads,
+            },
+        ))
+
+    # 两焊脚器件的两个焊盘落在同一网络时，器件被完全旁路（两端短接）；
+    # 这是网络映射本身的偏差，与器件是否对称、是否有功能名都无关。
+    common_nets = {
+        number: _as_text(pads[number].net)
+        for number in sorted(set(pins) & set(pads))
+    }
+    network_values = [net for net in common_nets.values() if net]
+    if (len(common_nets) == 2 and len(network_values) == 2
+            and network_values[0] == network_values[1]):
+        findings.append(Finding(
+            "PIN_NET_COLLAPSE",
+            f"器件 {label}：焊盘 {sorted(common_nets)} 同接同一网络 "
+            f"{network_values[0]!r}，两端被旁路",
+            net=network_values[0],
+            detail={
+                "designator": sym.designator,
+                "numbers": sorted(common_nets),
+                "net": network_values[0],
             },
         ))
 
