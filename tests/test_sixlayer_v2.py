@@ -1,0 +1,214 @@
+"""六层 .epru fixture 的检查③ v2 基线测试。
+
+这些断言把“层隔离 + 真实封装/PAD_NET 关联 + POUR 多边形参与”的信息
+固化下来。当前 fixture 的 5V/3V3/GND 铺铜与部分通孔存在真实几何重叠；
+这些 finding 来自几何关系，不是 v1 遗留的“8 个 PAD”计数或把 12 当成
+物理层号的处理。
+
+运行：python -m pytest tests/ -q，或逐个调用 test_*（无 pytest 的纯 runner
+同样适用）。
+"""
+import json
+import sys
+import tempfile
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
+
+from geotruth.check3 import (
+    DEFAULT_POUR_CLEARANCE,
+    _layers_compatible,
+    _distance,
+    check_spacing,
+    load_elements,
+    summarize_elements,
+)
+
+FIXTURE = Path(__file__).parent / "fixtures" / "sixlayer" / "fixed-node-6l.epru"
+
+
+def test_sixlayer_loads_all_connected_pads_and_pour_polys():
+    elements = load_elements(FIXTURE)
+    counts = summarize_elements(elements)
+    assert counts == {"PAD": 64, "POUR": 4}, counts
+    pads = [e for e in elements if e.kind == "PAD"]
+    assert len(pads) == 64
+    assert len({e.net for e in pads}) == 22
+    # Unconnected I2C-header pads have no PAD_NET; the non-plated mounting
+    # hole is not copper. Neither may be assigned a guessed net.
+    assert not any(e.net == "" for e in elements)
+
+
+def test_sixlayer_pad_lanes_cover_the_full_copper_stack():
+    elements = load_elements(FIXTURE)
+    all_layer_pads = [e for e in elements
+                      if e.kind == "PAD" and len(e.layers) > 1]
+    surface_pads = [e for e in elements
+                    if e.kind == "PAD" and e.layers == (1,)]
+    assert all_layer_pads, "expected the plated through-hole pads"
+    assert surface_pads, "expected the surface pads"
+    assert all(set(e.layers) == {1, 2, 15, 16, 17, 18}
+               for e in all_layer_pads)
+    assert all(len(e.layers) == 1 for e in surface_pads)
+    pours = {e.primitive_id: e for e in elements if e.kind == "POUR"}
+    assert _layers_compatible(all_layer_pads[0], pours["e35"])
+    assert not _layers_compatible(surface_pads[0], pours["e35"])
+
+
+def _read_lines() -> list[str]:
+    return FIXTURE.read_text(encoding="utf-8").splitlines()
+
+
+def _split(line):
+    try:
+        head_s, body_s = line.split("||", 1)
+        body_s = body_s.rstrip("|")
+        return json.loads(head_s), (json.loads(body_s) if body_s else {})
+    except (ValueError, json.JSONDecodeError):
+        return {}, {}
+
+
+def _join(head, body) -> str:
+    return json.dumps(head, ensure_ascii=False) + "||" + \
+        json.dumps(body, ensure_ascii=False) + "|"
+
+
+def _write_tmp(lines: list[str]) -> Path:
+    f = tempfile.NamedTemporaryFile("w", suffix=".epru",
+                                     delete=False, encoding="utf-8")
+    f.write("\n".join(lines))
+    f.close()
+    return Path(f.name)
+
+
+def _set_pour_left_edge(lines: list[str], pour_id: str, new_x: float) -> list[str]:
+    """Move a left bowl edge; returns the number of modified POUR records."""
+    hits = 0
+    out = []
+    for line in lines:
+        head, body = _split(line)
+        if (head.get("type") == "POUR"
+                and (head.get("id") == pour_id or body.get("id") == pour_id)):
+            path = body.get("path")
+            outer = path[0] if isinstance(path, list) and path else None
+            old_x = outer[0] if isinstance(outer, list) and len(outer) >= 4 else None
+            if isinstance(old_x, (int, float)):
+                for i, token in enumerate(outer):
+                    if isinstance(token, (int, float)) and token == old_x:
+                        outer[i] = new_x
+                body = dict(body, path=path)
+                line = _join(head, body)
+                hits += 1
+        out.append(line)
+    assert hits == 1, f"POUR {pour_id} modifications = {hits}"
+    return out
+
+
+def test_sixlayer_pour_findings_are_all_cross_net_overlaps():
+    findings = check_spacing(FIXTURE)
+    # The 5V and 3V3 planes overlay many through-hole pads; the board's
+    # physical geometry is layout-stage source data, not DRC-clean copper.
+    assert len(findings) == 64, findings
+    assert all(f.kind == "FOREIGN_NET_SHORT" for f in findings)
+    # A fully enclosed foreign pad is compatible with an EDA-generated
+    # anti-pad; it is a review cue, not a definitive metal-to-metal claim.
+    assert all(f.level == "WARN" for f in findings)
+    assert all(f.detail.get("tag") == "pour-clearance-assumed" for f in findings)
+    assert all(f.detail.get("pour_clearance_assumed") is True for f in findings)
+    for finding in findings:
+        a, b = finding.detail["net_a"], finding.detail["net_b"]
+        assert a != b
+        # Same-net pad/GND-plane pairs and same-net plane-plane pairs are
+        # intentionally exempt; no such pair may appear in the report.
+        assert not (a == "GND" and b == "GND")
+        assert not (a == "5V" and b == "5V")
+        assert "PAD" in {finding.detail["kind_a"], finding.detail["kind_b"]}
+        if finding.detail["kind_b"] == "PAD":
+            # Only the plated through-hole pads (covered by all six copper
+            # layers) are allowed to touch an inner layer. A layer-1-only
+            # surface pad must not turn a 3D stack into a projected clash.
+            assert finding.detail["layer_b"] == 12
+        margin = finding.detail["containment_margin"]
+        assert margin is not None and margin >= DEFAULT_POUR_CLEARANCE - 1e-9
+
+
+def test_sixlayer_pour_cut_through_pad_center_is_hard():
+    # Move the 3V3 plane boundary through the centre of a 5V pad. The pad is
+    # then only half enclosed; an anti-pad ring cannot be asserted, so this
+    # must remain an asserted HARD overlap rather than be downgraded.
+    lines = _read_lines()
+    lines = _set_pour_left_edge(lines, "e36", 2527.1668)
+    findings = check_spacing(_write_tmp(lines))
+    assert len(findings) == 64, findings
+    hard = [f for f in findings if f.level == "HARD"]
+    assert hard, findings
+    assert any(
+        finding.detail.get("tag") != "pour-clearance-assumed"
+        and {finding.detail["net_a"], finding.detail["net_b"]}
+        == {"5V", "3V3"}
+        and "e1" in (finding.detail["primitive_id_a"],
+                     finding.detail["primitive_id_b"])
+        for finding in hard
+    ), hard
+
+
+def test_sixlayer_pour_intrudes_past_pad_edge_is_hard():
+    # Move the 3V3 boundary from x=2480.3163 to x=2500.0. The 5V pad spans
+    # x=2491.7336..2562.5998 and previously had 11.417 mil of fully
+    # enclosed margin. The shifted boundary now crosses the pad by 8.2664
+    # mil (more than the assumed 6 mil keepout), so part of it is outside
+    # the declared pour area. A keepout cannot be assumed for an outline that
+    # leaves the pad; the intersection must remain a hard overlap.
+    lines = _set_pour_left_edge(_read_lines(), "e36", 2500.0)
+    findings = check_spacing(_write_tmp(lines))
+    assert len(findings) == 64, findings
+    hard = [f for f in findings if f.level == "HARD"]
+    assert len(hard) == 1, hard
+    finding = hard[0]
+    assert finding.kind == "FOREIGN_NET_SHORT"
+    assert finding.detail["clearance"] <= 1e-6
+    assert finding.detail["containment_margin"] is None
+    assert finding.detail.get("tag") != "pour-clearance-assumed"
+    assert finding.detail.get("pour_clearance_assumed") is not True
+    assert {finding.detail["net_a"], finding.detail["net_b"]} == {"5V", "3V3"}
+    assert "e1" in (finding.detail["primitive_id_a"],
+                    finding.detail["primitive_id_b"])
+
+
+def test_sixlayer_pour_margin_below_keepout_is_hard():
+    # Move the same boundary only to x=2486.0. The pad stays wholly inside
+    # the polygon, but its nearest edge is now 5.734 mil from the boundary,
+    # below the default 6 mil anti-pad allowance. The keepout assumption
+    # fails, so this pair must remain HARD rather than being labelled WARN.
+    lines = _set_pour_left_edge(_read_lines(), "e36", 2486.0)
+    findings = check_spacing(_write_tmp(lines))
+    assert len(findings) == 64, findings
+    hard = [f for f in findings if f.level == "HARD"]
+    assert len(hard) == 1, hard
+    assert hard[0].kind == "FOREIGN_NET_SHORT"
+    assert 0.0 < hard[0].detail["containment_margin"] < DEFAULT_POUR_CLEARANCE
+    assert hard[0].detail.get("tag") != "pour-clearance-assumed"
+
+
+def test_sixlayer_pour_clearance_setting_changes_warn_scope():
+    # The near-edge 3V3/5V pad is 11.417 mil from the plane boundary. Raising
+    # the configured keepout beyond that margin removes the anti-pad
+    # assumption; the geometry and the finding count do not change.
+    findings = check_spacing(FIXTURE, pour_clearance=12.0)
+    assert len(findings) == 64, findings
+    hard = [f for f in findings if f.level == "HARD"]
+    warn = [f for f in findings if f.level == "WARN"]
+    assert len(hard) == 1, hard
+    assert len(warn) == 63, warn
+    assert hard[0].detail["containment_margin"] < 12.0
+
+
+def test_sixlayer_5v_3v3_pour_have_positive_clearance():
+    elements = load_elements(FIXTURE)
+    pours = [e for e in elements if e.kind == "POUR" and e.net in {"5V", "3V3"}]
+    assert len(pours) == 2
+    for a in pours:
+        for b in pours:
+            if a is not b:
+                distance = _distance(a, b)
+                assert distance > 6.0, (a.net, b.net, distance)
