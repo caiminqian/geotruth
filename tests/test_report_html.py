@@ -1,0 +1,339 @@
+"""HTML 报告模块测试：生成确定性、关键元素、零外部资源、CLI report 子命令。
+
+运行：``python3 tests/test_report_html.py``（纯 Python runner，仓库不依赖 pytest）。
+"""
+import contextlib
+import io
+import json
+import os
+import shutil
+import sys
+import tempfile
+from html.parser import HTMLParser
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
+
+from geotruth import cli
+from geotruth.report_html import (
+    build_report,
+    collect_board,
+    count_levels,
+    generate_report,
+    normalize_level,
+    render_html,
+)
+
+ROOT = Path(__file__).resolve().parents[1]
+DEMO = ROOT / "tests" / "fixtures" / "pcb_wired" / "PCB2.epcb2"
+SIXLAYER = ROOT / "tests" / "fixtures" / "sixlayer" / "fixed-node-6l.epru"
+
+VOID = {"meta", "br", "hr", "img", "input", "link", "area", "base",
+        "col", "embed", "source", "track", "wbr"}
+
+
+@contextlib.contextmanager
+def _chdir(path: Path):
+    """临时切换工作目录，退出时恢复。"""
+    previous = Path.cwd()
+    os.chdir(str(path))
+    try:
+        yield
+    finally:
+        os.chdir(str(previous))
+
+
+@contextlib.contextmanager
+def _tempdir():
+    path = Path(tempfile.mkdtemp(prefix="geotruth-html-", dir="/tmp/opencode"))
+    try:
+        yield path
+    finally:
+        shutil.rmtree(path, ignore_errors=True)
+
+
+@contextlib.contextmanager
+def _stdout():
+    buffer = io.StringIO()
+    with contextlib.redirect_stdout(buffer):
+        yield buffer
+
+
+@contextlib.contextmanager
+def _stderr():
+    buffer = io.StringIO()
+    with contextlib.redirect_stderr(buffer):
+        yield buffer
+
+
+class _BalanceChecker(HTMLParser):
+    """无头结构校验：标签配对、关键标签计数。"""
+
+    def __init__(self):
+        super().__init__(convert_charrefs=True)
+        self.stack = []
+        self.errors = []
+        self.tags = {}
+
+    def handle_starttag(self, tag, attrs):
+        self.tags[tag] = self.tags.get(tag, 0) + 1
+        if tag not in VOID:
+            self.stack.append(tag)
+
+    def handle_startendtag(self, tag, attrs):
+        self.tags[tag] = self.tags.get(tag, 0) + 1
+
+    def handle_endtag(self, tag):
+        if tag in VOID:
+            return
+        if not self.stack or self.stack[-1] != tag:
+            self.errors.append(f"mismatch </{tag}> near {self.stack[-3:]}")
+        else:
+            self.stack.pop()
+
+
+def _check_structure(text: str) -> _BalanceChecker:
+    checker = _BalanceChecker()
+    checker.feed(text)
+    checker.close()
+    assert not checker.errors, checker.errors
+    assert not checker.stack, checker.stack
+    assert text.startswith("<!DOCTYPE html>")
+    assert text.rstrip().endswith("</html>")
+    for tag in ("html", "head", "body", "svg", "table", "style", "script"):
+        assert checker.tags.get(tag) == 1, (tag, checker.tags.get(tag))
+    return checker
+
+
+def _assert_no_external(text: str):
+    for bad in ("http://", "https://", "<link", "@import", "url(", "src=",
+                "xmlns", "//cdn", "<iframe", "<img"):
+        assert bad not in text, f"external resource marker found: {bad}"
+
+
+# ---------- 生成确定性 ----------
+
+def test_demo_report_deterministic():
+    a = generate_report(DEMO)
+    b = generate_report(DEMO)
+    assert a == b
+    assert len(a.encode("utf-8")) > 5000
+
+
+def test_sixlayer_report_deterministic():
+    a = generate_report(SIXLAYER)
+    b = generate_report(SIXLAYER)
+    assert a == b
+    assert len(a.encode("utf-8")) > 20000
+
+
+def test_committed_samples_reproducible():
+    # 样例按 README 命令从仓库根以相对路径生成；file 字段含路径字符串，
+    # 确定性比较须用同一路径口径。
+    with _chdir(ROOT):
+        for fixture, sample in (("tests/fixtures/pcb_wired/PCB2.epcb2", "sample-demo.html"),
+                                ("tests/fixtures/sixlayer/fixed-node-6l.epru",
+                                 "sample-sixlayer.html")):
+            path = ROOT / "reports" / sample
+            assert path.exists(), f"missing committed sample {path}"
+            assert path.read_text(encoding="utf-8") == generate_report(fixture)
+
+
+def test_thresholds_change_output_deterministically():
+    a = generate_report(SIXLAYER, min_spacing=10.0, pour_clearance=8.0)
+    b = generate_report(SIXLAYER, min_spacing=10.0, pour_clearance=8.0)
+    assert a == b
+    assert "min_spacing = 10.0 mil" in a
+    assert "pour_clearance = 8.0 mil" in a
+
+
+# ---------- 关键元素 ----------
+
+def test_demo_key_elements():
+    text = generate_report(DEMO)
+    checker = _check_structure(text)
+    _assert_no_external(text)
+    # 7 条走线、1 个过孔、4 个矩形焊盘（与 check3 元素盘点一致）
+    assert checker.tags.get("line") == 7
+    assert checker.tags.get("circle") >= 1
+    assert checker.tags.get("polygon") >= 4
+    # 零发现：三张级别卡都是 0，结论为 OK 口径
+    assert '<div class="n">0</div>' in text
+    assert "verdict-OK" in text
+    assert "本次检查范围内未见异常" in text
+    assert "本次检查未发现异常项" in text  # 空表占位行
+    assert 'id="board-svg"' in text and "viewBox=" in text
+
+
+def test_sixlayer_key_elements():
+    result, text = build_report(SIXLAYER)
+    checker = _check_structure(text)
+    _assert_no_external(text)
+    findings = result["findings"]
+    assert len(findings) == 64
+    assert count_levels(findings) == {"HARD": 0, "WARN": 64, "INFO": 0}
+    # 表格行数 = findings 数（+1 表头行）
+    assert checker.tags.get("tr") == 65
+    assert text.count('class="frow"') == 64
+    # 每条 finding 一个锚点红圈 + 一个 center_b 虚线圈（本板全部不同）
+    assert text.count('class="mark"') == 64
+    assert text.count('class="mark mark-b"') == 64
+    # 结论卡与横幅
+    assert "verdict-WARN" in text
+    assert '<div class="card card-WARN"><div class="n">64</div>' in text
+    # 板框与铺铜、层图例
+    assert 'id="board-outline"' in text
+    assert text.count("<polygon") >= 5  # 板框 + 4 POUR + 矩形焊盘
+    for name in ("In1.Cu (GND)", "In2.Cu (Power)", "In4.Cu (GND)",
+                 "多层贯穿 (MULTI)"):
+        assert name in text, name
+    # 层分组（15/16/18/1/multi）与交互 JS 在位
+    for key in ("1", "15", "16", "18", "multi"):
+        assert f'<g class="cu" data-layer="{key}">' in text
+    assert "addEventListener" in text
+    assert "scrollIntoView" in text
+
+
+def test_marker_and_row_share_idx():
+    _, text = build_report(SIXLAYER)
+    for idx in (0, 31, 63):
+        assert f'id="frow-{idx}" data-idx="{idx}"' in text
+        assert f'class="mark" data-idx="{idx}"' in text
+
+
+# ---------- 级别归一（check1/2/3/4 词汇） ----------
+
+def test_normalize_level_vocabulary():
+    # check1 / check4：无级别字段 → HARD
+    assert normalize_level({"kind": "K", "message": "m"}) == "HARD"
+    # check2：severity error / info
+    assert normalize_level({"severity": "error"}) == "HARD"
+    assert normalize_level({"severity": "info"}) == "INFO"
+    # check3：level 优先于 severity；detail.level 兜底
+    assert normalize_level({"level": "WARN", "severity": "error"}) == "WARN"
+    assert normalize_level({"detail": {"level": "WARN"}}) == "WARN"
+    assert normalize_level({"severity": "warning"}) == "WARN"
+    # 未知词保守归 HARD
+    assert normalize_level({"level": "weird"}) == "HARD"
+
+
+def test_render_generic_findings_without_board():
+    result = {
+        "file": "x.esch2",
+        "findings": [
+            {"kind": "PIN_UNCONNECTED", "message": "p", "net": "VCC",
+             "x": 1.0, "y": 2.0, "detail": {}},
+            {"kind": "NO_REFERENCE", "message": "i", "severity": "info",
+             "net": None, "x": None, "y": None, "detail": {}},
+        ],
+    }
+    text = render_html(result)
+    _check_structure(text)
+    _assert_no_external(text)
+    assert '<div class="card card-HARD"><div class="n">1</div>' in text
+    assert '<div class="card card-INFO"><div class="n">1</div>' in text
+    # 无坐标的 finding 不画标记，坐标列为占位符
+    assert text.count('class="mark"') == 1
+    assert '<td class="coord">—</td>' in text
+
+
+def test_message_html_escaped():
+    evil = '<script>alert("x")</script> & <b>bold</b>'
+    result = {"file": "b.epcb2",
+              "findings": [{"kind": "K", "message": evil, "net": "<GND>",
+                            "x": 0.0, "y": 0.0, "detail": {}}]}
+    text = render_html(result)
+    assert evil not in text
+    assert "&lt;script&gt;alert(&quot;x&quot;)&lt;/script&gt;" in text
+    assert "&lt;GND&gt;" in text
+    # 唯一的 <script> 是内嵌交互脚本，不是注入
+    assert text.count("<script>") == 1
+
+
+def test_empty_findings_render():
+    text = render_html({"file": "empty.epcb2", "findings": []})
+    _check_structure(text)
+    _assert_no_external(text)
+    assert "verdict-OK" in text
+
+
+# ---------- 板几何收集 ----------
+
+def test_collect_board_outline_and_widths():
+    board = collect_board(SIXLAYER)
+    assert board["outline"] is not None
+    xs = [p[0] for p in board["outline"]]
+    assert min(xs) == 0.0 and max(xs) > 3500  # 90mm 板框（mil）
+    assert board["copper_ids"] == (1, 2, 15, 16, 17, 18)
+    assert board["layer_names"][15] == "In1.Cu (GND)"
+    demo = collect_board(DEMO)
+    assert demo["outline"] is None  # Demo 无板框，回退包围盒
+    assert len(demo["line_widths"]) == 7
+    assert all(w == 10.0 for w in demo["line_widths"].values())
+
+
+# ---------- CLI report 子命令 ----------
+
+def test_cli_report_writes_file():
+    with _tempdir() as tmp, _stdout() as out:
+        path = tmp / "sub" / "r.html"
+        rc = cli.main(["report", str(DEMO), "-o", str(path)])
+        assert rc == 0
+        assert path.exists()
+        text = path.read_text(encoding="utf-8")
+        _check_structure(text)
+        _assert_no_external(text)
+        summary = json.loads(out.getvalue())
+        assert summary["findings"] == 0
+        assert summary["hard"] == 0 and summary["warn"] == 0
+        assert summary["bytes"] == path.stat().st_size
+
+
+def test_cli_report_sixlayer_summary():
+    with _tempdir() as tmp, _stdout() as out:
+        path = tmp / "six.html"
+        rc = cli.main(["report", str(SIXLAYER), "--output", str(path),
+                       "--min-spacing", "10"])
+        assert rc == 0
+        summary = json.loads(out.getvalue())
+        assert summary["findings"] == 64
+        assert summary["warn"] == 64 and summary["hard"] == 0
+
+
+def test_cli_report_bad_usage():
+    with _stderr():
+        assert cli.main(["report"]) == 2
+        assert cli.main(["report", str(DEMO)]) == 2  # 缺 -o
+        assert cli.main(["report", str(DEMO), "-o"]) == 2
+        assert cli.main(["report", str(DEMO), "-o", "x.html",
+                         "--min-spacing", "abc"]) == 2
+
+
+def test_cli_report_missing_board():
+    with _tempdir() as tmp, _stderr():
+        rc = cli.main(["report", str(tmp / "nope.epcb2"),
+                       "-o", str(tmp / "r.html")])
+        assert rc == 1
+
+
+def test_cli_usage_lists_report():
+    with _stderr() as err:
+        assert cli.main([]) == 2
+        assert "geotruth report <file.epcb2> -o out.html" in err.getvalue()
+
+
+if __name__ == "__main__":
+    import traceback
+
+    failures = 0
+    for name, function in sorted(globals().items()):
+        if name.startswith("test_") and callable(function):
+            try:
+                function()
+                print(f"PASS {name}")
+            except Exception:
+                failures += 1
+                print(f"FAIL {name}")
+                traceback.print_exc()
+    if failures:
+        raise SystemExit(1)
