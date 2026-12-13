@@ -1,0 +1,693 @@
+"""KiCad 7 PCB 源文件直解器（``.kicad_pcb``）。
+
+本模块负责把 KiCad 7 的 ``(kicad_pcb ...)`` S-表达式源文件还原成可判定几何：
+每个加网络焊盘（``pad``）转成 check3 的 ``Circle`` / ``Polygon``，每条走线
+（``segment``）转成 check3 的 ``Segment``。
+
+坐标单位统一为 mm（KiCad 源文件单位）；对外 :meth:`KicadBoard.to_check3_elements`
+再按 ``39.37007874015748 mil/mm`` 转成 check3 的 mil 坐标。
+
+## 源文件与坐标口径
+
+这份语料的 `.kicad_pcb` 均为 20211014 版本：``(footprint ...)`` 内的 pad
+使用绝对板面坐标（``at`` 值直接等于焊盘在板上的位置），足迹级别的 ``at``
+只记录参考原点/中心，**不能在目标坐标上再相加一次**。例如 accident 版的
+``J1-4P-TH-2.54`` 足迹 ``at 33.81 6.0``，pad 1 的 ``at 30.000 6.000``；
+KiCad 的原生渲染语义会再加一次足迹原点，得到 63.81 mm（板外）。本模块保留
+``Pad.footprint_at`` / ``Pad.footprint_angle`` 字段如实记录该信息，但几何坐标
+采用文件中写出的焊盘 ``at`` 值（与 fpc-review-status.md 中评审团队“按文件所写
+坐标”核对的口径一致）。后续若语料改为真正的 KiCad 局部坐标，需要显式切换
+坐标模式，不能静默混用。解析器不会自行“修正”该差异。
+
+## 覆盖范围
+
+- ``(footprint ...)`` 内的 ``pad``：rect（矩形）、circle / oval（正圆）；
+  ``drill`` 仅记录，按 check3 既有保守口径不从外轮廓挖洞。
+- ``segment``：直线段，含宽度；``net`` 缺失或 net 0 时跳过。
+- ``via``：圆形过孔（本批语料没有；解析能力保留供别处复用）。
+- ``zone`` / ``gr_rect`` / ``gr_line`` / ``gr_text`` / ``fp_line`` / ``fp_text``：
+  不以网络名直接成为异网短路判定对象，本模块不做铜皮填充/多边形外框还原。
+
+``to_check3_elements`` 默认 ``track_width="centerline"``，即 check3 文档中
+“以线中心线计算最小间距”的原生口径；KiCad 文件还带 ``width``。可选
+``track_width="envelope"`` 把每条走线展开成包含半宽的矩形 ``Polygon``，
+以便用同一套几何函数判断**铜包络**是否真的重叠；它不是阈值调优，而是把
+KiCad 记录里的宽度纳入几何。两种口径的差异必须在结论中分别写明。
+"""
+
+from __future__ import annotations
+
+import math
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Sequence, Union
+
+MIL_PER_MM = 39.37007874015748
+"""mm → mil；check3 的几何原语统一使用 mil。"""
+
+CENTRELINE_TRACKS = "centerline"
+COPPER_TRACKS = "copper"
+
+
+# ---------------------------------------------------------------------------
+# 基础几何记录（单位 mm）
+# ---------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class Point:
+    """KiCad 源文件中的毫米坐标。"""
+
+    x: float
+    y: float
+
+    def as_tuple(self) -> tuple[float, float]:
+        return (self.x, self.y)
+
+
+@dataclass(frozen=True)
+class KiCadLayer:
+    """``(layers ...)`` 表里的一行：id、名称、种类。"""
+
+    id: int
+    name: str
+    kind: str
+
+    @property
+    def is_copper(self) -> bool:
+        return self.kind == "signal" or self.name.endswith(".Cu")
+
+
+@dataclass(frozen=True)
+class Pad:
+    """``(pad ...)`` 记录。
+
+    ``at`` 是源文件中焊盘 ``(at x y)`` 直接写出的坐标；``size`` 是
+    ``(w h)``（mm）；``net`` / ``net_number`` 来自 ``(net ...)`` 表。
+    ``copper_layer_ids`` 只列出实际覆盖的物理铜层，mask/silk/paste 层不混入。
+    """
+
+    id: str
+    shape: str
+    at: Point
+    size: tuple[float, float]
+    drill: float | None = None
+    net: str | None = None
+    net_number: int | None = None
+    layer_names: tuple[str, ...] = ()
+    copper_layer_ids: tuple[int, ...] = ()
+    copper_layer_names: tuple[str, ...] = ()
+    footprint: str | None = None
+    footprint_at: Point | None = None
+    footprint_angle: float = 0.0
+    pad_angle: float = 0.0
+
+    @property
+    def number(self) -> str:
+        """KiCad pad id 在电气语义上就是引脚号；保留别名便于调用方。"""
+        return self.id
+
+    @property
+    def connected(self) -> bool:
+        return bool(self.net)
+
+
+@dataclass(frozen=True)
+class Trace:
+    """``(segment ...)`` 直线走线（mm）。"""
+
+    start: Point
+    end: Point
+    width_mm: float
+    net: str
+    net_number: int | None
+    layer: str
+    layer_id: int | None
+    identifier: str = ""
+
+    @property
+    def length_mm(self) -> float:
+        return math.hypot(self.end.x - self.start.x,
+                          self.end.y - self.start.y)
+
+
+@dataclass(frozen=True)
+class Via:
+    """``(via ...)`` 圆形过孔。"""
+
+    center: Point
+    diameter_mm: float
+    net: str
+    net_number: int
+    layer_names: tuple[str, ...] = ()
+    copper_layer_ids: tuple[int, ...] = ()
+    drill_mm: float | None = None
+
+
+@dataclass
+class KicadBoard:
+    """一块 PCB 的直解结果（source units: mm）。"""
+
+    pads: tuple[Pad, ...] = ()
+    traces: tuple[Trace, ...] = ()
+    vias: tuple[Via, ...] = ()
+    layers: tuple[KiCadLayer, ...] = ()
+    nets: dict[int, str] = field(default_factory=dict)
+    version: str = ""
+    generator: str = ""
+
+    # `segments` 是界面习惯叫法；Trace 是本模块的内部命名，避免与
+    # check3.Segment 混淆。
+    @property
+    def segments(self) -> tuple[Trace, ...]:
+        return self.traces
+
+    @property
+    def copper_layer_ids(self) -> tuple[int, ...]:
+        return tuple(layer.id for layer in self.layers if layer.is_copper)
+
+    @property
+    def copper_layer_names(self) -> tuple[str, ...]:
+        return tuple(layer.name for layer in self.layers if layer.is_copper)
+
+    def nets_used(self) -> tuple[str, ...]:
+        return tuple(sorted({t.net for t in self.traces if t.net}
+                             | {p.net for p in self.pads if p.net}))
+
+    def to_check3_elements(self, track_width: str = CENTRELINE_TRACKS) -> list:
+        """把板子转成 check3 的几何元素列表。
+
+        ``track_width="centerline"``（默认）：走线为 ``Segment``，与
+        check3 对 .epcb2 走线的既有建模一致，判定的是中心线间距；
+        ``track_width="copper"``（别名 ``"envelope"``）：走线为
+        ``Polygon``，四角外扩半宽，判定的是铜包络的实际重叠。
+        两种口径都只使用 check3 的 ``scan_elements``，不另写一套短路规则。
+        """
+        if track_width not in (CENTRELINE_TRACKS, COPPER_TRACKS, "envelope"):
+            raise ValueError(
+                "track_width 必须是 'centerline' 或 'copper'/'envelope'")
+        from .check3 import Circle as Check3Circle
+        from .check3 import Polygon as Check3Polygon
+        from .check3 import Segment as Check3Segment
+
+        elements = []
+        for pad in self.pads:
+            if not pad.connected or not pad.copper_layer_ids:
+                continue
+            shape = pad.shape.lower()
+            half_w = pad.size[0] / 2.0 * MIL_PER_MM
+            half_h = pad.size[1] / 2.0 * MIL_PER_MM
+            center = (pad.at.x * MIL_PER_MM, pad.at.y * MIL_PER_MM)
+            primitive = f"pad:{pad.footprint or ''}:{pad.id}"
+            layer_ids = tuple(pad.copper_layer_ids)
+            if shape == "rect" and half_w > 0.0 and half_h > 0.0:
+                corners = [
+                    (center[0] - half_w, center[1] - half_h),
+                    (center[0] + half_w, center[1] - half_h),
+                    (center[0] + half_w, center[1] + half_h),
+                    (center[0] - half_w, center[1] + half_h),
+                ]
+                if abs(pad.pad_angle) > 1e-12:
+                    rad = math.radians(pad.pad_angle)
+                    cos_r, sin_r = math.cos(rad), math.sin(rad)
+                    corners = tuple(
+                        (center[0] + x * cos_r - y * sin_r,
+                         center[1] + x * sin_r + y * cos_r)
+                        for x, y in ((cx - center[0], cy - center[1])
+                                     for cx, cy in corners)
+                    )
+                else:
+                    corners = tuple(corners)
+                elements.append(Check3Polygon(
+                    pad.net, corners, layer_ids[0], primitive, "PAD",
+                    layer_ids))
+            elif shape in ("circle", "oval") and abs(
+                    pad.size[0] - pad.size[1]) <= 1e-9:
+                radius = pad.size[0] / 2.0 * MIL_PER_MM
+                if radius > 0.0:
+                    elements.append(Check3Circle(
+                        pad.net, center, radius, layer_ids[0], primitive,
+                        "PAD", layer_ids))
+            # roundrect / trapezoid / custom 等未建模外形：不猜、不保留，
+            # 与 check3 对 NGON/POLY 的保守边界保持一致。
+
+        for via in self.vias:
+            if (not via.net or via.diameter_mm <= 0.0
+                    or not via.copper_layer_ids):
+                continue
+            radius = via.diameter_mm / 2.0 * MIL_PER_MM
+            if radius <= 0.0:
+                continue
+            center = (via.center.x * MIL_PER_MM, via.center.y * MIL_PER_MM)
+            primitive = f"via:{via.center.x:g}:{via.center.y:g}:{via.net_number}"
+            elements.append(Check3Circle(
+                via.net, center, radius, via.copper_layer_ids[0], primitive,
+                "VIA", tuple(via.copper_layer_ids)))
+
+        for trace in self.traces:
+            if trace.width_mm <= 0.0:
+                continue
+            if track_width == COPPER_TRACKS or track_width == "envelope":
+                dx = (trace.end.x - trace.start.x) * MIL_PER_MM
+                dy = (trace.end.y - trace.start.y) * MIL_PER_MM
+                length = math.hypot(dx, dy)
+                if length <= 1e-9:
+                    continue
+                nx, ny = -dy / length, dx / length
+                half = trace.width_mm / 2.0 * MIL_PER_MM
+                ax = trace.start.x * MIL_PER_MM
+                ay = trace.start.y * MIL_PER_MM
+                bx = trace.end.x * MIL_PER_MM
+                by = trace.end.y * MIL_PER_MM
+                corners = (
+                    (ax + nx * half, ay + ny * half),
+                    (bx + nx * half, by + ny * half),
+                    (bx - nx * half, by - ny * half),
+                    (ax - nx * half, ay - ny * half),
+                )
+                elements.append(Check3Polygon(
+                    trace.net, corners, trace.layer_id, trace.identifier,
+                    "LINE", (trace.layer_id,)))
+            else:
+                if trace.length_mm <= 1e-12:
+                    continue
+                elements.append(Check3Segment(
+                    trace.net,
+                    (trace.start.x * MIL_PER_MM, trace.start.y * MIL_PER_MM),
+                    (trace.end.x * MIL_PER_MM, trace.end.y * MIL_PER_MM),
+                    trace.layer_id, trace.identifier, "LINE",
+                    (trace.layer_id,)))
+        return elements
+
+
+# 兼容旧项目里曾经用过的类名；新代码请使用 KicadBoard / Trace。
+KicadGeometry = KicadBoard
+KiCadSegment = Trace
+
+
+# ---------------------------------------------------------------------------
+# S-表达式词法 / 语法
+# ---------------------------------------------------------------------------
+
+
+def _tokenize_s_expression(text: str) -> list[str]:
+    tokens: list[str] = []
+    i, n = 0, len(text)
+    while i < n:
+        ch = text[i]
+        if ch.isspace():
+            i += 1
+            continue
+        if ch == "(":
+            tokens.append("(")
+            i += 1
+            continue
+        if ch == ")":
+            tokens.append(")")
+            i += 1
+            continue
+        if ch == '"':
+            i += 1
+            buf: list[str] = []
+            while i < n:
+                ch = text[i]
+                if ch == "\\" and i + 1 < n:
+                    nxt = text[i + 1]
+                    escapes = {"n": "\n", "t": "\t", "r": "\r",
+                               '"': '"', "\\": "\\"}
+                    buf.append(escapes.get(nxt, nxt))
+                    i += 2
+                    continue
+                if ch == '"':
+                    i += 1
+                    break
+                buf.append(ch)
+                i += 1
+            tokens.append("".join(buf))
+            continue
+        start = i
+        while i < n and not text[i].isspace() and text[i] not in '()"':
+            i += 1
+        tokens.append(text[start:i])
+    return tokens
+
+
+def _parse_s_expressions(tokens: Sequence[str]) -> list[list]:
+    roots: list[list] = []
+    stack: list[list] = []
+    for token in tokens:
+        if token == "(":
+            stack.append([])
+        elif token == ")":
+            if not stack:
+                raise ValueError("unbalanced ')' in KiCad source")
+            node = stack.pop()
+            if stack:
+                stack[-1].append(node)
+            else:
+                roots.append(node)
+        else:
+            if not stack:
+                # A top-level bare token is not valid KiCad but keeping it
+                # makes the parser fail later with a clearer message.
+                roots.append([token])
+            else:
+                stack[-1].append(token)
+    if stack:
+        raise ValueError("unbalanced '(' in KiCad source")
+    return roots
+
+
+def _children(node: Sequence, name: str) -> list[list]:
+    return [child for child in node[1:]
+            if isinstance(child, list) and child and child[0] == name]
+
+
+def _first_child(node: Sequence, name: str) -> list | None:
+    for child in _children(node, name):
+        return child
+    return None
+
+
+def _coord(node: Sequence | None) -> Point | None:
+    if node is None or len(node) < 3:
+        return None
+    try:
+        return Point(float(node[1]), float(node[2]))
+    except (TypeError, ValueError):
+        return None
+
+
+def _layer_id(value: object) -> int | None:
+    try:
+        return int(float(value))
+    except (TypeError, ValueError):
+        return None
+
+
+def _net_id(net_node: Sequence | None) -> int | None:
+    if net_node is None or len(net_node) < 2:
+        return None
+    return _layer_id(net_node[1])
+
+
+def _net_name(net_node: Sequence | None, nets: dict[int, str]) -> str | None:
+    if net_node is None or len(net_node) < 2:
+        return None
+    nid = _layer_id(net_node[1])
+    if nid is None:
+        return None
+    if len(net_node) > 2:
+        return str(net_node[2])
+    return nets.get(nid)
+
+
+# ---------------------------------------------------------------------------
+# 解析
+# ---------------------------------------------------------------------------
+
+
+def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
+    """直解一个 ``.kicad_pcb`` 文件。
+
+    解析器按 S-表达式结构而非行内正则读记录，因此字段跨行、字段顺序乱、
+    字符串含空格都不会改变拼写。未知记录类型原样跳过，避免因文件版本差异
+    静默生成一块“零元素”的假干净板。
+    """
+    path = Path(file_path)
+    text = path.read_text(encoding="utf-8")
+    roots = _parse_s_expressions(_tokenize_s_expression(text))
+    if not roots:
+        raise ValueError(f"{path}: empty KiCad PCB file")
+    root = roots[0]
+    if not root or root[0] != "kicad_pcb":
+        raise ValueError(f"{path}: not a .kicad_pcb file (first record {root[:1]})")
+
+    version = ""
+    generator = ""
+    for child in root[1:]:
+        if child and child[0] == "version":
+            version = str(child[1]) if len(child) > 1 else ""
+        elif child and child[0] == "generator":
+            generator = str(child[1]) if len(child) > 1 else ""
+
+    # layers / nets are global tables; collected before the per-layer body.
+    layer_map: dict[int, KiCadLayer] = {}
+    name_to_layer: dict[str, KiCadLayer] = {}
+    nets: dict[int, str] = {}
+    for child in root[1:]:
+        if not child:
+            continue
+        if child[0] == "layers":
+            for entry in child[1:]:
+                if not isinstance(entry, list) or len(entry) < 2:
+                    continue
+                lid = _layer_id(entry[0])
+                if lid is None:
+                    continue
+                name = str(entry[1])
+                kind = str(entry[2]) if len(entry) > 2 else ""
+                layer = KiCadLayer(lid, name, kind)
+                layer_map[lid] = layer
+                name_to_layer[name] = layer
+        elif child[0] == "net" and len(child) >= 2:
+            nid = _layer_id(child[1])
+            if nid is not None:
+                nets[nid] = str(child[2]) if len(child) > 2 else ""
+
+    all_copper_ids = tuple(layer.id for layer in layer_map.values()
+                           if layer.is_copper)
+
+    pads: list[Pad] = []
+    traces: list[Trace] = []
+    vias: list[Via] = []
+
+    def copper_ids_for_layer_names(layer_names: Sequence[str]) -> tuple[int, ...]:
+        if "*.Cu" in layer_names:
+            return all_copper_ids
+        ids = []
+        for name in layer_names:
+            layer = name_to_layer.get(name)
+            if layer is not None and layer.is_copper:
+                ids.append(layer.id)
+        # Preserve the source order but remove duplicates.
+        out: list[int] = []
+        for layer_id in ids:
+            if layer_id not in out:
+                out.append(layer_id)
+        return tuple(out)
+
+    def copper_names_for_ids(ids: Sequence[int]) -> tuple[str, ...]:
+        by_id = {layer.id: layer for layer in layer_map.values()}
+        return tuple(by_id[i].name for i in ids if i in by_id)
+
+    for child in root[1:]:
+        if not child:
+            continue
+        if child[0] == "segment" and len(child) >= 2:
+            start = _coord(_first_child(child, "start"))
+            end = _coord(_first_child(child, "end"))
+            width_child = _first_child(child, "width")
+            layer_child = _first_child(child, "layer")
+            net_child = _first_child(child, "net")
+            if start is None or end is None or width_child is None:
+                continue
+            try:
+                width = float(width_child[1])
+            except (TypeError, ValueError, IndexError):
+                continue
+            layer = str(layer_child[1]) if layer_child and len(layer_child) > 1 else ""
+            lid = next((layer_def.id for layer_def in layer_map.values()
+                        if layer_def.name == layer), None)
+            if lid is None:
+                # Not a known copper layer (silk/mask/unknown user layer).
+                continue
+            nid = _net_id(net_child)
+            net = _net_name(net_child, nets) if nid is not None else None
+            if not net:
+                continue
+            traces.append(Trace(
+                start=start, end=end, width_mm=width, net=net,
+                net_number=nid, layer=layer, layer_id=lid,
+                identifier=f"segment:{len(traces) + 1}",
+            ))
+        elif child[0] == "via" and len(child) >= 2:
+            center = _coord(_first_child(child, "at"))
+            size_child = _first_child(child, "size")
+            net_child = _first_child(child, "net")
+            layers_child = _first_child(child, "layers")
+            if center is None or size_child is None or len(size_child) < 2:
+                continue
+            try:
+                diameter = float(size_child[1])
+                drill = float(size_child[2]) if len(size_child) > 2 else None
+            except (TypeError, ValueError):
+                continue
+            nid = _net_id(net_child)
+            net = _net_name(net_child, nets) if nid is not None else None
+            if not net:
+                continue
+            layer_names = tuple(
+                str(x) for x in (layers_child[1:] if layers_child else ())
+            )
+            lids = copper_ids_for_layer_names(layer_names)
+            if not lids:
+                lids = all_copper_ids
+            vias.append(Via(
+                center=center, diameter_mm=diameter, net=net,
+                net_number=nid, layer_names=layer_names,
+                copper_layer_ids=lids,
+                drill_mm=(float(drill) if drill is not None else None),
+            ))
+        elif child[0] == "footprint" and len(child) >= 2:
+            fprint_name = str(child[1]) if isinstance(child[1], str) else ""
+            at = _first_child(child, "at")
+            origin = _coord(at)
+            if origin is None:
+                origin = Point(0.0, 0.0)
+            angle = 0.0
+            if at is not None and len(at) > 3:
+                try:
+                    angle = float(at[3])
+                except (TypeError, ValueError):
+                    angle = 0.0
+            for pad_child in _children(child, "pad"):
+                if len(pad_child) < 4:
+                    continue
+                pad_id = str(pad_child[1])
+                pad_type = str(pad_child[2]) if len(pad_child) > 2 else ""
+                shape = str(pad_child[3]).lower() if len(pad_child) > 3 else ""
+                at_child = _first_child(pad_child, "at")
+                pos = _coord(at_child)
+                if pos is None:
+                    continue
+                size_child = _first_child(pad_child, "size")
+                if size_child is None or len(size_child) < 2:
+                    continue
+                try:
+                    width = float(size_child[1])
+                    height = float(size_child[2])
+                except (TypeError, ValueError):
+                    continue
+                drill_child = _first_child(pad_child, "drill")
+                drill = None
+                if drill_child is not None and len(drill_child) > 1:
+                    try:
+                        drill = float(drill_child[1])
+                    except (TypeError, ValueError):
+                        drill = None
+                net_child = _first_child(pad_child, "net")
+                nid = _net_id(net_child)
+                net = _net_name(net_child, nets) if nid is not None else None
+                layer_names = []
+                layers_child = _first_child(pad_child, "layers")
+                if layers_child is not None:
+                    layer_names = tuple(str(x) for x in layers_child[1:])
+                layer_ids = copper_ids_for_layer_names(layer_names)
+                if not layer_ids and pad_type.startswith("thru_hole"):
+                    # Older footprints may omit (layers); plated TH pads are
+                    # copper on every layer by definition.
+                    layer_ids = all_copper_ids
+                if not layer_ids:
+                    continue
+                pad_angle = 0.0
+                if at_child is not None and len(at_child) > 3:
+                    try:
+                        pad_angle = float(at_child[3])
+                    except (TypeError, ValueError):
+                        pad_angle = 0.0
+                pads.append(Pad(
+                    id=pad_id,
+                    shape=shape,
+                    at=pos,
+                    size=(width, height),
+                    drill=drill,
+                    net=net,
+                    net_number=nid,
+                    layer_names=layer_names,
+                    copper_layer_ids=layer_ids,
+                    copper_layer_names=copper_names_for_ids(layer_ids),
+                    footprint=fprint_name,
+                    footprint_at=origin,
+                    footprint_angle=angle,
+                    pad_angle=pad_angle,
+                ))
+
+    return KicadBoard(
+        pads=tuple(pads),
+        traces=tuple(traces),
+        vias=tuple(vias),
+        layers=tuple(layer_map.values()),
+        nets=nets,
+        version=version,
+        generator=generator,
+    )
+
+
+# ---------------------------------------------------------------------------
+# 判定入口（复用 check3.scan_elements）
+# ---------------------------------------------------------------------------
+
+
+def check_kicad_pcb(
+    file_path: Union[str, Path],
+    min_spacing: float = 6.0,
+    pour_clearance: float = 6.0,
+    track_width: str = CENTRELINE_TRACKS,
+) -> list:
+    """解析 file_path 并跑 check3 的异网短路/间距判定。
+
+    ``min_spacing`` / ``pour_clearance`` 与 check3 相同（mil）。默认使用
+    ``centerline``；需要把 KiCad 的走线宽度纳入铜包络时传
+    ``track_width="copper"``。结果条目带 ``kind``（``FOREIGN_NET_SHORT``
+    或 ``SPACING_VIOLATION``）与 ``level``（HARD/WARN）。
+    """
+    from .check3 import scan_elements
+
+    board = parse_kicad_pcb(file_path)
+    return scan_elements(
+        board.to_check3_elements(track_width=track_width),
+        min_spacing, pour_clearance,
+    )
+
+
+def check_board(
+    board: KicadBoard,
+    min_spacing: float = 6.0,
+    pour_clearance: float = 6.0,
+    track_width: str = CENTRELINE_TRACKS,
+) -> list:
+    """对已解析的 :class:`KicadBoard` 跑同一套判定。"""
+    from .check3 import scan_elements
+
+    return scan_elements(
+        board.to_check3_elements(track_width=track_width),
+        min_spacing, pour_clearance,
+    )
+
+
+def summarize_board(board: KicadBoard) -> dict[str, int]:
+    """语料盘点：焊盘、走线、过孔、网络数。"""
+    return {
+        "pads": len(board.pads),
+        "traces": len(board.traces),
+        "vias": len(board.vias),
+        "nets": len(board.nets),
+        "copper_layers": len(board.copper_layer_ids),
+    }
+
+
+if __name__ == "__main__":
+    import json
+    import sys
+
+    if len(sys.argv) < 2:
+        raise SystemExit("usage: python -m geotruth.kicad <file.kicad_pcb>")
+    board = parse_kicad_pcb(sys.argv[1])
+    print(json.dumps({
+        "pads": len(board.pads),
+        "traces": len(board.traces),
+        "vias": len(board.vias),
+        "nets": len(board.nets),
+        "summary": summarize_board(board),
+    }, indent=2))
