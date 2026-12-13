@@ -1,0 +1,264 @@
+"""检查③的 KiCad ``.kicad_pcb`` 直解与两套走线建模口径测试。
+
+语料是仓库外的 SHT40 FPC 项目（逐字节复制到
+``tests/fixtures/kicad/``）：
+
+- ``sht40-bare-accident.kicad_pcb``：裸芯片版，10 个焊盘、13 条走线；
+- ``sht40-mod-fixed.kicad_pcb``：模块版修复稿，8 个焊盘、8 条走线。
+
+判定复用 ``geotruth.check3.scan_elements``，不另写阈值或短路规则。
+默认 ``centerline`` 口径保留 check3 对 .epcb2 的既有语义（线中心距），
+另提供 ``track_width="copper"``，把走线宽度展开成矩形，验证铜包络是否
+真的接触。这里的断言同时覆盖两者：无论采用哪种几何解释，修复版都必须
+是 0，事故版至少要留下可解释的 HARD；不允许靠调低阈值制造“干净”。
+
+运行：``python3 tests/test_kicad.py``（无需 pytest），或由测试发现器导入
+本文件后执行 ``test_*`` 函数。
+"""
+
+from __future__ import annotations
+
+import sys
+import tempfile
+from collections import Counter
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
+
+from geotruth import kicad
+from geotruth.check3 import summarize_elements
+
+
+FIXTURES = Path(__file__).parent / "fixtures" / "kicad"
+ACCIDENT = FIXTURES / "sht40-bare-accident.kicad_pcb"
+FIXED = FIXTURES / "sht40-mod-fixed.kicad_pcb"
+
+
+def _close(a: float, b: float, eps: float = 1e-6) -> bool:
+    return abs(a - b) <= eps
+
+
+def _point_close(a, b, eps: float = 1e-6) -> bool:
+    return _close(a.x, b.x, eps) and _close(a.y, b.y, eps)
+
+
+def _pad(board, footprint: str, pad_id: str):
+    for pad in board.pads:
+        if pad.footprint == footprint and pad.id == pad_id:
+            return pad
+    raise AssertionError(f"缺少焊盘 {footprint}:{pad_id}")
+
+
+def _trace(board, net: str, start=None, end=None):
+    for trace in board.traces:
+        if trace.net != net:
+            continue
+        if start is not None and (trace.start.x != start[0]
+                                  or trace.start.y != start[1]):
+            continue
+        if end is not None and (trace.end.x != end[0]
+                                or trace.end.y != end[1]):
+            continue
+        return trace
+    raise AssertionError(f"缺少走线 net={net!r} start={start!r} end={end!r}")
+
+
+# ---------------------------------------------------------------------------
+# 模型层
+# ---------------------------------------------------------------------------
+
+
+def test_parse_inventory_counts():
+    accident = kicad.parse_kicad_pcb(ACCIDENT)
+    fixed = kicad.parse_kicad_pcb(FIXED)
+
+    assert kicad.summarize_board(accident) == {
+        "pads": 10,
+        "traces": 13,
+        "vias": 0,
+        "nets": 5,
+        "copper_layers": 2,
+    }
+    assert kicad.summarize_board(fixed) == {
+        "pads": 8,
+        "traces": 8,
+        "vias": 0,
+        "nets": 5,
+        "copper_layers": 2,
+    }
+    # Cu layers in both files are F.Cu = 0 and B.Cu = 31.
+    assert fixed.copper_layer_names == ("F.Cu", "B.Cu")
+
+
+def test_pad_position_net_layer_and_drill():
+    accident = kicad.parse_kicad_pcb(ACCIDENT)
+    u1 = _pad(accident, "SHT40-DFN-4", "1")
+    assert _point_close(u1.at, kicad.Point(5.5, 5.5))
+    assert (u1.size[0], u1.size[1]) == (0.4, 0.5)
+    assert u1.net == "SDA" and u1.net_number == 3
+    assert u1.copper_layer_ids == (0,)
+    assert u1.drill is None
+
+    j1 = _pad(accident, "J1-4P-TH-2.54", "1")
+    assert _point_close(j1.at, kicad.Point(30.0, 6.0))
+    assert j1.net == "3V3" and _close(j1.drill, 1.0)
+    # Thru-hole pad is an annular copper on all copper layers.
+    assert j1.copper_layer_ids == (0, 31)
+
+    fixed = kicad.parse_kicad_pcb(FIXED)
+    module = _pad(fixed, "SHT40-MOD-4P-2.54", "1")
+    assert _point_close(module.at, kicad.Point(29.0, 4.19))
+    assert module.net == "3V3" and _close(module.drill, 1.0)
+    assert module.copper_layer_ids == (0, 31)
+    j1 = _pad(fixed, "J1-4P-TH-2.54", "1")
+    assert _point_close(j1.at, kicad.Point(44.0, 8.0))
+    assert j1.net == "GND"
+
+
+def test_trace_geometry_width_and_net():
+    accident = kicad.parse_kicad_pcb(ACCIDENT)
+    gnd = _trace(accident, "GND", (6.5, 5.5), (32.54, 5.5))
+    assert _close(gnd.width_mm, 0.30)
+    assert gnd.layer == "F.Cu" and gnd.layer_id == 0
+
+    sda = _trace(accident, "SDA", (35.08, 4.0), (35.08, 6.0))
+    assert _close(sda.width_mm, 0.25)
+
+    fixed = kicad.parse_kicad_pcb(FIXED)
+    gnd = _trace(fixed, "GND", (29.0, 6.73), (44.0, 6.73))
+    assert _close(gnd.width_mm, 0.30)
+    assert gnd.layer_id == 0
+
+
+def test_to_check3_elements_has_expected_primitives_and_counts():
+    board = kicad.parse_kicad_pcb(ACCIDENT)
+    elements = board.to_check3_elements()
+    assert Counter(e.kind for e in elements) == {"LINE": 13, "PAD": 10}
+    assert all(e.layers for e in elements)
+    # Six rectangular pads (4 U1 + 2 C1) and four round J1 pads remain
+    # distinct primitives; the pads keep their pad kind.
+    assert Counter((type(e).__name__, e.kind) for e in elements
+                   if e.kind == "PAD") == Counter({
+                       ("Polygon", "PAD"): 6,
+                       ("Circle", "PAD"): 4,
+                   })
+
+
+# ---------------------------------------------------------------------------
+# 判定
+# ---------------------------------------------------------------------------
+
+
+def test_accident_board_reports_foreign_net_short():
+    findings = kicad.check_kicad_pcb(ACCIDENT)
+    assert findings, "事故版必须至少报出一条几何短路/间距 HARD"
+    shorts = [f for f in findings if f.kind == "FOREIGN_NET_SHORT"]
+    assert shorts, findings
+    assert all(f.level == "HARD" for f in shorts)
+
+    # The decisive finding is a GND trace crossing the 3V3 J1 pad
+    # (pad 1, circle, drill 1.0 mm). It is not a threshold artefact:
+    # the trace centerline intersects the pad's copper circle.
+    crossing = [
+        f for f in shorts
+        if {"3V3", "GND"} <= {str(f.detail["net_a"]), str(f.detail["net_b"])}
+        and (str(f.detail["primitive_id_a"]).startswith("pad:J1-4P-TH-2.54:1")
+             or str(f.detail["primitive_id_b"]).startswith("pad:J1-4P-TH-2.54:1"))
+    ]
+    assert crossing, shorts
+    assert any(f.detail["kind_a"] == "PAD" and
+               f.detail["kind_b"] == "LINE" for f in crossing)
+
+
+def test_accident_board_also_reports_near_pad_edge_spacing():
+    findings = kicad.check_kicad_pcb(ACCIDENT)
+    spacing = [f for f in findings if f.kind == "SPACING_VIOLATION"]
+    assert spacing, findings
+    assert all(f.level == "HARD" for f in spacing)
+    # The C1 3V3 pad edge is 0.1 mm from the GND trace centreline; the
+    # default 6 mil threshold is higher than that measured 3.937 mil.
+    assert any(abs(f.detail.get("clearance", -1.0) - 0.1 * kicad.MIL_PER_MM) < 1e-3
+               for f in spacing), [f.detail for f in spacing]
+
+
+def test_fixed_board_is_clean_in_both_track_models():
+    assert kicad.check_kicad_pcb(FIXED) == []
+    assert kicad.check_kicad_pcb(FIXED, track_width="copper") == []
+
+
+def test_copper_envelope_finds_pad_overlap_not_only_thin_line_gap():
+    findings = kicad.check_kicad_pcb(ACCIDENT, track_width="copper")
+    shorts = [f for f in findings if f.kind == "FOREIGN_NET_SHORT"]
+    assert shorts, "铜包络口径下 pad / track 的实重叠应被检出"
+    assert any(f.level == "HARD" and
+               abs(f.detail.get("clearance", 999.0)) <= 1e-9
+               for f in shorts)
+    # The same board must remain rejected; envelope widening has not
+    # been used to hide any other finding.
+    assert findings
+
+
+def test_default_threshold_not_tuned_to_create_geometry():
+    # Default min_spacing; accident still fails, fixed still clean. A
+    # larger threshold must not turn this into a threshold comparison:
+    # the foreign-net-short above is zero distance.
+    accident = kicad.check_kicad_pcb(ACCIDENT, min_spacing=6.0)
+    fixed = kicad.check_kicad_pcb(FIXED, min_spacing=6.0)
+    assert any(f.kind == "FOREIGN_NET_SHORT" for f in accident)
+    assert fixed == []
+
+
+# ---------------------------------------------------------------------------
+# 坐标口径 / 解析器健壮性
+# ---------------------------------------------------------------------------
+
+
+def test_footprint_origin_is_recorded_but_not_silently_added():
+    """The corpus writes pad coordinates in board space.
+
+    The accent version's J1 footprint has ``at 33.81 6.0`` while its pads
+    are written at 30.000 ... 37.620; adding the origin would move them
+    out of the 40 mm board. Record both facts; never silently fold one into
+    the other.
+    """
+    board = kicad.parse_kicad_pcb(ACCIDENT)
+    pad = _pad(board, "J1-4P-TH-2.54", "1")
+    assert pad.footprint_at is not None
+    assert _point_close(pad.footprint_at, kicad.Point(33.81, 6.0))
+    assert _point_close(pad.at, kicad.Point(30.0, 6.0))
+
+
+def test_parser_handles_negative_coordinates_and_absent_net():
+    src = """(kicad_pcb (version 20211014) (generator "test")
+  (layers (0 "F.Cu" signal) (31 "B.Cu" signal))
+  (net 0 "") (net 1 "A")
+  (footprint "X" (layer "F.Cu") (at 2 3)
+    (pad "1" smd rect (at -0.5 0.5) (size 0.2 0.3)
+      (net 1 "A") (layers "F.Cu" "F.Mask")))
+  (segment (start 0 0) (end 1 0) (width 0.2) (layer "F.Cu") (net 1))
+  (segment (start 0 1) (end 1 1) (width 0.2) (layer "F.Cu") (net 0)))
+"""
+    with tempfile.TemporaryDirectory() as tmp:
+        path = Path(tmp) / "synthetic.kicad_pcb"
+        path.write_text(src, encoding="utf-8")
+        board = kicad.parse_kicad_pcb(path)
+    assert len(board.pads) == 1
+    pad = board.pads[0]
+    assert _point_close(pad.at, kicad.Point(-0.5, 0.5))
+    assert pad.footprint == "X"
+    assert _point_close(pad.footprint_at, kicad.Point(2, 3))
+    assert len(board.traces) == 1, "net 0 is unconnected and must not be scanned"
+    assert board.traces[0].net == "A"
+
+
+def _run_all():
+    tests = sorted(name for name, value in globals().items()
+                   if name.startswith("test_") and callable(value))
+    for name in tests:
+        globals()[name]()
+        print(f"PASS {name}")
+    print(f"{len(tests)} KiCad parser/geometry tests passed")
+
+
+if __name__ == "__main__":
+    _run_all()
