@@ -1,0 +1,402 @@
+"""T4 确定性注入器测试：五类故障、manifest 与 fixture 隔离。
+
+控制器（``tools/run_t4.py``）另做检出率判断；本文件只验证注入器自身：
+每条样本必须落在它声明的类别/机制上，产物必须可复核，fixture 原件不能被改，
+同一 seed 重跑必须得到相同 manifest。这里不把“检查器是否检出”混进断言，
+避免为了让测试变绿而给检查器或标注器塞一个迎合的样本。
+"""
+
+import hashlib
+import json
+import shutil
+import sys
+import tempfile
+from collections import Counter
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
+
+from geotruth import inject
+
+
+ROOT = Path(__file__).resolve().parents[1]
+SCHEMATIC = ROOT / "tests" / "fixtures" / "demo" / "P1.esch2"
+PCB = ROOT / "tests" / "fixtures" / "pcb_wired" / "PCB2.epcb2"
+PACKAGE = ROOT / "tests" / "fixtures" / "production"
+FIXTURES = inject.FixtureSet.from_repo(ROOT)
+
+
+def _split_line(line: str) -> tuple[dict, dict]:
+    try:
+        head_s, body_s = line.split("||", 1)
+        body_s = body_s[:-1] if body_s.endswith("|") else body_s
+        return json.loads(head_s), (json.loads(body_s) if body_s else {})
+    except (TypeError, ValueError, json.JSONDecodeError):
+        return {}, {}
+
+
+def _read_lines(path: Path) -> list[str]:
+    return path.read_text(encoding="utf-8", errors="replace").splitlines()
+
+
+def _sha_records(workspace: Path, relative_paths) -> list[dict]:
+    records = []
+    for relative in relative_paths:
+        path = workspace / relative
+        digest = hashlib.sha256()
+        with path.open("rb") as stream:
+            for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+                digest.update(chunk)
+        records.append({
+            "path": relative,
+            "sha256": digest.hexdigest(),
+            "bytes": path.stat().st_size,
+        })
+    return records
+
+
+def _workspace() -> Path:
+    path = Path(tempfile.mkdtemp(prefix="geotruth-inject-", dir="/tmp/opencode"))
+    return path
+
+
+def _cleanup(paths) -> None:
+    for path in paths:
+        shutil.rmtree(path, ignore_errors=True)
+
+
+def _unmodified_production_candidates():
+    return sorted(path.name for path in PACKAGE.iterdir() if path.is_file())
+
+
+def test_sample_counts_and_unique_ids():
+    workspace = _workspace()
+    try:
+        cases, manifest = inject.inject_all(FIXTURES, workspace)
+        counts = Counter(case.failure_class for case in cases)
+        assert len(cases) == 25
+        assert counts == {name: 5 for name in inject.FAILURE_CLASSES}, counts
+        assert len({case.case_id for case in cases}) == 25
+        assert manifest["sample_counts"] == dict(counts)
+        assert manifest["generator_seed"] == inject.DEFAULT_SEED
+        assert manifest["schema_version"] == 1
+    finally:
+        _cleanup([workspace])
+
+
+def test_fixture_files_are_not_modified_by_injection():
+    def snapshot():
+        return {
+            "schematic": inject._sha256(SCHEMATIC),
+            "pcb": inject._sha256(PCB),
+            "package": {
+                path.name: inject._sha256(path)
+                for path in sorted(PACKAGE.iterdir())
+                if path.is_file()
+            },
+        }
+
+    before = snapshot()
+    workspace = _workspace()
+    try:
+        inject.inject_all(FIXTURES, workspace)
+    finally:
+        _cleanup([workspace])
+    assert snapshot() == before
+
+
+def test_same_seed_manifest_and_artifacts_are_deterministic():
+    first = _workspace()
+    second = _workspace()
+    try:
+        cases_a, manifest_a = inject.inject_all(FIXTURES, first, seed=1234)
+        cases_b, manifest_b = inject.inject_all(FIXTURES, second, seed=1234)
+        assert manifest_a == manifest_b
+        assert [case.case_id for case in cases_a] == [
+            case.case_id for case in cases_b
+        ]
+        for case_a, case_b in zip(cases_a, cases_b):
+            assert case_a.target == case_b.target
+            assert case_a.magnitude == case_b.magnitude
+            assert case_a.artifacts == case_b.artifacts
+            records_a = _sha_records(first, case_a.artifacts)
+            records_b = _sha_records(second, case_b.artifacts)
+            assert records_a == records_b
+    finally:
+        _cleanup([first, second])
+
+
+def test_manifest_artifact_records_match_bytes_and_stay_inside_workspace():
+    workspace = _workspace()
+    try:
+        _cases, manifest = inject.inject_all(FIXTURES, workspace)
+        for record in manifest["cases"]:
+            assert record["seed"] == inject.DEFAULT_SEED + int(record["case_id"][-1]) - 1
+            assert len(record["artifacts"]) >= 1
+            for artifact in record["artifacts"]:
+                path = Path(artifact["path"])
+                assert not path.is_absolute()
+                assert ".." not in path.parts
+                written = workspace / path
+                assert written.is_file(), written
+                assert artifact["bytes"] == written.stat().st_size
+                assert artifact["sha256"] == inject._sha256(written)
+        # Every declared target/detection object is non-empty and agent-readable.
+        for record in manifest["cases"]:
+            assert record["target"], record["case_id"]
+            assert record["magnitude"], record["case_id"]
+            assert record["detection"]["kinds"], record["case_id"]
+            assert record["check"] in {"check1", "check2", "check3", "check4"}
+    finally:
+        _cleanup([workspace])
+
+
+def test_different_seed_is_recorded_without_changing_artifacts():
+    first = _workspace()
+    second = _workspace()
+    try:
+        cases_a, manifest_a = inject.inject_all(FIXTURES, first, seed=10)
+        cases_b, manifest_b = inject.inject_all(FIXTURES, second, seed=11)
+        assert manifest_a["generator_seed"] != manifest_b["generator_seed"]
+        for case_a, case_b in zip(cases_a, cases_b):
+            assert case_a.seed == 10 + int(case_a.case_id[-1]) - 1
+            assert case_b.seed == 11 + int(case_b.case_id[-1]) - 1
+            records_a = _sha_records(first, case_a.artifacts)
+            records_b = _sha_records(second, case_b.artifacts)
+            assert records_a == records_b
+    finally:
+        _cleanup([first, second])
+
+
+def test_open_circuit_cases_delete_lines_or_move_one_endpoint():
+    workspace = _workspace()
+    try:
+        cases, _manifest = inject.inject_all(FIXTURES, workspace)
+        open_cases = [case for case in cases
+                      if case.failure_class == inject.FAILURE_OPEN_CIRCUIT]
+        assert [case.mechanism for case in open_cases] == [
+            "delete_line", "delete_line", "delete_line",
+            "translate_line_endpoint", "translate_line_endpoint",
+        ]
+        original = _read_lines(SCHEMATIC)
+        for case in open_cases:
+            lines = _read_lines(workspace / case.artifacts[0])
+            if case.mechanism == "delete_line":
+                assert len(lines) == len(original) - 1
+                removed_ids = []
+                for line in original:
+                    head, _body = _split_line(line)
+                    if line not in lines:
+                        removed_ids.append(head.get("id"))
+                assert case.target["line_id"] in removed_ids
+            else:
+                assert len(lines) == len(original)
+                field = case.magnitude["field"]
+                hit = 0
+                for before, after in zip(original, lines):
+                    head, body = _split_line(before)
+                    _after_head, after_body = _split_line(after)
+                    if head.get("id") == case.target["line_id"]:
+                        assert after_body[field] == case.magnitude["to"]
+                        assert body[field] == case.magnitude["from"]
+                        hit += 1
+                    else:
+                        assert after == before
+                assert hit == 1, case.case_id
+    finally:
+        _cleanup([workspace])
+
+
+def test_foreign_short_cases_keep_net_name_and_relocate_one_segment():
+    workspace = _workspace()
+    try:
+        cases, _manifest = inject.inject_all(FIXTURES, workspace)
+        short_cases = [case for case in cases
+                       if case.failure_class == inject.FAILURE_FOREIGN_SHORT]
+        original = _read_lines(PCB)
+        for case in short_cases:
+            lines = _read_lines(workspace / case.artifacts[0])
+            assert len(lines) == len(original)
+            hits = 0
+            for before, after in zip(original, lines):
+                head, body = _split_line(before)
+                after_head, after_body = _split_line(after)
+                if head.get("id") != case.target["source_line_id"]:
+                    assert after == before
+                    continue
+                hits += 1
+                assert after_head.get("type") == "LINE"
+                assert after_body.get("netName") == case.target["source_net"]
+                assert [after_body["startX"], after_body["startY"]] == \
+                    case.target["target_segment"][0]
+                assert [after_body["endX"], after_body["endY"]] == \
+                    case.target["target_segment"][1]
+            assert hits == 1, case.case_id
+    finally:
+        _cleanup([workspace])
+
+
+def test_pin_swap_cases_switch_pad_nets_or_symbol_pin_numbers():
+    workspace = _workspace()
+    try:
+        cases, _manifest = inject.inject_all(FIXTURES, workspace)
+        swap_cases = [case for case in cases
+                      if case.failure_class == inject.FAILURE_PIN_SWAP]
+        assert len(swap_cases) == 5
+        for case in swap_cases:
+            pcb = _read_lines(workspace / case.artifacts[0])
+            schematic = _read_lines(workspace / case.artifacts[1])
+            if case.mechanism == "exchange_pad_net":
+                assert len(pcb) == len(_read_lines(PCB))
+                assert schematic == _read_lines(SCHEMATIC)
+                changed = []
+                for before, after in zip(_read_lines(PCB), pcb):
+                    if before != after:
+                        head, body = _split_line(before)
+                        assert head.get("type") == "PAD_NET", case.case_id
+                        changed.append((head, body, _split_line(after)[1]))
+                assert len(changed) == 2, case.case_id
+                original_nets = {body.get("padNet") for _head, body, _new in changed}
+                assert len(original_nets) == 2, case.case_id
+                assert original_nets == {case.target["a"]["from_net"],
+                                          case.target["b"]["from_net"]}, case.case_id
+                assert {new.get("padNet") for _head, _body, new in changed} == \
+                    original_nets, case.case_id
+            else:
+                assert case.mechanism == "exchange_symbol_pin_numbers"
+                assert pcb == _read_lines(PCB)
+                assert len(schematic) == len(_read_lines(SCHEMATIC))
+                changed = []
+                for before, after in zip(_read_lines(SCHEMATIC), schematic):
+                    if before == after:
+                        continue
+                    head, body = _split_line(before)
+                    assert head.get("type") == "ATTR", case.case_id
+                    assert body.get("key") == "Pin Number", case.case_id
+                    assert body.get("partId") == "KT-0603R.1", case.case_id
+                    changed.append((body.get("value"),
+                                    _split_line(after)[1].get("value")))
+                assert sorted(changed) == [("1", "2"), ("2", "1")], case.case_id
+    finally:
+        _cleanup([workspace])
+
+
+def test_pin_swap_cases_do_not_swap_symmetric_part_ends():
+    # R1 是对称、非极性两端电阻：把它自己的 1/2 网络互换不是功能缺陷，
+    # 不能作为 pin_swap 注入样本进入判别分母。
+    workspace = _workspace()
+    try:
+        cases, _manifest = inject.inject_all(FIXTURES, workspace)
+        pad_cases = [case for case in cases
+                     if case.failure_class == inject.FAILURE_PIN_SWAP
+                     and case.mechanism == "exchange_pad_net"]
+        for case in pad_cases:
+            assert not (case.target["a"]["designator"] == "R1"
+                        and case.target["b"]["designator"] == "R1"), \
+                case.case_id
+            if case.target["a"]["designator"] == "R1":
+                assert case.target["b"]["designator"] == "D1", case.case_id
+            if case.target["b"]["designator"] == "R1":
+                assert case.target["a"]["designator"] == "D1", case.case_id
+    finally:
+        _cleanup([workspace])
+
+
+def test_via_cases_delete_one_via_or_move_its_center():
+    workspace = _workspace()
+    try:
+        cases, _manifest = inject.inject_all(FIXTURES, workspace)
+        via_cases = [case for case in cases
+                     if case.failure_class == inject.FAILURE_VIA]
+        assert len(via_cases) == 5
+        original = _read_lines(PCB)
+        delete_cases = [case for case in via_cases if case.mechanism == "delete_via"]
+        drift_cases = [case for case in via_cases if case.mechanism != "delete_via"]
+        assert len(delete_cases) == 1
+        assert len(drift_cases) == 4
+        for case in delete_cases:
+            lines = _read_lines(workspace / case.artifacts[0])
+            assert len(lines) == len(original) - 1
+            removed = [line for line in original if line not in lines]
+            head, _body = _split_line(removed[0])
+            assert head.get("type") == "VIA"
+            assert head.get("id") == case.target["via_id"]
+        for case in drift_cases:
+            lines = _read_lines(workspace / case.artifacts[0])
+            assert len(lines) == len(original)
+            hits = 0
+            for before, after in zip(original, lines):
+                head, body = _split_line(before)
+                after_head, after_body = _split_line(after)
+                if head.get("id") != case.target["via_id"]:
+                    assert after == before
+                    continue
+                hits += 1
+                dx = after_body["centerX"] - body["centerX"]
+                dy = after_body["centerY"] - body["centerY"]
+                assert (dx, dy) == (case.magnitude["dx_mil"],
+                                    case.magnitude["dy_mil"])
+            assert hits == 1, case.case_id
+    finally:
+        _cleanup([workspace])
+
+
+def test_package_drift_cases_copy_full_package_and_mutate_one_file():
+    workspace = _workspace()
+    try:
+        cases, _manifest = inject.inject_all(FIXTURES, workspace)
+        drift_cases = [case for case in cases
+                       if case.failure_class == inject.FAILURE_PACKAGE_DRIFT]
+        assert len(drift_cases) == 5
+        expected_names = set(_unmodified_production_candidates())
+        original_lines = (PACKAGE / "BOM_cli-demo.csv").read_text(
+            encoding="utf-16").splitlines()
+        original_bom = (PACKAGE / "BOM_cli-demo.csv").read_bytes()
+        original_pnp = (PACKAGE / "PickAndPlace_cli-demo.csv").read_bytes()
+        for case in drift_cases:
+            artifacts = [workspace / relative for relative in case.artifacts]
+            assert {path.name for path in artifacts} == expected_names
+            assert len({path.parent for path in artifacts}) == 1
+            bom = next(path for path in artifacts if path.name.startswith("BOM_"))
+            pnp = next(path for path in artifacts if path.name.startswith("PickAndPlace_"))
+            if case.mechanism == "delete_bom_row":
+                assert bom.read_bytes() != original_bom
+                mutated = bom.read_text(encoding="utf-16").splitlines()
+                assert len(mutated) == len(original_lines) - 1
+                assert not any(line.split("\t")[3] == "D1" for line in mutated[1:])
+            elif case.mechanism == "rename_bom_designator":
+                assert bom.read_bytes() != original_bom
+                mutated = bom.read_text(encoding="utf-16").splitlines()
+                designators = [line.split("\t")[3] for line in mutated[1:]]
+                assert "D1" not in designators
+                assert "D1X" in designators
+            elif case.mechanism == "shift_pick_and_place_position":
+                assert pnp.read_bytes() != original_pnp
+                # Only the PnP table changes; BOM and Gerber remain byte-identical.
+                assert bom.read_bytes() == original_bom
+                assert case.magnitude["delta_mm"] == 1.0
+            else:
+                # Gerber endpoint mutation: only the zip member's bytes change.
+                gerber = next(path for path in artifacts if path.name.startswith("Gerber_") and path.suffix == ".zip")
+                assert gerber.read_bytes() != (PACKAGE / gerber.name).read_bytes()
+                assert bom.read_bytes() == original_bom
+                assert pnp.read_bytes() == original_pnp
+    finally:
+        _cleanup([workspace])
+
+
+if __name__ == "__main__":
+    import traceback
+
+    failures = 0
+    for name, function in sorted(globals().items()):
+        if name.startswith("test_") and callable(function):
+            try:
+                function()
+                print(f"PASS {name}")
+            except Exception:
+                failures += 1
+                print(f"FAIL {name}")
+                traceback.print_exc()
+    if failures:
+        raise SystemExit(1)
