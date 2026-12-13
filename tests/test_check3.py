@@ -137,3 +137,14 @@ def test_cli_rejects_missing_spacing_value():
     from geotruth import cli
     assert cli.main(["check3"]) == 2
     assert cli.main(["check3", str(FIXTURE), "--min-spacing", "abc"]) == 2
+
+
+def test_cli_check3_accepts_pour_clearance_option():
+    from geotruth import cli
+    out = cli.check3(str(FIXTURE), min_spacing=10.0, pour_clearance=8.0)
+    assert out["pour_clearance"] == 8.0
+    assert out["min_spacing"] == 10.0
+    # Both options may be supplied together; neither is silently ignored.
+    assert cli.main(["check3", str(FIXTURE), "--min-spacing", "10",
+                     "--pour-clearance", "8"]) == 0
+    assert cli.main(["check3", str(FIXTURE), "--pour-clearance=-1"]) == 2
