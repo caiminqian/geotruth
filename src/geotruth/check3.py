@@ -538,9 +538,11 @@ class _PadDef:
     number: str
     plated: bool
     hole_diameter: float | None
-    # 钻孔的短边直径；SLOT 的孔可沿长轴延伸，只用短边作为保守的圆孔
-    # 近似，避免把洞外的实际铜圈误算成孔洞。
+    # 钻孔的短边/长边直径；SLOT 的孔可沿长轴延伸，只用短边作为保守的
+    # 圆孔近似，避免把洞外的实际铜圈误算成孔洞。
     hole_min_diameter: float | None = None
+    hole_width: float | None = None
+    hole_height: float | None = None
     shape: str = ""
 
 
@@ -585,6 +587,29 @@ def _pad_polygon(center: Point, width: float, height: float,
              (half_w, half_h), (-half_w, half_h)]
     return tuple((center[0] + x * cosr - y * sinr,
                   center[1] + x * sinr + y * cosr) for x, y in local)
+
+
+def _pad_is_copper_free(pad: _PadDef) -> bool:
+    """PAD 的钻孔是否已经吞掉全部铜面（几何上没有铜可以短路）。
+
+    PAD 的 ``hole`` 是钻孔，外轮廓减去孔洞才是真实铜。圆形 PAD 若孔的短边
+    已经不小于外径，则孔洞覆盖整个圆面，外圈铜环的宽度为零；矩形 PAD
+    若孔的两个方向都达到或超过外形，同样没有铜。两类场景下把 PAD 仍当作
+    实心/圆盘参与距离计算，会把穿过空洞的走线误报为接触。
+    """
+    if not pad.hole_width:
+        return False
+    shape = pad.shape.upper()
+    if shape in ("ELLIPSE", "ROUND") and abs(pad.width - pad.height) <= EPS:
+        return (pad.hole_min_diameter is not None
+                and pad.hole_min_diameter >= pad.width - _TOUCH_EPS)
+    if shape == "RECT":
+        return (pad.hole_width is not None
+                and pad.hole_height is not None
+                and pad.hole_width >= pad.width - _TOUCH_EPS
+                and pad.hole_height >= pad.height - _TOUCH_EPS)
+    # 异形 / 槽形焊盘仍按既有“不猜外形”的保守口径处理。
+    return False
 
 
 def _parse_polyline(raw: object) -> list[Point] | None:
@@ -683,6 +708,9 @@ def _pad_element(net: str, pad: _PadDef, comp: _Component,
     center = (comp.x + local[0] * cosr - local[1] * sinr,
               comp.y + local[0] * sinr + local[1] * cosr)
     layers = _pad_copper_layers(pad.layer, pad.plated, set(copper_layers))
+    if _pad_is_copper_free(pad):
+        # 孔径等于甚至超过外轮廓：外圈铜环为零，没有可短路的铜面。
+        return None
     shape = pad.shape.upper()
     if shape in ("ELLIPSE", "ROUND") and abs(pad.width - pad.height) <= EPS:
         # 圆形 / 正圆焊盘；矩形外接口径会把方位角 45° 的角点算进去，
@@ -797,12 +825,15 @@ def _load_elements(path: str | Path) -> list:
             hole = body.get("hole")
             hole_diameter = None
             hole_min_diameter = None
+            hole_width = None
+            hole_height = None
             if isinstance(hole, dict) and hole.get("width") is not None:
-                hole_diameter = _float(hole.get("width"))
-                hole_min_diameter = hole_diameter
+                hole_width = _float(hole.get("width"))
+                hole_diameter = hole_width
+                hole_min_diameter = hole_width
                 if hole.get("height") is not None:
-                    hole_min_diameter = min(hole_diameter,
-                                            _float(hole.get("height")))
+                    hole_height = _float(hole.get("height"))
+                    hole_min_diameter = min(hole_min_diameter, hole_height)
             raw_layer = body.get("layerId")
             try:
                 layer_id = int(_float(raw_layer)) if raw_layer is not None else None
@@ -830,6 +861,8 @@ def _load_elements(path: str | Path) -> list:
                 plated=bool(body.get("plated", True)),
                 hole_diameter=hole_diameter,
                 hole_min_diameter=hole_min_diameter,
+                hole_width=hole_width,
+                hole_height=hole_height,
                 shape=str(default_pad.get("padType", "")),
             )
             # PAD 图元实际归封装文档所有。没有 DOCHEAD uuid 的异常源文件
