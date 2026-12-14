@@ -413,6 +413,29 @@ def _segment_circle_distance(a: Point, b: Point, center: Point,
     return d - radius
 
 
+def _segment_circle_annulus_gap(a: Point, b: Point, center: Point,
+                                radius: float, hole_radius: float = 0.0) -> float:
+    """线段到电镀钻孔 PAD 铜环的间距。
+
+    ``hole_radius`` 为 0 时退回普通圆盘的有符号距离。存在孔洞时，线段
+    完全落在孔内（两端都在内径以内）不接触铜，其间距取到铜环内边的距离；
+    只要线段的任何一段落在铜环内即返回 0，不能因为中心距很小而误报短路。
+    """
+    if hole_radius <= _TOUCH_EPS:
+        # 保持实心圆盘原有的有符号距离口径（负值表示线段穿过圆盘）。
+        return _segment_circle_distance(a, b, center, radius)
+    gap = _point_segment_closest(center, a, b)[1]
+    if gap >= radius - _TOUCH_EPS:
+        return max(0.0, gap - radius)
+    da = _dist(a, center)
+    db = _dist(b, center)
+    if (da <= hole_radius + _TOUCH_EPS
+            and db <= hole_radius + _TOUCH_EPS):
+        # 圆盘凸性保证整条线段都在孔洞内；孔内没有铜。
+        return max(0.0, hole_radius - max(da, db))
+    return 0.0
+
+
 def _circle_circle_distance(c1: Point, r1: float,
                             c2: Point, r2: float) -> float:
     return _dist(c1, c2) - r1 - r2
@@ -425,6 +448,21 @@ def _polygon_circle_distance(poly: Sequence[Point], center: Point,
     best = min(_point_segment_closest(center, a, b)[1]
                for a, b in zip(poly, poly[1:] + poly[:1]))
     return best - radius
+
+
+def _polygon_circle_annulus_gap(poly: Sequence[Point], center: Point,
+                                radius: float, hole_radius: float = 0.0
+                                ) -> float:
+    """多边形到圆座 PAD 铜环的间距。
+
+    完全落在钻孔内的多边形不接触铜；其余情况沿用原来的多边形—圆盘判定，
+    避免在没有孔几何信息时把孔洞外推成更大的假铜。
+    """
+    if hole_radius > 0:
+        distances = [_dist(point, center) for point in poly]
+        if distances and max(distances) <= hole_radius + _TOUCH_EPS:
+            return max(0.0, hole_radius - max(distances))
+    return _polygon_circle_distance(poly, center, radius)
 
 
 # --------------------------------------------------------------------------
@@ -458,6 +496,9 @@ class Circle:
     kind: str = "VIA"
     # 给出全部覆盖铜层；为空时回退到 ``layer``（VIA 允许无显式层）。
     layers: tuple[int, ...] = ()
+    # 电镀孔焊盘的钻孔半径；0 表示实心圆。线/圆距离判定据此区分铜环
+    # 与可通过的孔洞，不能把整块圆盘当成实心铜。
+    hole_radius: float = 0.0
 
 
 @dataclass(frozen=True)
@@ -491,12 +532,16 @@ class _PadDef:
     center_y: float
     width: float
     height: float
+    # Absolute pad rotation in degrees; ``relativeAngle`` is not added here.
     angle: float
     layer: int | None
     number: str
     plated: bool
     hole_diameter: float | None
-    shape: str
+    # 钻孔的短边直径；SLOT 的孔可沿长轴延伸，只用短边作为保守的圆孔
+    # 近似，避免把洞外的实际铜圈误算成孔洞。
+    hole_min_diameter: float | None = None
+    shape: str = ""
 
 
 @dataclass
@@ -642,8 +687,12 @@ def _pad_element(net: str, pad: _PadDef, comp: _Component,
     if shape in ("ELLIPSE", "ROUND") and abs(pad.width - pad.height) <= EPS:
         # 圆形 / 正圆焊盘；矩形外接口径会把方位角 45° 的角点算进去，
         # 导致与远处平面之间出现并不存在的接触。这里直接用圆半径。
+        # 有钻孔的电镀 PAD 是铜环而非实心圆盘；孔中心可以让异网线
+        # 穿过而不短路。SLOT 只采短边，属于保守近似。
+        hole_radius = ((pad.hole_min_diameter or 0.0) / 2.0
+                       if pad.hole_min_diameter else 0.0)
         return Circle(net, center, pad.width / 2.0, pad.layer,
-                      pad_id, "PAD", layers)
+                      pad_id, "PAD", layers, hole_radius=hole_radius)
     if shape == "RECT":
         poly = _pad_polygon(center, pad.width, pad.height,
                             comp.angle + pad.angle)
@@ -746,9 +795,14 @@ def _load_elements(path: str | Path) -> list:
             width = _float(default_pad.get("width"))
             height = _float(default_pad.get("height"))
             hole = body.get("hole")
-            hole_diameter = (_float(hole.get("width"))
-                             if isinstance(hole, dict) and hole.get("width") is not None
-                             else None)
+            hole_diameter = None
+            hole_min_diameter = None
+            if isinstance(hole, dict) and hole.get("width") is not None:
+                hole_diameter = _float(hole.get("width"))
+                hole_min_diameter = hole_diameter
+                if hole.get("height") is not None:
+                    hole_min_diameter = min(hole_diameter,
+                                            _float(hole.get("height")))
             raw_layer = body.get("layerId")
             try:
                 layer_id = int(_float(raw_layer)) if raw_layer is not None else None
@@ -761,11 +815,21 @@ def _load_elements(path: str | Path) -> list:
                 center_y=_float(body.get("centerY")),
                 width=width,
                 height=height,
-                angle=_float(body.get("padAngle")) + _float(body.get("relativeAngle")),
+                # Only ``padAngle`` is the pad's own rotation. Real source
+                # pads also carry a ``relativeAngle`` (90 here), but adding
+                # it doubles the corner rotation of pads whose width is
+                # already the narrow edge: a 7.874 mil wide / 26.181 mil
+                # high pad at a 0.5 mm pitch would become 26.181 mil wide
+                # and overlap its neighbour. Pads in the same footprint with
+                # relativeAngle null and with 90 share identical width /
+                # height and adjacent geometry; treating it as a rotation
+                # makes them collide. Keep the absolute pad angle only.
+                angle=_float(body.get("padAngle")),
                 layer=layer_id,
                 number=str(body.get("num", "")),
                 plated=bool(body.get("plated", True)),
                 hole_diameter=hole_diameter,
+                hole_min_diameter=hole_min_diameter,
                 shape=str(default_pad.get("padType", "")),
             )
             # PAD 图元实际归封装文档所有。没有 DOCHEAD uuid 的异常源文件
@@ -972,17 +1036,21 @@ def _distance(a, b) -> float:
     if isinstance(a, Circle) and isinstance(b, Circle):
         return _circle_circle_distance(a.center, a.radius, b.center, b.radius)
     if isinstance(a, Segment) and isinstance(b, Circle):
-        return _segment_circle_distance(a.a, a.b, b.center, b.radius)
+        return _segment_circle_annulus_gap(a.a, a.b, b.center, b.radius,
+                                           b.hole_radius)
     if isinstance(a, Circle) and isinstance(b, Segment):
-        return _segment_circle_distance(b.a, b.b, a.center, a.radius)
+        return _segment_circle_annulus_gap(b.a, b.b, a.center, a.radius,
+                                           a.hole_radius)
     if isinstance(a, Polygon) and isinstance(b, Segment):
         return _segment_polygon_distance(b.a, b.b, a.points)
     if isinstance(a, Segment) and isinstance(b, Polygon):
         return _segment_polygon_distance(a.a, a.b, b.points)
     if isinstance(a, Polygon) and isinstance(b, Circle):
-        return _polygon_circle_distance(a.points, b.center, b.radius)
+        return _polygon_circle_annulus_gap(a.points, b.center, b.radius,
+                                            b.hole_radius)
     if isinstance(a, Circle) and isinstance(b, Polygon):
-        return _polygon_circle_distance(b.points, a.center, a.radius)
+        return _polygon_circle_annulus_gap(b.points, a.center, a.radius,
+                                            a.hole_radius)
     if isinstance(a, Polygon) and isinstance(b, Polygon):
         return _polygon_polygon_distance(a.points, b.points)
     return float("inf")
