@@ -1,0 +1,179 @@
+"""电镀孔焊盘的铜环语义回归测试。
+
+PAD 的 ``hole`` 是钻孔，不是“镀铜实心圆盘”。一条异网走线完全穿过
+孔洞时不构成短路；只有落在铜环（外径与内径之间）才应报
+``FOREIGN_NET_SHORT``。本文件同时覆盖直接构造的几何基元，以及从
+``.epru`` 记录解析 ``PAD`` 时把孔径带入 ``Circle`` 的路径。
+
+运行：python3 tests/test_pad_hole_geometry.py 或 pytest。
+"""
+import json
+import sys
+import tempfile
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
+
+from geotruth.check3 import Circle, Polygon, Segment, check_spacing, load_elements, scan_elements
+
+
+def _record(kind, body, head=None):
+    the_head = {"type": kind, "ticket": 1}
+    if head:
+        the_head.update(head)
+    return json.dumps(the_head, ensure_ascii=False) + "||" + \
+        json.dumps(body, ensure_ascii=False) + "|"
+
+
+def _pad_body(hole=None):
+    body = {
+        "num": "1",
+        "centerX": 0.0,
+        "centerY": 0.0,
+        "padAngle": 0,
+        "layerId": 12,
+        "plated": True,
+        "defaultPad": {"padType": "ELLIPSE", "width": 40.0,
+                       "height": 40.0},
+    }
+    if hole is not None:
+        body["hole"] = hole
+    return body
+
+
+def _pad_with_line(hole=None, line_start=(98.0, 100.0),
+                   line_end=(102.0, 100.0)):
+    lines = [
+        _record("DOCHEAD", {"docType": "PCB"}),
+        _record("LAYER", {"layerType": "TOP", "layerName": "Top"},
+                {"id": '["LAYER",1]'}),
+        _record("COMPONENT", {"x": 100.0, "y": 100.0, "angle": 0},
+                {"id": "e1"}),
+        _record("ATTR", {"parentId": "e1", "layerId": 3, "key": "Footprint",
+                         "value": "fp1"}, {"id": "attr1"}),
+        _record("DOCHEAD", {"docType": "FOOTPRINT", "uuid": "fp1"}),
+        _record("PAD", _pad_body(hole), {"id": "p0"}),
+        _record("DOCHEAD", {"docType": "PCB"}),
+        _record("PAD_NET", {"padNet": "GND"},
+                {"id": '["PAD_NET","e1","1","p0"]'}),
+        _record("LINE", {**_line_body(line_start, line_end)},
+                {"id": "line0"}),
+    ]
+    tmp = tempfile.NamedTemporaryFile("w", suffix=".epru", delete=False,
+                                      encoding="utf-8")
+    tmp.write("\n".join(lines))
+    tmp.close()
+    return Path(tmp.name)
+
+
+def _line_body(start, end):
+    return {
+        "netName": "SIG",
+        "layerId": 1,
+        "startX": start[0],
+        "startY": start[1],
+        "endX": end[0],
+        "endY": end[1],
+        "width": 4.0,
+    }
+
+
+def test_line_through_drill_hole_is_not_a_short():
+    line = Segment("SIG", (-2.0, 0.0), (2.0, 0.0), 1, "line", "LINE",
+                   (1,), width=4.0)
+    pad = Circle("GND", (0.0, 0.0), 20.0, 1, "pad", "PAD", (1,),
+                 hole_radius=10.0)
+    assert scan_elements([pad, line], 6, 6) == []
+
+
+def test_line_crossing_annular_copper_is_a_short():
+    line = Segment("SIG", (-5.0, 10.5), (5.0, 10.5), 1, "line", "LINE",
+                   (1,), width=4.0)
+    pad = Circle("GND", (0.0, 0.0), 20.0, 1, "pad", "PAD", (1,),
+                 hole_radius=10.0)
+    findings = scan_elements([pad, line], 6, 6)
+    assert len(findings) == 1, findings
+    assert findings[0].kind == "FOREIGN_NET_SHORT", findings
+
+
+def test_line_in_hole_close_to_copper_is_spacing_not_short():
+    line = Segment("SIG", (-0.5, 9.9), (0.5, 9.9), 1, "line", "LINE",
+                   (1,), width=4.0)
+    pad = Circle("GND", (0.0, 0.0), 20.0, 1, "pad", "PAD", (1,),
+                 hole_radius=10.0)
+    findings = scan_elements([pad, line], 6, 6)
+    assert len(findings) == 1, findings
+    assert findings[0].kind == "SPACING_VIOLATION", findings
+    assert 0.0 < findings[0].detail["clearance"] < 1.0, findings
+
+
+def test_polygon_wholly_inside_drill_hole_is_not_a_short():
+    pad = Circle("GND", (0.0, 0.0), 20.0, 1, "pad", "PAD", (1,),
+                 hole_radius=10.0)
+    foreign = Polygon("SIG", ((-5.0, -5.0), (5.0, -5.0),
+                              (5.0, 5.0), (-5.0, 5.0)),
+                      1, "foreign", "PAD", (1,))
+    findings = scan_elements([pad, foreign], 6, 6)
+    assert not [f for f in findings if f.kind == "FOREIGN_NET_SHORT"], findings
+    # 间隙 2.93 mil < 6 mil，仍属真实间距问题，不等于“无发现”。
+    assert any(f.kind == "SPACING_VIOLATION" for f in findings), findings
+
+
+def test_polygon_crossing_annular_copper_is_a_short():
+    pad = Circle("GND", (0.0, 0.0), 20.0, 1, "pad", "PAD", (1,),
+                 hole_radius=10.0)
+    foreign = Polygon("SIG", ((-15.0, -5.0), (15.0, -5.0),
+                              (15.0, 5.0), (-15.0, 5.0)),
+                      1, "foreign", "PAD", (1,))
+    findings = scan_elements([pad, foreign], 6, 6)
+    assert len(findings) == 1, findings
+    assert findings[0].kind == "FOREIGN_NET_SHORT", findings
+
+
+def test_solid_pad_still_reports_line_through_center():
+    line = Segment("SIG", (-5.0, 0.0), (5.0, 0.0), 1, "line", "LINE",
+                   (1,), width=4.0)
+    pad = Circle("GND", (0.0, 0.0), 20.0, 1, "pad", "PAD", (1,))
+    findings = scan_elements([line, pad], 6, 6)
+    assert len(findings) == 1, findings
+    assert findings[0].kind == "FOREIGN_NET_SHORT", findings
+
+
+def test_parsed_plated_pad_carries_drill_radius():
+    path = _pad_with_line({"holeType": "ROUND", "width": 20.0,
+                           "height": 20.0})
+    try:
+        elements = load_elements(path)
+        assert len(elements) == 2, elements
+        pad = next(e for e in elements if e.kind == "PAD")
+        assert isinstance(pad, Circle), pad
+        assert round(pad.hole_radius, 6) == 10.0, pad
+        assert check_spacing(path) == []
+    finally:
+        path.unlink()
+
+
+def test_parsed_solid_pad_has_no_drill_radius():
+    path = _pad_with_line(hole=None)
+    try:
+        elements = load_elements(path)
+        pad = next(e for e in elements if e.kind == "PAD")
+        assert isinstance(pad, Circle), pad
+        assert round(pad.hole_radius, 6) == 0.0, pad
+        findings = check_spacing(path)
+        assert len(findings) == 1, findings
+        assert findings[0].kind == "FOREIGN_NET_SHORT", findings
+    finally:
+        path.unlink()
+
+
+if __name__ == "__main__":
+    test_line_through_drill_hole_is_not_a_short()
+    test_line_crossing_annular_copper_is_a_short()
+    test_line_in_hole_close_to_copper_is_spacing_not_short()
+    test_polygon_wholly_inside_drill_hole_is_not_a_short()
+    test_polygon_crossing_annular_copper_is_a_short()
+    test_solid_pad_still_reports_line_through_center()
+    test_parsed_plated_pad_carries_drill_radius()
+    test_parsed_solid_pad_has_no_drill_radius()
+    print("8 pad-hole geometry tests passed")
