@@ -1,2 +1,8 @@
 board_id,layer_count,source_url,protocol,sha256,fetched_at,synthetic
 logicpi-fpga-g1,6,https://oshwhub.com/li-chuang-kai-fa-ban/li-chuang-luo-ji-pai-g1-kai-fa-ban,https,218850439c973d91f05481e552b0df372f444f3bd1cb91a48bb911b235d33ce7,2026-12-13,real
+stm32f103c8t6,2,https://oshwhub.com/li-chuang-kai-fa-ban/li-chuang-di-kuo-xing-stm32f103c8t6-kai-fa-ban,https,b11710056c278d422ba9d6f5ee547e62d2cc37eb8ba6a614698aef01004214d5,2026-12-14,real
+cooleasy-pico2,2,https://oshwhub.com/li-chuang-kai-fa-ban/li-chuang-color-easypico2-kai-fa-ban,https,dd56af62896cc8619f1f025ad93861761ec4801f68aad572fd080c34fec9d9ae,2026-12-14,real
+gd32e230,2,https://oshwhub.com/li-chuang-kai-fa-ban/li-chuang-gd32e230-kai-fa-ban,https,ae1447f9a13077c8eaeab44e0576c7c0adc8cf6b3fae470da3a0ebac5769fac1,2026-12-14,real
+liangshanpai,4,https://oshwhub.com/li-chuang-kai-fa-ban/li-chuang-liang-shan-pai-kai-fa-ban,https,15e6f8dbd9fe89bebeb1d279a0abd2dae0bd09bfa38cf6af3d4975f46de71157,2026-12-14,real
+liangshanpai-skystar,2,https://oshwhub.com/li-chuang-kai-fa-ban/li-chuang-liang-shan-pai-tian-kong-xing-kai-fa-ban,https,bdf5e60c276b5dcf670cc0ac81c6f3520345aabac7816abbf68ea5c985a549c1,2026-12-14,real
+esp32-s3,4,https://oshwhub.com/li-chuang-kai-fa-ban/li-chuang-shi-zhan-pai-esp32-s3-kai-fa-ban,https,6e766b9afe867f94b777d627b573df6493fa3077a81ba4c10191c76c50150265,2026-12-14,real
