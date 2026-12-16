@@ -1,0 +1,974 @@
+{
+  "generated_by": "tools/hard7_analysis.py",
+  "corpus": "/home/hatch/workspace/jlceda-ai-competition/corpus-files",
+  "total_hard": 2767,
+  "total_islands": 2535,
+  "boards": {
+    "cooleasy-pico2.epru": {
+      "elements": 1207,
+      "findings": 182,
+      "components": 345,
+      "multi_label_components": 4,
+      "single_label_components": 341,
+      "max_labels_in_component": 31,
+      "component_label_hist": {
+        "1": 341,
+        "2": 2,
+        "9": 1,
+        "31": 1
+      },
+      "components_ge_10": 3,
+      "largest_component": 529,
+      "hard_co_island": 139,
+      "hard_co_island_label_hist": {
+        "2": 2,
+        "9": 38,
+        "31": 99
+      },
+      "hard_not_co_island_class": {
+        "both_endpoints_single_label_or_unresolved": 2,
+        "one_endpoint_in_multi_label_island": 41
+      },
+      "single_label_component_elements": 560,
+      "multi_label_component_elements": 647
+    },
+    "esp32-s3.epru": {
+      "elements": 2325,
+      "findings": 483,
+      "components": 227,
+      "multi_label_components": 14,
+      "single_label_components": 213,
+      "max_labels_in_component": 93,
+      "component_label_hist": {
+        "1": 213,
+        "2": 8,
+        "3": 3,
+        "4": 1,
+        "7": 1,
+        "93": 1
+      },
+      "components_ge_10": 18,
+      "largest_component": 1631,
+      "hard_co_island": 449,
+      "hard_co_island_label_hist": {
+        "2": 20,
+        "3": 11,
+        "4": 5,
+        "7": 17,
+        "93": 396
+      },
+      "hard_not_co_island_class": {
+        "both_endpoints_in_multi_label_islands": 7,
+        "both_endpoints_single_label_or_unresolved": 3,
+        "one_endpoint_in_multi_label_island": 24
+      },
+      "single_label_component_elements": 529,
+      "multi_label_component_elements": 1796
+    },
+    "gd32e230.epru": {
+      "elements": 1062,
+      "findings": 404,
+      "components": 55,
+      "multi_label_components": 8,
+      "single_label_components": 47,
+      "max_labels_in_component": 25,
+      "component_label_hist": {
+        "1": 47,
+        "2": 6,
+        "3": 1,
+        "25": 1
+      },
+      "components_ge_10": 26,
+      "largest_component": 588,
+      "hard_co_island": 364,
+      "hard_co_island_label_hist": {
+        "2": 60,
+        "3": 8,
+        "25": 296
+      },
+      "hard_not_co_island_class": {
+        "both_endpoints_in_multi_label_islands": 28,
+        "one_endpoint_in_multi_label_island": 12
+      },
+      "single_label_component_elements": 346,
+      "multi_label_component_elements": 716
+    },
+    "liangshanpai-skystar.epru": {
+      "elements": 2807,
+      "findings": 123,
+      "components": 1259,
+      "multi_label_components": 7,
+      "single_label_components": 1252,
+      "max_labels_in_component": 49,
+      "component_label_hist": {
+        "1": 1252,
+        "2": 2,
+        "3": 1,
+        "4": 1,
+        "6": 2,
+        "49": 1
+      },
+      "components_ge_10": 12,
+      "largest_component": 927,
+      "hard_co_island": 110,
+      "hard_co_island_label_hist": {
+        "2": 3,
+        "3": 4,
+        "4": 13,
+        "6": 22,
+        "49": 68
+      },
+      "hard_not_co_island_class": {
+        "one_endpoint_in_multi_label_island": 13
+      },
+      "single_label_component_elements": 1750,
+      "multi_label_component_elements": 1057
+    },
+    "liangshanpai.epru": {
+      "elements": 3093,
+      "findings": 191,
+      "components": 322,
+      "multi_label_components": 3,
+      "single_label_components": 319,
+      "max_labels_in_component": 72,
+      "component_label_hist": {
+        "1": 319,
+        "2": 1,
+        "3": 1,
+        "72": 1
+      },
+      "components_ge_10": 31,
+      "largest_component": 1650,
+      "hard_co_island": 178,
+      "hard_co_island_label_hist": {
+        "2": 1,
+        "3": 5,
+        "72": 172
+      },
+      "hard_not_co_island_class": {
+        "both_endpoints_single_label_or_unresolved": 5,
+        "one_endpoint_in_multi_label_island": 8
+      },
+      "single_label_component_elements": 1398,
+      "multi_label_component_elements": 1695
+    },
+    "logicpi-fpga-g1.epru": {
+      "elements": 11285,
+      "findings": 1315,
+      "components": 132,
+      "multi_label_components": 10,
+      "single_label_components": 122,
+      "max_labels_in_component": 239,
+      "component_label_hist": {
+        "1": 122,
+        "2": 8,
+        "3": 1,
+        "239": 1
+      },
+      "components_ge_10": 9,
+      "largest_component": 10910,
+      "hard_co_island": 1274,
+      "hard_co_island_label_hist": {
+        "2": 21,
+        "3": 3,
+        "239": 1250
+      },
+      "hard_not_co_island_class": {
+        "both_endpoints_in_multi_label_islands": 8,
+        "both_endpoints_single_label_or_unresolved": 1,
+        "one_endpoint_in_multi_label_island": 32
+      },
+      "single_label_component_elements": 311,
+      "multi_label_component_elements": 10974
+    },
+    "stm32f103c8t6.epru": {
+      "elements": 667,
+      "findings": 69,
+      "components": 195,
+      "multi_label_components": 6,
+      "single_label_components": 189,
+      "max_labels_in_component": 23,
+      "component_label_hist": {
+        "1": 189,
+        "2": 4,
+        "9": 1,
+        "23": 1
+      },
+      "components_ge_10": 3,
+      "largest_component": 290,
+      "hard_co_island": 63,
+      "hard_co_island_label_hist": {
+        "2": 5,
+        "9": 13,
+        "23": 45
+      },
+      "hard_not_co_island_class": {
+        "both_endpoints_in_multi_label_islands": 1,
+        "both_endpoints_single_label_or_unresolved": 1,
+        "one_endpoint_in_multi_label_island": 4
+      },
+      "single_label_component_elements": 350,
+      "multi_label_component_elements": 317
+    }
+  },
+  "pour_audit": {
+    "cooleasy-pico2.epru": {
+      "pour_records": 16,
+      "poured_records": 16,
+      "poured_ids_matched_to_pour": 16,
+      "poured_ids": [
+        "e109",
+        "e111",
+        "e112",
+        "e1221",
+        "e2294",
+        "e28",
+        "e2976",
+        "e3002",
+        "e465",
+        "e72",
+        "e75",
+        "ie1208",
+        "ie1209",
+        "ie1210",
+        "ie1416",
+        "ie1417"
+      ],
+      "pour_net_values": [
+        "$1N15224",
+        "1V1",
+        "3V3",
+        "GND",
+        "VBUS",
+        "VSYS"
+      ],
+      "pour_layers": [
+        1,
+        2
+      ],
+      "pour_types": [
+        "{\"fineness\": 8, \"pourType\": \"SOLID\"}"
+      ],
+      "keep_island_values": [
+        "False"
+      ],
+      "pour_width_values": [
+        0.2
+      ],
+      "pour_top_level_keys": [
+        "groupId",
+        "keepIsland",
+        "layerId",
+        "locked",
+        "name",
+        "netName",
+        "order",
+        "partitionId",
+        "path",
+        "pourType",
+        "width",
+        "zIndex"
+      ],
+      "pourFill_polygon_counts": [
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        5,
+        22
+      ],
+      "pourFill_record_count": 16,
+      "fill_polygon_count_sum": 41,
+      "poured_body_keys_top_level": [
+        "pourFill"
+      ],
+      "poured_fill_keys": [
+        "fill",
+        "id",
+        "path",
+        "strokeWidth"
+      ],
+      "hard_pour_pairs": 158,
+      "hard_pour_margin_missing": 149,
+      "hard_pour_margin_negative": 1,
+      "hard_pour_margin_0_to_6": 8,
+      "hard_pour_margin_at_least_6": 0,
+      "hard_pour_foreign_kinds": {
+        "VIA": 11,
+        "LINE": 50,
+        "POUR": 10,
+        "PAD": 87
+      },
+      "hard_pour_by_foreign_kind": {
+        "LINE": {
+          "missing": 45,
+          "negative": 1,
+          "margins_0_6": 4,
+          "at_least_6": 0
+        },
+        "PAD": {
+          "missing": 84,
+          "negative": 0,
+          "margins_0_6": 3,
+          "at_least_6": 0
+        },
+        "POUR": {
+          "missing": 10,
+          "negative": 0,
+          "margins_0_6": 0,
+          "at_least_6": 0
+        },
+        "VIA": {
+          "missing": 10,
+          "negative": 0,
+          "margins_0_6": 1,
+          "at_least_6": 0
+        }
+      }
+    },
+    "esp32-s3.epru": {
+      "pour_records": 11,
+      "poured_records": 11,
+      "poured_ids_matched_to_pour": 11,
+      "poured_ids": [
+        "e2050",
+        "e2133",
+        "e2157",
+        "e2194",
+        "e2429",
+        "e2626",
+        "e2633",
+        "e2650",
+        "e2655",
+        "e2669",
+        "e2721"
+      ],
+      "pour_net_values": [
+        "AU_GND",
+        "GND"
+      ],
+      "pour_layers": [
+        1,
+        2,
+        15,
+        16
+      ],
+      "pour_types": [
+        "{\"fineness\": 8, \"pourType\": \"SOLID\"}"
+      ],
+      "keep_island_values": [
+        "False"
+      ],
+      "pour_width_values": [
+        0.2
+      ],
+      "pour_top_level_keys": [
+        "groupId",
+        "keepIsland",
+        "layerId",
+        "locked",
+        "name",
+        "netName",
+        "order",
+        "partitionId",
+        "path",
+        "pourType",
+        "width",
+        "zIndex"
+      ],
+      "pourFill_polygon_counts": [
+        15,
+        3,
+        9,
+        20,
+        1,
+        1,
+        3,
+        1,
+        1,
+        9,
+        2
+      ],
+      "pourFill_record_count": 11,
+      "fill_polygon_count_sum": 65,
+      "poured_body_keys_top_level": [
+        "pourFill"
+      ],
+      "poured_fill_keys": [
+        "fill",
+        "id",
+        "path",
+        "strokeWidth"
+      ],
+      "hard_pour_pairs": 161,
+      "hard_pour_margin_missing": 121,
+      "hard_pour_margin_negative": 22,
+      "hard_pour_margin_0_to_6": 17,
+      "hard_pour_margin_at_least_6": 1,
+      "hard_pour_foreign_kinds": {
+        "VIA": 18,
+        "LINE": 125,
+        "FILL": 1,
+        "POUR": 3,
+        "PAD": 14
+      },
+      "hard_pour_by_foreign_kind": {
+        "FILL": {
+          "missing": 1,
+          "negative": 0,
+          "margins_0_6": 0,
+          "at_least_6": 0
+        },
+        "LINE": {
+          "missing": 96,
+          "negative": 18,
+          "margins_0_6": 11,
+          "at_least_6": 0
+        },
+        "PAD": {
+          "missing": 12,
+          "negative": 0,
+          "margins_0_6": 2,
+          "at_least_6": 0
+        },
+        "POUR": {
+          "missing": 2,
+          "negative": 0,
+          "margins_0_6": 0,
+          "at_least_6": 1
+        },
+        "VIA": {
+          "missing": 10,
+          "negative": 4,
+          "margins_0_6": 4,
+          "at_least_6": 0
+        }
+      }
+    },
+    "gd32e230.epru": {
+      "pour_records": 2,
+      "poured_records": 4,
+      "poured_ids_matched_to_pour": 2,
+      "poured_ids": [
+        "e1974",
+        "e2039"
+      ],
+      "pour_net_values": [
+        "GND"
+      ],
+      "pour_layers": [
+        1,
+        2
+      ],
+      "pour_types": [
+        "{\"fineness\": 8, \"pourType\": \"SOLID\"}"
+      ],
+      "keep_island_values": [
+        "False"
+      ],
+      "pour_width_values": [
+        0.2
+      ],
+      "pour_top_level_keys": [
+        "groupId",
+        "keepIsland",
+        "layerId",
+        "locked",
+        "name",
+        "netName",
+        "order",
+        "partitionId",
+        "path",
+        "pourType",
+        "width",
+        "zIndex"
+      ],
+      "pourFill_polygon_counts": [
+        55,
+        87,
+        51,
+        88
+      ],
+      "pourFill_record_count": 4,
+      "fill_polygon_count_sum": 281,
+      "poured_body_keys_top_level": [
+        "pourFill"
+      ],
+      "poured_fill_keys": [
+        "fill",
+        "id",
+        "path",
+        "strokeWidth"
+      ],
+      "hard_pour_pairs": 92,
+      "hard_pour_margin_missing": 76,
+      "hard_pour_margin_negative": 4,
+      "hard_pour_margin_0_to_6": 12,
+      "hard_pour_margin_at_least_6": 0,
+      "hard_pour_foreign_kinds": {
+        "VIA": 8,
+        "LINE": 72,
+        "PAD": 12
+      },
+      "hard_pour_by_foreign_kind": {
+        "LINE": {
+          "missing": 60,
+          "negative": 4,
+          "margins_0_6": 8,
+          "at_least_6": 0
+        },
+        "PAD": {
+          "missing": 8,
+          "negative": 0,
+          "margins_0_6": 4,
+          "at_least_6": 0
+        },
+        "VIA": {
+          "missing": 8,
+          "negative": 0,
+          "margins_0_6": 0,
+          "at_least_6": 0
+        }
+      }
+    },
+    "liangshanpai-skystar.epru": {
+      "pour_records": 4,
+      "poured_records": 4,
+      "poured_ids_matched_to_pour": 4,
+      "poured_ids": [
+        "e1995",
+        "e2060",
+        "e2616",
+        "e784"
+      ],
+      "pour_net_values": [
+        "AGND",
+        "GND"
+      ],
+      "pour_layers": [
+        1,
+        2
+      ],
+      "pour_types": [
+        "{\"fineness\": 8, \"pourType\": \"SOLID\"}"
+      ],
+      "keep_island_values": [
+        "False"
+      ],
+      "pour_width_values": [
+        0.2
+      ],
+      "pour_top_level_keys": [
+        "groupId",
+        "keepIsland",
+        "layerId",
+        "locked",
+        "name",
+        "netName",
+        "order",
+        "partitionId",
+        "path",
+        "pourType",
+        "width",
+        "zIndex"
+      ],
+      "pourFill_polygon_counts": [
+        4,
+        1,
+        120,
+        11
+      ],
+      "pourFill_record_count": 4,
+      "fill_polygon_count_sum": 136,
+      "poured_body_keys_top_level": [
+        "pourFill"
+      ],
+      "poured_fill_keys": [
+        "fill",
+        "id",
+        "path",
+        "strokeWidth"
+      ],
+      "hard_pour_pairs": 76,
+      "hard_pour_margin_missing": 48,
+      "hard_pour_margin_negative": 10,
+      "hard_pour_margin_0_to_6": 16,
+      "hard_pour_margin_at_least_6": 2,
+      "hard_pour_foreign_kinds": {
+        "VIA": 4,
+        "LINE": 59,
+        "FILL": 2,
+        "PAD": 11
+      },
+      "hard_pour_by_foreign_kind": {
+        "FILL": {
+          "missing": 0,
+          "negative": 0,
+          "margins_0_6": 0,
+          "at_least_6": 2
+        },
+        "LINE": {
+          "missing": 42,
+          "negative": 5,
+          "margins_0_6": 12,
+          "at_least_6": 0
+        },
+        "PAD": {
+          "missing": 6,
+          "negative": 4,
+          "margins_0_6": 1,
+          "at_least_6": 0
+        },
+        "VIA": {
+          "missing": 0,
+          "negative": 1,
+          "margins_0_6": 3,
+          "at_least_6": 0
+        }
+      }
+    },
+    "liangshanpai.epru": {
+      "pour_records": 9,
+      "poured_records": 9,
+      "poured_ids_matched_to_pour": 9,
+      "poured_ids": [
+        "e17117",
+        "e1733",
+        "e17650",
+        "e2122",
+        "e3570",
+        "e52121",
+        "e7724",
+        "e8425",
+        "e9502"
+      ],
+      "pour_net_values": [
+        "$1N98537",
+        "3V3",
+        "5V",
+        "5V_DAP",
+        "GND"
+      ],
+      "pour_layers": [
+        1,
+        2
+      ],
+      "pour_types": [
+        "{\"fineness\": 8, \"pourType\": \"SOLID\"}"
+      ],
+      "keep_island_values": [
+        "False"
+      ],
+      "pour_width_values": [
+        0.2,
+        1
+      ],
+      "pour_top_level_keys": [
+        "groupId",
+        "keepIsland",
+        "layerId",
+        "locked",
+        "name",
+        "netName",
+        "order",
+        "partitionId",
+        "path",
+        "pourType",
+        "width",
+        "zIndex"
+      ],
+      "pourFill_polygon_counts": [
+        8,
+        3,
+        19,
+        7,
+        9,
+        10,
+        112,
+        59,
+        5
+      ],
+      "pourFill_record_count": 9,
+      "fill_polygon_count_sum": 232,
+      "poured_body_keys_top_level": [
+        "pourFill"
+      ],
+      "poured_fill_keys": [
+        "fill",
+        "id",
+        "path",
+        "strokeWidth"
+      ],
+      "hard_pour_pairs": 112,
+      "hard_pour_margin_missing": 105,
+      "hard_pour_margin_negative": 4,
+      "hard_pour_margin_0_to_6": 3,
+      "hard_pour_margin_at_least_6": 0,
+      "hard_pour_foreign_kinds": {
+        "VIA": 14,
+        "LINE": 80,
+        "FILL": 2,
+        "POUR": 6,
+        "PAD": 10
+      },
+      "hard_pour_by_foreign_kind": {
+        "FILL": {
+          "missing": 2,
+          "negative": 0,
+          "margins_0_6": 0,
+          "at_least_6": 0
+        },
+        "LINE": {
+          "missing": 79,
+          "negative": 1,
+          "margins_0_6": 0,
+          "at_least_6": 0
+        },
+        "PAD": {
+          "missing": 8,
+          "negative": 0,
+          "margins_0_6": 2,
+          "at_least_6": 0
+        },
+        "POUR": {
+          "missing": 6,
+          "negative": 0,
+          "margins_0_6": 0,
+          "at_least_6": 0
+        },
+        "VIA": {
+          "missing": 10,
+          "negative": 3,
+          "margins_0_6": 1,
+          "at_least_6": 0
+        }
+      }
+    },
+    "logicpi-fpga-g1.epru": {
+      "pour_records": 12,
+      "poured_records": 12,
+      "poured_ids_matched_to_pour": 12,
+      "poured_ids": [
+        "e18914",
+        "e24726",
+        "e25454",
+        "e32209",
+        "e3289",
+        "e33828",
+        "e3778",
+        "e3969",
+        "e40871",
+        "e5903",
+        "e6337",
+        "e6745"
+      ],
+      "pour_net_values": [
+        "+1.5V",
+        "+3.3V",
+        "+5V_IN",
+        "GND",
+        "VTT_DRAM"
+      ],
+      "pour_layers": [
+        1,
+        2,
+        15,
+        16,
+        17,
+        18
+      ],
+      "pour_types": [
+        "{\"fineness\": 8, \"pourType\": \"SOLID\"}"
+      ],
+      "keep_island_values": [
+        "False"
+      ],
+      "pour_width_values": [
+        0.2
+      ],
+      "pour_top_level_keys": [
+        "groupId",
+        "keepIsland",
+        "layerId",
+        "locked",
+        "name",
+        "netName",
+        "order",
+        "partitionId",
+        "path",
+        "pourType",
+        "width",
+        "zIndex"
+      ],
+      "pourFill_polygon_counts": [
+        18,
+        3,
+        12,
+        1,
+        1,
+        1,
+        1,
+        2,
+        1,
+        1,
+        18,
+        1
+      ],
+      "pourFill_record_count": 12,
+      "fill_polygon_count_sum": 60,
+      "poured_body_keys_top_level": [
+        "pourFill"
+      ],
+      "poured_fill_keys": [
+        "fill",
+        "id",
+        "path",
+        "strokeWidth"
+      ],
+      "hard_pour_pairs": 405,
+      "hard_pour_margin_missing": 264,
+      "hard_pour_margin_negative": 75,
+      "hard_pour_margin_0_to_6": 63,
+      "hard_pour_margin_at_least_6": 3,
+      "hard_pour_foreign_kinds": {
+        "VIA": 143,
+        "LINE": 197,
+        "FILL": 2,
+        "PAD": 55,
+        "POUR": 8
+      },
+      "hard_pour_by_foreign_kind": {
+        "FILL": {
+          "missing": 0,
+          "negative": 0,
+          "margins_0_6": 0,
+          "at_least_6": 2
+        },
+        "LINE": {
+          "missing": 147,
+          "negative": 18,
+          "margins_0_6": 32,
+          "at_least_6": 0
+        },
+        "PAD": {
+          "missing": 32,
+          "negative": 21,
+          "margins_0_6": 2,
+          "at_least_6": 0
+        },
+        "POUR": {
+          "missing": 7,
+          "negative": 0,
+          "margins_0_6": 0,
+          "at_least_6": 1
+        },
+        "VIA": {
+          "missing": 78,
+          "negative": 36,
+          "margins_0_6": 29,
+          "at_least_6": 0
+        }
+      }
+    },
+    "stm32f103c8t6.epru": {
+      "pour_records": 4,
+      "poured_records": 4,
+      "poured_ids_matched_to_pour": 4,
+      "poured_ids": [
+        "e3517",
+        "e3565",
+        "e872",
+        "e874"
+      ],
+      "pour_net_values": [
+        "+5V",
+        "3V3",
+        "GND"
+      ],
+      "pour_layers": [
+        1,
+        2
+      ],
+      "pour_types": [
+        "{\"fineness\": 8, \"pourType\": \"SOLID\"}"
+      ],
+      "keep_island_values": [
+        "False"
+      ],
+      "pour_width_values": [
+        0.2
+      ],
+      "pour_top_level_keys": [
+        "groupId",
+        "keepIsland",
+        "layerId",
+        "locked",
+        "name",
+        "netName",
+        "order",
+        "partitionId",
+        "path",
+        "pourType",
+        "width",
+        "zIndex"
+      ],
+      "pourFill_polygon_counts": [
+        1,
+        1,
+        14,
+        5
+      ],
+      "pourFill_record_count": 4,
+      "fill_polygon_count_sum": 21,
+      "poured_body_keys_top_level": [
+        "pourFill"
+      ],
+      "poured_fill_keys": [
+        "fill",
+        "id",
+        "path",
+        "strokeWidth"
+      ],
+      "hard_pour_pairs": 45,
+      "hard_pour_margin_missing": 28,
+      "hard_pour_margin_negative": 7,
+      "hard_pour_margin_0_to_6": 10,
+      "hard_pour_margin_at_least_6": 0,
+      "hard_pour_foreign_kinds": {
+        "VIA": 7,
+        "LINE": 31,
+        "PAD": 7
+      },
+      "hard_pour_by_foreign_kind": {
+        "LINE": {
+          "missing": 22,
+          "negative": 6,
+          "margins_0_6": 3,
+          "at_least_6": 0
+        },
+        "PAD": {
+          "missing": 2,
+          "negative": 0,
+          "margins_0_6": 5,
+          "at_least_6": 0
+        },
+        "VIA": {
+          "missing": 4,
+          "negative": 1,
+          "margins_0_6": 2,
+          "at_least_6": 0
+        }
+      }
+    }
+  }
+}
