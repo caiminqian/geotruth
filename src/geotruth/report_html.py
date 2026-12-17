@@ -51,6 +51,7 @@ from .check3 import (
     _parse_polyline,
     check_spacing,
     load_elements,
+    summarize_dispositions,
     summarize_elements,
 )
 from .parse import iter_records
@@ -594,12 +595,16 @@ def build_report(board_path: str | Path,
     path = Path(board_path)
     elements = load_elements(path)
     findings = check_spacing(path, min_spacing, pour_clearance)
+    disposition = summarize_dispositions(findings)
     result = {
         "file": str(path),
         "min_spacing": min_spacing,
         "pour_clearance": pour_clearance,
         "elements": len(elements),
         "element_counts": summarize_elements(elements),
+        "raw_hard": disposition["raw_hard"],
+        "dispositioned_hard": disposition["dispositioned_hard"],
+        "hard_downgrades": disposition["hard_downgrades"],
         "findings": [f.to_dict() for f in findings],
     }
     board = collect_board(path, elements=elements)
