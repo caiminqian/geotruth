@@ -35,6 +35,25 @@ keepout 至少可以完整落在声明的平面范围里；不足以容纳该 ke
 覆盖的假设参数；它不是几何判定阈值，也不改变 ``min_spacing``。同网元素
 仍在成对循环前直接跳过。
 
+## 余断层（HARD8）
+
+``check_spacing`` 在默认情况下沿用 ``scan_elements`` 的几何判定，然后调用
+``annotate_dispositions`` 队 findings 附带证据字段。``CopperIslandIndex``
+用几何连接重建铜岛，只统计岛上声明的 net 标签数量：``multi_label_island``
+表示“同一块铜上存在多个声明网络”，不是“这两个接触可合并”，因此该字段
+永不改变 HARD。它不能豁免 ``min_spacing``，也不能把接触改判为同网。
+
+``pour_outline_unresolved`` 标记 POUR 与 PAD/VIA/LINE 的零距离接触中，
+``_pour_containment_margin()`` 返回 ``None`` 的情况：外包络没有完整落在
+POUR 多边形内，或恰好碰到边界。该字段同样不是 WARN 判定；唯一允许的
+POUR HARD→WARN 仍是既有的“完整包络 + keepout 余量 ≥ ``pour_clearance``”，
+并带 ``pour-clearance-assumed`` 标签。``tag`` 字段继续只服务这个既有规则；
+多标签 / 外框未解析的证据放在 ``evidence_tags`` 与 ``disposition``，避免
+把两个不同概念混进同一个标识。
+
+``ARC`` / ``CARC`` 段按“起点 + 有符号转角 + 端点”还原成采样折线
+（逆时针为正），因此含圆角的 POUR/FILL 不会在首个圆弧处被截断。
+
 ## 语料与记录盘点（2026-12-12 实测）
 
 ### 五份 fixture 与本文件的范围
@@ -206,9 +225,10 @@ PAD-only 数字不因 LINE/VIA 分支而改变。
   多边形外轮廓可当作完整铜区。后续出现孔洞时，直接用外环会偏保守并可能
   报假阳性；必须按“外轮廓包含孔洞”另行建模，而不是本次把外框缩小。
 - 目前仍与 v1 一致：FX / REGION / 无网络名的 FILL 不作为等价铜区；
-  ARC / CARC 不折线采样；`NGON`/`POLY`-形焊盘未专门建模。不把这些
-  “未知”伪装成零风险。带网络名且位于真实铜层的 FILL 已按闭合
-  多边形参与；绘图样式不决定电气语义，网络名和铜层才是判别依据。
+  `NGON`/`POLY`-形焊盘未专门建模。不把这些“未知”伪装成零风险。带网络
+  名且位于真实铜层的 FILL 已按闭合多边形参与；绘图样式不决定电气语义，
+  网络名和铜层才是判别依据。`ARC` / `CARC` 的圆弧段按“起点 + 角度 +
+  端点”方式采样成折线（逆时针为正），线宽不参与该近似。
 
 ### 距离与复杂度
 
@@ -229,6 +249,7 @@ from __future__ import annotations
 
 import json
 import math
+from collections import defaultdict
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Iterable, Sequence
@@ -301,6 +322,303 @@ class PourFinding(Finding):
     def severity(self) -> str:
         """Alias for callers that use the check①/② vocabulary."""
         return self.level
+
+
+# --------------------------------------------------------------------------
+# Copper-island evidence used by the disposition layer
+# --------------------------------------------------------------------------
+
+
+class CopperIslandIndex:
+    """Union-find index of geometrically connected copper elements.
+
+    The index deliberately does not identify nets.  It records only the
+    physical island an element belongs to and, separately, how many distinct
+    declared net strings that island carries.  Two elements in one island can
+    be a genuine short or a legal multi-net pour; the index is evidence about
+    the copper, not permission to merge the two labels.
+    """
+
+    __slots__ = ("_parent", "_sizes", "_labels")
+
+    def __init__(self, elements: Sequence) -> None:
+        count = len(elements)
+        parent = list(range(count))
+        rank = [0] * count
+
+        def find(item: int) -> int:
+            while parent[item] != item:
+                parent[item] = parent[parent[item]]
+                item = parent[item]
+            return item
+
+        def union(a: int, b: int) -> None:
+            root_a = find(a)
+            root_b = find(b)
+            if root_a == root_b:
+                return
+            if rank[root_a] < rank[root_b]:
+                root_a, root_b = root_b, root_a
+            parent[root_b] = root_a
+            if rank[root_a] == rank[root_b]:
+                rank[root_a] += 1
+
+        candidate_indices = _candidate_indices(elements, _TOUCH_EPS)
+        boxes = [_element_bbox(element) for element in elements]
+        for i, neighbours in enumerate(candidate_indices):
+            for j in neighbours:
+                if j <= i:
+                    continue
+                if not _layers_compatible(elements[i], elements[j]):
+                    continue
+                if _bbox_gap(boxes[i], boxes[j]) > _TOUCH_EPS:
+                    continue
+                if _distance(elements[i], elements[j]) <= _TOUCH_EPS:
+                    union(i, j)
+
+        labels: dict[int, set[str]] = {}
+        sizes: dict[int, int] = {}
+        for i, element in enumerate(elements):
+            root = find(i)
+            labels.setdefault(root, set()).add(element.net)
+            sizes[root] = sizes.get(root, 0) + 1
+
+        self._parent = parent
+        self._labels = {root: frozenset(values) for root, values in labels.items()}
+        self._sizes = sizes
+
+    def root(self, item: int) -> int:
+        parent = self._parent
+        while parent[item] != item:
+            parent[item] = parent[parent[item]]
+            item = parent[item]
+        return item
+
+    def labels(self, item: int) -> frozenset[str]:
+        return self._labels.get(self.root(item), frozenset())
+
+    def label_count(self, item: int) -> int:
+        return len(self.labels(item))
+
+    def size(self, item: int) -> int:
+        return self._sizes.get(self.root(item), 0)
+
+    def co_island(self, first: int, second: int) -> bool:
+        return self.root(first) == self.root(second)
+
+
+def _element_index(elements: Sequence) -> dict[tuple[str, str, str], list[tuple[Point, int]]]:
+    """Index elements by the finding fields resolved from the same source."""
+    index: dict[tuple[str, str, str], list[tuple[Point, int]]] = defaultdict(list)
+    for i, element in enumerate(elements):
+        index[(element.kind, element.primitive_id, element.net)].append(
+            (_anchor(element), i))
+    return index
+
+
+def _resolve_indexed_element(index, kind: str, primitive_id: str,
+                             net: str, center: Sequence[float]) -> int | None:
+    candidates = index.get((str(kind), str(primitive_id), str(net)), [])
+    if not candidates:
+        return None
+    target = (float(center[0]), float(center[1]))
+    best = None
+    best_distance = float("inf")
+    for candidate_center, candidate_index in candidates:
+        distance = _dist(candidate_center, target)
+        if distance < best_distance:
+            best_distance = distance
+            best = candidate_index
+    # Finding centers are rounded to three decimals; accept that rounding and
+    # only a tiny neighbourhood of duplicate ids.
+    return best if best is not None and best_distance <= 0.01 else None
+
+
+# --------------------------------------------------------------------------
+# Disposition layer
+# --------------------------------------------------------------------------
+
+# Stable disposition vocabulary.  These labels are evidence classes; they are
+# not additional finding levels and never change ``finding.level`` here.
+DISPOSITION_FOREIGN_NET_HARD = "foreign_net_hard"
+DISPOSITION_MULTI_LABEL_REVIEW = "multi_label_island_review"
+DISPOSITION_POUR_OUTLINE_REVIEW = "pour_outline_unresolved_review"
+DISPOSITION_MULTI_LABEL_POUR_OUTLINE_REVIEW = (
+    "multi_label_island__pour_outline_review")
+DISPOSITION_POUR_ASSUMED_WARN = "pour_clearance_assumed_warn"
+
+_EVIDENCE_MULTI_LABEL = "multi_label_copper_island"
+_EVIDENCE_POUR_OUTLINE = "pour_outline_unresolved"
+
+
+def _finding_island_evidence(detail: dict, island_index: CopperIslandIndex,
+                             index: dict) -> tuple[bool, int | None, int | None]:
+    """Return ``(co_island, island_label_count, island_size)`` for a pair."""
+    first = _resolve_indexed_element(
+        index, detail.get("kind_a"), detail.get("primitive_id_a"),
+        detail.get("net_a"), detail.get("center_a"))
+    second = _resolve_indexed_element(
+        index, detail.get("kind_b"), detail.get("primitive_id_b"),
+        detail.get("net_b"), detail.get("center_b"))
+    if first is None or second is None:
+        return False, None, None
+    same = island_index.co_island(first, second)
+    if not same:
+        return False, None, None
+    return True, island_index.label_count(first), island_index.size(first)
+
+
+def annotate_dispositions(findings: Sequence, elements: Sequence,
+                          island_index: CopperIslandIndex | None = None
+                          ) -> list:
+    """Attach HARD7-style evidence tags and predicates to findings.
+
+    For every finding the detail gains ``co_island`` / ``island_n_labels`` /
+    ``island_size``, ``multi_label_island``, ``pour_outline_unresolved`` and
+    ``evidence_tags``.  ``disposition`` names the review class, while
+    ``disposition_predicate`` carries the exact record fields that produced it.
+    This layer is deliberately annotation-only: a multi-label island is not
+    same-net proof, a POUR outline that does not enclose the foreign geometry
+    is not an anti-pad proof, and neither kind of evidence may loosen
+    ``min_spacing`` or ``pour_clearance``.  The only HARD -> WARN transition is
+    the existing full-enclosure keepout test performed by ``scan_elements``.
+    """
+    if not findings:
+        return list(findings)
+    if island_index is None:
+        island_index = CopperIslandIndex(elements)
+    index = _element_index(elements)
+
+    for finding in findings:
+        detail = finding.detail
+        co_island, island_labels, island_size = _finding_island_evidence(
+            detail, island_index, index)
+        multi_label = bool(co_island and island_labels is not None
+                           and island_labels >= 2)
+
+        if detail.get("kind_a") == "POUR":
+            foreign_kind = str(detail.get("kind_b") or "")
+        elif detail.get("kind_b") == "POUR":
+            foreign_kind = str(detail.get("kind_a") or "")
+        else:
+            foreign_kind = str(detail.get("foreign_kind") or "")
+        has_pour = ("kind_a" in detail and detail.get("kind_a") == "POUR") or (
+            "kind_b" in detail and detail.get("kind_b") == "POUR")
+        margin = detail.get("containment_margin")
+        # ``containment_margin`` is only computed for a zero-distance
+        # POUR / PAD / VIA / LINE pair.  A None there means the foreign
+        # envelope is not wholly inside this POUR outline (it crosses the
+        # boundary, lies outside, or touches it); it is not an anti-pad
+        # measurement.
+        pour_unresolved = bool(
+            has_pour and margin is None
+            and float(detail.get("clearance", 0.0)) <= _TOUCH_EPS
+            and foreign_kind in ("PAD", "VIA", "LINE"))
+        evidence_tags = []
+        if multi_label:
+            evidence_tags.append(_EVIDENCE_MULTI_LABEL)
+        if pour_unresolved:
+            evidence_tags.append(_EVIDENCE_POUR_OUTLINE)
+        detail["co_island"] = co_island
+        detail["island_n_labels"] = island_labels if co_island else None
+        detail["island_size"] = island_size if co_island else None
+        detail["multi_label_island"] = multi_label
+        detail["pour_outline_unresolved"] = pour_unresolved
+        detail["evidence_tags"] = evidence_tags
+
+        level_before = detail.get("level_before", finding.level)
+        threshold_used = detail.get("threshold")
+        keepout = detail.get("pour_clearance")
+        predicate = {
+            "island_connected": co_island,
+            "island_distinct_labels": island_labels if co_island else None,
+            "island_size": island_size if co_island else None,
+            "contains_pour": has_pour,
+            "pour_id": detail.get("pour_id"),
+            "foreign_kind": foreign_kind,
+            "foreign_fully_inside_pour": (margin is not None),
+            "containment_margin": margin,
+            "pour_keepout": keepout,
+            "spacing_threshold": threshold_used,
+        }
+
+        if (finding.level == "WARN"
+                and detail.get("tag") == "pour-clearance-assumed"):
+            # This is the pre-existing anti-pad assumption, not a new HARD8
+            # downgrade.  Record the predicate it consumed so the report can
+            # distinguish it from a silent label flattening.
+            disposition = DISPOSITION_POUR_ASSUMED_WARN
+            rule = "POUR_FULL_ENCLOSURE_AND_KEEPOUT"
+            predicate["keepout_satisfied"] = bool(
+                margin is not None and margin + _TOUCH_EPS >= (keepout or 0.0))
+        elif multi_label and pour_unresolved:
+            disposition = DISPOSITION_MULTI_LABEL_POUR_OUTLINE_REVIEW
+            rule = "MULTI_LABEL_ISLAND_WITH_UNRESOLVED_POUR_OUTLINE"
+        elif multi_label:
+            disposition = DISPOSITION_MULTI_LABEL_REVIEW
+            rule = "MULTI_LABEL_CO_ISLAND_NOT_SAME_NET"
+        elif pour_unresolved:
+            disposition = DISPOSITION_POUR_OUTLINE_REVIEW
+            rule = "POUR_OUTLINE_NOT_FULLY_ENCLOSED"
+        else:
+            disposition = DISPOSITION_FOREIGN_NET_HARD
+            rule = "FOREIGN_NET_GEOMETRIC_CONTACT_OR_SPACING"
+
+        detail["disposition"] = disposition
+        detail["disposition_tag"] = disposition
+        detail["disposition_rule"] = rule
+        detail["disposition_predicate"] = predicate
+        detail["disposition_changed"] = bool(level_before != finding.level)
+        detail["level_after"] = finding.level
+
+    return list(findings)
+
+
+def summarize_dispositions(findings: Sequence) -> dict[str, object]:
+    """Return tag/disposition totals used by report tables.
+
+    ``raw_hard`` is the HARD count taken from the geometry-level scan (the
+    value ``detail["level"]`` records); ``dispositioned_hard`` is the HARD
+    count after the disposition annotations.  They are equal for the
+    evidence-only tags in this module.  A non-zero *new* downgrade would be
+    visible as ``dispositioned_hard < raw_hard`` and is intentionally not
+    produced: a multi-label island or a POUR outline that does not enclose
+    the foreign geometry is not the same-net/anti-pad proof that a WARN
+    downgrade would require.
+    """
+    levels = defaultdict(int)
+    dispositions = defaultdict(int)
+    detail_keys = ("co_island", "multi_label_island",
+                   "pour_outline_unresolved")
+    tagged = {key: 0 for key in detail_keys}
+    raw_hard = 0
+    dispositioned_hard = 0
+    downgraded = 0
+    for finding in findings:
+        detail = finding.detail or {}
+        raw_level = detail.get("level", finding.level)
+        if raw_level == "HARD":
+            raw_hard += 1
+        levels[finding.level] += 1
+        if finding.level == "HARD":
+            dispositioned_hard += 1
+        value = detail.get("disposition")
+        if value:
+            dispositions[value] += 1
+        for key in detail_keys:
+            if detail.get(key):
+                tagged[key] += 1
+    if dispositioned_hard <= raw_hard:
+        downgraded = raw_hard - dispositioned_hard
+    return {
+        "findings": len(findings),
+        "levels": dict(levels),
+        "raw_hard": raw_hard,
+        "dispositioned_hard": dispositioned_hard,
+        "hard_downgrades": downgraded,
+        "dispositions": dict(dispositions),
+        "evidence_tags": tagged,
+    }
 
 
 # --------------------------------------------------------------------------
@@ -612,12 +930,58 @@ def _pad_is_copper_free(pad: _PadDef) -> bool:
     return False
 
 
+_HEADS_WITH_ARC = frozenset(("ARC", "CARC"))
+_ARC_SAMPLE_STEP_DEG = 5.0
+
+
+def _arc_samples(start: Point, end: Point, sweep_deg: float) -> list[Point]:
+    """Return points on a circular arc from ``start`` to ``end``.
+
+    The PCB path format stores ``startX startY ARC angle endX endY``; the
+    angle is a signed sweep in degrees (counter-clockwise positive).  The
+    radius is recovered from the chord and the sweep, and the circle centre
+    is chosen on the correct side of the current tangent.  The caller keeps
+    the preceding segment, so reusing its direction here is what makes a
+    corner arc cheap and unambiguous to sample.
+    """
+    dx, dy = end[0] - start[0], end[1] - start[1]
+    chord = math.hypot(dx, dy)
+    if chord <= EPS:
+        return []
+    half = math.radians(sweep_deg) / 2.0
+    denominator = abs(math.sin(half))
+    if denominator <= 1e-12:
+        return [end]
+    radius = chord / (2.0 * denominator)
+    tangent = math.atan2(dy, dx) - half
+    if sweep_deg >= 0.0:
+        center = (start[0] - radius * math.sin(tangent),
+                  start[1] + radius * math.cos(tangent))
+    else:
+        center = (start[0] + radius * math.sin(tangent),
+                  start[1] - radius * math.cos(tangent))
+    start_angle = math.atan2(start[1] - center[1],
+                             start[0] - center[0])
+    steps = max(1, int(math.ceil(abs(sweep_deg) / _ARC_SAMPLE_STEP_DEG)))
+    points: list[Point] = []
+    delta = math.radians(sweep_deg) / steps
+    for step in range(1, steps + 1):
+        angle = start_angle + delta * step
+        points.append((center[0] + radius * math.cos(angle),
+                       center[1] + radius * math.sin(angle)))
+    # Force the exact endpoint; the last sampled point is otherwise only a
+    # floating-point approximation generated by the trig formula.
+    points[-1] = end
+    return points
+
+
 def _parse_polyline(raw: object) -> list[Point] | None:
     """解析简单闭合多边形 path。
 
     V3 的 ``POUR`` / ``POLY`` 在复杂多边形时用“多边形列表”的嵌套路径；
-    这里只取第一条外环壳体，把常见的矩形/外框转换为闭合点序列。ARC/C 等
-    曲线段仍不采样；因此该函数不会把曲线路径误当成直线多边形。
+    这里只取第一条外环壳体，把常见的矩形/外框转换为闭合点序列。``ARC`` /
+    ``CARC`` 段按“起点、角度、端点”采样制成折线；``C`` 等其他曲线仍不
+    采样，因此该函数不会把未支持的曲线静默当成零长度直线。
     """
     if not isinstance(raw, list) or not raw:
         return None
@@ -659,8 +1023,19 @@ def _parse_polyline(raw: object) -> list[Point] | None:
             i += 2
             continue
         if token in ("ARC", "CARC"):
-            # 半圆/圆弧无法无损还原成折线；停在当前点，保留已收集的直线段。
-            break
+            # ``start arc-angle endX endY``：角度固定当前切线的净转角。
+            # 先从当前历史点采样整段弧，再落地记录中的精确端点；
+            # 若弧参数不完整，则保持已经采集的折线并停止。
+            if i + 3 >= len(raw):
+                break
+            arc_end = (_float(raw[i + 2]), _float(raw[i + 3]))
+            arc_points = _arc_samples(points[-1], arc_end, _float(raw[i + 1]))
+            if arc_points:
+                points.extend(arc_points)
+            else:
+                points.append(arc_end)
+            i += 4
+            continue
         if token == "C":
             break
         if isinstance(token, (int, float)) and isinstance(raw[i + 1] if i + 1 < len(raw) else None, (int, float)):
@@ -673,6 +1048,11 @@ def _parse_polyline(raw: object) -> list[Point] | None:
     for p in points:
         if not out or _dist(p, out[-1]) > EPS:
             out.append(p)
+    # A path that returns exactly to its starting point must remain a closed
+    # polygon; storing the repeated vertex as an extra zero-length edge would
+    # make later segment/index code see a phantom segment.
+    if len(out) >= 2 and _dist(out[-1], out[0]) <= EPS:
+        out.pop()
     return out if len(out) >= 2 else None
 
 
@@ -1099,19 +1479,26 @@ def _anchor(geom) -> Point:
 
 def check_spacing(path: str | Path,
                   min_spacing: float = DEFAULT_MIN_SPACING,
-                  pour_clearance: float = DEFAULT_POUR_CLEARANCE
+                  pour_clearance: float = DEFAULT_POUR_CLEARANCE,
+                  attach_dispositions: bool = True
                   ) -> list[Finding]:
     """扫描 ``path`` 的异网元素，返回 Finding 列表（按几何发现顺序）。
 
     ``min_spacing`` 是普通距离型规则阈值；``pour_clearance`` 只用于 POUR
-    的 anti-pad 假设，二者单位均为 mil，不能互换。
+    的 anti-pad 假设，二者单位均为 mil，不能互换。默认在 ``scan_elements``
+    的几何判定上附加铜岛与 POUR 外框证据；这个附加层只写 detail 字段，
+    不会通过把多标签岛屿或未解析外框改名成 WARN 来放宽阈值。
+    ``attach_dispositions=False`` 可严格关闭这层附注（只做几何判定）。
     """
-    return scan_elements(_load_elements(path), min_spacing, pour_clearance)
+    elements = _load_elements(path)
+    return scan_elements(elements, min_spacing, pour_clearance,
+                         attach_dispositions=attach_dispositions)
 
 
 def scan_elements(elements: Sequence,
                   min_spacing: float = DEFAULT_MIN_SPACING,
-                  pour_clearance: float = DEFAULT_POUR_CLEARANCE
+                  pour_clearance: float = DEFAULT_POUR_CLEARANCE,
+                  attach_dispositions: bool = True
                   ) -> list[Finding]:
     """对已还原的几何元素列表跑同一套异网间距/短路判定。
 
@@ -1119,6 +1506,8 @@ def scan_elements(elements: Sequence,
     供其它源格式（如 KiCad .kicad_pcb，见 kicad.py）复用：调用方负责把
     自己的记录还原成 Segment/Circle/Polygon（坐标单位 mil），本函数只判
     几何，不关心来源格式。``min_spacing`` / ``pour_clearance`` 单位 mil。
+    默认附加铜岛/POUR 外框证据；``attach_dispositions=False`` 只保留几何
+    判定，供需要原始 finding 结构的只读分析使用。
     """
     threshold = max(0.0, float(min_spacing))
     keepout = max(0.0, float(pour_clearance))
@@ -1147,6 +1536,7 @@ def scan_elements(elements: Sequence,
             foreign = b if pour is a else a
             margin = None
             level = "HARD"
+            level_before = level
             tag = None
             if (pour is not None and d <= _TOUCH_EPS
                     and foreign.kind in ("PAD", "VIA", "LINE")):
@@ -1177,9 +1567,13 @@ def scan_elements(elements: Sequence,
                 "clearance": round(d, 3),
                 "threshold": threshold,
                 "level": level,
+                "level_before": level_before,
                 "pour_clearance": keepout,
             }
             if pour is not None:
+                detail["pour_id"] = pour.primitive_id
+                detail["pour_net"] = pour.net
+                detail["foreign_kind"] = foreign.kind
                 detail["containment_margin"] = (
                     None if margin is None else round(margin, 3))
             if tag is not None:
@@ -1201,6 +1595,8 @@ def scan_elements(elements: Sequence,
             findings.append(PourFinding(kind, message,
                                         net=a.net, x=anchor[0], y=anchor[1],
                                         level=level, detail=detail))
+    if attach_dispositions and findings:
+        annotate_dispositions(findings, elements)
     return findings
 
 
