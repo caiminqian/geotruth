@@ -42,6 +42,7 @@ import json
 import math
 from pathlib import Path
 
+from . import attribute
 from .check3 import (
     DEFAULT_MIN_SPACING,
     DEFAULT_POUR_CLEARANCE,
@@ -376,6 +377,38 @@ def _render_legend(board: dict | None) -> str:
             + "".join(items) + "</div>")
 
 
+def _render_attribution(finding: dict) -> str:
+    """在表格行内显示该 finding 的候选原因、evidence id 与动作。
+
+    归因模块的输出只用于解释；本函数不会回写 ``finding``，也不改变 level。
+    即使外部 finding 的字段形状异常（例如 detail 是字符串），也要让报告本身
+    保持可用，因此边界处把异常降级为“证据不足”。
+    """
+
+    try:
+        tree = attribute.attribute_finding(finding)
+        leaves = tree.candidate_leaves()
+    except (AttributeError, TypeError, ValueError):
+        return '<span class="aunavail">证据不足，未能稳定归因</span>'
+    if not leaves:
+        return '<span class="aunavail">证据不足，未能稳定归因</span>'
+
+    items: list[str] = []
+    for leaf in leaves:
+        evidence = ", ".join(leaf.evidence_ids) or "—"
+        action = getattr(leaf.action, "value", leaf.action)
+        action_text = str(action) if action is not None else "—"
+        items.append(
+            '<li>'
+            f'<span class="acause">{_esc(leaf.cause_id)}</span>'
+            f'<span class="aclaim">{_esc(leaf.claim)}</span>'
+            f'<span class="aev">证据 {_esc(evidence)}</span>'
+            f'<span class="aact">→ {_esc(action_text)}</span>'
+            '</li>'
+        )
+    return '<ul class="attrib">' + "".join(items) + '</ul>'
+
+
 def _render_table(findings: list[dict]) -> str:
     rows: list[str] = []
     for idx, finding in enumerate(findings):
@@ -393,13 +426,15 @@ def _render_table(findings: list[dict]) -> str:
             f'<td class="kind">{_esc(finding.get("kind", ""))}</td>'
             f'<td>{_esc(net)}</td>'
             f'<td class="coord">{_esc(coord)}</td>'
-            f'<td class="msg">{_esc(finding.get("message", ""))}</td></tr>')
+            f'<td class="msg">{_esc(finding.get("message", ""))}</td>'
+            f'<td class="attrib">{_render_attribution(finding)}</td></tr>')
     if not rows:
-        rows.append('<tr class="empty"><td colspan="6">本次检查未发现异常项'
+        rows.append('<tr class="empty"><td colspan="7">本次检查未发现异常项'
                     '（仅限该检查覆盖的口径，不代表整板无缺陷）。</td></tr>')
     return ('<div class="tablewrap"><table id="findings-table">'
             "<thead><tr><th>#</th><th>级别</th><th>类型</th><th>网络</th>"
-            "<th>坐标 (mil)</th><th>说明</th></tr></thead>"
+            "<th>坐标 (mil)</th><th>说明</th><th>归因候选 · 证据 ID · 动作</th>"
+            "</tr></thead>"
             "<tbody>" + "".join(rows) + "</tbody></table></div>")
 
 
@@ -460,6 +495,18 @@ td.msg{min-width:280px}
 .lvl{display:inline-block;padding:1px 8px;border-radius:10px;font-size:11px;font-weight:700;color:#fff}
 .lvl-HARD{background:#c0392b}.lvl-WARN{background:#e67e22}.lvl-INFO{background:#2980b9}
 tr.empty td{color:#555;padding:14px}
+td.attrib{min-width:300px;max-width:460px}
+ul.attrib{margin:0;padding-left:16px}
+ul.attrib li{margin:2px 0}
+.acause{font-family:ui-monospace,Consolas,monospace;font-size:11px;
+ font-weight:700;color:#7a4b00}
+.aclaim{color:#333}
+.aev{display:block;margin-top:1px;font-family:ui-monospace,Consolas,monospace;
+ font-size:11px;color:#555;word-break:break-word}
+.aact{display:inline-block;margin-top:2px;padding:0 7px;border-radius:8px;
+ background:#eef2f7;color:#34495e;font-size:11px;white-space:nowrap}
+.aunavail{color:#8a5a00}
+.tablenote{color:#555;font-size:12px;margin:8px 0 0}
 footer{color:#666;font-size:12px;margin-top:4px}
 """
 
@@ -573,6 +620,9 @@ def render_html(result: dict, board: dict | None = None, *,
         "</div>\n"
         '<div class="panel">\n'
         f"{table}\n"
+        '<p class="tablenote">归因列只展示从现有 finding 字段派生的候选和调查动作，'
+        '不改变行级别；“escalate_to_human”表示仍需人工/编辑器证据，'
+        '不等于已确认根因。</p>\n'
         "</div>\n"
         "<footer>由 geotruth.report_html 渲染（自包含单文件，零外部资源，"
         "输出确定可复现）。几何发现按检查③口径：POUR 为声明铜包络，"
