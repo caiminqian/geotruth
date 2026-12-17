@@ -154,10 +154,22 @@ class AttributionModel(Protocol):
 
 
 def _detail(finding: object) -> dict[str, Any]:
+    """返回 finding 的 detail；缺失或形状异常时退化为空字典。
+
+    旧版外部调用可能传入 ``None``、字符串或其它非映射的 ``detail``。这种输入
+    不能因为 ``dict(...)`` 里的 ``ValueError`` 整条失败；更安全的做法是当作
+    “没有附加字段”，并让后续候选规则决定是否仍有足够证据。
+    """
+
     value = getattr(finding, "detail", None)
     if value is None and isinstance(finding, Mapping):  # 兼容 JSON/dict 形态
         value = finding.get("detail", finding)
-    return dict(value or {})
+    if isinstance(value, Mapping):
+        try:
+            return dict(value)
+        except (TypeError, ValueError):
+            return {}
+    return {}
 
 
 def _kind(finding: object) -> str:
@@ -165,6 +177,18 @@ def _kind(finding: object) -> str:
     if value is None and isinstance(finding, Mapping):
         value = finding.get("kind")
     return str(value or "")
+
+
+def _field(finding: object, detail: Mapping[str, Any], name: str):
+    """从 finding 顶层或 detail 中取同一语义的字段（顶层优先）。"""
+
+    if isinstance(finding, Mapping):
+        value = finding.get(name)
+    else:
+        value = getattr(finding, name, None)
+    if value is not None:
+        return value
+    return detail.get(name)
 
 
 # ---------------------------------------------------------------------------
@@ -215,7 +239,7 @@ def build_evidence(finding: object) -> tuple[Evidence, ...]:
         "checker level",
         "检查器给出的 level/tag 及其 evidence tags。",
         {
-            "level": getattr(finding, "level", detail.get("level")),
+            "level": _field(finding, detail, "level"),
             "tag": detail.get("tag"),
             "evidence_tags": detail.get("evidence_tags", []),
         },
@@ -270,35 +294,51 @@ def build_deterministic_tree(finding: object) -> AttributionTree:
 
     children: list[CauseNode] = []
 
-    if kind == "FOREIGN_NET_SHORT":
-        children.append(CauseNode(
-            "foreign_net_contact",
-            "不同已声明网络的铜包络在当前层的 XY 投影下接触或重叠；"
-            "这是几何层面的短路候选。anti-pad、POUR 翻空等最终铜皮信息"
-            "不在本几何模型中，因此不能据此断言制造后的失效。",
-            (_GEOMETRY_ID, _NETS_ID),
-            action=Action.INSPECT_GEOMETRY,
-        ))
-    elif kind == "SPACING_VIOLATION":
+    if kind == "FOREIGN_NET_SHORT" and _GEOMETRY_ID in evidence_ids:
+        # 网络名字段缺失时只引用几何证据，claim 也不把跨网本身当成几何结果；
+        # 两者都缺失则不再硬造“接触”，而是走下面的升级候选。
+        if _NETS_ID in evidence_ids:
+            child_ids = (_GEOMETRY_ID, _NETS_ID)
+            claim = ("不同已声明网络的铜包络在当前层的 XY 投影下接触或重叠；"
+                     "这是几何层面的短路候选。anti-pad、POUR 翻空等最终铜皮信息"
+                     "不在本几何模型中，因此不能据此断言制造后的失效。")
+        else:
+            child_ids = (_GEOMETRY_ID,)
+            claim = ("检查器将此条 finding 记为 FOREIGN_NET_SHORT，且几何细节显示"
+                     "两包络在当前层的 XY 投影下接触或重叠；但未附两个已声明网络名，"
+                     "无法独立复核跨网关系。anti-pad、POUR 翻空等最终铜皮信息"
+                     "不在本几何模型中，因此不能据此断言制造后的失效。")
+        children.append(CauseNode("foreign_net_contact", claim, child_ids,
+                                  action=Action.INSPECT_GEOMETRY))
+    elif kind == "SPACING_VIOLATION" and _GEOMETRY_ID in evidence_ids:
+        child_ids = (_GEOMETRY_ID, _NETS_ID) if _NETS_ID in evidence_ids else (_GEOMETRY_ID,)
         children.append(CauseNode(
             "clearance_below_threshold",
             "两者未发现零距离接触，但净距低于当前最小间距阈值；"
             "这是间距违例，本身不足以断言 X/Y 投影之外的短路。",
-            (_GEOMETRY_ID, _NETS_ID),
+            child_ids,
             action=Action.INSPECT_GEOMETRY,
         ))
-    else:
+
+    if not children:
+        # 两类“无候选”都要显式升级而不是产出空树：未知 kind 或已知 kind 但
+        # 缺少支撑证据时，都不能生成无证据的具体原因。
+        evidence_note = ""
+        if kind in ("FOREIGN_NET_SHORT", "SPACING_VIOLATION"):
+            evidence_note = ("该 finding 的类别可识别，但缺少可用的几何或网络字段，"
+                             "因此没有足够的证据把它变成具体候选。")
         children.append(CauseNode(
             "unmatched_finding_shape",
-            "没有可用于该 checker 的确定性归因规则；只保留原始 finding 的"
-            "等级，不替它伪造一个具体原因。",
+            "没有可用于该 checker 的确定性归因规则。" + evidence_note +
+            "只保留原始 finding 的等级，不替它伪造一个具体原因。",
             tuple(item.evidence_id for item in evidence),
             action=Action.ESCALATE,
         ))
 
-    if detail.get("pour_outline_unresolved") is True or (
-        (detail.get("kind_a") == "POUR" or detail.get("kind_b") == "POUR")
-        and _undefined_margin(detail)
+    if _POUR_ID in evidence_ids and (
+        detail.get("pour_outline_unresolved") is True
+        or ((detail.get("kind_a") == "POUR" or detail.get("kind_b") == "POUR")
+            and _undefined_margin(detail))
     ):
         children.append(CauseNode(
             "pour_outline_unresolved",
@@ -309,10 +349,10 @@ def build_deterministic_tree(finding: object) -> AttributionTree:
         ))
 
     island_n = detail.get("island_n_labels")
-    if detail.get("multi_label_island") is True or (
-        detail.get("co_island") is True
-        and isinstance(island_n, int) and island_n >= 2
-    ):
+    if (detail.get("co_island") is True
+            and (detail.get("multi_label_island") is True
+                 or isinstance(island_n, int) and island_n >= 2)
+            and _ISLAND_ID in evidence_ids and _GEOMETRY_ID in evidence_ids):
         children.append(CauseNode(
             "multi_net_copper_island",
             "接触两端位于同一个铜岛，但该岛上有多个已声明网络；这是一条标签/声明"
