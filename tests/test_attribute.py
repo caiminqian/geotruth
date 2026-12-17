@@ -125,6 +125,67 @@ def test_unknown_kind_escalates_instead_of_inventing_a_cause():
     assert "伪造" in tree.candidate_leaves()[0].claim
 
 
+def test_missing_supported_fields_escalate_instead_of_unknown_evidence():
+    # 曾经的 bug：FOREIGN_NET_SHORT 节点引用 ev-geometry/ev-nets，但只有
+    # level、没有几何或网络字段时 build_evidence 不会生成它们，直接抛
+    # ValueError。缺证据应降级为“无法定性”，而不是让整条报告构建失败。
+    finding = _finding(kind="FOREIGN_NET_SHORT")
+    tree = attribute.attribute_finding(finding)
+
+    assert _cause_ids(tree) == ["unmatched_finding_shape"]
+    assert tree.actions() == (attribute.Action.ESCALATE,)
+    assert set(tree.candidate_leaves()[0].evidence_ids) <= {
+        item.evidence_id for item in tree.evidence
+    }
+
+
+def test_network_only_failure_does_not_invent_a_geometry_contact():
+    finding = _finding(kind="FOREIGN_NET_SHORT", net_a="GND", net_b="3V3")
+    tree = attribute.attribute_finding(finding)
+
+    assert _cause_ids(tree) == ["unmatched_finding_shape"]
+    assert tree.actions() == (attribute.Action.ESCALATE,)
+
+
+def test_partial_geometry_keeps_the_candidate_but_does_not_claim_nets():
+    finding = _finding(kind="FOREIGN_NET_SHORT", clearance=0.0)
+    tree = attribute.attribute_finding(finding)
+    contact = next(node for node in tree.candidate_leaves()
+                   if node.cause_id == "foreign_net_contact")
+
+    assert contact.evidence_ids == ("ev-geometry",)
+    assert "FOREIGN_NET_SHORT" in contact.claim
+    assert "未附两个已声明网络名" in contact.claim
+
+
+def test_malformed_detail_value_is_treated_as_empty():
+    finding = SimpleNamespace(kind="FOREIGN_NET_SHORT", level="HARD",
+                              detail="legacy-non-mapping-detail")
+    tree = attribute.attribute_finding(finding)
+
+    assert _cause_ids(tree) == ["unmatched_finding_shape"]
+    assert tree.to_dict()["evidence_ids"] == ["ev-level"]
+
+
+def test_mapping_finding_prefers_top_level_level():
+    finding = {
+        "kind": "FOREIGN_NET_SHORT",
+        "level": "WARN",
+        "detail": {
+            "kind_a": "LINE",
+            "kind_b": "PAD",
+            "net_a": "GND",
+            "net_b": "3V3",
+            "clearance": 0.0,
+        },
+    }
+    tree = attribute.attribute_finding(finding)
+    level_evidence = next(item for item in tree.evidence
+                          if item.evidence_id == "ev-level")
+    assert level_evidence.data["level"] == "WARN"
+    assert "foreign_net_contact" in _cause_ids(tree)
+
+
 if __name__ == "__main__":
     import traceback
 
