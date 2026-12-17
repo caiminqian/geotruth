@@ -1,0 +1,352 @@
+{
+  "generated_by": "tools/hard8_analysis.py",
+  "corpus": "/home/hatch/workspace/jlceda-ai-competition/corpus-files",
+  "heads_up": "disposition labels are evidence annotations; they do not change finding.level except the pre-existing POUR keepout rule",
+  "boards": [
+    {
+      "board": "cooleasy-pico2.epru",
+      "elements": 1207,
+      "element_counts": {
+        "VIA": 149,
+        "LINE": 796,
+        "POUR": 16,
+        "PAD": 246
+      },
+      "raw_hard": 182,
+      "dispositioned_hard": 182,
+      "unchanged_hard": true,
+      "raw": {
+        "findings": 421,
+        "HARD": 182,
+        "WARN": 239,
+        "INFO": 0,
+        "dispositions": {
+          "unclassified": 421
+        },
+        "multi_label_findings": 0,
+        "multi_label_hard": 0,
+        "pour_outline_unresolved_findings": 0,
+        "pour_outline_unresolved_hard": 0,
+        "both_multi_label_and_pour_outline_hard": 0,
+        "preexisting_pour_warn": 239,
+        "level_changes": 239
+      },
+      "dispositioned": {
+        "findings": 421,
+        "HARD": 182,
+        "WARN": 239,
+        "INFO": 0,
+        "dispositions": {
+          "foreign_net_hard": 43,
+          "multi_label_island__pour_outline_review": 67,
+          "multi_label_island_review": 72,
+          "pour_clearance_assumed_warn": 239
+        },
+        "multi_label_findings": 378,
+        "multi_label_hard": 139,
+        "pour_outline_unresolved_findings": 67,
+        "pour_outline_unresolved_hard": 67,
+        "both_multi_label_and_pour_outline_hard": 67,
+        "preexisting_pour_warn": 239,
+        "level_changes": 239
+      }
+    },
+    {
+      "board": "esp32-s3.epru",
+      "elements": 2325,
+      "element_counts": {
+        "VIA": 216,
+        "LINE": 1532,
+        "FILL": 14,
+        "POUR": 11,
+        "PAD": 552
+      },
+      "raw_hard": 483,
+      "dispositioned_hard": 483,
+      "unchanged_hard": true,
+      "raw": {
+        "findings": 1401,
+        "HARD": 483,
+        "WARN": 918,
+        "INFO": 0,
+        "dispositions": {
+          "unclassified": 1401
+        },
+        "multi_label_findings": 0,
+        "multi_label_hard": 0,
+        "pour_outline_unresolved_findings": 0,
+        "pour_outline_unresolved_hard": 0,
+        "both_multi_label_and_pour_outline_hard": 0,
+        "preexisting_pour_warn": 918,
+        "level_changes": 918
+      },
+      "dispositioned": {
+        "findings": 1401,
+        "HARD": 483,
+        "WARN": 918,
+        "INFO": 0,
+        "dispositions": {
+          "foreign_net_hard": 34,
+          "multi_label_island__pour_outline_review": 101,
+          "multi_label_island_review": 348,
+          "pour_clearance_assumed_warn": 918
+        },
+        "multi_label_findings": 1367,
+        "multi_label_hard": 449,
+        "pour_outline_unresolved_findings": 101,
+        "pour_outline_unresolved_hard": 101,
+        "both_multi_label_and_pour_outline_hard": 101,
+        "preexisting_pour_warn": 918,
+        "level_changes": 918
+      }
+    },
+    {
+      "board": "gd32e230.epru",
+      "elements": 1062,
+      "element_counts": {
+        "VIA": 79,
+        "LINE": 745,
+        "POUR": 4,
+        "PAD": 234
+      },
+      "raw_hard": 404,
+      "dispositioned_hard": 404,
+      "unchanged_hard": true,
+      "raw": {
+        "findings": 788,
+        "HARD": 404,
+        "WARN": 384,
+        "INFO": 0,
+        "dispositions": {
+          "unclassified": 788
+        },
+        "multi_label_findings": 0,
+        "multi_label_hard": 0,
+        "pour_outline_unresolved_findings": 0,
+        "pour_outline_unresolved_hard": 0,
+        "both_multi_label_and_pour_outline_hard": 0,
+        "preexisting_pour_warn": 384,
+        "level_changes": 384
+      },
+      "dispositioned": {
+        "findings": 788,
+        "HARD": 404,
+        "WARN": 384,
+        "INFO": 0,
+        "dispositions": {
+          "foreign_net_hard": 40,
+          "multi_label_island__pour_outline_review": 52,
+          "multi_label_island_review": 312,
+          "pour_clearance_assumed_warn": 384
+        },
+        "multi_label_findings": 748,
+        "multi_label_hard": 364,
+        "pour_outline_unresolved_findings": 52,
+        "pour_outline_unresolved_hard": 52,
+        "both_multi_label_and_pour_outline_hard": 52,
+        "preexisting_pour_warn": 384,
+        "level_changes": 384
+      }
+    },
+    {
+      "board": "liangshanpai-skystar.epru",
+      "elements": 2818,
+      "element_counts": {
+        "VIA": 686,
+        "LINE": 1800,
+        "FILL": 22,
+        "POUR": 4,
+        "PAD": 306
+      },
+      "raw_hard": 131,
+      "dispositioned_hard": 131,
+      "unchanged_hard": true,
+      "raw": {
+        "findings": 793,
+        "HARD": 131,
+        "WARN": 662,
+        "INFO": 0,
+        "dispositions": {
+          "unclassified": 793
+        },
+        "multi_label_findings": 0,
+        "multi_label_hard": 0,
+        "pour_outline_unresolved_findings": 0,
+        "pour_outline_unresolved_hard": 0,
+        "both_multi_label_and_pour_outline_hard": 0,
+        "preexisting_pour_warn": 662,
+        "level_changes": 662
+      },
+      "dispositioned": {
+        "findings": 793,
+        "HARD": 131,
+        "WARN": 662,
+        "INFO": 0,
+        "dispositions": {
+          "foreign_net_hard": 12,
+          "multi_label_island__pour_outline_review": 37,
+          "multi_label_island_review": 82,
+          "pour_clearance_assumed_warn": 662
+        },
+        "multi_label_findings": 781,
+        "multi_label_hard": 119,
+        "pour_outline_unresolved_findings": 37,
+        "pour_outline_unresolved_hard": 37,
+        "both_multi_label_and_pour_outline_hard": 37,
+        "preexisting_pour_warn": 662,
+        "level_changes": 662
+      }
+    },
+    {
+      "board": "liangshanpai.epru",
+      "elements": 3093,
+      "element_counts": {
+        "VIA": 429,
+        "LINE": 2438,
+        "FILL": 4,
+        "POUR": 9,
+        "PAD": 213
+      },
+      "raw_hard": 191,
+      "dispositioned_hard": 191,
+      "unchanged_hard": true,
+      "raw": {
+        "findings": 969,
+        "HARD": 191,
+        "WARN": 778,
+        "INFO": 0,
+        "dispositions": {
+          "unclassified": 969
+        },
+        "multi_label_findings": 0,
+        "multi_label_hard": 0,
+        "pour_outline_unresolved_findings": 0,
+        "pour_outline_unresolved_hard": 0,
+        "both_multi_label_and_pour_outline_hard": 0,
+        "preexisting_pour_warn": 778,
+        "level_changes": 778
+      },
+      "dispositioned": {
+        "findings": 969,
+        "HARD": 191,
+        "WARN": 778,
+        "INFO": 0,
+        "dispositions": {
+          "foreign_net_hard": 13,
+          "multi_label_island__pour_outline_review": 72,
+          "multi_label_island_review": 106,
+          "pour_clearance_assumed_warn": 778
+        },
+        "multi_label_findings": 956,
+        "multi_label_hard": 178,
+        "pour_outline_unresolved_findings": 72,
+        "pour_outline_unresolved_hard": 72,
+        "both_multi_label_and_pour_outline_hard": 72,
+        "preexisting_pour_warn": 778,
+        "level_changes": 778
+      }
+    },
+    {
+      "board": "logicpi-fpga-g1.epru",
+      "elements": 11285,
+      "element_counts": {
+        "VIA": 697,
+        "LINE": 9522,
+        "POUR": 12,
+        "FILL": 48,
+        "PAD": 1006
+      },
+      "raw_hard": 1315,
+      "dispositioned_hard": 1315,
+      "unchanged_hard": true,
+      "raw": {
+        "findings": 5224,
+        "HARD": 1315,
+        "WARN": 3909,
+        "INFO": 0,
+        "dispositions": {
+          "unclassified": 5224
+        },
+        "multi_label_findings": 0,
+        "multi_label_hard": 0,
+        "pour_outline_unresolved_findings": 0,
+        "pour_outline_unresolved_hard": 0,
+        "both_multi_label_and_pour_outline_hard": 0,
+        "preexisting_pour_warn": 3909,
+        "level_changes": 3909
+      },
+      "dispositioned": {
+        "findings": 5224,
+        "HARD": 1315,
+        "WARN": 3909,
+        "INFO": 0,
+        "dispositions": {
+          "foreign_net_hard": 41,
+          "multi_label_island__pour_outline_review": 148,
+          "multi_label_island_review": 1126,
+          "pour_clearance_assumed_warn": 3909
+        },
+        "multi_label_findings": 5183,
+        "multi_label_hard": 1274,
+        "pour_outline_unresolved_findings": 148,
+        "pour_outline_unresolved_hard": 148,
+        "both_multi_label_and_pour_outline_hard": 148,
+        "preexisting_pour_warn": 3909,
+        "level_changes": 3909
+      }
+    },
+    {
+      "board": "stm32f103c8t6.epru",
+      "elements": 667,
+      "element_counts": {
+        "VIA": 85,
+        "LINE": 464,
+        "POUR": 4,
+        "PAD": 114
+      },
+      "raw_hard": 69,
+      "dispositioned_hard": 69,
+      "unchanged_hard": true,
+      "raw": {
+        "findings": 183,
+        "HARD": 69,
+        "WARN": 114,
+        "INFO": 0,
+        "dispositions": {
+          "unclassified": 183
+        },
+        "multi_label_findings": 0,
+        "multi_label_hard": 0,
+        "pour_outline_unresolved_findings": 0,
+        "pour_outline_unresolved_hard": 0,
+        "both_multi_label_and_pour_outline_hard": 0,
+        "preexisting_pour_warn": 114,
+        "level_changes": 114
+      },
+      "dispositioned": {
+        "findings": 183,
+        "HARD": 69,
+        "WARN": 114,
+        "INFO": 0,
+        "dispositions": {
+          "foreign_net_hard": 6,
+          "multi_label_island__pour_outline_review": 21,
+          "multi_label_island_review": 42,
+          "pour_clearance_assumed_warn": 114
+        },
+        "multi_label_findings": 177,
+        "multi_label_hard": 63,
+        "pour_outline_unresolved_findings": 21,
+        "pour_outline_unresolved_hard": 21,
+        "both_multi_label_and_pour_outline_hard": 21,
+        "preexisting_pour_warn": 114,
+        "level_changes": 114
+      }
+    }
+  ],
+  "totals": {
+    "raw_hard": 2775,
+    "dispositioned_hard": 2775,
+    "unchanged": true
+  }
+}
