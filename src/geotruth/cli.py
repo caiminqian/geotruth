@@ -27,6 +27,7 @@ from .check3 import (
     DEFAULT_POUR_CLEARANCE,
     check_spacing,
     load_elements,
+    summarize_dispositions,
     summarize_elements,
 )
 from .check4 import DEFAULT_TOLERANCE_MM, check_production
@@ -61,12 +62,17 @@ def check3(path: str, min_spacing: float = DEFAULT_MIN_SPACING,
     p = Path(path)
     elements = load_elements(p)
     findings = check_spacing(p, min_spacing, pour_clearance)
+    disposition = summarize_dispositions(findings)
     return {
         "file": str(p),
         "min_spacing": min_spacing,
         "pour_clearance": pour_clearance,
         "elements": len(elements),
         "element_counts": summarize_elements(elements),
+        "raw_hard": disposition["raw_hard"],
+        "dispositioned_hard": disposition["dispositioned_hard"],
+        "hard_downgrades": disposition["hard_downgrades"],
+        "disposition_counts": disposition["dispositions"],
         "findings": [f.to_dict() for f in findings],
     }
 
