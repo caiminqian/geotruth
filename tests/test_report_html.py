@@ -201,6 +201,40 @@ def test_marker_and_row_share_idx():
         assert f'class="mark" data-idx="{idx}"' in text
 
 
+def test_findings_table_exposes_attribution_candidates_evidence_and_action():
+    result, text = build_report(SIXLAYER)
+    assert "归因候选 · 证据 ID · 动作" in text
+    assert text.count('<td class="attrib">') == len(result["findings"])
+    assert text.count('<ul class="attrib">') == len(result["findings"])
+    # 每条 finding 的候选/证据标签都在自己的行内；不能靠全文件计数代替。
+    for idx in range(len(result["findings"])):
+        start = text.index(f'id="frow-{idx}"')
+        end = text.index('</tr>', start)
+        row = text[start:end]
+        assert 'class="attrib"' in row
+        assert 'class="acause"' in row
+        assert 'class="aact"' in row
+    assert "foreign_net_contact" in text
+    assert "ev-geometry" in text and "ev-nets" in text
+    assert "multi_net_copper_island" in text
+    assert "inspect_geometry" in text and "verify_net_declaration" in text
+
+
+def test_attribution_for_missing_detail_degrades_without_raising():
+    result = {"file": "x.epcb2", "findings": [
+        {"kind": "FOREIGN_NET_SHORT", "message": "无字段",
+         "net": "GND", "x": 1.0, "y": 2.0, "detail": {}},
+    ]}
+    text = render_html(result)
+    _check_structure(text)
+    _assert_no_external(text)
+    assert "unmatched_finding_shape" in text
+    assert "escalate_to_human" in text
+    assert "证据不足" not in text
+    assert 'class="acause"' in text
+    assert 'class="aact"' in text
+
+
 # ---------- 级别归一（check1/2/3/4 词汇） ----------
 
 def test_normalize_level_vocabulary():
