@@ -1,0 +1,251 @@
+"""Disposition evidence for residual check3 findings.
+
+These tests keep the HARD7 boundary explicit: a multi-label copper island is
+not a same-net proof, and a POUR outline that does not enclose the foreign
+geometry is not a keepout permission.  Disposition tags may explain a
+finding; they may not silently turn it into WARN.  The seeded T4 foreign-net
+short is the negative control for that rule.
+"""
+import shutil
+import sys
+import tempfile
+from dataclasses import replace
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
+
+from geotruth import check3, inject
+from geotruth.check3 import (
+    Circle,
+    Polygon,
+    Segment,
+    annotate_dispositions,
+    scan_elements,
+    summarize_dispositions,
+)
+from geotruth.inject import FixtureSet
+
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def _pour() -> Polygon:
+    return Polygon("GND", ((0.0, 0.0), (100.0, 0.0),
+                           (100.0, 100.0), (0.0, 100.0)),
+                  1, "pour", "POUR", (1,))
+
+
+def _levels(findings):
+    return [finding.level for finding in findings]
+
+
+def test_multi_label_island_is_evidence_not_exoneration():
+    first = Circle("NET_A", (0.0, 0.0), 3.0, 1, "a", "PAD", (1,))
+    second = Circle("NET_B", (6.0, 0.0), 3.0, 1, "b", "PAD", (1,))
+    findings = scan_elements([first, second], 6.0, 6.0)
+    assert _levels(findings) == ["HARD"], findings
+    annotate_dispositions(findings, [first, second])
+    detail = findings[0].detail
+    assert detail["co_island"] is True
+    assert detail["island_n_labels"] == 2
+    assert detail["island_size"] == 2
+    assert detail["multi_label_island"] is True
+    assert detail["disposition"] == check3.DISPOSITION_MULTI_LABEL_REVIEW
+    assert detail["disposition_predicate"]["island_distinct_labels"] == 2
+    assert findings[0].level == "HARD", "island membership must not soften the level"
+
+
+def test_multi_label_label_count_is_recomputed_from_current_labels():
+    first = Circle("NET_A", (0.0, 0.0), 3.0, 1, "a", "PAD", (1,))
+    second = Circle("NET_B", (6.0, 0.0), 3.0, 1, "b", "PAD", (1,))
+    extra = Circle("NET_A", (-6.0, 0.0), 3.0, 1, "c", "PAD", (1,))
+    findings = scan_elements([first, second, extra], 6.0, 6.0)
+    annotate_dispositions(findings, [first, second, extra])
+    detail = findings[0].detail
+    assert detail["island_n_labels"] == 2, detail
+    assert detail["island_size"] == 3, detail
+    # Relabel the third island member; the tag must be recomputed from the
+    # current label set instead of caching the earlier count.
+    renamed_extra = replace(extra, net="NET_C")
+    findings = scan_elements([first, second, renamed_extra], 6.0, 6.0)
+    annotate_dispositions(findings, [first, second, renamed_extra])
+    detail = findings[0].detail
+    assert detail["island_n_labels"] == 3, detail
+    assert detail["island_size"] == 3, detail
+    assert findings[0].level == "HARD", findings[0]
+
+
+def test_pour_outline_gap_keeps_hard_and_is_tagged_unresolved():
+    foreign = Segment("NET", (-10.0, 10.0), (90.0, 10.0), 1,
+                      "line", "LINE", (1,), width=4.0)
+    findings = scan_elements([_pour(), foreign], 6.0, 6.0)
+    assert _levels(findings) == ["HARD"], findings
+    annotate_dispositions(findings, [_pour(), foreign])
+    detail = findings[0].detail
+    assert detail["containment_margin"] is None
+    assert detail["pour_outline_unresolved"] is True
+    assert "pour_outline_unresolved" in detail["evidence_tags"]
+    assert detail["disposition"] in (
+        check3.DISPOSITION_POUR_OUTLINE_REVIEW,
+        check3.DISPOSITION_MULTI_LABEL_POUR_OUTLINE_REVIEW)
+    assert findings[0].level == "HARD", "None margin is not a keepout"
+
+
+def test_inside_pour_margin_below_keepout_stays_hard_without_a_false_gap_tag():
+    pour = _pour()
+    # Centre-to-edge distance 8 mil, width 4 mil => copper margin 6 mil - 0.001,
+    # still just below the default 6 mil keepout.
+    line = Segment("NET", (10.0, 7.999), (90.0, 7.999), 1,
+                   "line", "LINE", (1,), width=4.0)
+    findings = scan_elements([pour, line], 6.0, 6.0)
+    assert len(findings) == 1, findings
+    annotate_dispositions(findings, [pour, line])
+    detail = findings[0].detail
+    assert detail["level"] == "HARD", detail
+    assert detail["containment_margin"] is not None
+    assert detail["containment_margin"] < 6.0, detail
+    assert detail["pour_outline_unresolved"] is False
+    assert detail.get("tag") is None
+    assert findings[0].level == "HARD"
+
+
+def test_full_enclosure_keepout_is_the_only_warn_transition():
+    pour = _pour()
+    line = Segment("NET", (10.0, 10.0), (90.0, 10.0), 1,
+                   "line", "LINE", (1,), width=4.0)
+    findings = scan_elements([pour, line], 6.0, 6.0)
+    assert len(findings) == 1, findings
+    annotate_dispositions(findings, [pour, line])
+    finding = findings[0]
+    assert finding.level == "WARN", finding
+    assert finding.detail["tag"] == "pour-clearance-assumed"
+    assert finding.detail["disposition"] == check3.DISPOSITION_POUR_ASSUMED_WARN
+    assert finding.detail["disposition_predicate"]["keepout_satisfied"] is True
+    # The already-WARN finding is still inside the same multi-label island;
+    # the island tag is additive and must not be promoted to a downgrade rule.
+    assert finding.detail["multi_label_island"] is True
+
+
+def test_pour_spacing_is_not_falsely_reported_as_an_outline_gap():
+    pour = _pour()
+    line = Segment("NET", (105.0, 10.0), (110.0, 10.0), 1,
+                   "line", "LINE", (1,), width=4.0)
+    findings = scan_elements([pour, line], 6.0, 6.0)
+    assert len(findings) == 1 and findings[0].kind == "SPACING_VIOLATION", findings
+    annotate_dispositions(findings, [pour, line])
+    detail = findings[0].detail
+    assert detail["containment_margin"] is None  # not computed for a gap
+    assert detail["pour_outline_unresolved"] is False
+    assert findings[0].level == "HARD"
+
+
+def test_annotation_flag_can_be_separated_from_geometry():
+    first = Circle("NET_A", (0.0, 0.0), 3.0, 1, "a", "PAD", (1,))
+    second = Circle("NET_B", (6.0, 0.0), 3.0, 1, "b", "PAD", (1,))
+    findings = scan_elements([first, second], 6.0, 6.0,
+                             attach_dispositions=False)
+    assert "co_island" not in findings[0].detail, findings[0].detail
+    annotate_dispositions(findings, [first, second])
+    assert findings[0].detail["co_island"] is True
+    assert findings[0].level == "HARD"
+
+
+def test_annotation_is_level_preserving():
+    first = Circle("NET_A", (0.0, 0.0), 3.0, 1, "a", "PAD", (1,))
+    second = Circle("NET_B", (6.0, 0.0), 3.0, 1, "b", "PAD", (1,))
+    findings = scan_elements([first, second], 6.0, 6.0)
+    before = _levels(findings)
+    annotate_dispositions(findings, [first, second])
+    assert _levels(findings) == before
+    summary = summarize_dispositions(findings)
+    assert summary["levels"] == {"HARD": 1}, summary
+    assert summary["raw_hard"] == 1, summary
+    assert summary["dispositioned_hard"] == 1, summary
+    assert summary["hard_downgrades"] == 0, summary
+    assert summary["dispositions"] == {
+        check3.DISPOSITION_MULTI_LABEL_REVIEW: 1}
+
+
+def test_keepout_boundary_mutation_does_not_loosen_the_threshold():
+    # Exactly 6.0 mil of copper-to-boundary room satisfies the default
+    # keepout; one thousandth below it does not.  The boundary is reported,
+    # not rounded away.
+    pour = _pour()
+    at_threshold = Segment("NET", (10.0, 8.0), (90.0, 8.0), 1,
+                           "line", "LINE", (1,), width=4.0)
+    findings = scan_elements([pour, at_threshold], 6.0, 6.0)
+    assert len(findings) == 1, findings
+    assert findings[0].level == "WARN", findings[0]
+    assert findings[0].detail["containment_margin"] == 6.0, findings[0]
+    assert findings[0].detail["disposition"] == (
+        check3.DISPOSITION_POUR_ASSUMED_WARN)
+
+    just_below = replace(at_threshold, b=(90.0, 7.999))
+    findings = scan_elements([pour, just_below], 6.0, 6.0)
+    assert len(findings) == 1, findings
+    assert findings[0].level == "HARD", findings[0]
+    assert findings[0].detail["containment_margin"] < 6.0
+    assert findings[0].detail["disposition"] != (
+        check3.DISPOSITION_POUR_ASSUMED_WARN)
+
+
+def test_combined_tags_preserve_the_level_when_both_predicates_fire():
+    # A crossing foreign line can also be inside a multi-net pour island.  The
+    # combined disposition labels both pieces of evidence; adding a second tag
+    # must not manufacture a third downgrade path.
+    pour = _pour()
+    line = Segment("NET", (-10.0, 10.0), (90.0, 10.0), 1,
+                   "line", "LINE", (1,), width=4.0)
+    findings = scan_elements([pour, line], 6.0, 6.0)
+    assert len(findings) == 1, findings
+    detail = findings[0].detail
+    assert detail["pour_outline_unresolved"] is True
+    assert detail["multi_label_island"] is True
+    assert detail["disposition"] == (
+        check3.DISPOSITION_MULTI_LABEL_POUR_OUTLINE_REVIEW)
+    assert findings[0].level == "HARD", findings[0]
+
+
+def _workspace() -> Path:
+    return Path(tempfile.mkdtemp(prefix="geotruth-disposition-",
+                                 dir="/tmp/opencode"))
+
+
+def test_seeded_foreign_short_is_still_hard():
+    workspace = _workspace()
+    try:
+        cases, _manifest = inject.inject_all(FixtureSet.from_repo(ROOT),
+                                             workspace)
+        shorts = [case for case in cases
+                  if case.failure_class == inject.FAILURE_FOREIGN_SHORT]
+        assert len(shorts) == 5, shorts
+        for case in shorts:
+            findings = check3.check_spacing(workspace / case.artifacts[0])
+            expected = {case.detection["source_net"],
+                        case.detection["target_net"]}
+            relevant = [finding for finding in findings
+                        if finding.kind == "FOREIGN_NET_SHORT"
+                        and {finding.detail["net_a"],
+                             finding.detail["net_b"]} == expected]
+            assert relevant, case.case_id
+            assert all(finding.level == "HARD" for finding in relevant), case.case_id
+            assert all(finding.detail["disposition"]
+                       != check3.DISPOSITION_POUR_ASSUMED_WARN
+                       for finding in relevant), case.case_id
+    finally:
+        shutil.rmtree(workspace, ignore_errors=True)
+
+
+if __name__ == "__main__":
+    test_multi_label_island_is_evidence_not_exoneration()
+    test_multi_label_label_count_is_recomputed_from_current_labels()
+    test_pour_outline_gap_keeps_hard_and_is_tagged_unresolved()
+    test_inside_pour_margin_below_keepout_stays_hard_without_a_false_gap_tag()
+    test_full_enclosure_keepout_is_the_only_warn_transition()
+    test_pour_spacing_is_not_falsely_reported_as_an_outline_gap()
+    test_annotation_flag_can_be_separated_from_geometry()
+    test_annotation_is_level_preserving()
+    test_keepout_boundary_mutation_does_not_loosen_the_threshold()
+    test_combined_tags_preserve_the_level_when_both_predicates_fire()
+    test_seeded_foreign_short_is_still_hard()
+    print("11 disposition tests passed")
