@@ -45,7 +45,7 @@ def _chdir(path: Path):
 
 @contextlib.contextmanager
 def _tempdir():
-    path = Path(tempfile.mkdtemp(prefix="geotruth-html-", dir="/tmp/opencode"))
+    path = Path(tempfile.mkdtemp(prefix="geotruth-html-"))
     try:
         yield path
     finally:
