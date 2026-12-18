@@ -64,6 +64,18 @@ AI/Agent 画出的板子，网表可以自洽、DRC 可以全过，但几何层�
 | T3 | 固定节点主板（嘉立创EDA 原生重绘中，六层） | 全量扫描出报告 |
 | T4 | 脚本注入故障样本（目标 ≥5 类 × ≥5 例） | 检出率按预设阈值判定，阈值随测试集公开 |
 
+## 当前验收摘要（2026-12-18，v1）
+
+以下数字是当前 checkout 的实际实测，不是目标值；对应细节见 `docs/ACCEPTANCE.md`。
+
+- **几何扫描**：真实板语料 7 块完整复扫，22,457 个几何元素，9,779 条 finding；`raw HARD = dispositioned HARD = 2,775`。
+- **已裁决确认短路**：**0**。这不是「几何上没有短路」，也不是「2,775 条全是误报」；它只表示没有任何一条 finding 进入 `confirmed` 状态。全部 2,775 条仍按证据类别保留在台账中。
+- **HARD 分类**：`foreign_net_hard` 189 + 多标签岛 2,088 + 多标签岛与 POUR 未解析并存 498 = 2,775；另有 7,004 条 `pour-clearance-assumed` WARN，不计入 HARD 分母。
+- **注入召回**：T4 固定合成集 **25/25（五类各 5/5）**；单类阈值 ≥80%、整体 ≥90% 均通过。该数字不外推为真实事故督检率。
+- **测试**：17 个测试脚本、130 个测试函数；2026-12-18 逐脚本复跑全部退出码 0。
+
+局限同样写在这里：七块板出现的 HARD 是候选几何负载，不是已确认制造缺陷；T2 的六块新公开板缺少编辑器/DRC 独立真值，因此不报告「零误报」；T1 的几何短路已检出，但「引脚对调」与盲测不属于本次几何判定范围。完整口径与失败边界见验收表。
+
 ## 安装与运行
 
 环境：Python 3.10+；嘉立创EDA专业版桌面客户端 4.1.70+（CLI 路径需要）。
@@ -79,6 +91,34 @@ PYTHONPATH=src python3 -m geotruth.cli check4 path/to/production_package path/to
 # 测试
 python -m pytest tests/ -q   # 或见 tests 内说明的纯 python 跑法
 ```
+
+## 可运行验收用例
+
+以下三条都可在仓库根目录直接执行；预期值来自当前 fixture，不是从文档反推。
+
+**用例 1：KiCad 事故板的几何短路**
+
+```bash
+PYTHONPATH=src python3 -m geotruth.cli check3 tests/fixtures/kicad/sht40-bare-accident.kicad_pcb --min-spacing 6
+```
+
+期望：命令退出码 0，输出 JSON 中出现 2 条 HARD finding；至少包含 `FOREIGN_NET_SHORT` 与 `SPACING_VIOLATION`，说明事故版的线网穿插与低于 6 mil 的间距都被复核。这只验证几何结论，不是对「引脚对调」的断言。
+
+**用例 2：六层 fixture 的 POUR 保护假设**
+
+```bash
+PYTHONPATH=src python3 -m geotruth.cli check3 tests/fixtures/sixlayer/fixed-node-6l.epru
+```
+
+期望：退出码 0；默认参数下 `elements=68`，`findings=64`，严格按 `raw_hard=0`、`dispositioned_hard=0` 计；64 条 finding 的 `level` 为 `WARN`，并带 `pour-clearance-assumed`。这是完整包络 keepout 假设下的显式降级，不是「零发现」。把 GND 走线改到真实 3 mil 平行段的变异则会回到 HARD 语义（见 `CHECK3_V2_REPORT.md` 与 `tests/test_pour_semantics.py`）。
+
+**用例 3：注入故障召回（固定 25 例）**
+
+```bash
+PYTHONPATH=src python3 tools/run_t4.py --out /tmp/geotruth-t4-verify.json
+```
+
+期望：运行完毕后结果 JSON 的 `summary.open_circuit.detected=5`、`summary.foreign_short.detected=5`、`summary.pin_swap.detected=5`、`summary.via_failure.detected=5`、`summary.package_drift.detected=5`，整体 `injected=25`、`detected=25`、`pass=true`；五类单独写明均为 5/5，不用「约 100%」代替原始计数。该批次是确定性合成注入，不代表真实事故板召回率，也不替代 `T2_REPORT.md` 的负样本不可用性说明。输出写到 `/tmp`，避免覆盖仓库中的证据稿。
 
 ## 与嘉立创EDA CLI 的关系
 
