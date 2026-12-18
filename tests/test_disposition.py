@@ -207,8 +207,7 @@ def test_combined_tags_preserve_the_level_when_both_predicates_fire():
 
 
 def _workspace() -> Path:
-    return Path(tempfile.mkdtemp(prefix="geotruth-disposition-",
-                                 dir="/tmp/opencode"))
+    return Path(tempfile.mkdtemp(prefix="geotruth-disposition-"))
 
 
 def test_seeded_foreign_short_is_still_hard():
