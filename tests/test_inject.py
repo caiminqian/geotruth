@@ -56,8 +56,7 @@ def _sha_records(workspace: Path, relative_paths) -> list[dict]:
 
 
 def _workspace() -> Path:
-    path = Path(tempfile.mkdtemp(prefix="geotruth-inject-", dir="/tmp/opencode"))
-    return path
+    return Path(tempfile.mkdtemp(prefix="geotruth-inject-"))
 
 
 def _cleanup(paths) -> None:
