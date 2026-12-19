@@ -97,7 +97,10 @@ def test_line_crossing_annular_copper_is_a_short():
 
 
 def test_line_in_hole_close_to_copper_is_spacing_not_short():
-    line = Segment("SIG", (-0.5, 9.9), (0.5, 9.9), 1, "line", "LINE",
+    # The whole line envelope (centreline plus 2 mil half-width) stays
+    # inside the 10 mil drill hole. The remaining copper-ring gap is below
+    # the 6 mil threshold, but it is still a real spacing violation.
+    line = Segment("SIG", (-0.5, 7.9), (0.5, 7.9), 1, "line", "LINE",
                    (1,), width=4.0)
     pad = Circle("GND", (0.0, 0.0), 20.0, 1, "pad", "PAD", (1,),
                  hole_radius=10.0)
@@ -105,6 +108,20 @@ def test_line_in_hole_close_to_copper_is_spacing_not_short():
     assert len(findings) == 1, findings
     assert findings[0].kind == "SPACING_VIOLATION", findings
     assert 0.0 < findings[0].detail["clearance"] < 1.0, findings
+
+
+def test_line_envelope_crossing_inner_copper_ring_is_a_short():
+    # At y=9.9 the centreline is only 0.1 mil from the inner ring, but a
+    # 4 mil line has 2 mil of copper on each side; its copper obviously
+    # overlaps the annulus. This is a hard contact, not clearance 0.087.
+    line = Segment("SIG", (-0.5, 9.9), (0.5, 9.9), 1, "line", "LINE",
+                   (1,), width=4.0)
+    pad = Circle("GND", (0.0, 0.0), 20.0, 1, "pad", "PAD", (1,),
+                 hole_radius=10.0)
+    findings = scan_elements([pad, line], 6, 6)
+    assert len(findings) == 1, findings
+    assert findings[0].kind == "FOREIGN_NET_SHORT", findings
+    assert findings[0].detail["clearance"] < 0.0, findings
 
 
 def test_polygon_wholly_inside_drill_hole_is_not_a_short():
