@@ -1,0 +1,717 @@
+{
+ "date": "2026-12-19",
+ "min_spacing_mil": 6.0,
+ "pour_clearance_mil": 6.0,
+ "totals": {
+  "boards": 15,
+  "elements": 51776,
+  "findings": 28003,
+  "raw_hard": 10811,
+  "dispositioned_hard": 10811,
+  "warn": 17192,
+  "dispositions": {
+   "foreign_net_hard": 501,
+   "multi_label_island__pour_outline_review": 1704,
+   "multi_label_island_review": 8606,
+   "pour_clearance_assumed_warn": 17192
+  }
+ },
+ "boards": [
+  {
+   "board": "bk7258-4L.epru",
+   "elements": 3172,
+   "element_counts": {
+    "LINE": 2031,
+    "VIA": 574,
+    "POUR": 4,
+    "FILL": 3,
+    "PAD": 560
+   },
+   "raw_hard": 689,
+   "dispositioned_hard": 689,
+   "unchanged_hard": true,
+   "raw": {
+    "findings": 1515,
+    "HARD": 689,
+    "WARN": 826,
+    "INFO": 0,
+    "dispositions": {
+     "unclassified": 1515
+    },
+    "multi_label_findings": 0,
+    "multi_label_hard": 0,
+    "pour_outline_unresolved_findings": 0,
+    "pour_outline_unresolved_hard": 0,
+    "both_multi_label_and_pour_outline_hard": 0,
+    "preexisting_pour_warn": 826
+   },
+   "dispositioned": {
+    "findings": 1515,
+    "HARD": 689,
+    "WARN": 826,
+    "INFO": 0,
+    "dispositions": {
+     "foreign_net_hard": 60,
+     "multi_label_island__pour_outline_review": 63,
+     "multi_label_island_review": 566,
+     "pour_clearance_assumed_warn": 826
+    },
+    "multi_label_findings": 1455,
+    "multi_label_hard": 629,
+    "pour_outline_unresolved_findings": 63,
+    "pour_outline_unresolved_hard": 63,
+    "both_multi_label_and_pour_outline_hard": 63,
+    "preexisting_pour_warn": 826
+   }
+  },
+  {
+   "board": "candis-esp32s31-6L.epru",
+   "elements": 5284,
+   "element_counts": {
+    "VIA": 613,
+    "LINE": 3850,
+    "FILL": 41,
+    "POUR": 14,
+    "PAD": 766
+   },
+   "raw_hard": 1490,
+   "dispositioned_hard": 1490,
+   "unchanged_hard": true,
+   "raw": {
+    "findings": 4146,
+    "HARD": 1490,
+    "WARN": 2656,
+    "INFO": 0,
+    "dispositions": {
+     "unclassified": 4146
+    },
+    "multi_label_findings": 0,
+    "multi_label_hard": 0,
+    "pour_outline_unresolved_findings": 0,
+    "pour_outline_unresolved_hard": 0,
+    "both_multi_label_and_pour_outline_hard": 0,
+    "preexisting_pour_warn": 2656
+   },
+   "dispositioned": {
+    "findings": 4146,
+    "HARD": 1490,
+    "WARN": 2656,
+    "INFO": 0,
+    "dispositions": {
+     "foreign_net_hard": 74,
+     "multi_label_island__pour_outline_review": 157,
+     "multi_label_island_review": 1259,
+     "pour_clearance_assumed_warn": 2656
+    },
+    "multi_label_findings": 4072,
+    "multi_label_hard": 1416,
+    "pour_outline_unresolved_findings": 157,
+    "pour_outline_unresolved_hard": 157,
+    "both_multi_label_and_pour_outline_hard": 157,
+    "preexisting_pour_warn": 2656
+   }
+  },
+  {
+   "board": "cooleasy-pico2.epru",
+   "elements": 1207,
+   "element_counts": {
+    "VIA": 149,
+    "LINE": 796,
+    "POUR": 16,
+    "PAD": 246
+   },
+   "raw_hard": 182,
+   "dispositioned_hard": 182,
+   "unchanged_hard": true,
+   "raw": {
+    "findings": 421,
+    "HARD": 182,
+    "WARN": 239,
+    "INFO": 0,
+    "dispositions": {
+     "unclassified": 421
+    },
+    "multi_label_findings": 0,
+    "multi_label_hard": 0,
+    "pour_outline_unresolved_findings": 0,
+    "pour_outline_unresolved_hard": 0,
+    "both_multi_label_and_pour_outline_hard": 0,
+    "preexisting_pour_warn": 239
+   },
+   "dispositioned": {
+    "findings": 421,
+    "HARD": 182,
+    "WARN": 239,
+    "INFO": 0,
+    "dispositions": {
+     "foreign_net_hard": 43,
+     "multi_label_island__pour_outline_review": 67,
+     "multi_label_island_review": 72,
+     "pour_clearance_assumed_warn": 239
+    },
+    "multi_label_findings": 378,
+    "multi_label_hard": 139,
+    "pour_outline_unresolved_findings": 67,
+    "pour_outline_unresolved_hard": 67,
+    "both_multi_label_and_pour_outline_hard": 67,
+    "preexisting_pour_warn": 239
+   }
+  },
+  {
+   "board": "esp32-s3.epru",
+   "elements": 2325,
+   "element_counts": {
+    "VIA": 216,
+    "LINE": 1532,
+    "FILL": 14,
+    "POUR": 11,
+    "PAD": 552
+   },
+   "raw_hard": 483,
+   "dispositioned_hard": 483,
+   "unchanged_hard": true,
+   "raw": {
+    "findings": 1401,
+    "HARD": 483,
+    "WARN": 918,
+    "INFO": 0,
+    "dispositions": {
+     "unclassified": 1401
+    },
+    "multi_label_findings": 0,
+    "multi_label_hard": 0,
+    "pour_outline_unresolved_findings": 0,
+    "pour_outline_unresolved_hard": 0,
+    "both_multi_label_and_pour_outline_hard": 0,
+    "preexisting_pour_warn": 918
+   },
+   "dispositioned": {
+    "findings": 1401,
+    "HARD": 483,
+    "WARN": 918,
+    "INFO": 0,
+    "dispositions": {
+     "foreign_net_hard": 34,
+     "multi_label_island__pour_outline_review": 101,
+     "multi_label_island_review": 348,
+     "pour_clearance_assumed_warn": 918
+    },
+    "multi_label_findings": 1367,
+    "multi_label_hard": 449,
+    "pour_outline_unresolved_findings": 101,
+    "pour_outline_unresolved_hard": 101,
+    "both_multi_label_and_pour_outline_hard": 101,
+    "preexisting_pour_warn": 918
+   }
+  },
+  {
+   "board": "gd32e230.epru",
+   "elements": 1062,
+   "element_counts": {
+    "VIA": 79,
+    "LINE": 745,
+    "POUR": 4,
+    "PAD": 234
+   },
+   "raw_hard": 404,
+   "dispositioned_hard": 404,
+   "unchanged_hard": true,
+   "raw": {
+    "findings": 788,
+    "HARD": 404,
+    "WARN": 384,
+    "INFO": 0,
+    "dispositions": {
+     "unclassified": 788
+    },
+    "multi_label_findings": 0,
+    "multi_label_hard": 0,
+    "pour_outline_unresolved_findings": 0,
+    "pour_outline_unresolved_hard": 0,
+    "both_multi_label_and_pour_outline_hard": 0,
+    "preexisting_pour_warn": 384
+   },
+   "dispositioned": {
+    "findings": 788,
+    "HARD": 404,
+    "WARN": 384,
+    "INFO": 0,
+    "dispositions": {
+     "foreign_net_hard": 40,
+     "multi_label_island__pour_outline_review": 52,
+     "multi_label_island_review": 312,
+     "pour_clearance_assumed_warn": 384
+    },
+    "multi_label_findings": 748,
+    "multi_label_hard": 364,
+    "pour_outline_unresolved_findings": 52,
+    "pour_outline_unresolved_hard": 52,
+    "both_multi_label_and_pour_outline_hard": 52,
+    "preexisting_pour_warn": 384
+   }
+  },
+  {
+   "board": "hengshanpai-d133-4L.epru",
+   "elements": 3548,
+   "element_counts": {
+    "VIA": 608,
+    "LINE": 2225,
+    "FILL": 8,
+    "POUR": 14,
+    "PAD": 693
+   },
+   "raw_hard": 470,
+   "dispositioned_hard": 470,
+   "unchanged_hard": true,
+   "raw": {
+    "findings": 1385,
+    "HARD": 470,
+    "WARN": 915,
+    "INFO": 0,
+    "dispositions": {
+     "unclassified": 1385
+    },
+    "multi_label_findings": 0,
+    "multi_label_hard": 0,
+    "pour_outline_unresolved_findings": 0,
+    "pour_outline_unresolved_hard": 0,
+    "both_multi_label_and_pour_outline_hard": 0,
+    "preexisting_pour_warn": 915
+   },
+   "dispositioned": {
+    "findings": 1385,
+    "HARD": 470,
+    "WARN": 915,
+    "INFO": 0,
+    "dispositions": {
+     "foreign_net_hard": 46,
+     "multi_label_island__pour_outline_review": 62,
+     "multi_label_island_review": 362,
+     "pour_clearance_assumed_warn": 915
+    },
+    "multi_label_findings": 1339,
+    "multi_label_hard": 424,
+    "pour_outline_unresolved_findings": 62,
+    "pour_outline_unresolved_hard": 62,
+    "both_multi_label_and_pour_outline_hard": 62,
+    "preexisting_pour_warn": 915
+   }
+  },
+  {
+   "board": "huangshanpai-sf32-4L.epru",
+   "elements": 3069,
+   "element_counts": {
+    "VIA": 458,
+    "LINE": 2120,
+    "POUR": 17,
+    "PAD": 474
+   },
+   "raw_hard": 2007,
+   "dispositioned_hard": 2007,
+   "unchanged_hard": true,
+   "raw": {
+    "findings": 3074,
+    "HARD": 2007,
+    "WARN": 1067,
+    "INFO": 0,
+    "dispositions": {
+     "unclassified": 3074
+    },
+    "multi_label_findings": 0,
+    "multi_label_hard": 0,
+    "pour_outline_unresolved_findings": 0,
+    "pour_outline_unresolved_hard": 0,
+    "both_multi_label_and_pour_outline_hard": 0,
+    "preexisting_pour_warn": 1067
+   },
+   "dispositioned": {
+    "findings": 3074,
+    "HARD": 2007,
+    "WARN": 1067,
+    "INFO": 0,
+    "dispositions": {
+     "foreign_net_hard": 71,
+     "multi_label_island__pour_outline_review": 161,
+     "multi_label_island_review": 1775,
+     "pour_clearance_assumed_warn": 1067
+    },
+    "multi_label_findings": 3003,
+    "multi_label_hard": 1936,
+    "pour_outline_unresolved_findings": 161,
+    "pour_outline_unresolved_hard": 161,
+    "both_multi_label_and_pour_outline_hard": 161,
+    "preexisting_pour_warn": 1067
+   }
+  },
+  {
+   "board": "liangshanpai-skystar.epru",
+   "elements": 2818,
+   "element_counts": {
+    "VIA": 686,
+    "LINE": 1800,
+    "FILL": 22,
+    "POUR": 4,
+    "PAD": 306
+   },
+   "raw_hard": 131,
+   "dispositioned_hard": 131,
+   "unchanged_hard": true,
+   "raw": {
+    "findings": 793,
+    "HARD": 131,
+    "WARN": 662,
+    "INFO": 0,
+    "dispositions": {
+     "unclassified": 793
+    },
+    "multi_label_findings": 0,
+    "multi_label_hard": 0,
+    "pour_outline_unresolved_findings": 0,
+    "pour_outline_unresolved_hard": 0,
+    "both_multi_label_and_pour_outline_hard": 0,
+    "preexisting_pour_warn": 662
+   },
+   "dispositioned": {
+    "findings": 793,
+    "HARD": 131,
+    "WARN": 662,
+    "INFO": 0,
+    "dispositions": {
+     "foreign_net_hard": 12,
+     "multi_label_island__pour_outline_review": 37,
+     "multi_label_island_review": 82,
+     "pour_clearance_assumed_warn": 662
+    },
+    "multi_label_findings": 781,
+    "multi_label_hard": 119,
+    "pour_outline_unresolved_findings": 37,
+    "pour_outline_unresolved_hard": 37,
+    "both_multi_label_and_pour_outline_hard": 37,
+    "preexisting_pour_warn": 662
+   }
+  },
+  {
+   "board": "liangshanpai.epru",
+   "elements": 3093,
+   "element_counts": {
+    "VIA": 429,
+    "LINE": 2438,
+    "FILL": 4,
+    "POUR": 9,
+    "PAD": 213
+   },
+   "raw_hard": 191,
+   "dispositioned_hard": 191,
+   "unchanged_hard": true,
+   "raw": {
+    "findings": 969,
+    "HARD": 191,
+    "WARN": 778,
+    "INFO": 0,
+    "dispositions": {
+     "unclassified": 969
+    },
+    "multi_label_findings": 0,
+    "multi_label_hard": 0,
+    "pour_outline_unresolved_findings": 0,
+    "pour_outline_unresolved_hard": 0,
+    "both_multi_label_and_pour_outline_hard": 0,
+    "preexisting_pour_warn": 778
+   },
+   "dispositioned": {
+    "findings": 969,
+    "HARD": 191,
+    "WARN": 778,
+    "INFO": 0,
+    "dispositions": {
+     "foreign_net_hard": 13,
+     "multi_label_island__pour_outline_review": 72,
+     "multi_label_island_review": 106,
+     "pour_clearance_assumed_warn": 778
+    },
+    "multi_label_findings": 956,
+    "multi_label_hard": 178,
+    "pour_outline_unresolved_findings": 72,
+    "pour_outline_unresolved_hard": 72,
+    "both_multi_label_and_pour_outline_hard": 72,
+    "preexisting_pour_warn": 778
+   }
+  },
+  {
+   "board": "logicpi-fpga-g1.epru",
+   "elements": 11285,
+   "element_counts": {
+    "VIA": 697,
+    "LINE": 9522,
+    "POUR": 12,
+    "FILL": 48,
+    "PAD": 1006
+   },
+   "raw_hard": 1315,
+   "dispositioned_hard": 1315,
+   "unchanged_hard": true,
+   "raw": {
+    "findings": 5224,
+    "HARD": 1315,
+    "WARN": 3909,
+    "INFO": 0,
+    "dispositions": {
+     "unclassified": 5224
+    },
+    "multi_label_findings": 0,
+    "multi_label_hard": 0,
+    "pour_outline_unresolved_findings": 0,
+    "pour_outline_unresolved_hard": 0,
+    "both_multi_label_and_pour_outline_hard": 0,
+    "preexisting_pour_warn": 3909
+   },
+   "dispositioned": {
+    "findings": 5224,
+    "HARD": 1315,
+    "WARN": 3909,
+    "INFO": 0,
+    "dispositions": {
+     "foreign_net_hard": 41,
+     "multi_label_island__pour_outline_review": 148,
+     "multi_label_island_review": 1126,
+     "pour_clearance_assumed_warn": 3909
+    },
+    "multi_label_findings": 5183,
+    "multi_label_hard": 1274,
+    "pour_outline_unresolved_findings": 148,
+    "pour_outline_unresolved_hard": 148,
+    "both_multi_label_and_pour_outline_hard": 148,
+    "preexisting_pour_warn": 3909
+   }
+  },
+  {
+   "board": "logicpi-z1-2L.epru",
+   "elements": 1875,
+   "element_counts": {
+    "VIA": 266,
+    "LINE": 1273,
+    "POUR": 7,
+    "PAD": 329
+   },
+   "raw_hard": 213,
+   "dispositioned_hard": 213,
+   "unchanged_hard": true,
+   "raw": {
+    "findings": 595,
+    "HARD": 213,
+    "WARN": 382,
+    "INFO": 0,
+    "dispositions": {
+     "unclassified": 595
+    },
+    "multi_label_findings": 0,
+    "multi_label_hard": 0,
+    "pour_outline_unresolved_findings": 0,
+    "pour_outline_unresolved_hard": 0,
+    "both_multi_label_and_pour_outline_hard": 0,
+    "preexisting_pour_warn": 382
+   },
+   "dispositioned": {
+    "findings": 595,
+    "HARD": 213,
+    "WARN": 382,
+    "INFO": 0,
+    "dispositions": {
+     "foreign_net_hard": 13,
+     "multi_label_island__pour_outline_review": 41,
+     "multi_label_island_review": 159,
+     "pour_clearance_assumed_warn": 382
+    },
+    "multi_label_findings": 582,
+    "multi_label_hard": 200,
+    "pour_outline_unresolved_findings": 41,
+    "pour_outline_unresolved_hard": 41,
+    "both_multi_label_and_pour_outline_hard": 41,
+    "preexisting_pour_warn": 382
+   }
+  },
+  {
+   "board": "lushanpai-k230-6L.epru",
+   "elements": 8448,
+   "element_counts": {
+    "VIA": 1312,
+    "LINE": 5534,
+    "POUR": 53,
+    "PAD": 1549
+   },
+   "raw_hard": 1745,
+   "dispositioned_hard": 1745,
+   "unchanged_hard": true,
+   "raw": {
+    "findings": 4276,
+    "HARD": 1745,
+    "WARN": 2531,
+    "INFO": 0,
+    "dispositions": {
+     "unclassified": 4276
+    },
+    "multi_label_findings": 0,
+    "multi_label_hard": 0,
+    "pour_outline_unresolved_findings": 0,
+    "pour_outline_unresolved_hard": 0,
+    "both_multi_label_and_pour_outline_hard": 0,
+    "preexisting_pour_warn": 2531
+   },
+   "dispositioned": {
+    "findings": 4276,
+    "HARD": 1745,
+    "WARN": 2531,
+    "INFO": 0,
+    "dispositions": {
+     "foreign_net_hard": 34,
+     "multi_label_island__pour_outline_review": 307,
+     "multi_label_island_review": 1404,
+     "pour_clearance_assumed_warn": 2531
+    },
+    "multi_label_findings": 4242,
+    "multi_label_hard": 1711,
+    "pour_outline_unresolved_findings": 307,
+    "pour_outline_unresolved_hard": 307,
+    "both_multi_label_and_pour_outline_hard": 307,
+    "preexisting_pour_warn": 2531
+   }
+  },
+  {
+   "board": "pix-esp32p4-6L.epru",
+   "elements": 2422,
+   "element_counts": {
+    "LINE": 1749,
+    "VIA": 237,
+    "POUR": 28,
+    "PAD": 408
+   },
+   "raw_hard": 1257,
+   "dispositioned_hard": 1257,
+   "unchanged_hard": true,
+   "raw": {
+    "findings": 2858,
+    "HARD": 1257,
+    "WARN": 1601,
+    "INFO": 0,
+    "dispositions": {
+     "unclassified": 2858
+    },
+    "multi_label_findings": 0,
+    "multi_label_hard": 0,
+    "pour_outline_unresolved_findings": 0,
+    "pour_outline_unresolved_hard": 0,
+    "both_multi_label_and_pour_outline_hard": 0,
+    "preexisting_pour_warn": 1601
+   },
+   "dispositioned": {
+    "findings": 2858,
+    "HARD": 1257,
+    "WARN": 1601,
+    "INFO": 0,
+    "dispositions": {
+     "multi_label_island__pour_outline_review": 367,
+     "multi_label_island_review": 890,
+     "pour_clearance_assumed_warn": 1601
+    },
+    "multi_label_findings": 2858,
+    "multi_label_hard": 1257,
+    "pour_outline_unresolved_findings": 367,
+    "pour_outline_unresolved_hard": 367,
+    "both_multi_label_and_pour_outline_hard": 367,
+    "preexisting_pour_warn": 1601
+   }
+  },
+  {
+   "board": "stm32f103c8t6.epru",
+   "elements": 667,
+   "element_counts": {
+    "VIA": 85,
+    "LINE": 464,
+    "POUR": 4,
+    "PAD": 114
+   },
+   "raw_hard": 69,
+   "dispositioned_hard": 69,
+   "unchanged_hard": true,
+   "raw": {
+    "findings": 183,
+    "HARD": 69,
+    "WARN": 114,
+    "INFO": 0,
+    "dispositions": {
+     "unclassified": 183
+    },
+    "multi_label_findings": 0,
+    "multi_label_hard": 0,
+    "pour_outline_unresolved_findings": 0,
+    "pour_outline_unresolved_hard": 0,
+    "both_multi_label_and_pour_outline_hard": 0,
+    "preexisting_pour_warn": 114
+   },
+   "dispositioned": {
+    "findings": 183,
+    "HARD": 69,
+    "WARN": 114,
+    "INFO": 0,
+    "dispositions": {
+     "foreign_net_hard": 6,
+     "multi_label_island__pour_outline_review": 21,
+     "multi_label_island_review": 42,
+     "pour_clearance_assumed_warn": 114
+    },
+    "multi_label_findings": 177,
+    "multi_label_hard": 63,
+    "pour_outline_unresolved_findings": 21,
+    "pour_outline_unresolved_hard": 21,
+    "both_multi_label_and_pour_outline_hard": 21,
+    "preexisting_pour_warn": 114
+   }
+  },
+  {
+   "board": "tiankongxing-screen-2L.epru",
+   "elements": 1501,
+   "element_counts": {
+    "VIA": 312,
+    "LINE": 1055,
+    "POUR": 2,
+    "PAD": 132
+   },
+   "raw_hard": 165,
+   "dispositioned_hard": 165,
+   "unchanged_hard": true,
+   "raw": {
+    "findings": 375,
+    "HARD": 165,
+    "WARN": 210,
+    "INFO": 0,
+    "dispositions": {
+     "unclassified": 375
+    },
+    "multi_label_findings": 0,
+    "multi_label_hard": 0,
+    "pour_outline_unresolved_findings": 0,
+    "pour_outline_unresolved_hard": 0,
+    "both_multi_label_and_pour_outline_hard": 0,
+    "preexisting_pour_warn": 210
+   },
+   "dispositioned": {
+    "findings": 375,
+    "HARD": 165,
+    "WARN": 210,
+    "INFO": 0,
+    "dispositions": {
+     "foreign_net_hard": 14,
+     "multi_label_island__pour_outline_review": 48,
+     "multi_label_island_review": 103,
+     "pour_clearance_assumed_warn": 210
+    },
+    "multi_label_findings": 361,
+    "multi_label_hard": 151,
+    "pour_outline_unresolved_findings": 48,
+    "pour_outline_unresolved_hard": 48,
+    "both_multi_label_and_pour_outline_hard": 48,
+    "preexisting_pour_warn": 210
+   }
+  }
+ ]
+}
