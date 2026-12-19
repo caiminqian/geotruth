@@ -6,13 +6,30 @@
 check3/PourFinding 的最小字段。
 """
 
+import json
 import sys
+import tempfile
 from pathlib import Path
 from types import SimpleNamespace
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
 from geotruth import attribute
+
+
+class _FakeHTTPResponse:
+    def __init__(self, payload):
+        self._bytes = json.dumps(payload).encode("utf-8")
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc_info):
+        return False
+
+    def read(self):
+        return self._bytes
 
 
 def _finding(kind="FOREIGN_NET_SHORT", **detail):
@@ -184,6 +201,167 @@ def test_mapping_finding_prefers_top_level_level():
                           if item.evidence_id == "ev-level")
     assert level_evidence.data["level"] == "WARN"
     assert "foreign_net_contact" in _cause_ids(tree)
+
+
+def _capture_bohrium_opener(payload):
+    calls = []
+
+    def opener(request, timeout=None):
+        calls.append((request, timeout))
+        return _FakeHTTPResponse(payload)
+
+    return opener, calls
+
+
+def test_bohrium_model_sends_constrained_request_and_parses_code_fenced_json():
+    evidence = (
+        attribute.Evidence(
+            "ev-geometry", "xy-projected geometry",
+            "XY projection geometry.", {"clearance": 0.0},
+        ),
+        attribute.Evidence(
+            "ev-nets", "declared-net labels",
+            "Declared net labels.", {"net_a": "GND", "net_b": "3V3"},
+        ),
+    )
+    request = attribute.AttributionRequest("FOREIGN_NET_SHORT", evidence)
+    opener, calls = _capture_bohrium_opener({
+        "choices": [{
+            "message": {
+                "content": (
+                    "```json\n"
+                    '{"candidates":[{"cause_id":"model-contact",'
+                    '"claim":"模型候选：两个已声明网络在 XY 投影下接触",'
+                    '"evidence_ids":["ev-geometry","ev-nets"],'
+                    '"action":"inspect_geometry"}]}\n'
+                    "```"
+                ),
+            },
+        }],
+    })
+    model = attribute.BohriumAttributionModel(
+        api_key="test-key",
+        base_url="https://example.test/v1",
+        opener=opener,
+    )
+
+    result = model.propose(request)
+
+    request_obj, timeout = calls[0]
+    assert request_obj.full_url == "https://example.test/v1/chat/completions"
+    assert timeout == 120.0
+    assert request_obj.get_header("Authorization") == "Bearer test-key"
+    body = json.loads(request_obj.data.decode("utf-8"))
+    assert body["model"] == attribute.DEFAULT_BOHRIUM_MODEL == "deepseek-v4.1-flash-1214"
+    assert body["thinking"] == {"type": "disabled"}
+    assert body["temperature"] == 0.0
+    assert "ev-geometry" in body["messages"][1]["content"]
+    assert "ev-nets" in body["messages"][1]["content"]
+    assert result["source"] == "bohrium-model:deepseek-v4.1-flash-1214"
+    candidate = result["candidates"][0]
+    assert candidate["cause_id"] == "model-contact"
+    assert candidate["action"] == "inspect_geometry"
+    assert candidate["evidence_ids"] == ["ev-geometry", "ev-nets"]
+
+
+def test_model_candidates_are_added_without_changing_finding_attributes():
+    finding = _finding(
+        kind="FOREIGN_NET_SHORT",
+        kind_a="LINE",
+        kind_b="PAD",
+        net_a="GND",
+        net_b="3V3",
+        clearance=0.0,
+    )
+
+    class _Model:
+        def propose(self, request):
+            return {
+                "candidates": [{
+                    "cause_id": "vendor-contact",
+                    "claim": "供应商模型给出的候选解释",
+                    "evidence_ids": ["ev-geometry", "ev-nets"],
+                    "action": "inspect_geometry",
+                }],
+            }
+
+    tree = attribute.attribute_finding(finding, model=_Model())
+
+    assert tree.source == "external-model-layer"
+    assert _cause_ids(tree) == ["vendor-contact"]
+    contact = tree.candidate_leaves()[0]
+    assert contact.action is attribute.Action.INSPECT_GEOMETRY
+    assert set(contact.evidence_ids) <= {item.evidence_id for item in tree.evidence}
+    assert finding.level == "HARD"
+
+
+def test_unknown_evidence_id_falls_back_to_deterministic_tree():
+    finding = _finding(
+        kind="FOREIGN_NET_SHORT",
+        kind_a="LINE",
+        kind_b="PAD",
+        net_a="GND",
+        net_b="3V3",
+        clearance=0.0,
+    )
+
+    class _BadEvidenceModel:
+        def propose(self, request):
+            return {"candidates": [{
+                "cause_id": "hallucinated",
+                "claim": "引用了一个不存在的证据",
+                "evidence_ids": ["ev-model-memory"],
+                "action": "inspect_geometry",
+            }]}
+
+    tree = attribute.attribute_finding(finding, model=_BadEvidenceModel())
+
+    assert tree.source == "deterministic-rule-layer"
+    assert _cause_ids(tree) == ["foreign_net_contact"]
+
+
+def test_unknown_closed_enum_action_falls_back_to_deterministic_tree():
+    finding = _finding(kind="FOREIGN_NET_SHORT", clearance=0.0)
+
+    class _BadActionModel:
+        def propose(self, request):
+            return {"candidates": [{
+                "cause_id": "dangerous",
+                "claim": "不要删除 finding",
+                "evidence_ids": ["ev-geometry"],
+                "action": "delete_finding",
+            }]}
+
+    tree = attribute.attribute_finding(finding, model=_BadActionModel())
+
+    assert tree.source == "deterministic-rule-layer"
+    assert _cause_ids(tree) == ["foreign_net_contact"]
+
+
+def test_transport_failure_falls_back_to_deterministic_tree():
+    finding = _finding(kind="FOREIGN_NET_SHORT", net_a="GND", net_b="3V3")
+
+    class _OfflineModel:
+        def propose(self, request):
+            raise OSError("network unavailable")
+
+    tree = attribute.attribute_finding(finding, model=_OfflineModel())
+
+    assert tree.source == "deterministic-rule-layer"
+    assert _cause_ids(tree) == ["unmatched_finding_shape"]
+
+
+def test_api_key_can_be_loaded_from_the_opencode_env_file():
+    with tempfile.TemporaryDirectory() as directory:
+        path = Path(directory) / ".env"
+        path.write_text(
+            '# local runtime override\nBOHRIUM_API_KEY="file-key"\n',
+            encoding="utf-8",
+        )
+        assert attribute.load_bohrium_api_key(environ={}, env_path=path) == "file-key"
+        assert attribute.load_bohrium_api_key(
+            environ={"BOHRIUM_API_KEY": "process-key"}, env_path=path
+        ) == "process-key"
 
 
 if __name__ == "__main__":
