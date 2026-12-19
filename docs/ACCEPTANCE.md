@@ -41,8 +41,8 @@
 | 项目 | 当前值 |
 |---|---|
 | 测试脚本 | **17** 个 `tests/test_*.py`（纯 Python runner） |
-| 测试函数 | **130** 个 `def test_*` |
-| 最近全量结果（2026-12-18） | **17/17 脚本退出码 0；130/130 通过；0 failures**（逐脚本复跑，非仅 smoke） |
+| 测试函数 | **136** 个 `def test_*` |
+| 最近全量结果（2026-12-19） | **17/17 脚本退出码 0；136/136 通过；0 failures**（逐脚本复跑，非仅 smoke） |
 | golden 基线 | `tests/test_golden.py`：Demo PCB 12 元素（7 LINE / 1 VIA / 4 PAD）、0 finding，保持不变 |
 | 已知边界 | 本机无 `pytest`；文档中的 `python3 -m pytest` 为环境备用命令，当前验收用 `for t in tests/test_*.py; do PYTHONPATH=src python3 "$t"; done` |
 
