@@ -4,8 +4,13 @@
 非网络图形的铜图元还原成线段、圆（过孔）或多边形（焊盘 / 铺铜），逐对
 计算最小间距，并给出两种发现：
 
-- ``FOREIGN_NET_SHORT``：异网元素实际接触或重叠（XY 投影间距 <= 0）；
+- ``FOREIGN_NET_SHORT``：异网元素实际接触或重叠（铜包络间距 <= 0）；
 - ``SPACING_VIOLATION``：异网间距 > 0 但小于给定的最小间距阈值。
+
+LINE 走线的间距一律按铜包络计算：两个 LINE 相对时为中心线距离减去
+两个 ``LINE.width / 2``，LINE 与圆/多边形相对时为中心线到铜包络的
+距离再减去 ``LINE.width / 2``。``width`` 缺失或为 0 的源记录仍按零
+宽度处理，不臆造铜皮。阈值本身没有任何调整。
 
 同网元素永远不报。只有同一个物理铜层才进行间距比较；带 ``layerId`` 为
 12（MULTI）且 ``plated=True`` 的通孔 / 多层焊盘除外，它是贯穿铜柱，按覆盖
@@ -183,8 +188,8 @@ L2/L5 不是同层判定对象。POUR 参与同一套 `FOREIGN_NET_SHORT` /
 - VIA/圆形过孔：取 ``viaDiameter / 2``；``VIA`` 记录本身没有 ``layerId``
   （``layer_a`` 为 ``null``），但 ``layers`` 已列出全部铜层；
 - LINE 走线：取线段到 POUR 边框的最短距离减去 ``LINE.width / 2``；
-  只有线宽存在时才把线心距换算成铜包络距离。``LINE.width`` 来自源
-  记录，单位 mil，也是后续报告的铜宽证据。
+  宽度缺失或为 0 时仍按零宽度中心线处理，而不是猜测铜皮。``LINE.width``
+  来自源记录，单位 mil，也是后续报告的铜宽证据。
 
 完全落入但剩余余量小于 keepout、POUR 边界切穿元素/部分落入、LINE
 沿 POUR 边界或越过边界、以及不同网络 POUR 之间的直接相交仍保持
@@ -798,8 +803,8 @@ class Segment:
     kind: str = "LINE"
     # 覆盖的若干物理铜层；为空时回退到 ``layer``，仅表示“那一层”。
     layers: tuple[int, ...] = ()
-    # 圆/多边形都没有线宽；LINE 的铜包络宽度（mil），POUR 避让余量
-    # 与线宽夹角判定用。缺省 0 只表示源文件没有给宽度。
+    # LINE 的铜包络宽度（mil）。间距/接触判定用它把中心线换算成铜皮边缘；
+    # 缺省 0 只表示源文件没有给宽度，此时按零宽度中心线处理。
     width: float = 0.0
 
 
@@ -1370,11 +1375,28 @@ def _layers_compatible(a, b) -> bool:
     return bool(la & lb)
 
 
+def _line_half_width(element) -> float:
+    """LINE 单侧铜半宽（mil）。
+
+    ``Segment.width`` 为 0 只表示源记录没有给宽度；这类记录仍按零宽度
+    中心线参与判定，避免把字段缺失伪装成无限细的铜皮。
+    """
+    return max(0.0, float(element.width)) / 2.0
+
+
 def _element_bbox(element) -> tuple[float, float, float, float]:
-    """返回 ``(min_x, min_y, max_x, max_y)`` 的几何包围盒。"""
+    """返回 ``(min_x, min_y, max_x, max_y)`` 的几何包围盒。
+
+    LINE 的包围盒包含半宽铜皮；这只用于候选粗筛，最终仍由精确距离函数
+    判定。只按中心线包围盒会漏掉“中心线距阈值稍远、但宽线铜皮已接触”
+    的宽线，因此这里围绕中心线、外扩一个半宽。
+    """
     if isinstance(element, Segment):
-        xs = (element.a[0], element.b[0])
-        ys = (element.a[1], element.b[1])
+        half = _line_half_width(element)
+        xs = (min(element.a[0], element.b[0]) - half,
+              max(element.a[0], element.b[0]) + half)
+        ys = (min(element.a[1], element.b[1]) - half,
+              max(element.a[1], element.b[1]) + half)
     elif isinstance(element, Circle):
         cx, cy = element.center
         xs = (cx - element.radius, cx + element.radius)
@@ -1444,20 +1466,28 @@ def _candidate_indices(elements: Sequence, threshold: float) -> list[set[int]]:
 
 
 def _distance(a, b) -> float:
+    # LINE 的几何对象是“线中心线”；间距判定必须使用它的铜包络，
+    # 即中心线距离减去两侧（或两端各自的）半宽。宽度为 0 或记录缺失时
+    # 仍按零宽度处理，不猜测或臆造铜皮。
     if isinstance(a, Segment) and isinstance(b, Segment):
-        return _segment_segment_distance(a.a, a.b, b.a, b.b)
+        return (_segment_segment_distance(a.a, a.b, b.a, b.b)
+                - _line_half_width(a) - _line_half_width(b))
     if isinstance(a, Circle) and isinstance(b, Circle):
         return _circle_circle_distance(a.center, a.radius, b.center, b.radius)
     if isinstance(a, Segment) and isinstance(b, Circle):
-        return _segment_circle_annulus_gap(a.a, a.b, b.center, b.radius,
+        return (_segment_circle_annulus_gap(a.a, a.b, b.center, b.radius,
                                            b.hole_radius)
+                - _line_half_width(a))
     if isinstance(a, Circle) and isinstance(b, Segment):
-        return _segment_circle_annulus_gap(b.a, b.b, a.center, a.radius,
+        return (_segment_circle_annulus_gap(b.a, b.b, a.center, a.radius,
                                            a.hole_radius)
+                - _line_half_width(b))
     if isinstance(a, Polygon) and isinstance(b, Segment):
-        return _segment_polygon_distance(b.a, b.b, a.points)
+        return (_segment_polygon_distance(b.a, b.b, a.points)
+                - _line_half_width(b))
     if isinstance(a, Segment) and isinstance(b, Polygon):
-        return _segment_polygon_distance(a.a, a.b, b.points)
+        return (_segment_polygon_distance(a.a, a.b, b.points)
+                - _line_half_width(a))
     if isinstance(a, Polygon) and isinstance(b, Circle):
         return _polygon_circle_annulus_gap(a.points, b.center, b.radius,
                                             b.hole_radius)
