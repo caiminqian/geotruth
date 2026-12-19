@@ -1,5 +1,7 @@
 # HARD8 残留 HARD 分类台账
 
+> **2026-12-19 补记（15 板口径）**：语料扩至 15 板后全量复跑（`reports/corpus15-20261219.json`）：51,776 元素、28,003 finding、raw HARD = dispositioned HARD = **10,811**，三类账 `foreign_net_hard` 501（4.6%）+ `multi_label_island_review` 8,606 + `multi_label_island__pour_outline_review` 1,704 = 10,811，WARN 17,192，已裁决确认短路仍为 **0**。下文逐条台账为 2026-12-17 七板快照（2,775），保留为历史证据，不再是当前总口径；当前总口径以本补记与验收表 v2 为准。
+
 - 台账日期：2026-12-18。
 - 数据快照：`reports/hard8_analysis.json` 与 `reports/hard8_findings.csv`（2026-12-17 复扫生成，七块真实板，同一份 `min_spacing=6.0 mil` / `pour_clearance=6.0 mil` 口径）。
 - 台账用途：把 raw HARD **2,775** 逐条分配到可复核的证据类别；**不新增 HARD→WARN 规则，也不把几何候选升级成「已确认短路」**。
