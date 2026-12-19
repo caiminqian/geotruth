@@ -5,9 +5,11 @@
 - 候选原因来自一棵有明确根节点的树，先由确定性规则铺出；
 - 每条候选只允许引用本 finding 的 evidence id，不接受「凭空记忆」
   式的证据；
-- 建议动作来自封闭枚举，不把模型输出直接变成 shell 命令或静默改分。
-- 本版本的模型侧不是在线调用：规则层先产出候选和 action；模型接口
-  （``AttributionModel``）预留给后续替换，默认不会被调用。
+- 建议动作来自封闭枚举，不把模型输出直接变成 shell 命令或静默改分；
+- 模型侧是显式的可选适配器（``BohriumAttributionModel``）：只有调用方提供
+  model 时才发起请求；模型候选必须引用本次 ``AttributionRequest`` 中出现过的
+  evidence id，且 action 必须落在 ``Action`` 封闭枚举内；任何请求、解析或
+  校验失败都会回退到确定性规则树，不会改变 finding 的 ``level``。
 
 该模块刻意不把几何 finding 自动写成「已确认缺陷」。``FOREIGN_NET_SHORT``
 只说明 XY 投影内接触；真正是否是意外短路还要看 anti-pad、POUR 意图和
@@ -16,9 +18,14 @@
 
 from __future__ import annotations
 
+import json
+import os
+import urllib.error
+import urllib.request
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from enum import Enum
+from pathlib import Path
 from typing import Any, Protocol
 
 # ---------------------------------------------------------------------------
@@ -53,8 +60,368 @@ class Action(str, Enum):
     ESCALATE = "escalate_to_human"
 
 
+DEFAULT_BOHRIUM_MODEL = "deepseek-v4.1-flash-1214"
+DEFAULT_BOHRIUM_BASE_URL = "https://open.bohrium.com/api/v1"
+
+
+class AttributionModelError(RuntimeError):
+    """模型侧响应越过了受约束归因边界，或无法完成一次安全请求。"""
+
+
+class AttributionModelConfigError(AttributionModelError):
+    """缺少模型鉴权或端点配置。"""
+
+
 # ---------------------------------------------------------------------------
 # 候选原因树
+# ---------------------------------------------------------------------------
+
+
+def _read_env_file(path: Path) -> dict[str, str]:
+    """读取简单 ``KEY=value`` 文件；没有引用/转义语义。"""
+    values: dict[str, str] = {}
+    for raw_line in path.read_text(encoding="utf-8", errors="replace").splitlines():
+        line = raw_line.strip()
+        if not line or line.startswith("#"):
+            continue
+        if line.startswith("export "):
+            line = line[len("export "):].lstrip()
+        if "=" not in line:
+            continue
+        key, value = line.split("=", 1)
+        key = key.strip()
+        value = value.strip()
+        if len(value) >= 2 and value[0] == value[-1] and value[0] in ("'", '"'):
+            value = value[1:-1]
+        else:
+            value = value.split(" #", 1)[0].rstrip()
+        if key:
+            values[key] = value
+    return values
+
+
+def load_bohrium_api_key(
+    environ: Mapping[str, str] | None = None,
+    env_path: str | os.PathLike[str] | None = None,
+) -> str:
+    """优先读进程环境；否则读 ``~/.config/opencode/.env``。
+
+    只允许在单次内存中使用返回值，调用方不得把它序列化进报告或测试 fixture。
+    """
+    source = os.environ if environ is None else environ
+    explicit = str(source.get("BOHRIUM_API_KEY", "") or "").strip()
+    if explicit:
+        return explicit
+
+    if env_path is not None:
+        path = Path(env_path)
+    else:
+        configured = os.environ.get("OPENCODE_ENV_PATH")
+        path = Path(configured) if configured else Path.home() / ".config" / "opencode" / ".env"
+    try:
+        if path.is_file():
+            value = _read_env_file(path).get("BOHRIUM_API_KEY", "").strip()
+            if value:
+                return value
+    except OSError:
+        pass
+    raise AttributionModelConfigError(
+        "Bohrium attribution model requires BOHRIUM_API_KEY; set it in the process "
+        "environment or in ~/.config/opencode/.env"
+    )
+
+
+def load_bohrium_base_url(
+    environ: Mapping[str, str] | None = None,
+    config_path: str | os.PathLike[str] | None = None,
+) -> str:
+    """解析 OpenAI-compatible base URL，允许测试/部署显式覆盖。"""
+    source = os.environ if environ is None else environ
+    for name in ("BOHRIUM_BASE_URL", "BOHRIUM_API_BASE"):
+        value = str(source.get(name, "") or "").strip()
+        if value:
+            return value.rstrip("/")
+
+    path = (
+        Path(config_path)
+        if config_path is not None
+        else Path.home() / ".config" / "opencode" / "opencode.json"
+    )
+    try:
+        if path.is_file():
+            raw = json.loads(path.read_text(encoding="utf-8"))
+            provider = raw.get("provider", {}).get("bohrium", {})
+            value = provider.get("options", {}).get("baseURL")
+            if isinstance(value, str) and value:
+                return value.rstrip("/")
+    except (OSError, ValueError, AttributeError, TypeError):
+        pass
+    return DEFAULT_BOHRIUM_BASE_URL
+
+
+def _coerce_action(value: Any) -> Action:
+    """只接受 ``Action`` 成员（或与之一致的字符串/``value`` 包装）。"""
+    if isinstance(value, Action):
+        return value
+    if isinstance(value, Mapping):
+        value = value.get("value", value.get("name"))
+    if value is None:
+        raise AttributionModelError("candidate action is missing")
+    try:
+        return Action(str(value).strip())
+    except ValueError:
+        raise AttributionModelError(f"unknown action {value!r}") from None
+
+
+def normalize_model_proposal(
+    proposal: Mapping[str, Any],
+    request: AttributionRequest,
+) -> tuple[CauseNode, ...]:
+    """把模型 JSON 转成已验证的叶子节点；任何越界引用都拒绝整份结果。"""
+    if not isinstance(proposal, Mapping):
+        raise ValueError("model proposal must be a mapping")
+    raw_candidates = proposal.get("candidates")
+    if raw_candidates is None:
+        if any(key in proposal for key in ("claim", "cause_id", "evidence_ids")):
+            raw_candidates = [proposal]
+        else:
+            raw_candidates = proposal.get("causes")
+    if isinstance(raw_candidates, Mapping):
+        raw_candidates = [raw_candidates]
+    if raw_candidates is None or (
+        isinstance(raw_candidates, (list, tuple)) and not raw_candidates
+    ):
+        raise AttributionModelError("model returned no candidate causes")
+    if not isinstance(raw_candidates, (list, tuple)):
+        raise AttributionModelError("model candidates must be a list")
+
+    known_ids = {item.evidence_id for item in request.evidence}
+    candidates: list[CauseNode] = []
+    for index, raw in enumerate(raw_candidates):
+        if not isinstance(raw, Mapping):
+            raise AttributionModelError("model candidate must be a mapping")
+
+        claim = raw.get("claim")
+        if not isinstance(claim, str) or not claim.strip():
+            raise AttributionModelError("model candidate has no claim text")
+
+        raw_ids = raw.get("evidence_ids")
+        if raw_ids is None:
+            raw_ids = raw.get("evidence")
+        if isinstance(raw_ids, str):
+            raw_ids = [raw_ids]
+        if not isinstance(raw_ids, (list, tuple)) or not raw_ids:
+            raise AttributionModelError("model candidate has no evidence ids")
+
+        evidence_ids: list[str] = []
+        for item in raw_ids:
+            evidence_id = str(item)
+            if evidence_id not in known_ids:
+                raise AttributionModelError(
+                    f"model candidate references unknown evidence {evidence_id!r}"
+                )
+            if evidence_id not in evidence_ids:
+                evidence_ids.append(evidence_id)
+
+        action = _coerce_action(raw.get("action"))
+        cause_id = str(
+            raw.get("cause_id") or raw.get("id") or f"model-candidate-{index + 1}"
+        ).strip()
+        if not cause_id:
+            raise AttributionModelError("model candidate has no cause_id")
+        candidates.append(CauseNode(
+            cause_id=cause_id,
+            claim=claim.strip(),
+            evidence_ids=tuple(evidence_ids),
+            action=action,
+        ))
+    return tuple(candidates)
+
+
+_MODEL_SYSTEM_PROMPT = (
+    "你是 PCB 几何 finding 的归因助手。只返回 JSON 对象，不要 Markdown 或解释。"
+    "候选原因只能引用用户提供的 evidence_id，不得编造、改写或合并 id；"
+    "每条候选必须给出可读的 claim、至少一个本批 evidence id，以及一个闭集动作。"
+    "动作只能是：inspect_geometry、verify_net_declaration、read_implied_copper、"
+    "escalate_to_human。不要输出 shell 命令，不要建议删除 finding，也不要改变 finding 的 level。"
+)
+
+_MODEL_OUTPUT_SCHEMA = {
+    "candidates": [{
+        "cause_id": "string",
+        "claim": "string",
+        "evidence_ids": ["one or more ids from the supplied evidence list"],
+        "action": (
+            "inspect_geometry|verify_net_declaration|"
+            "read_implied_copper|escalate_to_human"
+        ),
+    }],
+}
+
+
+class BohriumAttributionModel:
+    """Bohrium OpenAI-compatible chat-completions 适配器。
+
+    默认使用 ``deepseek-v4.1-flash-1214``。``base_url`` 优先使用显式参数或
+    ``BOHRIUM_BASE_URL``；否则沿用 opencode 配置里的 provider base，最后回退到
+    文档化默认值 ``https://open.bohrium.com/api/v1``。
+    """
+
+    def __init__(
+        self,
+        api_key: str | None = None,
+        base_url: str | None = None,
+        model: str = DEFAULT_BOHRIUM_MODEL,
+        *,
+        timeout: float = 120.0,
+        max_tokens: int = 4000,
+        opener: Any | None = None,
+    ) -> None:
+        key = api_key if api_key is not None else load_bohrium_api_key()
+        key = str(key or "").strip()
+        if not key:
+            raise AttributionModelConfigError("empty BOHRIUM_API_KEY")
+        self._api_key = key
+        self.base_url = (base_url or load_bohrium_base_url()).rstrip("/")
+        self.model = str(model or DEFAULT_BOHRIUM_MODEL)
+        self.timeout = float(timeout)
+        self.max_tokens = int(max_tokens)
+        self._opener = opener
+        self.tree_source = f"bohrium-model:{self.model}"
+
+    def propose(self, request: AttributionRequest) -> Mapping[str, Any]:
+        """发送一次 chat completion，并返回已通过约束校验的候选 JSON。"""
+        messages = [
+            {"role": "system", "content": _MODEL_SYSTEM_PROMPT},
+            {
+                "role": "user",
+                "content": json.dumps({
+                    "finding_kind": request.finding_kind,
+                    "evidence": [item.to_dict() for item in request.evidence],
+                    "output_schema": _MODEL_OUTPUT_SCHEMA,
+                    "instructions": (
+                        "Return only an object that follows output_schema. Use only "
+                        "the evidence_id strings listed above. The action enum is "
+                        "closed; do not invent commands or supply a new level."
+                    ),
+                }, ensure_ascii=False),
+            },
+        ]
+        payload = {
+            "model": self.model,
+            "messages": messages,
+            "temperature": 0.0,
+            "max_tokens": self.max_tokens,
+            "stream": False,
+            "thinking": {"type": "disabled"},
+        }
+        try:
+            response = self._request_json(payload)
+        except urllib.error.HTTPError as exc:
+            raise AttributionModelError(f"Bohrium request failed with HTTP {exc.code}") from None
+        proposal = self._proposal_from_response(response, request)
+        candidates = normalize_model_proposal(proposal, request)
+        return {
+            "source": self.tree_source,
+            "candidates": [node.to_dict() for node in candidates],
+        }
+
+    def _request_json(self, payload: Mapping[str, Any]) -> Any:
+        body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+        request = urllib.request.Request(
+            self.base_url + "/chat/completions",
+            data=body,
+            headers={
+                "Content-Type": "application/json",
+                "Accept": "application/json",
+                "Authorization": f"Bearer {self._api_key}",
+            },
+            method="POST",
+        )
+        opener = self._opener or urllib.request.urlopen
+        try:
+            response = opener(request, timeout=self.timeout)
+        except TypeError:
+            # 便于测试的 opener 不一定接受 timeout 关键字；网络层 TypeError 仍会
+            # 在 propose() 中被统一转换成可回退的 AttributionModelError。
+            response = opener(request)
+        try:
+            raw = response.read()
+        except AttributeError:
+            if hasattr(response, "__enter__"):
+                with response as entered:
+                    raw = entered.read()
+            else:
+                raise AttributionModelError("Bohrium response is not readable")
+        if isinstance(raw, str):
+            text = raw
+        else:
+            text = bytes(raw).decode("utf-8", errors="replace")
+        try:
+            return json.loads(text)
+        except ValueError:
+            raise AttributionModelError("Bohrium returned invalid JSON") from None
+
+    @staticmethod
+    def _proposal_from_response(data: Any, request: AttributionRequest) -> Mapping[str, Any]:
+        if not isinstance(data, Mapping):
+            raise AttributionModelError("Bohrium response is not a JSON object")
+        choices = data.get("choices")
+        if choices:
+            choice = choices[0]
+            if not isinstance(choice, Mapping):
+                raise AttributionModelError("Bohrium response has an invalid choice")
+            message = choice.get("message")
+            if not isinstance(message, Mapping):
+                raise AttributionModelError("Bohrium response has no message")
+            text = message.get("content")
+            if isinstance(text, list):
+                parts: list[str] = []
+                for part in text:
+                    if isinstance(part, str):
+                        parts.append(part)
+                    elif isinstance(part, Mapping) and isinstance(part.get("text"), str):
+                        parts.append(part["text"])
+                text = "".join(parts)
+            if not isinstance(text, str) or not text.strip():
+                if any(key in data for key in ("candidates", "cause_id", "claims")):
+                    return data
+                raise AttributionModelError("Bohrium response message is empty")
+            return _loads_json_or_fenced(text)
+
+        # 有些兼容网关直接返回对象；保留这条路径只用于测试/简单代理平面。
+        if any(key in data for key in ("candidates", "cause_id", "claims")):
+            return data
+        raise AttributionModelError("Bohrium response has no usable message")
+
+
+def _loads_json_or_fenced(text: str) -> Mapping[str, Any]:
+    cleaned = text.strip()
+    if cleaned.startswith("```"):
+        lines = cleaned.splitlines()
+        if lines and lines[0].startswith("```"):
+            lines = lines[1:]
+        if lines and lines[-1].strip() == "```":
+            lines = lines[:-1]
+        cleaned = "\n".join(lines).strip()
+    try:
+        value = json.loads(cleaned)
+    except ValueError:
+        start = cleaned.find("{")
+        end = cleaned.rfind("}")
+        if start < 0 or end <= start:
+            raise AttributionModelError("model response contains no JSON object") from None
+        try:
+            value = json.loads(cleaned[start:end + 1])
+        except ValueError:
+            raise AttributionModelError("model response contains invalid JSON") from None
+    if not isinstance(value, Mapping):
+        raise AttributionModelError("model response is not a JSON object")
+    return value
+
+
+# ---------------------------------------------------------------------------
+# 确定性候选规则与模型回退
 # ---------------------------------------------------------------------------
 
 
@@ -149,7 +516,7 @@ class AttributionModel(Protocol):
     """可选模型侧。未提供时只使用下面的确定性规则层。"""
 
     def propose(self, request: AttributionRequest) -> Mapping[str, Any]:
-        """返回可选的归因提示；当前实现不消费该输出。"""
+        """返回可选的归因提示；实现方必须遵守 ``normalize_model_proposal``。"""
         raise NotImplementedError
 
 
@@ -377,7 +744,44 @@ def build_deterministic_tree(finding: object) -> AttributionTree:
     return AttributionTree(_kind(finding), root, evidence)
 
 
-def attribute_finding(finding: object) -> AttributionTree:
-    """对单条 finding 做确定性归因；不调用模型。"""
+def attribute_finding(
+    finding: object,
+    model: AttributionModel | None = None,
+) -> AttributionTree:
+    """对单条 finding 做归因；未提供 model 时只跑确定性规则层。
 
-    return build_deterministic_tree(finding)
+    传入 model 时先请求该模型，再用 ``normalize_model_proposal`` 的同一套约束
+    校验；只要请求、JSON 或候选结构有任何不合法项，就直接返回规则层树。
+    """
+    if model is None:
+        return build_deterministic_tree(finding)
+    return attribute_finding_with_model(finding, model)
+
+
+def attribute_finding_with_model(
+    finding: object,
+    model: AttributionModel,
+) -> AttributionTree:
+    """可选模型候选 + 完整失败回退；不改变 finding 的 level。"""
+    deterministic = build_deterministic_tree(finding)
+    try:
+        request = AttributionRequest(_kind(finding), build_evidence(finding))
+        proposal = model.propose(request)
+        candidates = normalize_model_proposal(proposal, request)
+    except Exception:
+        # 瞬时错误、鉴权错误、非 JSON、幻觉 evidence id、未知 action 等一律
+        # 回退；归因层不能让一次模型调用打断主检查报告。
+        return deterministic
+    if not candidates:
+        return deterministic
+
+    root = CauseNode(
+        "finding-context",
+        "下面只是从同一批几何/声明证据派生的候选解释；模型只整理候选文本，"
+        "不改变 finding.level，也不把候选当作已确认根因。",
+        children=candidates,
+    )
+    source = getattr(model, "tree_source", None)
+    if not isinstance(source, str) or not source:
+        source = "external-model-layer"
+    return AttributionTree(_kind(finding), root, request.evidence, source=source)
