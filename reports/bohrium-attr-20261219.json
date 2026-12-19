@@ -1,0 +1,377 @@
+{
+  "date": "2026-12-19",
+  "endpoint": "https://open.bohrium.com/openapi/model-gateway/v1/chat/completions",
+  "sample_finding": {
+    "kind": "FOREIGN_NET_SHORT",
+    "level": "HARD",
+    "detail": {
+      "kind_a": "LINE",
+      "kind_b": "PAD",
+      "net_a": "GND",
+      "net_b": "3V3",
+      "clearance": 0.0
+    }
+  },
+  "evidence_ids": [
+    "ev-geometry",
+    "ev-nets",
+    "ev-level"
+  ],
+  "expected": "candidates only cite supplied evidence_ids; action in closed enum; level unchanged",
+  "results": [
+    {
+      "model": "qwen4-max",
+      "ok": true,
+      "source": "bohrium-model:qwen4-max",
+      "candidates": [
+        {
+          "cause_id": "c1",
+          "claim": "LINE 与 PAD 在 XY 投影下净距为 0.0，可能确实存在物理接触或重叠，构成 GND 与 3V3 之间的短路。",
+          "evidence_ids": [
+            "ev-geometry",
+            "ev-nets"
+          ],
+          "children": [],
+          "action": "inspect_geometry"
+        },
+        {
+          "cause_id": "c2",
+          "claim": "GND 与 3V3 的网络标签可能标注错误（例如 PAD 或 LINE 被赋予了错误的 net），导致检查器误判为异网短路；标签本身不构成电气连通证明。",
+          "evidence_ids": [
+            "ev-nets"
+          ],
+          "children": [],
+          "action": "verify_net_declaration"
+        },
+        {
+          "cause_id": "c3",
+          "claim": "XY 投影未区分层信息，LINE 与 PAD 可能位于不同铜层，投影重合但实际无电气接触；需读取隐含铜层归属以确认是否真正短路。",
+          "evidence_ids": [
+            "ev-geometry"
+          ],
+          "children": [],
+          "action": "read_implied_copper"
+        },
+        {
+          "cause_id": "c4",
+          "claim": "该 finding 为 HARD 级别且缺少 primitive_id、center 坐标及 evidence_tags，现有证据不足以确定根因，需人工介入核实。",
+          "evidence_ids": [
+            "ev-level",
+            "ev-geometry"
+          ],
+          "children": [],
+          "action": "escalate_to_human"
+        }
+      ],
+      "elapsed_s": 7.7,
+      "max_tokens": 800
+    },
+    {
+      "model": "kimi-k3.1-pro",
+      "ok": true,
+      "source": "bohrium-model:kimi-k3.1-pro",
+      "candidates": [
+        {
+          "cause_id": "c1",
+          "claim": "XY 投影显示 LINE 与 PAD 净距为 0，存在几何接触或重叠，可能构成 GND 与 3V3 的短接；但 primitive id 与中心坐标缺失，需先核对实际几何与层信息。",
+          "evidence_ids": [
+            "ev-geometry",
+            "ev-nets"
+          ],
+          "children": [],
+          "action": "inspect_geometry"
+        },
+        {
+          "cause_id": "c2",
+          "claim": "声明网络为 GND 与 3V3，标签本身不证明电气连通，需核实两图元的网络声明是否准确、是否存在误标或隐式连接。",
+          "evidence_ids": [
+            "ev-nets",
+            "ev-geometry"
+          ],
+          "children": [],
+          "action": "verify_net_declaration"
+        },
+        {
+          "cause_id": "c3",
+          "claim": "在几何与网络声明核实前，不能排除铜皮、焊盘连接或其他隐式铜箔造成的实际跨网短接，需要读取相关隐含铜箔连通关系。",
+          "evidence_ids": [
+            "ev-geometry",
+            "ev-nets"
+          ],
+          "children": [],
+          "action": "read_implied_copper"
+        }
+      ],
+      "elapsed_s": 7.9,
+      "max_tokens": 800
+    },
+    {
+      "model": "mimo-v2.6-pro",
+      "ok": true,
+      "source": "bohrium-model:mimo-v2.6-pro",
+      "candidates": [
+        {
+          "cause_id": "foreign-net-short-geometry-overlap",
+          "claim": "XY 投影下 LINE 与 PAD 净距为 0.0，提示两图元在投影上重叠，可能构成 GND 与 3V3 之间的短路。",
+          "evidence_ids": [
+            "ev-geometry",
+            "ev-nets"
+          ],
+          "children": [],
+          "action": "inspect_geometry"
+        },
+        {
+          "cause_id": "foreign-net-short-net-label-mismatch",
+          "claim": "声明网络标签为 GND 与 3V3，但标签本身不等于电气连通证明，需核实网络声明是否正确。",
+          "evidence_ids": [
+            "ev-nets"
+          ],
+          "children": [],
+          "action": "verify_net_declaration"
+        },
+        {
+          "cause_id": "foreign-net-short-implied-copper",
+          "claim": "净距为 0.0 可能由隐含铜（如填充、铺铜或层叠）引起，需读取隐含铜以确认实际连通。",
+          "evidence_ids": [
+            "ev-geometry"
+          ],
+          "children": [],
+          "action": "read_implied_copper"
+        },
+        {
+          "cause_id": "foreign-net-short-hard-level-review",
+          "claim": "检查器给出 HARD 级别且无附加 tag，需人工复核以确认短路判定。",
+          "evidence_ids": [
+            "ev-level"
+          ],
+          "children": [],
+          "action": "escalate_to_human"
+        }
+      ],
+      "elapsed_s": 7.3,
+      "max_tokens": 800
+    },
+    {
+      "model": "minimax-m3.1-flash",
+      "ok": true,
+      "source": "bohrium-model:minimax-m3.1-flash",
+      "candidates": [
+        {
+          "cause_id": "cause-projected-contact",
+          "claim": "XY 投影中 LINE 与 PAD 的净距为 0.0，可能存在几何接触或重叠，需要检查完整几何以确认是否形成异网短路。",
+          "evidence_ids": [
+            "ev-geometry"
+          ],
+          "children": [],
+          "action": "inspect_geometry"
+        },
+        {
+          "cause_id": "cause-net-label-mismatch",
+          "claim": "涉事网络被声明为 GND 与 3V3，但网络标签本身不能证明电气连通，可能是网络声明不准确或对象归属错误。",
+          "evidence_ids": [
+            "ev-nets"
+          ],
+          "children": [],
+          "action": "verify_net_declaration"
+        },
+        {
+          "cause_id": "cause-implied-copper-connection",
+          "claim": "投影几何未提供原语 ID 和中心位置，且无法排除隐含铜连接，需要读取实际铜层连接关系后再判断是否存在异网连通。",
+          "evidence_ids": [
+            "ev-geometry",
+            "ev-nets"
+          ],
+          "children": [],
+          "action": "read_implied_copper"
+        }
+      ],
+      "elapsed_s": 7.3,
+      "max_tokens": 800
+    },
+    {
+      "model": "step-5",
+      "ok": true,
+      "source": "bohrium-model:step-5",
+      "candidates": [
+        {
+          "cause_id": "geometry_zero_clearance",
+          "claim": "XY 投影中 LINE 与 PAD 的净距为 0，表明二者在投影上接触或重叠，是跨网络短路的直接几何候选原因。",
+          "evidence_ids": [
+            "ev-geometry"
+          ],
+          "children": [],
+          "action": "inspect_geometry"
+        },
+        {
+          "cause_id": "net_declaration_conflict",
+          "claim": "涉及对象分别声明为 GND 和 3V3；若几何接触属实，则网络声明冲突构成 FOREIGN_NET_SHORT，需核实网络声明及对象归属。",
+          "evidence_ids": [
+            "ev-nets",
+            "ev-geometry"
+          ],
+          "children": [],
+          "action": "verify_net_declaration"
+        },
+        {
+          "cause_id": "implied_copper_bridge",
+          "claim": "当前证据仅含 XY 投影，未证明实际铜层连通；需检查隐含铜或跨层连接是否形成 GND 与 3V3 之间的铜桥。",
+          "evidence_ids": [
+            "ev-geometry",
+            "ev-nets"
+          ],
+          "children": [],
+          "action": "read_implied_copper"
+        },
+        {
+          "cause_id": "insufficient_attribution_evidence",
+          "claim": "几何证据缺少图元 ID 和中心，检查器也未提供 tag 或 evidence tags，无法仅凭本批证据唯一归因，需人工复核。",
+          "evidence_ids": [
+            "ev-geometry",
+            "ev-level"
+          ],
+          "children": [],
+          "action": "escalate_to_human"
+        }
+      ],
+      "elapsed_s": 29.3,
+      "max_tokens": 4000,
+      "note": "max_tokens=800 returned empty message; 2000 returned no JSON object; 4000 succeeded. Adapter default raised 1200 -> 4000."
+    },
+    {
+      "model": "glm-5.4",
+      "ok": true,
+      "source": "bohrium-model:glm-5.4",
+      "candidates": [
+        {
+          "cause_id": "c1",
+          "claim": "LINE 与 PAD 在 XY 投影上净距为 0，可能存在真实几何重叠导致 GND 与 3V3 短路，需进一步检查几何细节。",
+          "evidence_ids": [
+            "ev-geometry",
+            "ev-nets"
+          ],
+          "children": [],
+          "action": "inspect_geometry"
+        },
+        {
+          "cause_id": "c2",
+          "claim": "GND 与 3V3 的网络标签可能为声明错误或命名冲突，需核实网络声明。",
+          "evidence_ids": [
+            "ev-nets"
+          ],
+          "children": [],
+          "action": "verify_net_declaration"
+        },
+        {
+          "cause_id": "c3",
+          "claim": "图元 ID 与中心坐标缺失，几何证据不完整，无法确认重叠是否真实，需人工介入。",
+          "evidence_ids": [
+            "ev-geometry",
+            "ev-level"
+          ],
+          "children": [],
+          "action": "escalate_to_human"
+        }
+      ],
+      "elapsed_s": 5.9,
+      "max_tokens": 800
+    },
+    {
+      "model": "hy4",
+      "ok": true,
+      "source": "bohrium-model:hy4",
+      "candidates": [
+        {
+          "cause_id": "geometry_clearance_zero",
+          "claim": "XY 投影几何显示 LINE 与 PAD 的净距为 0.0，可能构成不同网络图元之间的几何接触或重叠。",
+          "evidence_ids": [
+            "ev-geometry"
+          ],
+          "children": [],
+          "action": "inspect_geometry"
+        },
+        {
+          "cause_id": "declared_nets_differ",
+          "claim": "涉及图元的声明网络名分别为 GND 与 3V3，需核实网络声明是否对应到实际图元并导致 FOREIGN_NET_SHORT 判定。",
+          "evidence_ids": [
+            "ev-nets"
+          ],
+          "children": [],
+          "action": "verify_net_declaration"
+        },
+        {
+          "cause_id": "implied_copper_connectivity",
+          "claim": "声明网络标签本身不等于电气连通证明，需读取隐含铜连接关系以确认 GND 与 3V3 是否实际短接。",
+          "evidence_ids": [
+            "ev-nets"
+          ],
+          "children": [],
+          "action": "read_implied_copper"
+        },
+        {
+          "cause_id": "insufficient_evidence_escalation",
+          "claim": "几何证据缺少图元 ID 与中心位置，且检查器 level 证据未提供 tag 或 evidence tags，归因信息不足时需要人工复核。",
+          "evidence_ids": [
+            "ev-geometry",
+            "ev-level"
+          ],
+          "children": [],
+          "action": "escalate_to_human"
+        }
+      ],
+      "elapsed_s": 7.7,
+      "max_tokens": 800
+    },
+    {
+      "model": "deepseek-v4.1-flash-1214",
+      "ok": true,
+      "source": "bohrium-model:deepseek-v4.1-flash-1214",
+      "candidates": [
+        {
+          "cause_id": "c1",
+          "claim": "XY 投影显示 LINE 与 PAD 净距为 0，可能构成实际几何接触或重叠，需检查图元几何以确认是否真的短路。",
+          "evidence_ids": [
+            "ev-geometry"
+          ],
+          "children": [],
+          "action": "inspect_geometry"
+        },
+        {
+          "cause_id": "c2",
+          "claim": "声明网络标签分别为 GND 与 3V3，但标签本身不等于电气连通证明，需核验网络声明是否准确或存在标签误标。",
+          "evidence_ids": [
+            "ev-nets"
+          ],
+          "children": [],
+          "action": "verify_net_declaration"
+        },
+        {
+          "cause_id": "c3",
+          "claim": "检查器给出 HARD 级别但无 evidence tags，且几何证据缺少图元 ID 与中心信息，需读取隐含铜层信息以判断接触是否发生在实际铜层。",
+          "evidence_ids": [
+            "ev-level",
+            "ev-geometry"
+          ],
+          "children": [],
+          "action": "read_implied_copper"
+        },
+        {
+          "cause_id": "c4",
+          "claim": "几何净距为 0 且涉及 GND 与 3V3 两个声明网络，若无法通过几何与网络声明核验排除，应升级人工复核。",
+          "evidence_ids": [
+            "ev-geometry",
+            "ev-nets",
+            "ev-level"
+          ],
+          "children": [],
+          "action": "escalate_to_human"
+        }
+      ],
+      "elapsed_s": 4.5,
+      "max_tokens": 800
+    }
+  ],
+  "summary": {
+    "models": 8,
+    "ok": 8
+  }
+}
