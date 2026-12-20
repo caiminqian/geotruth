@@ -192,6 +192,31 @@ def test_duplicate_designator_is_reported_not_silently_skipped():
     assert result["summary"]["info_findings"] == 0
 
 
+def test_duplicate_designator_detail_exact_kind_and_fields():
+    # 专用回归：克隆 D1 实例及其 Designator 后只报一条 DUPLICATE_DESIGNATOR，
+    # 且 kind/severity/detail/message 逐字段精确。
+    lines = SCHEMATIC.read_text(encoding="utf-8").splitlines()
+    lines = _duplicate_designator(lines, D1_COMPONENT_ID, "e9900001")
+    result = check_pin_mapping(_write_tmp(lines, ".esch2"), PCB)
+    assert _error_kinds(result) == ["DUPLICATE_DESIGNATOR"], result["findings"]
+    (finding,) = result["findings"]
+    assert finding["kind"] == "DUPLICATE_DESIGNATOR"
+    assert finding["severity"] == "error"
+    assert finding["detail"] == {
+        "designator": "d1",
+        "schematic_count": 2,
+        "pcb_count": 1,
+        "schematic_component_ids": [D1_COMPONENT_ID, "e9900001"],
+        "pcb_component_ids": ["8052bcab54d49116"],
+    }
+    assert finding["message"] == (
+        "位号 'd1' 实例数量不唯一（符号侧 2 个、PCB 侧 1 个），"
+        "无法唯一配对，该位号不进入逐器件对账"
+    )
+    assert result["summary"]["by_kind"]["DUPLICATE_DESIGNATOR"] == 1
+    assert result["summary"]["error_findings"] == 1
+
+
 def test_symbol_pins_are_not_shared_between_instances():
     components = _load_schematic(SCHEMATIC)
     network_symbols = [c for c in components
@@ -427,6 +452,7 @@ def test_pin_refs_every_entry_matches_fixture_symbol_attr():
 if __name__ == "__main__":
     test_baseline_is_handoff_clean()
     test_duplicate_designator_is_reported_not_silently_skipped()
+    test_duplicate_designator_detail_exact_kind_and_fields()
     test_symbol_pins_are_not_shared_between_instances()
     test_pin_number_name_and_net_fields_are_readable()
     test_swapping_d1_pin_numbers_is_found()
@@ -441,4 +467,4 @@ if __name__ == "__main__":
     test_missing_reference_is_info_not_error()
     test_cli_check2_baseline_and_usage()
     test_pin_refs_every_entry_matches_fixture_symbol_attr()
-    print("16 check2 tests passed")
+    print("17 check2 tests passed")
