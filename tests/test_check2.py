@@ -112,6 +112,25 @@ def _swap_pin_numbers(lines: list[str], part_id: str,
     return out
 
 
+def _replace_pin_name(lines: list[str], part_id: str,
+                      old_value: str, new_value: str) -> list[str]:
+    """按 (partId, Pin Name 值) 改写单个符号引脚的 Pin Name 属性。"""
+    hits = 0
+    out = []
+    for line in lines:
+        head, body = _split_line(line)
+        if (head.get("type") == "ATTR"
+                and body.get("key") == "Pin Name"
+                and body.get("partId") == part_id
+                and body.get("value") == old_value):
+            body = dict(body, value=new_value)
+            line = _join(head, body)
+            hits += 1
+        out.append(line)
+    assert hits == 1, f"{part_id} 的 Pin Name {old_value!r} 应命中一次"
+    return out
+
+
 def _duplicate_designator(lines: list[str], component_id: str,
                          new_component_id: str) -> list[str]:
     """Clone an instance and its Designator ATTR under a new component id.
@@ -315,6 +334,29 @@ def test_polarity_net_suspect_detail_exact_kind_and_fields():
     )
 
 
+def test_pin_function_mismatch_detail_exact_kind_and_fields():
+    # 专用回归：D1 引脚 1 的符号功能名从 A 改为 Z 时只报一条
+    # PIN_FUNCTION_MISMATCH，且 kind/net/detail/message 逐字段精确。
+    lines = SCHEMATIC.read_text(encoding="utf-8").splitlines()
+    lines = _replace_pin_name(lines, D1_PART_ID, "A", "Z")
+    result = check_pin_mapping(_write_tmp(lines, ".esch2"), PCB)
+    assert _error_kinds(result) == ["PIN_FUNCTION_MISMATCH"], result["findings"]
+    (finding,) = result["findings"]
+    assert finding["kind"] == "PIN_FUNCTION_MISMATCH"
+    assert finding["severity"] == "error"
+    assert finding["net"] == "$1N1"
+    assert finding["detail"] == {
+        "designator": "D1",
+        "number": "1",
+        "symbol_name": "Z",
+        "reference": "A",
+    }
+    assert finding["message"] == (
+        "器件 D1：焊盘 1 的符号功能 'Z' 与参考定义 'A' 不一致"
+    )
+    assert result["summary"]["error_findings"] == 1
+
+
 def test_missing_reference_is_info_not_error():
     result = check_pin_mapping(SCHEMATIC, PCB, references=[])
     assert _error_kinds(result) == [], result["findings"]
@@ -370,7 +412,8 @@ if __name__ == "__main__":
     test_pin_net_collapse_detail_exact_kind_and_fields()
     test_polarity_cathode_on_supply_detail_exact_kind_and_fields()
     test_polarity_net_suspect_detail_exact_kind_and_fields()
+    test_pin_function_mismatch_detail_exact_kind_and_fields()
     test_missing_reference_is_info_not_error()
     test_cli_check2_baseline_and_usage()
     test_pin_refs_every_entry_matches_fixture_symbol_attr()
-    print("14 check2 tests passed")
+    print("15 check2 tests passed")
