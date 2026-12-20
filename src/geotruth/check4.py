@@ -1377,7 +1377,7 @@ def check_production(
     findings.extend(copper_layer_findings)
 
     drill_points = package.get("drill_points", [])
-    if drill_points:
+    if drill_points or package.get("drill_files"):
         drill_centers = [(point.x, point.y) for point in drill_points]
         for designator, number, center, diameter in model.holes:
             nearest_index, distance = _nearest_candidate(center, drill_centers)
@@ -1394,7 +1394,9 @@ def check_production(
                         "designator": designator or None,
                         "pad": number or None,
                         "source_center_mm": [round(center[0], 6), round(center[1], 6)],
-                        "nearest_drill_distance_mm": round(distance, 6),
+                        "nearest_drill_distance_mm": (
+                            round(distance, 6) if math.isfinite(distance) else None
+                        ),
                     },
                 )
         for point in drill_points:
@@ -1410,7 +1412,9 @@ def check_production(
                         "source": "drill",
                         "center_mm": [round(point.x, 6), round(point.y, 6)],
                         "diameter_mm": None if point.diameter is None else round(point.diameter, 6),
-                        "nearest_source_distance_mm": round(distance, 6),
+                        "nearest_source_distance_mm": (
+                            round(distance, 6) if math.isfinite(distance) else None
+                        ),
                     },
                 )
 
