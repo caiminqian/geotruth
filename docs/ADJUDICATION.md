@@ -1,6 +1,6 @@
 # HARD8 残留 HARD 分类台账
 
-> **2026-12-19 补记（15 板口径）**：语料扩至 15 板后全量复跑（`reports/corpus15-20261219.json`）：51,776 元素、28,003 finding、raw HARD = dispositioned HARD = **10,811**，三类账 `foreign_net_hard` 501（4.6%）+ `multi_label_island_review` 8,606 + `multi_label_island__pour_outline_review` 1,704 = 10,811，WARN 17,192，已裁决确认短路仍为 **0**。下文逐条台账为 2026-12-17 七板快照（2,775），保留为历史证据，不再是当前总口径；当前总口径以本补记与验收表 v2 为准。
+> **2026-12-20 更新（15 板铜包络口径）**：同一 15 板语料在 LINE 半宽口径下全量复跑（`reports/corpus15-20261219-copper-envelope.json`）：51,776 元素、41,292 finding、raw HARD = dispositioned HARD = **24,100**，三类账 `foreign_net_hard` 2,377（9.9%）+ `multi_label_island_review` 19,798 + `multi_label_island__pour_outline_review` 1,925 = 24,100，WARN 17,192（同数、未降级）；异网 clearance 分布 **<4 mil 250 / 4–6 mil 2,127**（4–6 档含 96 条存 3 位小数为 6.0 的记录），阈值仍为 `min_spacing=6.0 mil`，未做分布调参。`foreign_net_hard` 类内 `FOREIGN_NET_SHORT` = **0**（最小 clearance 0.001 mil）；全 finding 的 `FOREIGN_NET_SHORT` 合计为 25,911（HARD 8,719 + WARN 17,192），这 8,719 条 HARD 全部来自多标签岛/POUR 未解析类，不属于 foreign 类。旧中心线口径（`reports/corpus15-20261219.json`）为 51,776 元素、28,003 finding、raw HARD 10,811，`foreign_net_hard` 501（4.6%）、`FOREIGN_NET_SHORT` 0；两组数字的差来自 LINE 铜包络建模，不是阈值调整，不能当作同一分母下的增减。下文逐条台账为 2026-12-17 七板快照（2,775），保留为历史证据，不再是当前总口径；当前总口径以本更新与 `docs/ACCEPTANCE.md` v3 为准。
 
 - 台账日期：2026-12-18。
 - 数据快照：`reports/hard8_analysis.json` 与 `reports/hard8_findings.csv`（2026-12-17 复扫生成，七块真实板，同一份 `min_spacing=6.0 mil` / `pour_clearance=6.0 mil` 口径）。
@@ -33,7 +33,7 @@
 
 三列合计逐行等于 `raw_hard`；`multi-label HARD` 列是复核辅助列（B+C），不是额外的类别，不能加到三列上。`reports/hard8_analysis.json` 中的 `multi_label_hard` 与本列一致（2,586）；HARD8_REPORT §4 的 `2,586` 多标签 HARD 与此同样。
 
-三列是证据状态，不是级别或「已确认」标记。为不让 `foreign_net_hard` 被误读成“几何接触”，按 `clearance` 再看一刀（不改变上面的互斥分类）：其中 189 条 `foreign_net_hard` 全部为 `clearance > 0`；`multi_label_island_review` 内有 1,333 条零距离接触和 755 条正间距；`multi_label_island__pour_outline_review` 的 498 条均为零距离接触。
+三列是证据状态，不是级别或「已确认」标记。为不让 `foreign_net_hard` 被误读成“几何接触”，按 `clearance` 再看一刀（不改变上面的互斥分类；以下 189 条是 2026-12-17 七板快照的数，不是 15 板当前总量）：其中 189 条 `foreign_net_hard` 全部为 `clearance > 0`；`multi_label_island_review` 内有 1,333 条零距离接触和 755 条正间距；`multi_label_island__pour_outline_review` 的 498 条均为零距离接触。
 
 对照：同批 WARN 为 **`7,004`**（`pour_clearance_assumed_warn`，即原有的完整包络 POUR keepout 假设路径），不是本残留分母的成员，也没有被降级成 HARD 的记录。
 
@@ -80,7 +80,8 @@
 
 | 内容 | 位置 |
 |---|---|
-| 七板 raw/dispositioned 对照 | `reports/hard8_analysis.json`：`boards[].raw_hard`、`boards[].dispositioned_hard`、`boards[].dispositioned.dispositions` |
+| 七板 raw/dispositioned 对照（历史） | `reports/hard8_analysis.json`：`boards[].raw_hard`、`boards[].dispositioned_hard`、`boards[].dispositioned.dispositions` |
+| 十五板铜包络当前总表 | `reports/corpus15-20261219-copper-envelope.json`：`totals` 与 15 个 `boards[]` 的逐板计数 |
 | 逐 finding 分类与判定字段 | `reports/hard8_findings.csv`：`level`、`disposition`、`disposition_rule`、`co_island`、`island_n_labels`、`island_size`、`multi_label_island`、`pour_outline_unresolved`、`containment_margin` |
 | 汇总脚本口径 | `tools/hard8_analysis.py`：`measure_board()` L76-L125；`_counts()` L42-L72；CSV 字段定义 L135-L152；`totals` L163-L169 |
 | 分类实现 | `src/geotruth/check3.py`：`DISPOSITION_*` 常量 L443-L448；`annotate_dispositions()` L471-L574；`summarize_dispositions()` L577-L621 |
