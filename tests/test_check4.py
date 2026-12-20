@@ -226,9 +226,82 @@ def test_bottom_copper_pad_stroke_is_checked_after_layer_mapping():
         shutil.rmtree(pack.parent, ignore_errors=True)
 
 
+def _extract_pack_copy() -> Path:
+    pack = _pack_copy()
+    archive = pack / "Gerber_cli-demo.zip"
+    with zipfile.ZipFile(archive) as source:
+        for name in source.namelist():
+            if name.endswith("/"):
+                continue
+            (pack / name).write_bytes(source.read(name))
+    archive.unlink()
+    return pack
+
+
+def test_directory_package_includes_bottom_copper_layer():
+    pack = _extract_pack_copy()
+    try:
+        result = check_production(pack, PCB)
+        assert result["findings"] == [], result["findings"]
+        copper = {layer["member"]: layer for layer in result["copper_layers"]}
+        assert set(copper) == {"Gerber_TopLayer.GTL", "Gerber_BottomLayer.GBL"}
+        assert copper["Gerber_BottomLayer.GBL"]["mapped"] is True
+        assert copper["Gerber_BottomLayer.GBL"]["source_layer_id"] == "2"
+        assert set(result["package"]["gerber"]["copper_files"]) == {
+            "Gerber_TopLayer.GTL",
+            "Gerber_BottomLayer.GBL",
+        }
+    finally:
+        shutil.rmtree(pack.parent, ignore_errors=True)
+
+
+def test_top_pad_findings_are_not_duplicated():
+    pack = _pack_copy()
+    try:
+        _rewrite_zip_member(
+            pack,
+            "Gerber_TopLayer.GTL",
+            lambda text: text.replace("X449956Y-582807D03*", "X459956Y-582807D03*", 1),
+        )
+        result = check_production(pack, PCB)
+        missing = [f for f in result["findings"] if f["kind"] == "GERBER_PAD_MISSING"]
+        extras = [f for f in result["findings"] if f["kind"] == "GERBER_PAD_EXTRA"]
+        assert len(missing) == 1, result["findings"]
+        assert len(extras) == 1, result["findings"]
+        assert all(f["detail"]["layer"].startswith("TOP:") for f in missing + extras)
+    finally:
+        shutil.rmtree(pack.parent, ignore_errors=True)
+
+
+def test_zip_non_gerber_binary_members_are_ignored():
+    pack = _pack_copy()
+    try:
+        archive_path = pack / "Gerber_cli-demo.zip"
+        with zipfile.ZipFile(archive_path, "a", zipfile.ZIP_DEFLATED) as target:
+            target.writestr("assets/logo.png", bytes(range(256)) * 4)
+        result = check_production(pack, PCB)
+        assert result["findings"] == [], result["findings"]
+        assert set(result["package"]["gerber"]["copper_files"]) == {
+            "Gerber_TopLayer.GTL",
+            "Gerber_BottomLayer.GBL",
+        }
+    finally:
+        shutil.rmtree(pack.parent, ignore_errors=True)
+
+
 def test_cli_check4_baseline_and_usage():
     result = cli.check4(str(PRODUCTION), str(PCB))
     assert result["findings"] == []
     assert result["tolerance_mm"] == DEFAULT_TOLERANCE_MM
     assert cli.main(["check4"]) == 2
     assert cli.main(["check4", str(PRODUCTION), str(PCB), "--tolerance", "abc"]) == 2
+
+
+if __name__ == "__main__":
+    _tests = [
+        fn for name, fn in sorted(globals().items())
+        if name.startswith("test_") and callable(fn)
+    ]
+    for _test in _tests:
+        _test()
+    print(f"{len(_tests)} check4 tests passed")
