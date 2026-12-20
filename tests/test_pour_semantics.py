@@ -40,6 +40,8 @@ def test_fully_enclosed_line_with_keepout_margin_is_warn():
     assert finding.kind == "FOREIGN_NET_SHORT"
     assert finding.level == "WARN"
     assert finding.detail.get("containment_margin") == 8.0
+    # The keepout margin is boundary-to-copper-edge; the line half-width is
+    # already subtracted there and must not be subtracted a second time.
     assert finding.detail.get("tag") == "pour-clearance-assumed"
 
 
