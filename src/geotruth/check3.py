@@ -1138,7 +1138,7 @@ def _pad_element(net: str, pad: _PadDef, comp: _Component,
     if not pad.plated or not (pad.width > 0 and pad.height > 0):
         return None
     local = (-pad.center_x if comp.mirror else pad.center_x,
-             -pad.center_y if comp.mirror else pad.center_y)
+             pad.center_y)
     rad = math.radians(comp.angle)
     cosr, sinr = math.cos(rad), math.sin(rad)
     center = (comp.x + local[0] * cosr - local[1] * sinr,
