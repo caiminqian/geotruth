@@ -29,6 +29,7 @@ from .check3 import (
     load_elements,
     summarize_dispositions,
     summarize_elements,
+    summarize_spacing_bands,
 )
 from .check4 import DEFAULT_TOLERANCE_MM, check_production
 from .extract import placements
@@ -73,6 +74,7 @@ def check3(path: str, min_spacing: float = DEFAULT_MIN_SPACING,
         "dispositioned_hard": disposition["dispositioned_hard"],
         "hard_downgrades": disposition["hard_downgrades"],
         "disposition_counts": disposition["dispositions"],
+        "spacing_bands": summarize_spacing_bands(findings),
         "findings": [f.to_dict() for f in findings],
     }
 
