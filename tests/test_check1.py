@@ -102,6 +102,36 @@ def test_duplicate_vcc_flag_creates_islands():
     assert hits and hits[0].net == "VCC", f"实际发现：{findings}"
 
 
+def test_same_net_disconnected_islands_detail():
+    """同名异岛回归：exact kind + 关键 detail 字段（components 为两个根）。"""
+    lines = _read_lines()
+    new_comp_id = "regvccflag0000001"
+    extra: list[str] = []
+    n_attr = 0
+    for ln in lines:
+        if "||" not in ln:
+            continue
+        head, body = _split(ln)
+        if head.get("type") == "COMPONENT" and head.get("id") == VCC_FLAG_COMP_ID:
+            body = dict(body, x=400)  # 落在主连线 (320..480,300) 上
+            extra.append(_join(dict(head, id=new_comp_id), body))
+        elif head.get("type") == "ATTR" and body.get("parentId") == VCC_FLAG_COMP_ID:
+            n_attr += 1
+            extra.append(_join(
+                dict(head, id=f"regvccattr{n_attr:04d}"),
+                dict(body, parentId=new_comp_id)))
+    assert extra and n_attr >= 1
+    findings = check_connectivity(_write_tmp(lines + extra))
+    hits = [f for f in findings
+            if f.kind == "SAME_NET_DISCONNECTED_ISLANDS"]
+    assert len(hits) == 1, f"实际发现：{findings}"
+    hit = hits[0]
+    assert hit.kind == "SAME_NET_DISCONNECTED_ISLANDS"
+    assert hit.net == "VCC"
+    assert hit.detail == {"components": [0, 1]}
+    assert "2 个互不相连" in hit.message
+
+
 def test_shifted_wire_start_near_miss():
     lines = []
     for ln in _read_lines():
