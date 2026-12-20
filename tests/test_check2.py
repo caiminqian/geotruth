@@ -415,6 +415,38 @@ def test_missing_reference_is_info_not_error():
     assert result["summary"]["no_reference"] == 2
 
 
+def test_no_reference_detail_exact_kind_and_fields():
+    # 专用回归：空参照表下 D1/R1 逐条 NO_REFERENCE，kind/severity/detail/message 精确。
+    result = check_pin_mapping(SCHEMATIC, PCB, references=[])
+    assert _all_kinds(result) == ["NO_REFERENCE", "NO_REFERENCE"]
+    assert _error_kinds(result) == []
+    d1, r1 = result["findings"]
+    assert d1["kind"] == "NO_REFERENCE"
+    assert d1["severity"] == "info"
+    assert d1["detail"] == {
+        "designator": "D1",
+        "model": "KT-0603R",
+        "schematic_part_id": "KT-0603R.1",
+    }
+    assert d1["message"] == (
+        "器件 D1（型号 KT-0603R）不在 pins.json 参照表中，未启用功能/极性判定"
+    )
+    assert r1["kind"] == "NO_REFERENCE"
+    assert r1["severity"] == "info"
+    assert r1["detail"] == {
+        "designator": "R1",
+        "model": "0603WAF1002T5E",
+        "schematic_part_id": "0603WAF1002T5E.1",
+    }
+    assert r1["message"] == (
+        "器件 R1（型号 0603WAF1002T5E）不在 pins.json 参照表中，未启用功能/极性判定"
+    )
+    assert result["summary"]["by_kind"]["NO_REFERENCE"] == 2
+    assert result["summary"]["no_reference"] == 2
+    assert result["summary"]["info_findings"] == 2
+    assert result["summary"]["error_findings"] == 0
+
+
 def test_cli_check2_baseline_and_usage():
     result = cli.check2(str(SCHEMATIC), str(PCB))
     assert result["matched"] == 2
@@ -465,6 +497,7 @@ if __name__ == "__main__":
     test_pin_function_mismatch_detail_exact_kind_and_fields()
     test_pin_pad_number_mismatch_detail_exact_kind_and_fields()
     test_missing_reference_is_info_not_error()
+    test_no_reference_detail_exact_kind_and_fields()
     test_cli_check2_baseline_and_usage()
     test_pin_refs_every_entry_matches_fixture_symbol_attr()
-    print("17 check2 tests passed")
+    print("18 check2 tests passed")
