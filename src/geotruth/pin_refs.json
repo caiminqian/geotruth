@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "description": "GeoTruth 检查②的仓内策展引脚参照表。v1 不在线抓取 datasheet：每条记录显式写来源；未收录的器件只产生 NO_REFERENCE 信息项，不猜测引脚功能。",
-  "curated_on": "2026-12-11",
+  "curated_on": "2026-12-20",
   "parts": [
     {
       "model": "KT-0603R",
@@ -17,7 +17,7 @@
         "2": "K"
       },
       "note": "两端 LED；符号名称采用 A=阳极、K=阴极，引脚 1=A、2=K。",
-      "source": "嘉立创EDA 4.1.126 实测工程 tests/fixtures/demo/P1.esch2 的库内 SYMBOL 文档：KT-0603R.1 的 ATTR Pin Number/Pin Name 实测为 1→A、2→K（2026-12-11）。LCSC 编号 C2286 与 tests/fixtures/production/BOM_cli-demo.csv 中 D1 的 Supplier Part 一致；v1 未另抓取在线 datasheet，功能以库内符号定义为准。"
+      "source": "嘉立创EDA 4.1.126 实测工程 tests/fixtures/demo/P1.esch2 的库内 SYMBOL 文档（DOCHEAD uuid=ef5da9427a779398，META title=KT-0603R）：partId=KT-0603R.1 的 ATTR Pin Name=head e6/parentId e5=K、Pin Number=head e7/parentId e5=2，Pin Name=head e12/parentId e11=A、Pin Number=head e13/parentId e11=1，实测为 1→A、2→K（2026-12-11，2026-12-20 复核）。LCSC 编号 C2286 与 tests/fixtures/production/BOM_cli-demo.csv 中 D1 的 Supplier Part 一致；v1 未另抓取在线 datasheet，功能以库内符号定义为准。"
     },
     {
       "model": "0603WAF1002T5E",
@@ -29,7 +29,29 @@
         "2": "2"
       },
       "note": "0603 厚膜片电阻，10 kΩ，双端对称、非极性；引脚 1/2 对调在电气上等价，检查②不把这种对调当错误。",
-      "source": "tests/fixtures/demo/P1.esch2 的库内 SYMBOL 文档：0603WAF1002T5E.1 的 ATTR Pin Number/Pin Name 实测均为 1、2（2026-12-11）。LCSC 编号 C25804 与 tests/fixtures/production/BOM_cli-demo.csv 中 R1 的 Supplier Part 一致；未据在线资料扩展到其他电阻型号。"
+      "source": "tests/fixtures/demo/P1.esch2 的库内 SYMBOL 文档（DOCHEAD uuid=d1f442d83d8bf3f1，META title=0603WAF1002T5E）：partId=0603WAF1002T5E.1 的 ATTR Pin Name=head e4/parentId e3=2、Pin Number=head e5/parentId e3=2，Pin Name=head e8/parentId e7=1、Pin Number=head e9/parentId e7=1，实测均为 1、2（2026-12-11，2026-12-20 复核）。LCSC 编号 C25804 与 tests/fixtures/production/BOM_cli-demo.csv 中 R1 的 Supplier Part 一致；未据在线资料扩展到其他电阻型号。"
+    },
+    {
+      "model": "Power-5V",
+      "lcsc_number": null,
+      "symmetric": false,
+      "polarity_sensitive": false,
+      "pins": {
+        "1": "Pin1"
+      },
+      "note": "库内电源网络符号（+5V 标号），非 BOM 实体器件、无物理焊盘；仅作 1 脚库内符号定义记录。",
+      "source": "tests/fixtures/demo/P1.esch2 的库内 SYMBOL 文档（DOCHEAD uuid=789f56b30f4c9422，META title=Power-5V）：partId=pid8a0e77bacb214e 的 ATTR Pin Name=head e12/parentId e11=Pin1、Pin Number=head e15/parentId e11=1（2026-12-20 复核）。该符号为原理图网络标号，不出现在 BOM_cli-demo.csv 与 PCB2.epcb2 的器件记录中。"
+    },
+    {
+      "model": "Ground-GND",
+      "lcsc_number": null,
+      "symmetric": false,
+      "polarity_sensitive": false,
+      "pins": {
+        "1": "Pin1"
+      },
+      "note": "库内地网络符号（GND 标号），非 BOM 实体器件、无物理焊盘；仅作 1 脚库内符号定义记录。",
+      "source": "tests/fixtures/demo/P1.esch2 的库内 SYMBOL 文档（DOCHEAD uuid=d2318552ee630bfb，META title=Ground-GND）：partId=pid8a0e77bacb214e 的 ATTR Pin Name=head e16/parentId e15=Pin1、Pin Number=head e17/parentId e15=1（2026-12-20 复核）。该符号为原理图网络标号，不出现在 BOM_cli-demo.csv 与 PCB2.epcb2 的器件记录中。"
     }
   ]
 }
