@@ -1,44 +1,28 @@
-# Round H TAIL3 pack1 (baseline 5cf2c8e)
+# Round H RETRY2 report (baseline 5cf2c8e)
 
 ## Lead
-Deleted drill hole silently passed: the `drill_points` guard in
-`check_production()` conflated a zero-hole drill file (drill file present,
-no parsed holes) with an absent drill file. A board whose drill file existed
-but yielded zero holes skipped the hole-consistency loop entirely, so design
-holes absent from the drill file produced no `DRILL_HOLE_MISSING` finding.
+Deleting the only hole coordinate from both `.DRL` members in the fixture zip
+produced `findings=[]` and `drill_holes=0`. The guard `if drill_points:` in
+`check_production()` skipped drill comparison when drill files existed but
+parsed zero holes, conflating it with the no-drill-file case (only an absent
+drill file is excused; `drill_files` was already tracked and line 1193
+distinguishes referenced-but-zero-holes).
 
-## Reproduction Evidence
-
-Input: drill files `Drill_PTH_Through.DRL` and `Drill_PTH_Through_Via.DRL`.
-- `source_center`: [5.08, -4.699]
-- `nearest_drill_distance_mm`: None
-- `holes`: []
-- Reported `DRILL_HOLE_MISSING == 1`, no EXTRA finding.
-
-## Reproduction evidence
-- Source center: `[5.08, -4.699]`
-- Nearest drill distance: `None`
-- Drill files: present (non-empty `drill_files` list); parsed `holes == []`
-- Summary finding: `drill_hole_missing == 1`
-- No `EXTRA` finding in this reproduction.
+## Reproduction
+Copied `tests/fixtures/production` to /tmp, removed `X5.08Y-4.699` from both
+`Drill_PTH_Through.DRL` and `Drill_PTH_Through_Via.DRL`, ran `check_production`
+against `PCB2.epcb2`: `drill_files` listed both members, `holes=[]`,
+`findings=0` before fix. After fix: `DRILL_HOLE_MISSING` reported (1), no EXTRA,
+`nearest_drill_distance_mm=None`.
 
 ## Fix
-
-- Guard on `drill_points` or `drill_files` so a zero-hole drill file is distinguished from an absent drill file.
-- Non-finite distance maps to `None` in both directions.
-- 4 new tests: deleted drill file, moved drill file, absent drill file, extra holes.
-- Counts: 18 test scripts, 159 test functions, all rc=0; check4 has 14 tests.
-
-## Remaining Untested Finding Kinds
-
-Queue for next free-mining round I: any finding kinds not yet exercised remain untested and are queued for round I.
-
-## Fix description
-- In `src/geotruth/check4.py`, the drill compare condition is now
-  `if drill_points or package.get("drill_files"):` so the check runs when
-  drill files are present even if they contain zero holes.
-- `nearest_drill_distance_mm` and `nearest_source_distance_mm` now serialize
-  to `None` when the nearest distance is non-finite (instead of `inf`).
+- `src/geotruth/check4.py`: run drill comparison when
+  `drill_points or package.get("drill_files")`; absent drill file
+  (`drill_files=[]`) remains silent.
+- `_nearest_candidate` on an empty candidate list returns `inf`; details
+  `nearest_drill_distance_mm` and `nearest_source_distance_mm` now serialize
+  to `None` when non-finite.
+- No thresholds or corpus numbers changed.
 
 ## Tests added (`tests/test_check4.py`)
 - `test_deleted_drill_holes_reports_missing`
@@ -47,9 +31,11 @@ Queue for next free-mining round I: any finding kinds not yet exercised remain u
 - `test_extra_drill_hole_is_reported`
 
 ## Test counts
-- 18 test scripts, 159 test functions.
-- All 18 test scripts rc=0 (coordinator independently verified 2026-12-21).
+- At Round H completion: 18 test scripts, 159 test functions
+  (`tests/test_check4.py`: 14 tests), all rc=0 per-script runner.
+- Command: `PYTHONPATH=src python3 tests/test_X.py`.
 
-## Remaining untested finding kinds queue
-- Queue for next free-mining round: remaining untested check4 finding kinds
-  were not enumerated or audited in this pack. No additional claims made here.
+## Remaining untested kinds queue
+- Remaining finding kinds not exercised by mutations stay queued for the
+  next audit round (thin kinds noted earlier: SAME_NET_DISCONNECTED_ISLANDS,
+  PIN_NET_COLLAPSE, POLARITY_NET_SUSPECT, BOM_*, PICKPLACE_*).
