@@ -54,6 +54,7 @@ from .check3 import (
     load_elements,
     summarize_dispositions,
     summarize_elements,
+    summarize_spacing_bands,
 )
 from .parse import iter_records
 
@@ -655,6 +656,8 @@ def build_report(board_path: str | Path,
         "raw_hard": disposition["raw_hard"],
         "dispositioned_hard": disposition["dispositioned_hard"],
         "hard_downgrades": disposition["hard_downgrades"],
+        "disposition_counts": disposition["dispositions"],
+        "spacing_bands": summarize_spacing_bands(findings),
         "findings": [f.to_dict() for f in findings],
     }
     board = collect_board(path, elements=elements)
