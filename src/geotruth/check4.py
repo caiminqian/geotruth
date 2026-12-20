@@ -779,6 +779,22 @@ def _is_copper_layer_file(name: str, layer_name: str) -> bool:
     )
 
 
+def _is_gerber_candidate(name: str) -> bool:
+    """粗筛可能是 Gerber 的成员/文件名，避免把二进制、说明文件送去解析。"""
+    low = name.casefold()
+    if low.endswith((".drl", ".json", ".txt", ".7z")):
+        return False
+    sensitive = ("silk", "mask", "paste", "outline", "cutout", "fpc", "stiffener", "document")
+    if any(tag in low for tag in sensitive):
+        return False
+    base = low.rsplit("/", 1)[-1]
+    if base.endswith((".gtl", ".gbl", ".gbr")) or re.search(r"\.g\d+$", base):
+        return True
+    return "copper" in low or (
+        ("top" in low or "bottom" in low or "inner" in low) and "layer" in low
+    )
+
+
 def _read_gerber_package(production_dir: Path) -> dict:
     """返回顶层 Gerber、全部铜皮层 Gerber、钻孔点、文件清单与来源描述。"""
     drill_points: list[DrillPoint] = []
@@ -788,15 +804,20 @@ def _read_gerber_package(production_dir: Path) -> dict:
     if archive is not None:
         with zipfile.ZipFile(archive) as loaded:
             names = [name for name in loaded.namelist() if not name.endswith("/")]
-            texts = {name: _zip_member_text(loaded, name) for name in names}
-            top_name = _pick_top_name(names)
+            candidates = [name for name in names if _is_gerber_candidate(name)]
+            top_name = _pick_top_name(candidates)
             top = None
             if top_name is not None:
-                top = parse_gerber(texts[top_name], f"{archive.name}::{top_name}")
-            for name in names:
-                if name.casefold().endswith((".drl", ".json", ".txt", ".7z")):
+                top = parse_gerber(
+                    _zip_member_text(loaded, top_name), f"{archive.name}::{top_name}"
+                )
+            for name in candidates:
+                try:
+                    layer = parse_gerber(
+                        _zip_member_text(loaded, name), f"{archive.name}::{name}"
+                    )
+                except Exception:
                     continue
-                layer = parse_gerber(texts[name], f"{archive.name}::{name}")
                 if not _is_copper_layer_file(name, layer.layer_name):
                     continue
                 copper_layers.append(
@@ -810,7 +831,9 @@ def _read_gerber_package(production_dir: Path) -> dict:
             for name in names:
                 if name.casefold().endswith(".drl"):
                     drill_files.append(name)
-                    drill_points.extend(_parse_drill_text(texts[name], name))
+                    drill_points.extend(
+                        _parse_drill_text(_zip_member_text(loaded, name), name)
+                    )
             gerber_files = [name for name in names if _top_gerber_rank(name) is not None]
             return {
                 "top": top,
@@ -835,10 +858,13 @@ def _read_gerber_package(production_dir: Path) -> dict:
         top_source = str(top_path)
     for path in sorted(
         p for p in production_dir.rglob("*")
-        if p.is_file() and _top_gerber_rank(p.name) is not None
+        if p.is_file() and _is_gerber_candidate(p.name)
     ):
-        text = path.read_text(encoding="latin-1", errors="replace")
-        layer = parse_gerber(text, str(path))
+        try:
+            text = path.read_text(encoding="latin-1", errors="replace")
+            layer = parse_gerber(text, str(path))
+        except Exception:
+            continue
         if _is_copper_layer_file(path.name, layer.layer_name):
             copper_layers.append(
                 {
@@ -1192,6 +1218,8 @@ def check_production(
     top_summary = _top_layer_summary(top)
     copper_layers_report: list[dict[str, object]] = []
     top_pad_notes: dict[str, object] | None = None
+    top_handled = False
+    top_source = package.get("top_source") or ""
     copper_layer_findings: list[Finding] = []
     for entry in package.get("copper_layers", []):
         layer: GerberLayer = entry["layer"]
@@ -1199,6 +1227,7 @@ def check_production(
         label = _copper_layer_label(source_info, layer.display_name)
         layer_summary = _top_layer_summary(layer)
         summary_counts = layer_summary.get("counts", {})
+        is_top_entry = bool(top_source) and entry["file"] == top_source
         layer_info: dict[str, object] = {
             "file": entry["file"],
             "member": entry["member"],
@@ -1218,27 +1247,31 @@ def check_production(
                 "reason": reason,
                 "source_pad_count": 0,
             }
+            if is_top_entry:
+                top_pad_notes = layer_info["pad_comparison"]
+                top_handled = True
         else:
             layer_pads = [
                 pad for pad in model.pads
                 if pad.designator and pad.layer_id == layer_id
             ]
+            layer_type = source_info.get("layerType", "")
             layer_findings, layer_pad_notes = _match_pad_endpoints(
                 model,
                 layer,
                 tolerance,
                 pads=layer_pads,
                 layer_label=label,
-                layer_key=f"{source_info.get('layerType', '')}:{source_info.get('layerName', '')}",
+                layer_key=f"{layer_type}:{source_info.get('layerName', '')}",
             )
             layer_info["pad_comparison"] = layer_pad_notes
             copper_layer_findings.extend(layer_findings)
-            if layer is top:
+            if is_top_entry:
                 top_pad_notes = layer_pad_notes
+                top_handled = True
             elif (
                 top is None
-                and source_info is not None
-                and source_info.get("layerType") == "TOP"
+                and layer_type.casefold() == "top"
                 and top_pad_notes is None
             ):
                 top_pad_notes = layer_pad_notes
@@ -1338,7 +1371,7 @@ def check_production(
     }
     if top_pad_notes is not None:
         pad_notes = top_pad_notes
-    elif top is not None:
+    elif top is not None and not top_handled:
         pad_findings, pad_notes = _match_pad_endpoints(model, top, tolerance)
         findings.extend(pad_findings)
     findings.extend(copper_layer_findings)
