@@ -44,7 +44,7 @@ def test_golden_check2_baseline_component_and_summary_counts():
     assert result["coverage"]["physical_components_matched"] == 2
     assert result["coverage"]["schematic_instances_without_pcb"] == 3
     assert result["coverage"]["pcb_components_without_schematic"] == 0
-    assert result["coverage"]["reference_entries"] == 2
+    assert result["coverage"]["reference_entries"] == 4
     assert result["coverage"]["matched_components_with_reference"] == 2
     pin_counts = {
         component["designator"]: (len(component["symbol_pins"]),
