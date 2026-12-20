@@ -50,10 +50,18 @@
 
 ## 覆盖边界
 
-- Gerber 侧只解析顶层铜皮的线段和点；Pad 区块的端点用于焊盘中心对账。没有把任意
-  闭合路径硬当焊盘外形，也没有用圆/矩形遮罩反算面积。
-- 弧线（G02/G03）、多环铜渗、FILL/POUR、异形焊盘、底层铜皮、丝印/钢网/过孔 mask
-  不进入 v1 的 pad-level 几何比对。Gerber 不含网络名，因此不做同网/异网判定。
+- Gerber 侧解析包内**全部铜皮层**的 Pad/Via/Track 区块。当前真实语料含顶层
+  ``Gerber_TopLayer.GTL`` 与底层 ``Gerber_BottomLayer.GBL``：两者的 ``G04 Layer:``
+  头分别是 ``TopLayer`` / ``BottomLayer``，与源工程 ``LAYER`` 记录 1（layerType
+  TOP, layerName Top Layer）和 2（layerType BOTTOM, layerName Bottom Layer）按
+  去空格/大小写归一化逐字匹配，映射有据不猜。底层 Gerber 实际只有 Via 区块
+  （1 点），无 Pad/Track；源工程 4 个 PAD 的 ``layerId`` 均为 1（顶层），底层源
+  焊盘为 0，因此底层 pad 对账如实报 ``no-source-pads``。若某铜皮层无法由 Layer
+  头匹配源 LAYER 记录，则标为 ``unmapped`` 并列入未覆盖，不做几何猜测。
+- Pad 区块的端点用于焊盘中心对账。没有把任意闭合路径硬当焊盘外形，也没有用
+  圆/矩形遮罩反算面积。
+- 弧线（G02/G03）、多环铜渗、FILL/POUR、异形焊盘、丝印/钢网/过孔 mask 不进入
+  v1 的 pad-level 几何比对。Gerber 不含网络名，因此不做同网/异网判定。
 - 钻孔只与源工程实际存在的孔（通孔 + 带孔焊盘）比较；不把无钻孔文件误报成
   ``DRILL_HOLE_MISSING``。
 - BOM 的库存、价格、供应商、LCSC 编号等不参与一致性判定，只取位号集合/数量。
@@ -68,7 +76,7 @@ import json
 import math
 import re
 import zipfile
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Sequence
 
@@ -104,6 +112,7 @@ class GerberLayer:
     pad_section_present: bool
     via_points: tuple[Point, ...] = ()
     track_segments: tuple[tuple[Point, Point], ...] = ()
+    layer_name: str = ""
 
     @property
     def pad_endpoints(self) -> list[Point]:
@@ -128,6 +137,7 @@ class PadSource:
     height_mm: float
     hole_diameter_mm: float | None = None
     pad_id: str = ""
+    layer_id: str = ""
 
 
 @dataclass
@@ -145,6 +155,7 @@ class PcbModel:
     components: dict[str, ComponentSource]
     pads: list[PadSource]
     holes: list[tuple[str, str, Point, float | None]]
+    layers: dict[str, dict[str, str]] = field(default_factory=dict)
 
 
 @dataclass
@@ -355,6 +366,7 @@ def load_pcb(path: str | Path) -> PcbModel:
     pad_nets: dict[str, tuple[str, str, str]] = {}
     vias: list[tuple[Point, float]] = []
     designator_attrs: dict[str, str] = {}
+    layers: dict[str, dict[str, str]] = {}
     doc_type = ""
 
     for rec in iter_records(path):
@@ -362,6 +374,19 @@ def load_pcb(path: str | Path) -> PcbModel:
         body = rec.body
         if kind == "DOCHEAD":
             doc_type = str(body.get("docType", ""))
+            continue
+        if kind == "LAYER":
+            parts = _json_id(rec.head.get("id"))
+            layer_id = str(
+                body.get("layerId")
+                if body.get("layerId") is not None
+                else (parts[1] if len(parts) >= 2 else "")
+            )
+            if layer_id:
+                layers[layer_id] = {
+                    "layerType": str(body.get("layerType", "")),
+                    "layerName": str(body.get("layerName", "")),
+                }
             continue
         if kind == "ATTR":
             key = str(body.get("key", ""))
@@ -402,6 +427,7 @@ def load_pcb(path: str | Path) -> PcbModel:
                 "width": width_mil * 0.0254,
                 "height": height_mil * 0.0254,
                 "hole": hole_mm,
+                "layer_id": str(body.get("layerId", "")),
             }
             continue
         if kind == "PAD_NET" and doc_type == "PCB":
@@ -464,6 +490,7 @@ def load_pcb(path: str | Path) -> PcbModel:
                     float(raw["hole"]) if raw["hole"] is not None else None  # type: ignore[arg-type]
                 ),
                 pad_id=pad_id,
+                layer_id=str(raw["layer_id"]),  # type: ignore[arg-type]
             )
         )
     holes: list[tuple[str, str, Point, float | None]] = []
@@ -472,7 +499,13 @@ def load_pcb(path: str | Path) -> PcbModel:
     for pad in pads:
         if pad.hole_diameter_mm is not None and pad.hole_diameter_mm > 0:
             holes.append((pad.designator, pad.number, pad.center_mm, pad.hole_diameter_mm))
-    return PcbModel(path=str(path), components=components, pads=pads, holes=holes)
+    return PcbModel(
+        path=str(path),
+        components=components,
+        pads=pads,
+        holes=holes,
+        layers=layers,
+    )
 # ---------------------------------------------------------------------------
 # Gerber
 # ---------------------------------------------------------------------------
@@ -525,6 +558,7 @@ def parse_gerber(text: str, path: str) -> GerberLayer:
     current_aperture: int | None = None
     previous: Point | None = None
     has_pad_section = False
+    layer_name = ""
 
     def flush_stroke() -> None:
         nonlocal current_points, current_aperture
@@ -566,6 +600,9 @@ def parse_gerber(text: str, path: str) -> GerberLayer:
 
         if line.startswith("G04"):
             comment = line[3:].strip().strip("*").strip()
+            layer_match = re.match(r"^Layer\s*:\s*(.+)$", comment, re.IGNORECASE)
+            if layer_match:
+                layer_name = layer_match.group(1).strip()
             new_section = _section_after_comment(comment, current_section)
             if new_section != current_section:
                 flush_stroke()
@@ -618,6 +655,7 @@ def parse_gerber(text: str, path: str) -> GerberLayer:
         pad_section_present=has_pad_section,
         via_points=tuple(via_points),
         track_segments=tuple(track_segments),
+        layer_name=layer_name,
     )
 # ---------------------------------------------------------------------------
 # Gerber 输出包选择 / 钻孔
@@ -711,30 +749,73 @@ def _pick_zip(directory: Path) -> Path | None:
     return zips[0] if zips else None
 
 
+def _normalize_layer_name(value: str) -> str:
+    return re.sub(r"[^a-z0-9]+", "", value.casefold())
+
+
+def _is_copper_layer_file(name: str, layer_name: str) -> bool:
+    low = name.casefold()
+    if low.endswith((".drl", ".json", ".txt", ".7z")):
+        return False
+    sensitive = ("silk", "mask", "paste", "outline", "cutout", "fpc", "stiffener", "document")
+    if any(tag in low for tag in sensitive):
+        return False
+    base = low.rsplit("/", 1)[-1]
+    if base.endswith((".gtl", ".gbl", ".gbr")) or re.search(r"\.g\d+$", base):
+        if base.endswith((".gtl", ".gbl")):
+            return True
+        norm = _normalize_layer_name(layer_name)
+        if (
+            norm in ("toplayer", "bottomlayer", "top", "bottom")
+            or norm.startswith("inner")
+            or "copper" in norm
+        ):
+            return True
+        if base.endswith(".gbr") and ("top" in low or "bottom" in low) and "layer" in low:
+            return True
+        return False
+    norm = _normalize_layer_name(layer_name)
+    return norm in ("toplayer", "bottomlayer") or "copper" in norm or bool(
+        re.match(r"^inner\d+$", norm)
+    )
+
+
 def _read_gerber_package(production_dir: Path) -> dict:
-    """返回顶层 Gerber、钻孔点、文件清单与来源描述。"""
+    """返回顶层 Gerber、全部铜皮层 Gerber、钻孔点、文件清单与来源描述。"""
     drill_points: list[DrillPoint] = []
     drill_files: list[str] = []
+    copper_layers: list[dict] = []
     archive = _pick_zip(production_dir)
     if archive is not None:
         with zipfile.ZipFile(archive) as loaded:
             names = [name for name in loaded.namelist() if not name.endswith("/")]
+            texts = {name: _zip_member_text(loaded, name) for name in names}
             top_name = _pick_top_name(names)
-            top = (
-                parse_gerber(
-                    _zip_member_text(loaded, top_name),
-                    f"{archive.name}::{top_name}",
-                )
-                if top_name is not None
-                else None
-            )
+            top = None
+            if top_name is not None:
+                top = parse_gerber(texts[top_name], f"{archive.name}::{top_name}")
             for name in names:
-                if name.lower().endswith(".drl"):
+                if name.casefold().endswith((".drl", ".json", ".txt", ".7z")):
+                    continue
+                layer = parse_gerber(texts[name], f"{archive.name}::{name}")
+                if not _is_copper_layer_file(name, layer.layer_name):
+                    continue
+                copper_layers.append(
+                    {
+                        "file": f"{archive.name}::{name}",
+                        "member": name,
+                        "layer": layer,
+                        "layer_name": layer.layer_name,
+                    }
+                )
+            for name in names:
+                if name.casefold().endswith(".drl"):
                     drill_files.append(name)
-                    drill_points.extend(_parse_drill_text(_zip_member_text(loaded, name), name))
+                    drill_points.extend(_parse_drill_text(texts[name], name))
             gerber_files = [name for name in names if _top_gerber_rank(name) is not None]
             return {
                 "top": top,
+                "copper_layers": copper_layers,
                 "drill_points": _dedupe_drill_points(drill_points),
                 "drill_files": drill_files,
                 "gerber_files": gerber_files,
@@ -754,6 +835,21 @@ def _read_gerber_package(production_dir: Path) -> dict:
         top = parse_gerber(top_path.read_text(encoding="latin-1", errors="replace"), str(top_path))
         top_source = str(top_path)
     for path in sorted(
+        p for p in production_dir.rglob("*")
+        if p.is_file() and _top_gerber_rank(p.name) is not None
+    ):
+        text = path.read_text(encoding="latin-1", errors="replace")
+        layer = parse_gerber(text, str(path))
+        if _is_copper_layer_file(path.name, layer.layer_name):
+            copper_layers.append(
+                {
+                    "file": str(path),
+                    "member": path.name,
+                    "layer": layer,
+                    "layer_name": layer.layer_name,
+                }
+            )
+    for path in sorted(
         p for p in production_dir.rglob("*") if p.is_file() and p.suffix.lower() == ".drl"
     ):
         drill_files.append(path.name)
@@ -762,6 +858,7 @@ def _read_gerber_package(production_dir: Path) -> dict:
         )
     return {
         "top": top,
+        "copper_layers": copper_layers,
         "drill_points": _dedupe_drill_points(drill_points),
         "drill_files": drill_files,
         "gerber_files": [p.name for p in candidates],
@@ -769,6 +866,8 @@ def _read_gerber_package(production_dir: Path) -> dict:
         "archive": None,
         "top_source": top_source,
     }
+
+
 # ---------------------------------------------------------------------------
 # 匹配与检查入口
 # ---------------------------------------------------------------------------
@@ -808,6 +907,50 @@ def _bbox(points: Iterable[Point]) -> list[float] | None:
     xs = [point[0] for point in sources]
     ys = [point[1] for point in sources]
     return [round(min(xs), 6), round(min(ys), 6), round(max(xs), 6), round(max(ys), 6)]
+
+
+def _is_copper_source_layer(info: dict[str, str]) -> bool:
+    layer_type = info.get("layerType", "").casefold()
+    if layer_type in ("top", "bottom"):
+        return True
+    if layer_type.startswith("inner"):
+        return True
+    if layer_type == "signal":
+        norm = _normalize_layer_name(info.get("layerName", ""))
+        return norm.startswith("inner")
+    return False
+
+
+def _copper_layer_label(info: dict[str, str] | None, fallback: str = "") -> str:
+    if info:
+        layer_type = info.get("layerType", "").casefold()
+        if layer_type == "top":
+            return "顶层"
+        if layer_type == "bottom":
+            return "底层"
+        name = info.get("layerName", "")
+        if name:
+            return f"内层({name})"
+    return fallback
+
+
+def _map_copper_layer(
+    model: PcbModel, layer: GerberLayer
+) -> tuple[str | None, dict[str, str] | None, str, str]:
+    header_norm = _normalize_layer_name(layer.layer_name)
+    if not header_norm:
+        return None, None, "", "Gerber header 无 G04 Layer: 名称，无法映射"
+    for layer_id, info in model.layers.items():
+        if not _is_copper_source_layer(info):
+            continue
+        if _normalize_layer_name(info.get("layerName", "")) == header_norm:
+            return (
+                layer_id,
+                info,
+                f"gerber G04 Layer '{layer.layer_name}' == source LAYER[{layer_id}].layerName '{info.get('layerName', '')}'",
+                "",
+            )
+    return None, None, "", f"Gerber Layer 头 '{layer.layer_name}' 未匹配到源工程铜皮层记录"
 
 
 def _top_layer_summary(layer: GerberLayer | None) -> dict[str, object]:
@@ -872,38 +1015,56 @@ def _match_pad_endpoints(
     model: PcbModel,
     layer: GerberLayer,
     tolerance_mm: float,
+    *,
+    pads: Sequence[PadSource] | None = None,
+    layer_label: str = "顶层",
+    layer_key: str | None = None,
 ) -> tuple[list[Finding], dict[str, object]]:
+    layer_pads = [pad for pad in (model.pads if pads is None else pads) if pad.designator]
     pad_notes: dict[str, object] = {
         "method": "pad-stroke-endpoints",
+        "layer": layer_key or layer.display_name,
         "pad_endpoint_count": len(layer.pad_endpoints),
-        "source_pad_count": sum(1 for pad in model.pads if pad.designator),
+        "source_pad_count": len(layer_pads),
     }
     if not layer.pad_section_present or not layer.pad_strokes:
+        if not layer_pads:
+            return (
+                [],
+                {
+                    **pad_notes,
+                    "candidate_count": 0,
+                    "missing_count": 0,
+                    "extra_count": 0,
+                    "status": "no-source-pads",
+                    "reason": "no source pads on this copper layer",
+                },
+            )
         return (
             [],
             {
                 **pad_notes,
                 "status": "unavailable",
-                "reason": "no Pad Start region in top Gerber",
+                "reason": f"no Pad Start region in {layer_label} Gerber",
             },
         )
     candidates = _dedupe_points(layer.pad_endpoints)
-    pads = [pad for pad in model.pads if pad.designator]
+    pads_list = layer_pads
     missing = []
-    for pad in pads:
+    for pad in pads_list:
         nearest_index, distance = _nearest_candidate(pad.center_mm, candidates)
         if distance > tolerance_mm:
             nearest = candidates[nearest_index] if nearest_index >= 0 else None
             missing.append((pad, distance, nearest))
     extra: list[tuple[Point, float]] = []
     for candidate in candidates:
-        _, distance = _nearest_candidate(candidate, [pad.center_mm for pad in pads])
+        _, distance = _nearest_candidate(candidate, [pad.center_mm for pad in pads_list])
         if distance > tolerance_mm:
             extra.append((candidate, distance))
     pad_notes.update(
         {
             "status": "degraded" if extra or missing else "matched",
-            "source_pad_count": len(pads),
+            "source_pad_count": len(pads_list),
             "candidate_count": len(candidates),
             "missing_count": len(missing),
             "extra_count": len(extra),
@@ -918,7 +1079,7 @@ def _match_pad_endpoints(
         _append_finding(
             findings,
             "GERBER_PAD_MISSING",
-            f"顶层 Gerber 缺少 {pad.designator} {pad.number} 焊盘"
+            f"{layer_label} Gerber 缺少 {pad.designator} {pad.number} 焊盘"
             f"（源中心 {pad.center_mm[0]:.3f},{pad.center_mm[1]:.3f} mm）",
             designator=pad.designator,
             net=pad.net or None,
@@ -928,6 +1089,7 @@ def _match_pad_endpoints(
                 "designator": pad.designator,
                 "pad": pad.number,
                 "net": pad.net,
+                "layer": layer_key or layer.display_name,
                 "source_center_mm": [round(pad.center_mm[0], 6), round(pad.center_mm[1], 6)],
                 "nearest_gerber_endpoint_mm": (
                     [round(nearest[0], 6), round(nearest[1], 6)]
@@ -942,11 +1104,12 @@ def _match_pad_endpoints(
         _append_finding(
             findings,
             "GERBER_PAD_EXTRA",
-            f"顶层 Gerber Pad stroke 端点没有对应的源工程焊盘（{candidate[0]:.3f},{candidate[1]:.3f} mm）",
+            f"{layer_label} Gerber Pad stroke 端点没有对应的源工程焊盘（{candidate[0]:.3f},{candidate[1]:.3f} mm）",
             x=float(candidate[0]),
             y=float(candidate[1]),
             detail={
                 "source": "gerber",
+                "layer": layer_key or layer.display_name,
                 "point_mm": [round(candidate[0], 6), round(candidate[1], 6)],
                 "nearest_source_distance_mm": round(distance, 6),
                 "match_mode": "pad-stroke-endpoints",
@@ -989,7 +1152,18 @@ def _coverage(package: dict, bom_info: dict | None,
         "bom": "by Designator set" if bom_info is not None else "not present",
         "pick_and_place": "by Designator set + Mid X/Mid Y" if pnp_info is not None else "not present",
         "gerber_top_copper": "line primitives" if package.get("top") is not None else "unavailable",
-        "gerber_pad_geometry": "stroke endpoints as pad centres" if package.get("top") else "unavailable",
+        "gerber_copper_layers": (
+            f"{len(package.get('copper_layers', []))} copper layer(s) parsed: "
+            + ", ".join(
+                f"{entry['layer'].layer_name or entry['member']}({entry['member']})"
+                for entry in package.get("copper_layers", [])
+            )
+            if package.get("copper_layers")
+            else "unavailable"
+        ),
+        "gerber_pad_geometry": "stroke endpoints as pad centres per mapped copper layer"
+        if package.get("copper_layers")
+        else "unavailable",
         "drill": "Excellon holes" if package.get("drill_points") else (
             "referenced but zero holes" if package.get("drill_files") else "no drill file"
         ),
@@ -1017,6 +1191,59 @@ def check_production(
     package = _read_gerber_package(production_path)
     top = package.get("top")
     top_summary = _top_layer_summary(top)
+    copper_layers_report: list[dict[str, object]] = []
+    top_pad_notes: dict[str, object] | None = None
+    copper_layer_findings: list[Finding] = []
+    for entry in package.get("copper_layers", []):
+        layer: GerberLayer = entry["layer"]
+        layer_id, source_info, evidence, reason = _map_copper_layer(model, layer)
+        label = _copper_layer_label(source_info, layer.display_name)
+        layer_summary = _top_layer_summary(layer)
+        summary_counts = layer_summary.get("counts", {})
+        layer_info: dict[str, object] = {
+            "file": entry["file"],
+            "member": entry["member"],
+            "gerber_layer_name": layer.layer_name,
+            "mapped": layer_id is not None,
+            "source_layer_id": layer_id,
+            "source_layer_type": source_info.get("layerType") if source_info else None,
+            "source_layer_name": source_info.get("layerName") if source_info else None,
+            "mapping_evidence": evidence or None,
+            "unmapped_reason": reason or None,
+            "counts": summary_counts,
+            "bbox_mm": layer_summary.get("bbox_mm"),
+        }
+        if layer_id is None:
+            layer_info["pad_comparison"] = {
+                "status": "unmapped",
+                "reason": reason,
+                "source_pad_count": 0,
+            }
+        else:
+            layer_pads = [
+                pad for pad in model.pads
+                if pad.designator and pad.layer_id == layer_id
+            ]
+            layer_findings, layer_pad_notes = _match_pad_endpoints(
+                model,
+                layer,
+                tolerance,
+                pads=layer_pads,
+                layer_label=label,
+                layer_key=f"{source_info.get('layerType', '')}:{source_info.get('layerName', '')}",
+            )
+            layer_info["pad_comparison"] = layer_pad_notes
+            copper_layer_findings.extend(layer_findings)
+            if layer is top:
+                top_pad_notes = layer_pad_notes
+            elif (
+                top is None
+                and source_info is not None
+                and source_info.get("layerType") == "TOP"
+                and top_pad_notes is None
+            ):
+                top_pad_notes = layer_pad_notes
+        copper_layers_report.append(layer_info)
 
     findings: list[Finding] = []
     bom_info: dict | None = None
@@ -1110,9 +1337,12 @@ def check_production(
         "status": "unavailable",
         "reason": "no top copper Gerber layer",
     }
-    if top is not None:
+    if top_pad_notes is not None:
+        pad_notes = top_pad_notes
+    elif top is not None:
         pad_findings, pad_notes = _match_pad_endpoints(model, top, tolerance)
         findings.extend(pad_findings)
+    findings.extend(copper_layer_findings)
 
     drill_points = package.get("drill_points", [])
     if drill_points:
@@ -1177,13 +1407,21 @@ def check_production(
         "Gerber 的 G02/G03 圆弧没有按曲线重建",
         "Gerber 的 FILL/POUR/SOLID_REGION/多环铜网没有折成独立长条",
         "异形焊盘槽孔、倒角、异形 pad 外形没有按 pad outline 逐轮廓比较",
-        "底层铜皮、丝印、钢网、Paste/Mask 开口不参与几何对账",
+        "丝印、钢网、Paste/Mask 开口不参与几何对账",
         "Gerber 不含网络名；本检查不做 DRC 同网/异网判定",
         "坐标文件只用 Mid X/Mid Y；Ref/Pad/分飞机位字段不参与位置校核",
         "钻孔只按坐标匹配，不把某一孔强行映射到具体器件/焊盘",
     ]
     if top is None:
         not_covered.append("没有找到顶层铜皮 Gerber，焊盘级对账未执行")
+    unmapped_layers = [
+        layer for layer in copper_layers_report if not layer.get("mapped")
+    ]
+    if unmapped_layers:
+        not_covered.append(
+            "铜皮层无法由 Gerber Layer 头匹配源工程 LAYER 记录，未做 pad 对账："
+            + ", ".join(str(layer["file"]) for layer in unmapped_layers)
+        )
 
     return {
         "production_dir": str(production_path),
@@ -1195,7 +1433,9 @@ def check_production(
                 "top_layer_file": package.get("top_source") or (
                     top.display_name if top is not None else None
                 ),
-                "copper_files": package.get("gerber_files", []),
+                "copper_files": [
+                    entry["member"] for entry in package.get("copper_layers", [])
+                ] or package.get("gerber_files", []),
             },
             "bom": bom_info if bom_info is not None else {"status": "not found"},
             "pick_and_place": pnp_info if pnp_info is not None else {"status": "not found"},
@@ -1215,6 +1455,7 @@ def check_production(
         },
         "source": _source_summary(model),
         "top_layer": top_summary,
+        "copper_layers": copper_layers_report,
         "pad_comparison": pad_notes,
         "coverage": _coverage(package, bom_info, pnp_info, tolerance),
         "not_covered": not_covered,
