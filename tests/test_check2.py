@@ -265,6 +265,56 @@ def test_pin_net_collapse_detail_exact_kind_and_fields():
     )
 
 
+def test_polarity_cathode_on_supply_detail_exact_kind_and_fields():
+    # 专用回归：D1 阴极焊盘从 GND 改接 VCC 类网络时只报一条
+    # POLARITY_NET_SUSPECT，且 kind/net/detail 逐字段精确。
+    lines = PCB.read_text(encoding="utf-8").splitlines()
+    lines = _replace_pad_net(lines, D1_PAD_2_ID, "VCC")
+    result = check_pin_mapping(SCHEMATIC, _write_tmp(lines, ".epcb2"))
+    assert _error_kinds(result) == ["POLARITY_NET_SUSPECT"], result["findings"]
+    (finding,) = result["findings"]
+    assert finding["kind"] == "POLARITY_NET_SUSPECT"
+    assert finding["severity"] == "error"
+    assert finding["net"] == "VCC"
+    assert finding["detail"] == {
+        "designator": "D1",
+        "number": "2",
+        "function": "K",
+        "net": "VCC",
+        "reason": "cathode_on_supply_like_net",
+    }
+    assert result["summary"]["error_findings"] == 1
+
+
+def test_polarity_net_suspect_detail_exact_kind_and_fields():
+    # 专用回归：D1 符号引脚 1/2 对调后报两条 PIN_FUNCTION_MISMATCH 与
+    # 一条 POLARITY_NET_SUSPECT，且极性发现的 detail 逐字段精确。
+    lines = SCHEMATIC.read_text(encoding="utf-8").splitlines()
+    lines = _swap_pin_numbers(lines, D1_PART_ID, {"1": "2", "2": "1"})
+    result = check_pin_mapping(_write_tmp(lines, ".esch2"), PCB)
+    assert _error_kinds(result) == [
+        "PIN_FUNCTION_MISMATCH",
+        "PIN_FUNCTION_MISMATCH",
+        "POLARITY_NET_SUSPECT",
+    ], result["findings"]
+    hits = [f for f in result["findings"]
+            if f["kind"] == "POLARITY_NET_SUSPECT"]
+    assert len(hits) == 1, result["findings"]
+    (finding,) = hits
+    assert finding["severity"] == "error"
+    assert finding["net"] == "GND"
+    assert finding["detail"] == {
+        "designator": "D1",
+        "number": "2",
+        "function": "A",
+        "net": "GND",
+        "reason": "anode_on_ground_like_net",
+    }
+    assert finding["message"] == (
+        "极性器件 D1：阳极引脚 2 接到 GND 类网络 'GND'"
+    )
+
+
 def test_missing_reference_is_info_not_error():
     result = check_pin_mapping(SCHEMATIC, PCB, references=[])
     assert _error_kinds(result) == [], result["findings"]
@@ -317,7 +367,10 @@ if __name__ == "__main__":
     test_mutated_pad_number_breaks_number_set()
     test_symmetric_resistor_number_swap_is_not_an_error()
     test_two_pad_component_with_both_pads_on_same_net_collapses()
+    test_pin_net_collapse_detail_exact_kind_and_fields()
+    test_polarity_cathode_on_supply_detail_exact_kind_and_fields()
+    test_polarity_net_suspect_detail_exact_kind_and_fields()
     test_missing_reference_is_info_not_error()
     test_cli_check2_baseline_and_usage()
     test_pin_refs_every_entry_matches_fixture_symbol_attr()
-    print("11 check2 tests passed")
+    print("14 check2 tests passed")
