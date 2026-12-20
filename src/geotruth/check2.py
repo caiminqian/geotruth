@@ -421,7 +421,7 @@ def _load_pcb_components(path: str | Path) -> list[_PcbComponent]:
                 continue
             net = (link[2] if link else None) or pad["net"] or None
             local_x = -pad["center_x"] if mirror else pad["center_x"]
-            local_y = -pad["center_y"] if mirror else pad["center_y"]
+            local_y = pad["center_y"]
             center = (
                 x + local_x * math.cos(rad) - local_y * math.sin(rad),
                 y + local_x * math.sin(rad) + local_y * math.cos(rad),
