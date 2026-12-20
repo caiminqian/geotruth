@@ -266,7 +266,8 @@ def test_pin_refs_every_entry_matches_fixture_symbol_attr():
     refs_path = Path(__file__).resolve().parents[1] / "src" / "geotruth" / "pin_refs.json"
     raw = json.loads(refs_path.read_text(encoding="utf-8"))
     parts = raw["parts"]
-    assert len(parts) == 4
+    assert len(parts) >= 4
+    assert len({row["model"] for row in parts}) == len(parts)
     fixture_pins = {}
     for component in _load_schematic(SCHEMATIC):
         if component.model:
@@ -280,10 +281,10 @@ def test_pin_refs_every_entry_matches_fixture_symbol_attr():
         assert model in fixture_pins, model
         assert fixture_pins[model] == expected, (model, fixture_pins[model], expected)
         assert "tests/fixtures/" in row["source"], row["source"]
-    # 本轮新增的是 Power-5V / Ground-GND 两个库内网络符号；极性器件仍只有原 LED。
-    assert {row["model"] for row in parts if row.get("polarity_sensitive")} == {"KT-0603R"}
-    assert {row["model"] for row in parts if row.get("lcsc_number") is None} == {
-        "Power-5V", "Ground-GND"}
+    # 本轮新增的是 Power-5V / Ground-GND 两个库内网络符号；允许后续继续扩充条目。
+    assert "KT-0603R" in {row["model"] for row in parts if row.get("polarity_sensitive")}
+    assert {"Power-5V", "Ground-GND"} <= {
+        row["model"] for row in parts if row.get("lcsc_number") is None}
 
 
 if __name__ == "__main__":
