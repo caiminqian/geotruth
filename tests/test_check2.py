@@ -357,6 +357,30 @@ def test_pin_function_mismatch_detail_exact_kind_and_fields():
     assert result["summary"]["error_findings"] == 1
 
 
+def test_pin_pad_number_mismatch_detail_exact_kind_and_fields():
+    # 专用回归：D1 焊盘 2 的编号从 2 改为 3 时只报一条
+    # PIN_PAD_NUMBER_MISMATCH，且 kind/severity/detail/message 逐字段精确。
+    lines = PCB.read_text(encoding="utf-8").splitlines()
+    lines = _replace_pad_num(lines, D1_PAD_2_ID, "3")
+    result = check_pin_mapping(SCHEMATIC, _write_tmp(lines, ".epcb2"))
+    assert _error_kinds(result) == ["PIN_PAD_NUMBER_MISMATCH"], result["findings"]
+    (finding,) = result["findings"]
+    assert finding["kind"] == "PIN_PAD_NUMBER_MISMATCH"
+    assert finding["severity"] == "error"
+    assert finding["detail"] == {
+        "designator": "D1",
+        "symbol_pins": ["1", "2"],
+        "pad_numbers": ["1", "3"],
+        "symbol_only": ["2"],
+        "pad_only": ["3"],
+    }
+    assert finding["message"] == (
+        "器件 D1：符号引脚编号 ['1', '2'] 与焊盘编号 ['1', '3'] 不一致；"
+        "仅符号=['2']，仅焊盘=['3']"
+    )
+    assert result["summary"]["error_findings"] == 1
+
+
 def test_missing_reference_is_info_not_error():
     result = check_pin_mapping(SCHEMATIC, PCB, references=[])
     assert _error_kinds(result) == [], result["findings"]
@@ -413,7 +437,8 @@ if __name__ == "__main__":
     test_polarity_cathode_on_supply_detail_exact_kind_and_fields()
     test_polarity_net_suspect_detail_exact_kind_and_fields()
     test_pin_function_mismatch_detail_exact_kind_and_fields()
+    test_pin_pad_number_mismatch_detail_exact_kind_and_fields()
     test_missing_reference_is_info_not_error()
     test_cli_check2_baseline_and_usage()
     test_pin_refs_every_entry_matches_fixture_symbol_attr()
-    print("15 check2 tests passed")
+    print("16 check2 tests passed")
