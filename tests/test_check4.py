@@ -12,6 +12,7 @@
 import shutil
 import sys
 import tempfile
+import zipfile
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
@@ -92,6 +93,17 @@ def _kinds(result: dict) -> list[str]:
     return [finding["kind"] for finding in result["findings"]]
 
 
+def _rewrite_zip_member(pack: Path, member: str, transform) -> None:
+    archive_path = pack / "Gerber_cli-demo.zip"
+    with zipfile.ZipFile(archive_path) as source:
+        entries = [(info, source.read(info.filename)) for info in source.infolist()]
+    with zipfile.ZipFile(archive_path, "w", zipfile.ZIP_DEFLATED) as target:
+        for info, data in entries:
+            if info.filename == member:
+                data = transform(data.decode("latin-1")).encode("latin-1")
+            target.writestr(info, data)
+
+
 def test_baseline_reports_consistent_package():
     result = check_production(PRODUCTION, PCB)
     assert result["findings"] == [], result["findings"]
@@ -100,6 +112,38 @@ def test_baseline_reports_consistent_package():
     assert result["source"]["pad_count"] == 4
     assert result["top_layer"]["counts"]["via_points"] == 1
     assert result["package"]["drill"]["holes"][0]["diameter_mm"] == 0.508
+    assert result["package"]["gerber"]["copper_files"] == [
+        "Gerber_TopLayer.GTL",
+        "Gerber_BottomLayer.GBL",
+    ]
+    copper = {layer["member"]: layer for layer in result["copper_layers"]}
+    assert set(copper) == {"Gerber_TopLayer.GTL", "Gerber_BottomLayer.GBL"}
+    top_layer = copper["Gerber_TopLayer.GTL"]
+    assert top_layer["mapped"] is True
+    assert top_layer["source_layer_id"] == "1"
+    assert top_layer["source_layer_name"] == "Top Layer"
+    assert top_layer["mapping_evidence"]
+    assert top_layer["counts"] == {
+        "pad_strokes": 2,
+        "pad_endpoints": 4,
+        "via_points": 1,
+        "track_segments": 9,
+    }
+    assert top_layer["pad_comparison"]["status"] == "matched"
+    assert top_layer["pad_comparison"]["source_pad_count"] == 4
+    bottom_layer = copper["Gerber_BottomLayer.GBL"]
+    assert bottom_layer["mapped"] is True
+    assert bottom_layer["source_layer_id"] == "2"
+    assert bottom_layer["source_layer_name"] == "Bottom Layer"
+    assert bottom_layer["mapping_evidence"]
+    assert bottom_layer["counts"] == {
+        "pad_strokes": 0,
+        "pad_endpoints": 0,
+        "via_points": 1,
+        "track_segments": 0,
+    }
+    assert bottom_layer["pad_comparison"]["status"] == "no-source-pads"
+    assert bottom_layer["pad_comparison"]["source_pad_count"] == 0
 
 
 def test_deleting_bom_line_reports_missing_device():
@@ -134,6 +178,50 @@ def test_extra_pick_place_designator_is_reported():
         hits = [f for f in result["findings"] if f["kind"] == "PICKPLACE_DEVICE_EXTRA"]
         assert any(f["detail"]["designator"] == "U99" for f in hits), result["findings"]
         assert not any(f["kind"] == "PICKPLACE_DEVICE_MISSING" for f in result["findings"])
+    finally:
+        shutil.rmtree(pack.parent, ignore_errors=True)
+
+
+def test_shifted_top_pad_endpoint_in_copied_zip_is_reported():
+    pack = _pack_copy()
+    try:
+        _rewrite_zip_member(
+            pack,
+            "Gerber_TopLayer.GTL",
+            lambda text: text.replace("X449956Y-582807D03*", "X459956Y-582807D03*", 1),
+        )
+        result = check_production(pack, PCB)
+        hits = [f for f in result["findings"] if f["kind"] == "GERBER_PAD_MISSING"]
+        extras = [f for f in result["findings"] if f["kind"] == "GERBER_PAD_EXTRA"]
+        assert any(
+            f["detail"]["designator"] == "D1" and f["detail"]["layer"].startswith("TOP:")
+            for f in hits
+        ), result["findings"]
+        assert extras, result["findings"]
+    finally:
+        shutil.rmtree(pack.parent, ignore_errors=True)
+
+
+def test_bottom_copper_pad_stroke_is_checked_after_layer_mapping():
+    pack = _pack_copy()
+    try:
+        def inject_bottom_pad(text: str) -> str:
+            block = (
+                "G04 Pad Start*\n"
+                "G54D10*\n"
+                "G01X100000Y0D03*\n"
+                "G04 Pad End*\n\n"
+            )
+            marker = "G04 Via Start*"
+            assert marker in text
+            return text.replace(marker, block + marker, 1)
+
+        _rewrite_zip_member(pack, "Gerber_BottomLayer.GBL", inject_bottom_pad)
+        result = check_production(pack, PCB)
+        extras = [f for f in result["findings"] if f["kind"] == "GERBER_PAD_EXTRA"]
+        assert any(
+            f["detail"]["layer"].startswith("BOTTOM:") for f in extras
+        ), result["findings"]
     finally:
         shutil.rmtree(pack.parent, ignore_errors=True)
 
