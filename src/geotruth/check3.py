@@ -32,10 +32,12 @@ POUR 多边形就断言最终有金属短路。
 因此 v2.1 对**完全位于 POUR 包络内、且外包络到 POUR 外边框至少保留
 ``pour_clearance`` mil 余量**的 PAD / VIA 重叠，降为 WARN，并在
 ``detail`` 标注 ``pour-clearance-assumed``；LINE 走线的铜包络同样适用
-（扣掉 ``LINE.width / 2`` 后再比较）。这个余量表示假定的 anti-pad /
-keepout 至少可以完整落在声明的平面范围里；不足以容纳该 keepout 时不再
-假设，按几何接触保留 HARD。POUR 外框切穿 PAD、PAD 只露出边缘、LINE
-只部分落入/沿边界、网络化 POLY 穿过平面等非完整包络情形不降级。
+（扣掉 ``LINE.width / 2`` 后再比较）。这里的 ``LINE.width / 2`` 只计算
+anti-pad 留白，不会与成对判定的铜包络距离重复扣除：前者判“是否还能在
+POUR 内挖出完整 keepout”，后者判“铜皮是否已经碰到 POUR 外框或对方
+铜”，是两条独立的几何条件。对于只有中心线落在 POUR 内的 LINE，其几何
+距离本身已为 0；扣半宽不会把同一个 LINE 再扣第二次，只会把负值保留为
+重叠口径。
 ``pour_clearance`` 是默认 ``6.0`` mil、可用 ``--pour-clearance``
 覆盖的假设参数；它不是几何判定阈值，也不改变 ``min_spacing``。同网元素
 仍在成对循环前直接跳过。
@@ -239,7 +241,10 @@ PAD-only 数字不因 LINE/VIA 分支而改变。
 
 距离计算沿用 v1 的无依赖实现：线段-线段、圆-圆、圆-线段、圆/线段-
 多边形、多边形-多边形（含边相交、点在多边形内）；使用“点到线段最短
-距离”及奇偶规则。本 fixture 约 68 个几何元素（64 个有网焊盘 + 4 个 POUR），
+距离”及奇偶规则。LINE 的原始记录是中心线，判定间距时把 ``LINE.width``
+作为铜包络的一半：LINE–LINE 相减两侧半宽，LINE–VIA/PAD/PLANE 相减
+该 LINE 的半宽。半宽为 0 或源文件缺少宽度时仍按零宽度中心线处理，
+不臆造铜皮。本 fixture 约 68 个几何元素（64 个有网焊盘 + 4 个 POUR），
 成对约 2,300 次；没有增加 shapely 这类可选依赖。
 
 对真实板的 ``scan_elements`` 采用粗筛双通道：先用包围盒长宽切分
@@ -624,6 +629,52 @@ def summarize_dispositions(findings: Sequence) -> dict[str, object]:
         "dispositions": dict(dispositions),
         "evidence_tags": tagged,
     }
+
+
+SPACING_BAND_LOW_MIL = 4.0
+SPACING_BAND_HIGH_MIL = 6.0
+
+
+def summarize_spacing_bands(findings: Sequence) -> dict[str, int]:
+    """Return foreign-net clearance counts in the 4 mil / 6 mil report bands.
+
+    These counters are a descriptive layer over the ``foreign_net_hard``
+    disposition; they do not change ``DEFAULT_MIN_SPACING`` or any verdict.
+    Multi-label-island and POUR findings are different evidence classes and
+    are deliberately excluded: folding them into a "foreign" distribution
+    would conflate unrelated classifications.  A zero-clearance contact is
+    counted once as ``foreign_short`` and never enters a positive-distance
+    band, so the six keys are additive over that disposition.
+
+    The boundaries are reporting cut points, not tuning knobs.  A clearance
+    strictly below 4 mil is ``lt_4_mil``; 4.0 through 6.0 inclusive is
+    ``4_to_6_mil``; a value strictly above 6 mil is ``over_6_mil`` (which
+    requires a caller to raise ``min_spacing`` above the default).  Values
+    stored at exactly 6.0 because of a three-decimal rounding are also in the
+    design-rule band, matching the corpus table in the spacing-tier report.
+    """
+    summary = {
+        "foreign_total": 0,
+        "foreign_short": 0,
+        "lt_4_mil": 0,
+        "4_to_6_mil": 0,
+        "over_6_mil": 0,
+    }
+    for finding in findings:
+        detail = finding.detail or {}
+        if detail.get("disposition") != DISPOSITION_FOREIGN_NET_HARD:
+            continue
+        summary["foreign_total"] += 1
+        clearance = _float(detail.get("clearance"))
+        if clearance <= _TOUCH_EPS:
+            summary["foreign_short"] += 1
+        elif clearance < SPACING_BAND_LOW_MIL:
+            summary["lt_4_mil"] += 1
+        elif clearance <= SPACING_BAND_HIGH_MIL:
+            summary["4_to_6_mil"] += 1
+        else:
+            summary["over_6_mil"] += 1
+    return summary
 
 
 # --------------------------------------------------------------------------
