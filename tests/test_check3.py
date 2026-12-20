@@ -17,7 +17,8 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
-from geotruth.check3 import Segment, check_spacing, load_elements, scan_elements
+from geotruth.check3 import (Circle, Polygon, Segment, check_spacing,
+                             load_elements, scan_elements, summarize_spacing_bands)
 
 FIXTURE = Path(__file__).parent / "fixtures" / "pcb_wired" / "PCB2.epcb2"
 
@@ -129,6 +130,28 @@ def test_spacing_clearance_is_reduced_by_half_widths():
         hits[0].detail
 
 
+def test_line_to_pad_distance_uses_the_line_half_width():
+    # A 4 mil line whose centerline is 5 mil from a rectangular pad edge
+    # leaves a 3 mil copper-to-copper gap; the line's half-width must be
+    # subtracted, not only the pad's already-explicit polygon envelope.
+    pad = Polygon("BUS", ((0.0, 0.0), (0.0, 10.0),
+                          (10.0, 10.0), (10.0, 0.0)), 1,
+                  "pad", "PAD", (1,))
+    line = Segment("NET", (5.0, 15.0), (5.0, 20.0), 1,
+                   "line", "LINE", (1,), width=4.0)
+    findings = scan_elements([pad, line], min_spacing=6.0)
+    assert len(findings) == 1, findings
+    assert findings[0].kind == "SPACING_VIOLATION", findings
+    assert abs(findings[0].detail.get("clearance", 0.0) - 3.0) < 1e-9, \
+        findings[0].detail
+
+    # The same 4 mil line at 9 mil centerline clearance opens a full
+    # 7 mil copper gap and therefore is not a finding at the 6 mil gate.
+    farther = Segment("NET", (5.0, 19.0), (5.0, 24.0), 1,
+                      "line", "LINE", (1,), width=4.0)
+    assert scan_elements([pad, farther], min_spacing=6.0) == []
+
+
 def test_overlapping_gnd_track_is_foreign_short():
     lines = _mutate_gnd_line(_read_lines(),
                              startX=95.0, startY=-185.0,
@@ -189,6 +212,42 @@ def test_wide_tracks_beyond_centerline_bbox_still_use_the_copper_envelope():
     assert findings[0].kind == "FOREIGN_NET_SHORT", findings
 
 
+def test_spacing_bands_split_foreign_clearance_at_four_and_six_mil():
+    # 以半宽各 1 mil 的 LINE 组成两个互不干扰的异网组：中心线距 5 mil
+    # 给出 3 mil 铜包络净距（<4 mil 档）；中心线距 7 mil 给出 5 mil
+    # （4–6 mil 档）。分带是报告层，不改变 6 mil 判定阈值。
+    below = Segment("A", (0.0, 0.0), (10.0, 0.0),
+                    1, "below", "LINE", (1,), width=2.0)
+    below_partner = Segment("B", (0.0, 5.0), (10.0, 5.0),
+                            1, "below_partner", "LINE", (1,), width=2.0)
+    band = Segment("C", (0.0, 30.0), (10.0, 30.0),
+                   1, "band", "LINE", (1,), width=2.0)
+    band_partner = Segment("D", (0.0, 37.0), (10.0, 37.0),
+                           1, "band_partner", "LINE", (1,), width=2.0)
+    findings = scan_elements([below, below_partner, band, band_partner],
+                             min_spacing=6.0)
+    summary = summarize_spacing_bands(findings)
+    assert summary["lt_4_mil"] == 1, summary
+    assert summary["4_to_6_mil"] == 1, summary
+    assert summary["over_6_mil"] == 0, summary
+    assert summary["foreign_short"] == 0, summary
+    assert summary["foreign_total"] == 2, summary
+
+
+def test_spacing_bands_do_not_absorb_other_dispositions():
+    # 两个异网圆焊盘接触、又同属一个双标签铜岛：它仍是 multi-label
+    # evidence，不应被混进 foreign clearance 分带。
+    left = Circle("NET_A", (0.0, 0.0), 3.0, 1, "left", "PAD", (1,))
+    right = Circle("NET_B", (6.0, 0.0), 3.0, 1, "right", "PAD", (1,))
+    findings = scan_elements([left, right], 6.0, 6.0)
+    summary = summarize_spacing_bands(findings)
+    assert summary["foreign_total"] == 0, summary
+    assert summary["lt_4_mil"] == 0, summary
+    assert summary["4_to_6_mil"] == 0, summary
+    assert summary["foreign_short"] == 0, summary
+    assert summary["over_6_mil"] == 0, summary
+
+
 def test_cli_check3_returns_findings_and_summary():
     from geotruth import cli
     out = cli.check3(str(FIXTURE), min_spacing=10.0)
@@ -196,6 +255,13 @@ def test_cli_check3_returns_findings_and_summary():
     assert out["elements"] == 12
     assert out["element_counts"] == {"LINE": 7, "VIA": 1, "PAD": 4}
     assert [f["kind"] for f in out["findings"]] == ["SPACING_VIOLATION"]
+    bands = out["spacing_bands"]
+    assert bands["foreign_total"] == 1, bands
+    assert bands["foreign_short"] == 0, bands
+    assert bands["lt_4_mil"] == 0, bands
+    # The sole 9.569 mil clearance is above the 6 mil band boundary.
+    assert bands["4_to_6_mil"] == 0, bands
+    assert bands["over_6_mil"] == 1, bands
 
 
 def test_cli_rejects_missing_spacing_value():
