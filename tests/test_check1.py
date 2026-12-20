@@ -119,3 +119,25 @@ def test_shifted_wire_start_near_miss():
     assert "PIN_UNCONNECTED" in kinds
     pin_hit = [f for f in findings if f.kind == "PIN_UNCONNECTED"]
     assert any((f.x, f.y) == (320.0, 300.0) for f in pin_hit)
+
+
+def test_floating_wire_detected():
+    """悬空导线：一条导线分量上既无引脚也无标号，应报 FLOATING_WIRE。"""
+    lines = _read_lines()
+    extra: list[str] = []
+    for ln in lines:
+        if "||" not in ln:
+            continue
+        head, body = _split(ln)
+        if head.get("type") == "WIRE" and head.get("id") == "502da926e2406f5c":
+            extra.append(_join(dict(head, id="floatwire0000001"), body))
+        elif head.get("type") == "LINE" and head.get("id") == MAIN_WIRE_LINE_ID:
+            extra.append(_join(
+                dict(head, id="floatline0000001"),
+                dict(body, lineGroup="floatwire0000001",
+                     startX=900, startY=900, endX=950, endY=900)))
+    assert len(extra) == 2  # WIRE + LINE 克隆均生成
+    findings = check_connectivity(_write_tmp(lines + extra))
+    hits = [f for f in findings if f.kind == "FLOATING_WIRE"]
+    assert len(hits) == 1, f"实际发现：{findings}"
+    assert hits[0].detail.get("wire_ids") == ["floatwire0000001"]
