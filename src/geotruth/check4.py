@@ -346,10 +346,9 @@ def _absolute_for_pad(
     local_x: float,
     local_y: float,
 ) -> Point:
-    """把 PAD 的相对坐标换算为画布绝对坐标（与 check3 的约定一致）。"""
+    """把 PAD 的相对坐标换算为画布绝对坐标（先沿 Y 轴镜像，即只翻转 x；再旋转、平移）。"""
     if mirror:
         local_x = -local_x
-        local_y = -local_y
     rad = math.radians(rotation_deg)
     cosr = math.cos(rad)
     sinr = math.sin(rad)
