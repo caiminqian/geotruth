@@ -289,6 +289,90 @@ def test_zip_non_gerber_binary_members_are_ignored():
         shutil.rmtree(pack.parent, ignore_errors=True)
 
 
+def test_deleted_drill_holes_reports_missing():
+    pack = _pack_copy()
+    try:
+        def strip_holes(text: str) -> str:
+            assert "X5.08Y-4.699" in text
+            return text.replace("X5.08Y-4.699\n", "")
+
+        _rewrite_zip_member(pack, "Drill_PTH_Through.DRL", strip_holes)
+        _rewrite_zip_member(pack, "Drill_PTH_Through_Via.DRL", strip_holes)
+        result = check_production(pack, PCB)
+        missing = [f for f in result["findings"] if f["kind"] == "DRILL_HOLE_MISSING"]
+        extras = [f for f in result["findings"] if f["kind"] == "DRILL_HOLE_EXTRA"]
+        assert len(missing) == 1, result["findings"]
+        assert missing[0]["detail"]["source_center_mm"] == [5.08, -4.699]
+        assert missing[0]["detail"]["nearest_drill_distance_mm"] is None
+        assert extras == [], result["findings"]
+        assert result["package"]["drill"]["files"] == [
+            "Drill_PTH_Through.DRL",
+            "Drill_PTH_Through_Via.DRL",
+        ]
+        assert result["package"]["drill"]["holes"] == []
+        assert result["summary"]["drill_hole_missing"] == 1
+    finally:
+        shutil.rmtree(pack.parent, ignore_errors=True)
+
+
+def test_moved_drill_holes_reports_missing_and_extra():
+    pack = _pack_copy()
+    try:
+        _rewrite_zip_member(
+            pack,
+            "Drill_PTH_Through.DRL",
+            lambda text: text.replace("X5.08Y-4.699", "X15.08Y-4.699"),
+        )
+        _rewrite_zip_member(
+            pack,
+            "Drill_PTH_Through_Via.DRL",
+            lambda text: text.replace("X5.08Y-4.699", "X15.08Y-4.699"),
+        )
+        result = check_production(pack, PCB)
+        kinds = _kinds(result)
+        assert "DRILL_HOLE_MISSING" in kinds, result["findings"]
+        assert "DRILL_HOLE_EXTRA" in kinds, result["findings"]
+    finally:
+        shutil.rmtree(pack.parent, ignore_errors=True)
+
+
+def test_absent_drill_file_does_not_report_holes():
+    pack = _pack_copy()
+    try:
+        archive_path = pack / "Gerber_cli-demo.zip"
+        with zipfile.ZipFile(archive_path) as source:
+            entries = [
+                (info, source.read(info.filename))
+                for info in source.infolist()
+                if not info.filename.endswith(".DRL")
+            ]
+        with zipfile.ZipFile(archive_path, "w", zipfile.ZIP_DEFLATED) as target:
+            for info, data in entries:
+                target.writestr(info, data)
+        result = check_production(pack, PCB)
+        assert result["findings"] == [], result["findings"]
+    finally:
+        shutil.rmtree(pack.parent, ignore_errors=True)
+
+
+def test_extra_drill_hole_is_reported():
+    pack = _pack_copy()
+    try:
+        def add_hole(text: str) -> str:
+            marker = "M30"
+            assert marker in text
+            return text.replace(marker, "X1.0Y1.0\n" + marker, 1)
+
+        _rewrite_zip_member(pack, "Drill_PTH_Through.DRL", add_hole)
+        result = check_production(pack, PCB)
+        extras = [f for f in result["findings"] if f["kind"] == "DRILL_HOLE_EXTRA"]
+        assert len(extras) == 1, result["findings"]
+        assert extras[0]["detail"]["center_mm"] == [1.0, 1.0]
+        assert not any(f["kind"] == "DRILL_HOLE_MISSING" for f in result["findings"])
+    finally:
+        shutil.rmtree(pack.parent, ignore_errors=True)
+
+
 def test_cli_check4_baseline_and_usage():
     result = cli.check4(str(PRODUCTION), str(PCB))
     assert result["findings"] == []
