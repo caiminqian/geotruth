@@ -259,3 +259,43 @@ def test_cli_check2_baseline_and_usage():
     assert _error_kinds(result) == []
     assert cli.main(["check2"]) == 2
     assert cli.main(["check2", str(SCHEMATIC)]) == 2
+
+
+def test_pin_refs_every_entry_matches_fixture_symbol_attr():
+    """每条参照表记录都必须能在 P1.esch2 的 SYMBOL ATTR 中逐脚复核。"""
+    refs_path = Path(__file__).resolve().parents[1] / "src" / "geotruth" / "pin_refs.json"
+    raw = json.loads(refs_path.read_text(encoding="utf-8"))
+    parts = raw["parts"]
+    assert len(parts) == 4
+    fixture_pins = {}
+    for component in _load_schematic(SCHEMATIC):
+        if component.model:
+            fixture_pins.setdefault(component.model, set()).update(
+                (pin.number, pin.name) for pin in component.pins
+                if pin.number and pin.name)
+    for row in parts:
+        model = row["model"]
+        expected = {(str(number), str(name))
+                    for number, name in row["pins"].items()}
+        assert model in fixture_pins, model
+        assert fixture_pins[model] == expected, (model, fixture_pins[model], expected)
+        assert "tests/fixtures/" in row["source"], row["source"]
+    # 本轮新增的是 Power-5V / Ground-GND 两个库内网络符号；极性器件仍只有原 LED。
+    assert {row["model"] for row in parts if row.get("polarity_sensitive")} == {"KT-0603R"}
+    assert {row["model"] for row in parts if row.get("lcsc_number") is None} == {
+        "Power-5V", "Ground-GND"}
+
+
+if __name__ == "__main__":
+    test_baseline_is_handoff_clean()
+    test_duplicate_designator_is_reported_not_silently_skipped()
+    test_symbol_pins_are_not_shared_between_instances()
+    test_pin_number_name_and_net_fields_are_readable()
+    test_swapping_d1_pin_numbers_is_found()
+    test_mutated_pad_number_breaks_number_set()
+    test_symmetric_resistor_number_swap_is_not_an_error()
+    test_two_pad_component_with_both_pads_on_same_net_collapses()
+    test_missing_reference_is_info_not_error()
+    test_cli_check2_baseline_and_usage()
+    test_pin_refs_every_entry_matches_fixture_symbol_attr()
+    print("11 check2 tests passed")
