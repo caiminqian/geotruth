@@ -244,6 +244,27 @@ def test_two_pad_component_with_both_pads_on_same_net_collapses():
     assert result["summary"]["error_findings"] == 1
 
 
+def test_pin_net_collapse_detail_exact_kind_and_fields():
+    # 专用回归：D1 两焊盘同接 $1N1 时只报一条 PIN_NET_COLLAPSE，
+    # 且 kind/net/detail 逐字段精确。
+    lines = PCB.read_text(encoding="utf-8").splitlines()
+    lines = _replace_pad_net(lines, D1_PAD_2_ID, "$1N1")
+    result = check_pin_mapping(SCHEMATIC, _write_tmp(lines, ".epcb2"))
+    assert _error_kinds(result) == ["PIN_NET_COLLAPSE"], result["findings"]
+    (finding,) = result["findings"]
+    assert finding["kind"] == "PIN_NET_COLLAPSE"
+    assert finding["severity"] == "error"
+    assert finding["net"] == "$1N1"
+    assert finding["detail"] == {
+        "designator": "D1",
+        "numbers": ["1", "2"],
+        "net": "$1N1",
+    }
+    assert finding["message"] == (
+        "器件 D1：焊盘 ['1', '2'] 同接同一网络 '$1N1'，两端被旁路"
+    )
+
+
 def test_missing_reference_is_info_not_error():
     result = check_pin_mapping(SCHEMATIC, PCB, references=[])
     assert _error_kinds(result) == [], result["findings"]
