@@ -558,6 +558,41 @@ def test_extra_drill_hole_exact_kind_severity_detail_and_message():
         shutil.rmtree(pack.parent, ignore_errors=True)
 
 
+def test_gerber_pad_missing_exact_kind_severity_detail_and_message():
+    """专用回归：顶层 Gerber 焊盘端点平移后 GERBER_PAD_MISSING 精确 kind/severity/detail/message。"""
+    pack = _pack_copy()
+    try:
+        _rewrite_zip_member(
+            pack,
+            "Gerber_TopLayer.GTL",
+            lambda text: text.replace("X449956Y-582807D03*", "X459956Y-582807D03*", 1),
+        )
+        result = check_production(pack, PCB)
+        hits = [f for f in result["findings"]
+                if f["kind"] == "GERBER_PAD_MISSING"]
+        assert len(hits) == 1, result["findings"]
+        hit = hits[0]
+        assert hit["kind"] == "GERBER_PAD_MISSING"
+        assert "severity" not in hit
+        assert normalize_level(hit) == "HARD"
+        assert hit["net"] == "GND"
+        assert abs(hit["x"] - 4.499559) < 1e-6
+        assert abs(hit["y"] + 5.828066) < 1e-6
+        assert hit["detail"] == {
+            "designator": "D1",
+            "pad": "2",
+            "net": "GND",
+            "layer": "TOP:Top Layer",
+            "source_center_mm": [4.499559, -5.828066],
+            "nearest_gerber_endpoint_mm": [4.59956, -5.82807],
+            "nearest_distance_mm": 0.100001,
+            "match_mode": "pad-stroke-endpoints",
+        }
+        assert hit["message"] == "顶层 Gerber 缺少 D1 2 焊盘（源中心 4.500,-5.828 mm）"
+    finally:
+        shutil.rmtree(pack.parent, ignore_errors=True)
+
+
 def test_cli_check4_baseline_and_usage():
     result = cli.check4(str(PRODUCTION), str(PCB))
     assert result["findings"] == []
