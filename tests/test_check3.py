@@ -200,12 +200,49 @@ def test_spacing_clearance_is_reduced_by_half_widths():
                      layer=1, primitive_id="b", width=2.0)
     findings = scan_elements([a_line, b_line], min_spacing=6.0,
                              attach_dispositions=False)
-    kinds = [f.kind for f in findings]
-    assert "FOREIGN_NET_SHORT" not in kinds, findings
-    hits = [f for f in findings if f.kind == "SPACING_VIOLATION"]
-    assert hits, findings
-    assert abs(hits[0].detail.get("clearance", 0.0) - 5.0) < 1e-9, \
-        hits[0].detail
+    assert len(findings) == 1, findings
+    assert [f.kind for f in findings] == ["SPACING_VIOLATION"], findings
+    hit = findings[0]
+    assert hit.kind == "SPACING_VIOLATION"
+    assert hit.severity == "HARD"
+    assert hit.level == "HARD"
+    serialized = hit.to_dict()
+    assert "severity" not in serialized  # severity 是 level 的只读别名
+    assert serialized["kind"] == "SPACING_VIOLATION"
+    assert serialized["level"] == "HARD"
+    assert normalize_level(serialized) == "HARD"
+    assert serialized["net"] == "A"
+    assert serialized["x"] == 5.0
+    assert serialized["y"] == 0.0
+    assert serialized["detail"] == {
+        "kind_a": "LINE",
+        "primitive_id_a": "a",
+        "net_a": "A",
+        "layer_a": 1,
+        "layers_a": [1],
+        "center_a": [5.0, 0.0],
+        "kind_b": "LINE",
+        "primitive_id_b": "b",
+        "net_b": "B",
+        "layer_b": 1,
+        "layers_b": [1],
+        "center_b": [5.0, 7.0],
+        "clearance": 5.0,
+        "threshold": 6.0,
+        "level": "HARD",
+        "level_before": "HARD",
+        "pour_clearance": 6.0,
+    }
+    assert serialized["message"] == (
+        "异网间距 5.000 mil 小于阈值 6 mil：'A' 的 LINE 与 'B' 的 LINE"
+    )
+
+    # Moving the lines apart to a 7 mil copper gap opens the 6 mil gate
+    # and must report no findings at all.
+    b_far = Segment(net="B", a=(0.0, 9.0), b=(10.0, 9.0),
+                    layer=1, primitive_id="b", width=2.0)
+    assert scan_elements([a_line, b_far], min_spacing=6.0,
+                         attach_dispositions=False) == []
 
 
 def test_line_to_pad_distance_uses_the_line_half_width():
