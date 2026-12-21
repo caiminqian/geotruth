@@ -113,8 +113,8 @@ def test_sixlayer_pour_findings_are_all_cross_net_overlaps():
     # A fully enclosed foreign pad is compatible with an EDA-generated
     # anti-pad; it is a review cue, not a definitive metal-to-metal claim.
     assert all(f.level == "WARN" for f in findings)
-    assert all(f.detail.get("tag") == "pour-clearance-assumed" for f in findings)
-    assert all(f.detail.get("pour_clearance_assumed") is True for f in findings)
+    assert all(f.detail["tag"] == "pour-clearance-assumed" for f in findings)
+    assert all(f.detail["pour_clearance_assumed"] is True for f in findings)
     for finding in findings:
         a, b = finding.detail["net_a"], finding.detail["net_b"]
         assert a != b
@@ -141,15 +141,13 @@ def test_sixlayer_pour_cut_through_pad_center_is_hard():
     findings = check_spacing(_write_tmp(lines))
     assert len(findings) == 64, findings
     hard = [f for f in findings if f.level == "HARD"]
-    assert hard, findings
-    assert any(
-        finding.detail.get("tag") != "pour-clearance-assumed"
-        and {finding.detail["net_a"], finding.detail["net_b"]}
-        == {"5V", "3V3"}
-        and "e1" in (finding.detail["primitive_id_a"],
-                     finding.detail["primitive_id_b"])
-        for finding in hard
-    ), hard
+    assert len(hard) == 1, hard
+    finding = hard[0]
+    assert "tag" not in finding.detail
+    assert "pour_clearance_assumed" not in finding.detail
+    assert {finding.detail["net_a"], finding.detail["net_b"]} == {"5V", "3V3"}
+    assert "e1" in (finding.detail["primitive_id_a"],
+                    finding.detail["primitive_id_b"])
 
 
 def test_sixlayer_pour_intrudes_past_pad_edge_is_hard():
@@ -166,10 +164,10 @@ def test_sixlayer_pour_intrudes_past_pad_edge_is_hard():
     assert len(hard) == 1, hard
     finding = hard[0]
     assert finding.kind == "FOREIGN_NET_SHORT"
-    assert finding.detail["clearance"] <= 1e-6
+    assert finding.detail["clearance"] == 0.0
     assert finding.detail["containment_margin"] is None
-    assert finding.detail.get("tag") != "pour-clearance-assumed"
-    assert finding.detail.get("pour_clearance_assumed") is not True
+    assert "tag" not in finding.detail
+    assert "pour_clearance_assumed" not in finding.detail
     assert {finding.detail["net_a"], finding.detail["net_b"]} == {"5V", "3V3"}
     assert "e1" in (finding.detail["primitive_id_a"],
                     finding.detail["primitive_id_b"])
@@ -186,8 +184,9 @@ def test_sixlayer_pour_margin_below_keepout_is_hard():
     hard = [f for f in findings if f.level == "HARD"]
     assert len(hard) == 1, hard
     assert hard[0].kind == "FOREIGN_NET_SHORT"
-    assert 0.0 < hard[0].detail["containment_margin"] < DEFAULT_POUR_CLEARANCE
-    assert hard[0].detail.get("tag") != "pour-clearance-assumed"
+    assert hard[0].detail["containment_margin"] == 5.734
+    assert "tag" not in hard[0].detail
+    assert "pour_clearance_assumed" not in hard[0].detail
 
 
 def test_sixlayer_pour_clearance_setting_changes_warn_scope():
