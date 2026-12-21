@@ -56,12 +56,12 @@ def test_contact_candidate_is_bound_to_existing_evidence():
     tree = attribute.attribute_finding(finding)
 
     assert tree.finding_kind == "FOREIGN_NET_SHORT"
-    assert "foreign_net_contact" in _cause_ids(tree)
+    assert _cause_ids(tree) == ["foreign_net_contact"]
     contact = next(node for node in tree.candidate_leaves()
                    if node.cause_id == "foreign_net_contact")
     assert contact.action is attribute.Action.INSPECT_GEOMETRY
     assert set(contact.evidence_ids) <= {item.evidence_id for item in tree.evidence}
-    assert "ev-nets" in contact.evidence_ids
+    assert contact.evidence_ids == ("ev-geometry", "ev-nets")
     assert tree.to_dict()["actions"] == ["inspect_geometry"]
 
 
@@ -102,9 +102,11 @@ def test_pour_and_multiple_labels_are_additive_context_not_exoneration():
     tree = attribute.attribute_finding(finding)
     causes = {node.cause_id: node for node in tree.candidate_leaves()}
 
-    assert "foreign_net_contact" in causes
-    assert "pour_outline_unresolved" in causes
-    assert "multi_net_copper_island" in causes
+    assert list(causes) == [
+        "foreign_net_contact",
+        "pour_outline_unresolved",
+        "multi_net_copper_island",
+    ]
     assert causes["pour_outline_unresolved"].action is attribute.Action.READ_IMPLIED_COPPER
     assert causes["multi_net_copper_island"].action is attribute.Action.VERIFY_NET_DECLARATION
     assert finding.level == "HARD"
