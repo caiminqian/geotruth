@@ -55,6 +55,20 @@ def _mutate_bom_deleting(pack: Path, designator: str) -> None:
     _write_text(path, "\r\n".join(new_lines) + "\r\n")
 
 
+def _mutate_bom_add_fake(pack: Path, designator: str) -> None:
+    path = pack / "BOM_cli-demo.csv"
+    lines = _read_text(path).splitlines()
+    header = lines[0].split("\t")
+    row = [""] * len(header)
+    row[0] = "99"
+    row[1] = "1"
+    row[2] = "FAKE"
+    row[3] = designator
+    row[4] = "FAKE-FP"
+    lines.append("\t".join(row))
+    _write_text(path, "\r\n".join(lines) + "\r\n")
+
+
 def _mutate_pnp_deleting(pack: Path, designator: str) -> str:
     path = pack / "PickAndPlace_cli-demo.csv"
     lines = _read_text(path).splitlines()
@@ -194,6 +208,28 @@ def test_bom_device_missing_detail_exact_kind_and_fields():
         assert serialized["y"] is None
         assert serialized["detail"] == {"designator": "R1", "source": "pcb"}
         assert serialized["message"] == "BOM 中没有源工程器件 R1 的位号"
+    finally:
+        shutil.rmtree(pack.parent, ignore_errors=True)
+
+
+def test_bom_device_extra_detail_exact_kind_and_fields():
+    """专用回归：BOM 增加假位号 U99 后 BOM_DEVICE_EXTRA 的 kind/severity/detail/message 精确。"""
+    pack = _pack_copy()
+    try:
+        _mutate_bom_add_fake(pack, "U99")
+        result = check_production(pack, PCB)
+        hits = [f for f in result["findings"]
+                if f["kind"] == "BOM_DEVICE_EXTRA"]
+        assert len(hits) == 1, result["findings"]
+        hit = hits[0]
+        assert hit["kind"] == "BOM_DEVICE_EXTRA"
+        assert "severity" not in hit
+        assert normalize_level(hit) == "HARD"
+        assert hit["net"] is None
+        assert hit["x"] is None
+        assert hit["y"] is None
+        assert hit["detail"] == {"designator": "U99", "source": "bom"}
+        assert hit["message"] == "BOM 中有 U99，但源工程 PCB 没有该器件"
     finally:
         shutil.rmtree(pack.parent, ignore_errors=True)
 
