@@ -143,7 +143,9 @@ def test_all_cause_evidence_ids_are_from_the_same_finding():
             set(node.evidence_ids)
             == expected_evidence_ids.get(node.cause_id)
         ), node.cause_id
-        assert set(node.evidence_ids) <= ids, node.cause_id
+        assert ids == {"ev-geometry", "ev-level", "ev-nets"}, (
+            f"{node.cause_id}: actual evidence ids {sorted(ids)}"
+        )
 
 
 def test_unknown_kind_escalates_instead_of_inventing_a_cause():
