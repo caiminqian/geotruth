@@ -85,10 +85,12 @@ def test_pour_outline_gap_keeps_hard_and_is_tagged_unresolved():
     detail = findings[0].detail
     assert detail["containment_margin"] is None
     assert detail["pour_outline_unresolved"] is True
-    assert "pour_outline_unresolved" in detail["evidence_tags"]
-    assert detail["disposition"] in (
-        check3.DISPOSITION_POUR_OUTLINE_REVIEW,
-        check3.DISPOSITION_MULTI_LABEL_POUR_OUTLINE_REVIEW)
+    assert detail["evidence_tags"] == [
+        "multi_label_copper_island",
+        "pour_outline_unresolved",
+    ], detail["evidence_tags"]
+    assert detail["disposition"] == (
+        check3.DISPOSITION_MULTI_LABEL_POUR_OUTLINE_REVIEW), detail["disposition"]
     assert findings[0].level == "HARD", "None margin is not a keepout"
 
 
