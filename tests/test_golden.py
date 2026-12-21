@@ -74,7 +74,18 @@ def test_golden_check4_production_package_counts():
     result = cli.check4(str(PRODUCTION_PACK), str(WIRED_PCB))
     assert len(result["findings"]) == 0, result["findings"]
     assert result["summary"]["total_findings"] == 0
-    assert all(value == 0 for value in result["summary"].values())
+    assert result["summary"] == {
+        "total_findings": 0,
+        "bom_device_missing": 0,
+        "bom_device_extra": 0,
+        "pickplace_device_missing": 0,
+        "pickplace_device_extra": 0,
+        "pickplace_position_deviation": 0,
+        "gerber_pad_missing": 0,
+        "gerber_pad_extra": 0,
+        "drill_hole_missing": 0,
+        "drill_hole_extra": 0,
+    }, result["summary"]
 
     assert result["source"]["pad_count"] == 4
     assert result["source"]["hole_count"] == 1
