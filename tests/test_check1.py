@@ -105,7 +105,7 @@ def test_duplicate_vcc_flag_creates_islands():
             extra.append(_join(
                 dict(head, id=f"testvccattr{n_attr:04d}"),
                 dict(body, parentId=new_comp_id)))
-    assert extra and n_attr >= 1  # 克隆确实生成
+    assert len(extra) == 16 and n_attr == 15, (len(extra), n_attr)  # 克隆确实生成
     findings = check_connectivity(_write_tmp(lines + extra))
     hits = [f for f in findings
             if f.kind == "SAME_NET_DISCONNECTED_ISLANDS"]
@@ -130,7 +130,7 @@ def test_same_net_disconnected_islands_detail():
             extra.append(_join(
                 dict(head, id=f"regvccattr{n_attr:04d}"),
                 dict(body, parentId=new_comp_id)))
-    assert extra and n_attr >= 1
+    assert len(extra) == 16 and n_attr == 15, (len(extra), n_attr)
     findings = check_connectivity(_write_tmp(lines + extra))
     hits = [f for f in findings
             if f.kind == "SAME_NET_DISCONNECTED_ISLANDS"]
