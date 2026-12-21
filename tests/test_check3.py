@@ -107,11 +107,37 @@ def test_thick_foreign_line_is_copper_contact_not_wider_spacing():
                      layer=1, primitive_id="b", width=4.0)
     findings = scan_elements([a_line, b_line], min_spacing=6.0,
                              attach_dispositions=False)
+    assert len(findings) == 1, findings
     short = [f for f in findings if f.kind == "FOREIGN_NET_SHORT"]
-    assert short, findings
-    assert all(f.level == "HARD" for f in short), short
-    assert abs(short[0].detail.get("clearance", 0.0) + 1.0) < 1e-9, \
-        short[0].detail
+    assert len(short) == 1, findings
+    f = short[0]
+    assert f.kind == "FOREIGN_NET_SHORT"
+    assert f.level == "HARD"
+    assert f.net == "A"
+    assert f.x == 5.0
+    assert f.y == 0.0
+    assert f.detail == {
+        "kind_a": "LINE",
+        "primitive_id_a": "a",
+        "net_a": "A",
+        "layer_a": 1,
+        "layers_a": [1],
+        "center_a": [5.0, 0.0],
+        "kind_b": "LINE",
+        "primitive_id_b": "b",
+        "net_b": "B",
+        "layer_b": 1,
+        "layers_b": [1],
+        "center_b": [5.0, 3.0],
+        "clearance": -1.0,
+        "threshold": 6.0,
+        "level": "HARD",
+        "level_before": "HARD",
+        "pour_clearance": 6.0,
+    }, f.detail
+    assert f.message == (
+        "异网元素 LINE 'A' 与 LINE 'B' 接触/重叠（间距 -1 mil）"
+    ), f.message
 
 
 def test_spacing_clearance_is_reduced_by_half_widths():
