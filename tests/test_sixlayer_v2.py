@@ -233,7 +233,7 @@ def test_sixlayer_pour_clearance_setting_changes_warn_scope():
     warn = [f for f in findings if f.level == "WARN"]
     assert len(hard) == 1, hard
     assert len(warn) == 63, warn
-    assert hard[0].detail["containment_margin"] < 12.0
+    assert hard[0].detail["containment_margin"] == 11.417
 
 
 def test_sixlayer_5v_3v3_pour_have_positive_clearance():
@@ -244,4 +244,4 @@ def test_sixlayer_5v_3v3_pour_have_positive_clearance():
         for b in pours:
             if a is not b:
                 distance = _distance(a, b)
-                assert distance > 6.0, (a.net, b.net, distance)
+                assert distance == 78.74019999999973, (a.net, b.net, distance)
