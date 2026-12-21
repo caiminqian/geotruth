@@ -16,6 +16,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
 from geotruth.check1 import check_connectivity
+from geotruth.report_html import normalize_level
 
 FIXTURE = Path(__file__).parent / "fixtures" / "demo" / "P1.esch2"
 
@@ -151,6 +152,34 @@ def test_shifted_wire_start_near_miss():
     assert any((f.x, f.y) == (320.0, 300.0) for f in pin_hit)
 
 
+def test_pin_unconnected_detail_exact_kind_and_fields():
+    """专用回归：删掉 VCC 线桩后 R1 引脚未连接，kind/severity/detail/message 精确。"""
+    lines = [ln for ln in _read_lines()
+             if not (ln.strip().startswith("{")
+                     and _split(ln)[0].get("id") == VCC_STUB_LINE_ID)]
+    assert len(lines) == len(_read_lines()) - 1
+    findings = check_connectivity(_write_tmp(lines))
+    hits = [f for f in findings if f.kind == "PIN_UNCONNECTED"]
+    assert len(hits) == 1, f"实际发现：{findings}"
+    hit = hits[0]
+    assert hit.kind == "PIN_UNCONNECTED"
+    serialized = hit.to_dict()
+    assert "severity" not in serialized  # check1 无 severity 字段
+    assert normalize_level(serialized) == "HARD"  # 默认 HARD 级别
+    assert serialized["kind"] == "PIN_UNCONNECTED"
+    assert serialized["net"] is None
+    assert serialized["x"] == 280.0
+    assert serialized["y"] == 300.0
+    assert serialized["detail"] == {
+        "designator": "R1",
+        "part_id": "0603WAF1002T5E.1",
+        "component_id": "082aed1b23535510",
+    }
+    assert serialized["message"] == (
+        "器件 R1 有引脚在 (280,300) 未落在任何导线段上"
+    )
+
+
 def test_floating_wire_detected():
     """悬空导线：一条导线分量上既无引脚也无标号，应报 FLOATING_WIRE。"""
     lines = _read_lines()
@@ -171,3 +200,14 @@ def test_floating_wire_detected():
     hits = [f for f in findings if f.kind == "FLOATING_WIRE"]
     assert len(hits) == 1, f"实际发现：{findings}"
     assert hits[0].detail.get("wire_ids") == ["floatwire0000001"]
+
+
+if __name__ == "__main__":
+    test_good_fixture_zero_findings()
+    test_missing_vcc_stub_flag_unattached()
+    test_duplicate_vcc_flag_creates_islands()
+    test_same_net_disconnected_islands_detail()
+    test_shifted_wire_start_near_miss()
+    test_pin_unconnected_detail_exact_kind_and_fields()
+    test_floating_wire_detected()
+    print("7 check1 tests passed")
