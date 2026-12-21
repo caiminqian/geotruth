@@ -418,6 +418,75 @@ def test_multi_label_island_with_unresolved_pour_outline_exact_kind_severity_det
     )
 
 
+def test_pour_full_enclosure_and_keepout_exact_kind_severity_detail_and_message():
+    pour = _pour()
+    line = Segment("NET", (10.0, 10.0), (90.0, 10.0), 1,
+                   "line", "LINE", (1,), width=4.0)
+    findings = scan_elements([pour, line], 6.0, 6.0)
+    assert len(findings) == 1, findings
+    finding = findings[0]
+    assert finding.kind == "FOREIGN_NET_SHORT"
+    assert finding.level == "WARN"
+    assert finding.severity == "WARN"
+    assert finding.net == "GND"
+    assert finding.x == 50.0
+    assert finding.y == 50.0
+    assert finding.detail == {
+        "kind_a": "POUR",
+        "primitive_id_a": "pour",
+        "net_a": "GND",
+        "layer_a": 1,
+        "layers_a": [1],
+        "center_a": [50.0, 50.0],
+        "kind_b": "LINE",
+        "primitive_id_b": "line",
+        "net_b": "NET",
+        "layer_b": 1,
+        "layers_b": [1],
+        "center_b": [50.0, 10.0],
+        "clearance": -2.0,
+        "threshold": 6.0,
+        "level": "WARN",
+        "level_before": "HARD",
+        "pour_clearance": 6.0,
+        "pour_id": "pour",
+        "pour_net": "GND",
+        "foreign_kind": "LINE",
+        "containment_margin": 8.0,
+        "tag": "pour-clearance-assumed",
+        "pour_clearance_assumed": True,
+        "assumed_keepout_mil": 6.0,
+        "co_island": True,
+        "island_n_labels": 2,
+        "island_size": 2,
+        "multi_label_island": True,
+        "pour_outline_unresolved": False,
+        "evidence_tags": ["multi_label_copper_island"],
+        "disposition": "pour_clearance_assumed_warn",
+        "disposition_tag": "pour_clearance_assumed_warn",
+        "disposition_rule": "POUR_FULL_ENCLOSURE_AND_KEEPOUT",
+        "disposition_predicate": {
+            "island_connected": True,
+            "island_distinct_labels": 2,
+            "island_size": 2,
+            "contains_pour": True,
+            "pour_id": "pour",
+            "foreign_kind": "LINE",
+            "foreign_fully_inside_pour": True,
+            "containment_margin": 8.0,
+            "pour_keepout": 6.0,
+            "spacing_threshold": 6.0,
+            "keepout_satisfied": True,
+        },
+        "disposition_changed": True,
+        "level_after": "WARN",
+    }
+    assert finding.message == (
+        "POUR 'pour' 的 'GND' 铜包络与 LINE 'line' "
+        "（'NET'）重叠；按假定 keepout 6 mil 处理由 fill 意图叠合，待人工复核"
+    )
+
+
 if __name__ == "__main__":
     test_multi_label_island_is_evidence_not_exoneration()
     test_multi_label_label_count_is_recomputed_from_current_labels()
@@ -433,4 +502,5 @@ if __name__ == "__main__":
     test_foreign_net_geometric_contact_or_spacing_exact_kind_severity_detail_and_message()
     test_multi_label_co_island_not_same_net_exact_kind_severity_detail_and_message()
     test_multi_label_island_with_unresolved_pour_outline_exact_kind_severity_detail_and_message()
-    print("14 disposition tests passed")
+    test_pour_full_enclosure_and_keepout_exact_kind_severity_detail_and_message()
+    print("15 disposition tests passed")
