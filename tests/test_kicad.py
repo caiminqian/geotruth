@@ -172,13 +172,22 @@ def test_accident_board_reports_foreign_net_short():
 
 def test_accident_board_also_reports_near_pad_edge_spacing():
     findings = kicad.check_kicad_pcb(ACCIDENT)
+    assert len(findings) == 2
+    assert Counter(f.kind for f in findings) == {
+        "SPACING_VIOLATION": 1,
+        "FOREIGN_NET_SHORT": 1,
+    }
     spacing = [f for f in findings if f.kind == "SPACING_VIOLATION"]
-    assert spacing, findings
+    assert len(spacing) == 1
+    finding = spacing[0]
     assert all(f.level == "HARD" for f in spacing)
     # The C1 3V3 pad edge is 0.1 mm from the GND trace centreline; the
     # default 6 mil threshold is higher than that measured 3.937 mil.
-    assert any(abs(f.detail.get("clearance", -1.0) - 0.1 * kicad.MIL_PER_MM) < 1e-3
-               for f in spacing), [f.detail for f in spacing]
+    assert finding.detail["clearance"] == 3.937
+    assert (finding.detail["net_a"], finding.detail["net_b"]) == ("3V3", "GND")
+    assert (finding.detail["primitive_id_a"], finding.detail["primitive_id_b"]) == (
+        "pad:C-0603:1", "segment:4")
+    assert (finding.detail["kind_a"], finding.detail["kind_b"]) == ("PAD", "LINE")
 
 
 def test_fixed_board_is_clean_in_both_track_models():
@@ -188,11 +197,20 @@ def test_fixed_board_is_clean_in_both_track_models():
 
 def test_copper_envelope_finds_pad_overlap_not_only_thin_line_gap():
     findings = kicad.check_kicad_pcb(ACCIDENT, track_width="copper")
+    assert len(findings) == 2
+    assert Counter(f.kind for f in findings) == {"FOREIGN_NET_SHORT": 2}
+    assert all(f.level == "HARD" for f in findings)
     shorts = [f for f in findings if f.kind == "FOREIGN_NET_SHORT"]
-    assert shorts, "铜包络口径下 pad / track 的实重叠应被检出"
-    assert any(f.level == "HARD" and
-               abs(f.detail.get("clearance", 999.0)) <= 1e-9
-               for f in shorts)
+    assert len(shorts) == 2
+    assert sorted(
+        (f.detail["net_a"], f.detail["net_b"],
+         f.detail["primitive_id_a"], f.detail["primitive_id_b"],
+         f.detail["clearance"])
+        for f in shorts
+    ) == [
+        ("3V3", "GND", "pad:C-0603:1", "segment:4", 0.0),
+        ("3V3", "GND", "pad:J1-4P-TH-2.54:1", "segment:4", -21.654),
+    ]
     # The same board must remain rejected; envelope widening has not
     # been used to hide any other finding.
     assert findings
