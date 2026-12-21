@@ -65,7 +65,7 @@ def test_consecutive_arcs_turn_by_their_declared_angles():
     assert points is not None
     assert len(points) == 53, len(points)
     assert points[0] == (-351.694, 300.3537)
-    assert points[-1] != points[0]
+    assert points[-1] == (-352.7233964775926, 300.3087555791616), points[-1]
     xs = [p[0] for p in points]
     ys = [p[1] for p in points]
     assert (min(xs), max(xs)) == (-363.505, -122.8496)
