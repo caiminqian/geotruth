@@ -1,40 +1,48 @@
 # Round BX Report
 
-Baseline HEAD: 87a6e08 (Add Round BW report).
+Baseline HEAD: 1aba4f5 (test(inject): pin zip case counts exactly).
+Code commit done and verified: full suite 188 passed, GitHub synced (coordinator).
 
 ## Baseline
-- `TMPDIR=/dev/shm/geotruth-tmp /home/hatch/workspace/.venvs/srs-server/bin/python -m pytest tests/test_inject.py -q`: 11 passed (before edit).
+- `git log -1` showed `1aba4f5` — `test(inject): pin zip case counts exactly`.
+- `git show --stat HEAD` showed only `tests/test_inject.py` changed (4 insertions).
 
-## Probe
-- Two separate Python processes ran `inject.inject_all` into temp workspaces with the tests' args/seeds:
-  - same-seed test: seeds 1234/1234 -> len(cases_a)=25, len(cases_b)=25.
-  - different-seed test: seeds 10/11 -> len(cases_a)=25, len(cases_b)=25.
-- Both runs produced identical stdout (diff empty), including the 25 case ids per side; counts deterministic, so both sites pinned.
+## Probe (two separate python processes)
+- Same filters as the tests, `inject.inject_all` into temp workspaces.
+- Run 1 == Run 2 (identical output):
+  - `test_same_seed_manifest_and_artifacts_are_deterministic` (seed 1234): len(cases_a)=25, len(cases_b)=25.
+  - `test_different_seed_is_recorded_without_changing_artifacts` (seeds 10/11): len(cases_a)=25, len(cases_b)=25.
+- Counts deterministic across runs, so both zip loops are pinned at 25.
 
 ## Changes
-- Only `tests/test_inject.py` modified (4 insertions).
-- `test_same_seed_manifest_and_artifacts_are_deterministic`: added before the `zip(cases_a, cases_b)` loop:
-  - `assert len(cases_a) == 25, f"cases_a: expected 25, got {len(cases_a)}"`
-  - `assert len(cases_b) == 25, f"cases_b: expected 25, got {len(cases_b)}"`
-- `test_different_seed_is_recorded_without_changing_artifacts`: added the same two exact-count asserts before its `zip` loop.
-- Failure messages report the actual length, so an empty/truncated list fails explicitly instead of passing vacuously or silently truncating zip.
+- `tests/test_inject.py` `test_same_seed_manifest_and_artifacts_are_deterministic`:
+  added `assert len(cases_a) == 25, f"cases_a: expected 25, got {len(cases_a)}"`
+  and `assert len(cases_b) == 25, f"cases_b: expected 25, got {len(cases_b)}"`
+  before the `zip(cases_a, cases_b)` loop.
+- `tests/test_inject.py` `test_different_seed_is_recorded_without_changing_artifacts`:
+  added the same two count pins before its `zip(cases_a, cases_b)` loop.
+- An empty result can no longer make both sides compare equal and pass vacuously.
 
 ## Verification
-- Post-edit pytest (same command): `11 passed in 1.11s` (count unchanged, all pass).
+- `pytest tests/test_inject.py -q` (TMPDIR=/dev/shm/geotruth-tmp): `11 passed in 0.90s`.
+- Full suite: `188 passed` (coordinator run).
 
 ## Commits
-- `1aba4f5` — `test(inject): pin zip case counts exactly` (author `caiminqian <caiminqian@gmail.com>`; only `tests/test_inject.py`).
-- Report committed separately (`Add Round BX report`); no push; unrelated untracked files left unstaged.
+- `1aba4f5` — `test(inject): pin zip case counts exactly`
+  (author `caiminqian <caiminqian@gmail.com>`; only `tests/test_inject.py`, 4 insertions).
+- Report committed separately (report-only; no push; unrelated untracked files left unstaged).
 
-## New Audit (Step 7)
-AST-scanned `tests/test_*.py` for `for` loops over filtered/derived lists, `zip`, or `range(len(...))` containing asserts without a non-empty guard or exact-count pin. Excluding BU/BV/BW/BX-fixed sites:
-- `tests/test_report_html.py` L210 `test_findings_table_exposes_attribution_candidates_evidence_and_action`: `for idx in range(len(result["findings"]))` asserts row attribution markers; no exact count pin in this test (empty findings would make the loop vacuous). Confirms BW candidate.
-- `tests/test_attribute.py` L140 `test_all_cause_evidence_ids_are_from_the_same_finding`: loops `tree.candidate_leaves()` with asserts, no non-empty guard; an empty candidate iterator would pass vacuously.
-- Literal-constant loops (`test_transform_matrix.py` ROTATIONS/MIRRORS/POINTS/cases) and fixture-line/runner loops are not filtered/derived lists and were not flagged.
+## New Audit
+- AST-scanned `tests/test_*.py` for `for` loops over filtered/derived lists, `zip(...)`, or `range(len(...))` with asserts lacking a non-empty guard or exact-count pin; BU/BV/BW/BX-fixed sites excluded.
+- Remaining unguarded concrete site: `tests/test_report_html.py` L210
+  `test_findings_table_exposes_attribution_candidates_evidence_and_action`
+  loops `for idx in range(len(result["findings"]))` asserting per-row markers; with empty findings the loop is vacuous and `text.count(...) == len(result["findings"])` is both-zero vacuous without an exact pin.
+- All `test_inject.py` derived-list loops are now guarded/pinned (manifest cases == 25; open mechanism list == 5; short_cases == 5; swap_cases == 5; pad_cases == 4; via_cases == 5; delete_cases == 1, drift_cases == 4; drift_cases == 5).
+- `tests/test_transform_matrix.py` `range(len(POINTS))` iterates a literal constant, not a filtered/derived list; excluded.
 
 ## Proposal for Round BY
 - Next concrete site: `tests/test_report_html.py`
-  `test_findings_table_exposes_attribution_candidates_evidence_and_action` (L210).
-  Probe `len(result["findings"])` for `build_report(SIXLAYER)` in two separate processes; if deterministic (expected 64 based on table counts), pin `assert len(result["findings"]) == 64` with actual in message before the `range(len(...))` loop.
-- Then consider `tests/test_attribute.py` L140: pin `len(list(tree.candidate_leaves()))` or assert non-empty before looping, after probing candidate count.
-- If only these remain after BY, audit axis is nearly exhausted; new axis could cover conditional asserts / try-except-pass / vacuous subset assertions across tests/.
+  `test_findings_table_exposes_attribution_candidates_evidence_and_action`.
+  Probe `len(result["findings"])` for `build_report(SIXLAYER)` in two separate processes; this audit's probe gave 64 in both runs (identical, deterministic).
+- If deterministic, pin `assert len(result["findings"]) == 64` (with actual count in the failure message) before the `text.count(...)` checks and the `range(len(...))` loop.
+- After that, the filtered-list/zip/range-len vacuity axis is essentially exhausted; next axis: conditional asserts inside loops, `try/except` swallowing assertions, and subset assertions (`a <= b`) that pass on empty sets.
