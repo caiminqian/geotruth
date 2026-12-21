@@ -153,7 +153,15 @@ def test_manifest_artifact_records_match_bytes_and_stay_inside_workspace():
             assert record["target"], record["case_id"]
             assert record["magnitude"], record["case_id"]
             assert record["detection"]["kinds"], record["case_id"]
-            assert record["check"] in {"check1", "check2", "check3", "check4"}
+            expected_check = {
+                "open_circuit": "check1",
+                "pin_swap": "check2",
+                "foreign_short": "check3",
+                "via_failure": "check4",
+                "package_drift": "check4",
+            }[record["case_id"].rsplit("-", 1)[0]]
+            assert record["check"] == expected_check, (
+                record["case_id"], record["check"], expected_check)
     finally:
         _cleanup([workspace])
 
