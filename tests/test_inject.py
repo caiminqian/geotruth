@@ -231,6 +231,8 @@ def test_foreign_short_cases_keep_net_name_and_relocate_one_segment():
         cases, _manifest = inject.inject_all(FIXTURES, workspace)
         short_cases = [case for case in cases
                        if case.failure_class == inject.FAILURE_FOREIGN_SHORT]
+        assert len(short_cases) == 5, (
+            len(short_cases), [case.case_id for case in short_cases])
         original = _read_lines(PCB)
         for case in short_cases:
             lines = _read_lines(workspace / case.artifacts[0])
@@ -308,6 +310,8 @@ def test_pin_swap_cases_do_not_swap_symmetric_part_ends():
         pad_cases = [case for case in cases
                      if case.failure_class == inject.FAILURE_PIN_SWAP
                      and case.mechanism == "exchange_pad_net"]
+        assert len(pad_cases) == 4, (
+            len(pad_cases), [case.case_id for case in pad_cases])
         for case in pad_cases:
             assert not (case.target["a"]["designator"] == "R1"
                         and case.target["b"]["designator"] == "R1"), \
