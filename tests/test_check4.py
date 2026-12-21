@@ -246,6 +246,38 @@ def test_small_pick_place_deviation_is_reported():
         shutil.rmtree(pack.parent, ignore_errors=True)
 
 
+def test_pick_place_position_deviation_detail_exact_kind_and_fields():
+    """专用回归：PnP D1 的 X 改为 5.75mm 后 PICKPLACE_POSITION_DEVIATION 的 kind/severity/detail/message 精确。"""
+    pack = _pack_copy()
+    try:
+        _mutate_pnp_position(pack, "D1", "5.75mm")
+        result = check_production(pack, PCB)
+        hits = [f for f in result["findings"]
+                if f["kind"] == "PICKPLACE_POSITION_DEVIATION"]
+        assert len(hits) == 1, result["findings"]
+        hit = hits[0]
+        assert hit["kind"] == "PICKPLACE_POSITION_DEVIATION"
+        assert "severity" not in hit
+        assert normalize_level(hit) == "HARD"
+        assert hit["net"] is None
+        assert hit["x"] == 5.2495704
+        assert hit["y"] == -5.828014759999999
+        assert hit["detail"] == {
+            "designator": "D1",
+            "source_mm": [5.24957, -5.828015],
+            "file_mm": [5.75, -5.828],
+            "delta_x_mm": 0.50043,
+            "delta_y_mm": 1.5e-05,
+            "deviation_mm": 0.50043,
+            "tolerance_mm": DEFAULT_TOLERANCE_MM,
+        }
+        assert hit["message"] == (
+            "坐标文件中 D1 的位置偏离源工程（5.250,-5.828 mm → 5.750,-5.828 mm）"
+        )
+    finally:
+        shutil.rmtree(pack.parent, ignore_errors=True)
+
+
 def test_pick_place_device_missing_detail_exact_kind_and_fields():
     """专用回归：删 PnP 的 R1 行后 PICKPLACE_DEVICE_MISSING 的 kind/severity/detail/message 精确。"""
     pack = _pack_copy()
