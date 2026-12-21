@@ -15,8 +15,8 @@ FIXTURE = Path(__file__).parent / "fixtures" / "demo" / "P1.esch2"
 
 def test_fixture_parses():
     inv = inventory(FIXTURE)
-    assert inv.get("DOCHEAD", 0) >= 1
-    assert inv.get("WIRE", 0) == 3  # 主连线 + VCC/GND 两条短线桩
+    assert inv["DOCHEAD"] == 14, inv
+    assert inv["WIRE"] == 3, inv  # 主连线 + VCC/GND 两条短线桩
 
 
 def test_demo_placements():
