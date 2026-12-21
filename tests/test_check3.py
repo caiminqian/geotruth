@@ -184,13 +184,111 @@ def test_overlapping_gnd_track_is_foreign_short():
                              startX=95.0, startY=-185.0,
                              endX=115.0, endY=-185.0)
     findings = check_spacing(_write_tmp(lines))
-    kinds = _kinds(findings)
-    assert "FOREIGN_NET_SHORT" in kinds, findings
+    assert len(findings) == 2, findings
     short = [f for f in findings if f.kind == "FOREIGN_NET_SHORT"]
-    assert any(f.detail.get("net_a") == "GND" or
-               f.detail.get("net_b") == "GND" for f in short), short
-    assert any({f.detail.get("net_a"), f.detail.get("net_b")} == {"GND", "$1N1"}
-               for f in short), short
+    assert len(short) == 2, short
+    assert sorted((f.detail["net_a"], f.detail["net_b"],
+                   f.detail["clearance"]) for f in short) == [
+                       ("$1N1", "GND", -10.0),
+                       ("$1N1", "GND", -2.2),
+                   ]
+    by_clearance = {f.detail["clearance"]: f for f in short}
+
+    first = by_clearance[-2.2]
+    assert (first.kind, first.level, first.net, first.x, first.y) == (
+        "FOREIGN_NET_SHORT", "HARD", "$1N1", 87.2, -207.2)
+    assert first.message == (
+        "异网元素 LINE '$1N1' 与 LINE 'GND' 接触/重叠（间距 -2.2 mil）")
+    assert first.detail == {
+        "center_a": [87.2, -207.2],
+        "center_b": [105.0, -185.0],
+        "clearance": -2.2,
+        "co_island": True,
+        "disposition": "multi_label_island_review",
+        "disposition_changed": False,
+        "disposition_predicate": {
+            "containment_margin": None,
+            "contains_pour": False,
+            "foreign_fully_inside_pour": False,
+            "foreign_kind": "",
+            "island_connected": True,
+            "island_distinct_labels": 2,
+            "island_size": 9,
+            "pour_id": None,
+            "pour_keepout": 6.0,
+            "spacing_threshold": 6.0,
+        },
+        "disposition_rule": "MULTI_LABEL_CO_ISLAND_NOT_SAME_NET",
+        "disposition_tag": "multi_label_island_review",
+        "evidence_tags": ["multi_label_copper_island"],
+        "island_n_labels": 2,
+        "island_size": 9,
+        "kind_a": "LINE",
+        "kind_b": "LINE",
+        "layer_a": 1,
+        "layer_b": 1,
+        "layers_a": [1],
+        "layers_b": [1],
+        "level": "HARD",
+        "level_after": "HARD",
+        "level_before": "HARD",
+        "multi_label_island": True,
+        "net_a": "$1N1",
+        "net_b": "GND",
+        "pour_clearance": 6.0,
+        "pour_outline_unresolved": False,
+        "primitive_id_a": "41e89457aba326d9",
+        "primitive_id_b": "7a3077466510ddd9",
+        "threshold": 6.0,
+    }
+
+    second = by_clearance[-10.0]
+    assert (second.kind, second.level, second.net, second.x, second.y) == (
+        "FOREIGN_NET_SHORT", "HARD", "$1N1", 143.6, -185.0)
+    assert second.message == (
+        "异网元素 LINE '$1N1' 与 LINE 'GND' 接触/重叠（间距 -10 mil）")
+    assert second.detail == {
+        "center_a": [143.6, -185.0],
+        "center_b": [105.0, -185.0],
+        "clearance": -10.0,
+        "co_island": True,
+        "disposition": "multi_label_island_review",
+        "disposition_changed": False,
+        "disposition_predicate": {
+            "containment_margin": None,
+            "contains_pour": False,
+            "foreign_fully_inside_pour": False,
+            "foreign_kind": "",
+            "island_connected": True,
+            "island_distinct_labels": 2,
+            "island_size": 9,
+            "pour_id": None,
+            "pour_keepout": 6.0,
+            "spacing_threshold": 6.0,
+        },
+        "disposition_rule": "MULTI_LABEL_CO_ISLAND_NOT_SAME_NET",
+        "disposition_tag": "multi_label_island_review",
+        "evidence_tags": ["multi_label_copper_island"],
+        "island_n_labels": 2,
+        "island_size": 9,
+        "kind_a": "LINE",
+        "kind_b": "LINE",
+        "layer_a": 1,
+        "layer_b": 1,
+        "layers_a": [1],
+        "layers_b": [1],
+        "level": "HARD",
+        "level_after": "HARD",
+        "level_before": "HARD",
+        "multi_label_island": True,
+        "net_a": "$1N1",
+        "net_b": "GND",
+        "pour_clearance": 6.0,
+        "pour_outline_unresolved": False,
+        "primitive_id_a": "eac46fcae6f8a8f5",
+        "primitive_id_b": "7a3077466510ddd9",
+        "threshold": 6.0,
+    }
 
 
 def test_near_parallel_wide_tracks_are_short_at_three_mil_centerline():
