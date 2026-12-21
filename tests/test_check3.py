@@ -91,11 +91,62 @@ def test_clean_fixture_models_expected_elements():
 
 def test_larger_threshold_reports_real_spacing_violation():
     findings = check_spacing(FIXTURE, min_spacing=10.0)
-    assert not [f for f in findings if f.kind == "FOREIGN_NET_SHORT"], findings
+    assert len(findings) == 1, findings
+    assert _kinds(findings) == ["SPACING_VIOLATION"], findings
     hits = [f for f in findings if f.kind == "SPACING_VIOLATION"]
-    assert hits, "阈值抬到 10 mil 时必须把实测 9.569 mil 的过孔—GND 焊盘间距报出"
-    assert any(abs(f.detail.get("clearance", 0.0) - 9.569) < 1e-3
-               for f in hits), [f.detail for f in hits]
+    assert len(hits) == 1, findings
+    hit = hits[0]
+    assert hit.kind == "SPACING_VIOLATION"
+    assert hit.level == "HARD"
+    assert hit.net == "$1N1"
+    assert (hit.x, hit.y) == (200.0, -185.0)
+    assert hit.detail == {
+        "kind_a": "VIA",
+        "primitive_id_a": "521e6f62e8a0c5d3",
+        "net_a": "$1N1",
+        "layer_a": None,
+        "layers_a": [1, 2, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26,
+                     27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40,
+                     41, 42, 43, 44, 45, 46],
+        "kind_b": "PAD",
+        "primitive_id_b": "e15",
+        "net_b": "GND",
+        "layer_b": 1,
+        "layers_b": [1],
+        "center_a": [200.0, -185.0],
+        "center_b": [177.148, -229.451],
+        "clearance": 9.569,
+        "threshold": 10.0,
+        "pour_clearance": 6.0,
+        "level": "HARD",
+        "level_before": "HARD",
+        "level_after": "HARD",
+        "disposition": "foreign_net_hard",
+        "disposition_rule": "FOREIGN_NET_GEOMETRIC_CONTACT_OR_SPACING",
+        "disposition_tag": "foreign_net_hard",
+        "disposition_changed": False,
+        "disposition_predicate": {
+            "contains_pour": False,
+            "foreign_fully_inside_pour": False,
+            "foreign_kind": "",
+            "pour_id": None,
+            "pour_keepout": 6.0,
+            "spacing_threshold": 10.0,
+            "containment_margin": None,
+            "island_connected": False,
+            "island_distinct_labels": None,
+            "island_size": None,
+        },
+        "co_island": False,
+        "evidence_tags": [],
+        "island_n_labels": None,
+        "island_size": None,
+        "multi_label_island": False,
+        "pour_outline_unresolved": False,
+    }, hit.detail
+    assert hit.message == (
+        "异网间距 9.569 mil 小于阈值 10 mil：'$1N1' 的 VIA 与 'GND' 的 PAD"
+    ), hit.message
 
 
 def test_thick_foreign_line_is_copper_contact_not_wider_spacing():
