@@ -103,10 +103,11 @@ def test_inside_pour_margin_below_keepout_stays_hard_without_a_false_gap_tag():
     annotate_dispositions(findings, [pour, line])
     detail = findings[0].detail
     assert detail["level"] == "HARD", detail
-    assert detail["containment_margin"] is not None
-    assert detail["containment_margin"] < 6.0, detail
+    assert detail["containment_margin"] == 5.999, detail
     assert detail["pour_outline_unresolved"] is False
-    assert detail.get("tag") is None
+    assert "tag" not in detail
+    assert detail["disposition"] == "multi_label_island_review"
+    assert detail["evidence_tags"] == ["multi_label_copper_island"]
     assert findings[0].level == "HARD"
 
 
