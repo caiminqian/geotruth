@@ -152,6 +152,39 @@ def test_shifted_wire_start_near_miss():
     assert any((f.x, f.y) == (320.0, 300.0) for f in pin_hit)
 
 
+def test_wire_endpoint_near_miss_detail_exact_kind_and_fields():
+    """专用回归：主连线起点平移 5 单位至 (325,300)，near-miss 精确。"""
+    lines = []
+    for ln in _read_lines():
+        if "||" in ln and _split(ln)[0].get("id") == MAIN_WIRE_LINE_ID:
+            head, body = _split(ln)
+            assert body["startX"] == 320
+            ln = _join(head, dict(body, startX=325))
+        lines.append(ln)
+    assert len(lines) == len(_read_lines())
+    findings = check_connectivity(_write_tmp(lines))
+    hits = [f for f in findings if f.kind == "WIRE_ENDPOINT_NEAR_MISS"]
+    assert len(hits) == 1, f"实际发现：{findings}"
+    hit = hits[0]
+    assert hit.kind == "WIRE_ENDPOINT_NEAR_MISS"
+    serialized = hit.to_dict()
+    assert "severity" not in serialized  # check1 无 severity 字段
+    assert normalize_level(serialized) == "HARD"  # 默认 HARD 级别
+    assert serialized["kind"] == "WIRE_ENDPOINT_NEAR_MISS"
+    assert serialized["net"] is None
+    assert serialized["x"] == 325.0
+    assert serialized["y"] == 300.0
+    assert serialized["detail"] == {
+        "wire_id": "502da926e2406f5c",
+        "target": [320.0, 300.0],
+        "distance": 5.0,
+    }
+    assert serialized["message"] == (
+        "导线端点 (325,300) 距连接点 (320,300) 仅 5.0 单位却未接上"
+        "（疑似差一点没连上）"
+    )
+
+
 def test_pin_unconnected_detail_exact_kind_and_fields():
     """专用回归：删掉 VCC 线桩后 R1 引脚未连接，kind/severity/detail/message 精确。"""
     lines = [ln for ln in _read_lines()
@@ -269,8 +302,9 @@ if __name__ == "__main__":
     test_duplicate_vcc_flag_creates_islands()
     test_same_net_disconnected_islands_detail()
     test_shifted_wire_start_near_miss()
+    test_wire_endpoint_near_miss_detail_exact_kind_and_fields()
     test_pin_unconnected_detail_exact_kind_and_fields()
     test_floating_wire_detected()
     test_floating_wire_detail_exact_kind_and_fields()
     test_net_flag_unattached_detail_exact_kind_and_fields()
-    print("9 check1 tests passed")
+    print("10 check1 tests passed")
