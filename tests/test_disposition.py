@@ -294,6 +294,63 @@ def test_foreign_net_geometric_contact_or_spacing_exact_kind_severity_detail_and
     )
 
 
+def test_multi_label_co_island_not_same_net_exact_kind_severity_detail_and_message():
+    first = Circle("NET_A", (0.0, 0.0), 3.0, 1, "a", "PAD", (1,))
+    second = Circle("NET_B", (6.0, 0.0), 3.0, 1, "b", "PAD", (1,))
+    findings = scan_elements([first, second], 6.0, 6.0)
+    assert len(findings) == 1, findings
+    annotate_dispositions(findings, [first, second])
+    finding = findings[0]
+    assert finding.kind == "FOREIGN_NET_SHORT"
+    assert finding.level == "HARD"
+    assert finding.severity == "HARD"
+    assert finding.detail == {
+        "kind_a": "PAD",
+        "primitive_id_a": "a",
+        "net_a": "NET_A",
+        "layer_a": 1,
+        "layers_a": [1],
+        "center_a": [0.0, 0.0],
+        "kind_b": "PAD",
+        "primitive_id_b": "b",
+        "net_b": "NET_B",
+        "layer_b": 1,
+        "layers_b": [1],
+        "center_b": [6.0, 0.0],
+        "clearance": 0.0,
+        "threshold": 6.0,
+        "level": "HARD",
+        "level_before": "HARD",
+        "pour_clearance": 6.0,
+        "co_island": True,
+        "island_n_labels": 2,
+        "island_size": 2,
+        "multi_label_island": True,
+        "pour_outline_unresolved": False,
+        "evidence_tags": ["multi_label_copper_island"],
+        "disposition": "multi_label_island_review",
+        "disposition_tag": "multi_label_island_review",
+        "disposition_rule": "MULTI_LABEL_CO_ISLAND_NOT_SAME_NET",
+        "disposition_predicate": {
+            "island_connected": True,
+            "island_distinct_labels": 2,
+            "island_size": 2,
+            "contains_pour": False,
+            "pour_id": None,
+            "foreign_kind": "",
+            "foreign_fully_inside_pour": False,
+            "containment_margin": None,
+            "pour_keepout": 6.0,
+            "spacing_threshold": 6.0,
+        },
+        "disposition_changed": False,
+        "level_after": "HARD",
+    }
+    assert finding.message == (
+        "异网元素 PAD 'NET_A' 与 PAD 'NET_B' 接触/重叠（间距 0 mil）"
+    )
+
+
 if __name__ == "__main__":
     test_multi_label_island_is_evidence_not_exoneration()
     test_multi_label_label_count_is_recomputed_from_current_labels()
@@ -307,4 +364,5 @@ if __name__ == "__main__":
     test_combined_tags_preserve_the_level_when_both_predicates_fire()
     test_seeded_foreign_short_is_still_hard()
     test_foreign_net_geometric_contact_or_spacing_exact_kind_severity_detail_and_message()
-    print("12 disposition tests passed")
+    test_multi_label_co_island_not_same_net_exact_kind_severity_detail_and_message()
+    print("13 disposition tests passed")
