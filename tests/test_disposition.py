@@ -235,6 +235,65 @@ def test_seeded_foreign_short_is_still_hard():
         shutil.rmtree(workspace, ignore_errors=True)
 
 
+def test_foreign_net_geometric_contact_or_spacing_exact_kind_severity_detail_and_message():
+    first = Circle("NET_A", (0.0, 0.0), 3.0, 1, "a", "PAD", (1,))
+    second = Circle("NET_B", (9.0, 0.0), 3.0, 1, "b", "PAD", (1,))
+    findings = scan_elements([first, second], 6.0, 6.0)
+    assert len(findings) == 1, findings
+    finding = findings[0]
+    assert finding.kind == "SPACING_VIOLATION"
+    assert finding.level == "HARD"
+    assert finding.severity == "HARD"
+    assert finding.net == "NET_A"
+    assert finding.x == 0.0
+    assert finding.y == 0.0
+    assert finding.detail == {
+        "kind_a": "PAD",
+        "primitive_id_a": "a",
+        "net_a": "NET_A",
+        "layer_a": 1,
+        "layers_a": [1],
+        "center_a": [0.0, 0.0],
+        "kind_b": "PAD",
+        "primitive_id_b": "b",
+        "net_b": "NET_B",
+        "layer_b": 1,
+        "layers_b": [1],
+        "center_b": [9.0, 0.0],
+        "clearance": 3.0,
+        "threshold": 6.0,
+        "level": "HARD",
+        "level_before": "HARD",
+        "pour_clearance": 6.0,
+        "co_island": False,
+        "island_n_labels": None,
+        "island_size": None,
+        "multi_label_island": False,
+        "pour_outline_unresolved": False,
+        "evidence_tags": [],
+        "disposition": "foreign_net_hard",
+        "disposition_tag": "foreign_net_hard",
+        "disposition_rule": "FOREIGN_NET_GEOMETRIC_CONTACT_OR_SPACING",
+        "disposition_predicate": {
+            "island_connected": False,
+            "island_distinct_labels": None,
+            "island_size": None,
+            "contains_pour": False,
+            "pour_id": None,
+            "foreign_kind": "",
+            "foreign_fully_inside_pour": False,
+            "containment_margin": None,
+            "pour_keepout": 6.0,
+            "spacing_threshold": 6.0,
+        },
+        "disposition_changed": False,
+        "level_after": "HARD",
+    }
+    assert finding.message == (
+        "异网间距 3.000 mil 小于阈值 6 mil：'NET_A' 的 PAD 与 'NET_B' 的 PAD"
+    )
+
+
 if __name__ == "__main__":
     test_multi_label_island_is_evidence_not_exoneration()
     test_multi_label_label_count_is_recomputed_from_current_labels()
@@ -247,4 +306,5 @@ if __name__ == "__main__":
     test_keepout_boundary_mutation_does_not_loosen_the_threshold()
     test_combined_tags_preserve_the_level_when_both_predicates_fire()
     test_seeded_foreign_short_is_still_hard()
-    print("11 disposition tests passed")
+    test_foreign_net_geometric_contact_or_spacing_exact_kind_severity_detail_and_message()
+    print("12 disposition tests passed")
