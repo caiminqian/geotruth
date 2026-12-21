@@ -202,6 +202,33 @@ def test_floating_wire_detected():
     assert hits[0].detail.get("wire_ids") == ["floatwire0000001"]
 
 
+def test_net_flag_unattached_detail_exact_kind_and_fields():
+    """专用回归：删掉 VCC 线桩后 VCC 标号脱接，kind/severity/detail/message 精确。"""
+    lines = [ln for ln in _read_lines()
+             if not (ln.strip().startswith("{")
+                     and _split(ln)[0].get("id") == VCC_STUB_LINE_ID)]
+    assert len(lines) == len(_read_lines()) - 1
+    findings = check_connectivity(_write_tmp(lines))
+    hits = [f for f in findings if f.kind == "NET_FLAG_UNATTACHED"]
+    assert len(hits) == 1, f"实际发现：{findings}"
+    hit = hits[0]
+    assert hit.kind == "NET_FLAG_UNATTACHED"
+    serialized = hit.to_dict()
+    assert "severity" not in serialized  # check1 无 severity 字段
+    assert normalize_level(serialized) == "HARD"  # 默认 HARD 级别
+    assert serialized["kind"] == "NET_FLAG_UNATTACHED"
+    assert serialized["net"] == "VCC"
+    assert serialized["x"] == 280.0
+    assert serialized["y"] == 300.0
+    assert serialized["detail"] == {
+        "component_id": "d28a8ade45cd0fed",
+    }
+    assert serialized["message"] == (
+        "网络标号 VCC 在 (280,300) 未落在任何导线段上"
+        "——仅与引脚坐标重合不构成连接"
+    )
+
+
 if __name__ == "__main__":
     test_good_fixture_zero_findings()
     test_missing_vcc_stub_flag_unattached()
@@ -210,4 +237,5 @@ if __name__ == "__main__":
     test_shifted_wire_start_near_miss()
     test_pin_unconnected_detail_exact_kind_and_fields()
     test_floating_wire_detected()
-    print("7 check1 tests passed")
+    test_net_flag_unattached_detail_exact_kind_and_fields()
+    print("8 check1 tests passed")
