@@ -204,6 +204,9 @@ def test_marker_and_row_share_idx():
 def test_findings_table_exposes_attribution_candidates_evidence_and_action():
     result, text = build_report(SIXLAYER)
     assert "归因候选 · 证据 ID · 动作" in text
+    assert len(result["findings"]) == 64, (
+        f"expected 64 findings, got {len(result['findings'])}"
+    )
     assert text.count('<td class="attrib">') == len(result["findings"])
     assert text.count('<ul class="attrib">') == len(result["findings"])
     # 每条 finding 的候选/证据标签都在自己的行内；不能靠全文件计数代替。
