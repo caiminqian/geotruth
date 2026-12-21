@@ -280,6 +280,28 @@ def test_extra_pick_place_designator_is_reported():
         shutil.rmtree(pack.parent, ignore_errors=True)
 
 
+def test_pick_place_device_extra_detail_exact_kind_and_fields():
+    """专用回归：PnP 增加假位号 U99 后 PICKPLACE_DEVICE_EXTRA 的 kind/severity/detail/message 精确。"""
+    pack = _pack_copy()
+    try:
+        _mutate_pnp_add_fake(pack, "U99")
+        result = check_production(pack, PCB)
+        hits = [f for f in result["findings"]
+                if f["kind"] == "PICKPLACE_DEVICE_EXTRA"]
+        assert len(hits) == 1, result["findings"]
+        hit = hits[0]
+        assert hit["kind"] == "PICKPLACE_DEVICE_EXTRA"
+        assert "severity" not in hit
+        assert normalize_level(hit) == "HARD"
+        assert hit["net"] is None
+        assert hit["x"] is None
+        assert hit["y"] is None
+        assert hit["detail"] == {"designator": "U99", "source": "pick_and_place"}
+        assert hit["message"] == "坐标文件中存在 U99，但源工程 PCB 没有该器件"
+    finally:
+        shutil.rmtree(pack.parent, ignore_errors=True)
+
+
 def test_shifted_top_pad_endpoint_in_copied_zip_is_reported():
     pack = _pack_copy()
     try:
