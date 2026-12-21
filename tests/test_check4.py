@@ -593,6 +593,39 @@ def test_gerber_pad_missing_exact_kind_severity_detail_and_message():
         shutil.rmtree(pack.parent, ignore_errors=True)
 
 
+def test_missing_drill_hole_exact_kind_severity_detail_and_message():
+    pack = _pack_copy()
+    try:
+        def strip_holes(text: str) -> str:
+            assert "X5.08Y-4.699\n" in text
+            return text.replace("X5.08Y-4.699\n", "")
+
+        _rewrite_zip_member(pack, "Drill_PTH_Through.DRL", strip_holes)
+        _rewrite_zip_member(pack, "Drill_PTH_Through_Via.DRL", strip_holes)
+        result = check_production(pack, PCB)
+        hits = [f for f in result["findings"] if f["kind"] == "DRILL_HOLE_MISSING"]
+        assert len(hits) == 1, result["findings"]
+        hit = hits[0]
+        assert result["findings"] == [hit]
+        assert hit["kind"] == "DRILL_HOLE_MISSING"
+        assert "severity" not in hit
+        assert normalize_level(hit) == "HARD"
+        assert hit["net"] is None
+        assert hit["x"] == 5.08
+        assert hit["y"] == -4.699
+        assert hit["detail"] == {
+            "designator": None,
+            "pad": None,
+            "source_center_mm": [5.08, -4.699],
+            "nearest_drill_distance_mm": None,
+        }
+        assert hit["message"] == (
+            "源工程孔 via/TH hole 在钻孔文件中没有对应坐标（中心 5.080,-4.699 mm）"
+        )
+    finally:
+        shutil.rmtree(pack.parent, ignore_errors=True)
+
+
 def test_cli_check4_baseline_and_usage():
     result = cli.check4(str(PRODUCTION), str(PCB))
     assert result["findings"] == []
