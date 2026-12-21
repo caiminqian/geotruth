@@ -18,6 +18,7 @@ from geotruth import check3, inject
 from geotruth.check3 import (
     Circle,
     Polygon,
+    PourFinding,
     Segment,
     annotate_dispositions,
     scan_elements,
@@ -204,6 +205,93 @@ def test_combined_tags_preserve_the_level_when_both_predicates_fire():
     assert detail["disposition"] == (
         check3.DISPOSITION_MULTI_LABEL_POUR_OUTLINE_REVIEW)
     assert findings[0].level == "HARD", findings[0]
+
+
+def test_pour_outline_not_fully_enclosed_exact_kind_severity_detail_and_message():
+    # A foreign-net LINE that crosses a POUR outline is always in the same
+    # copper island as the POUR and therefore carries two net labels, so
+    # scan_elements reaches the combined multi-label rule instead.  Exercise
+    # this branch directly with island evidence absent (the finding's second
+    # element is not in the supplied element list).
+    pour = _pour()
+    message = "异网元素 POUR 'GND' 与 LINE 'NET' 接触/重叠（间距 0 mil）"
+    finding = PourFinding(
+        "FOREIGN_NET_SHORT", message, net="GND", x=50.0, y=50.0,
+        level="HARD",
+        detail={
+            "kind_a": "POUR",
+            "primitive_id_a": "pour",
+            "net_a": "GND",
+            "layer_a": 1,
+            "layers_a": [1],
+            "center_a": [50.0, 50.0],
+            "kind_b": "LINE",
+            "primitive_id_b": "line",
+            "net_b": "NET",
+            "layer_b": 1,
+            "layers_b": [1],
+            "center_b": [40.0, 10.0],
+            "clearance": 0.0,
+            "threshold": 6.0,
+            "level": "HARD",
+            "level_before": "HARD",
+            "pour_clearance": 6.0,
+            "pour_id": "pour",
+            "pour_net": "GND",
+            "foreign_kind": "LINE",
+            "containment_margin": None,
+        })
+    annotate_dispositions([finding], [pour])
+    assert finding.kind == "FOREIGN_NET_SHORT"
+    assert finding.level == "HARD"
+    assert finding.severity == "HARD"
+    assert finding.detail == {
+        "kind_a": "POUR",
+        "primitive_id_a": "pour",
+        "net_a": "GND",
+        "layer_a": 1,
+        "layers_a": [1],
+        "center_a": [50.0, 50.0],
+        "kind_b": "LINE",
+        "primitive_id_b": "line",
+        "net_b": "NET",
+        "layer_b": 1,
+        "layers_b": [1],
+        "center_b": [40.0, 10.0],
+        "clearance": 0.0,
+        "threshold": 6.0,
+        "level": "HARD",
+        "level_before": "HARD",
+        "pour_clearance": 6.0,
+        "pour_id": "pour",
+        "pour_net": "GND",
+        "foreign_kind": "LINE",
+        "containment_margin": None,
+        "co_island": False,
+        "island_n_labels": None,
+        "island_size": None,
+        "multi_label_island": False,
+        "pour_outline_unresolved": True,
+        "evidence_tags": ["pour_outline_unresolved"],
+        "disposition": "pour_outline_unresolved_review",
+        "disposition_tag": "pour_outline_unresolved_review",
+        "disposition_rule": "POUR_OUTLINE_NOT_FULLY_ENCLOSED",
+        "disposition_predicate": {
+            "island_connected": False,
+            "island_distinct_labels": None,
+            "island_size": None,
+            "contains_pour": True,
+            "pour_id": "pour",
+            "foreign_kind": "LINE",
+            "foreign_fully_inside_pour": False,
+            "containment_margin": None,
+            "pour_keepout": 6.0,
+            "spacing_threshold": 6.0,
+        },
+        "disposition_changed": False,
+        "level_after": "HARD",
+    }
+    assert finding.message == message
 
 
 def _workspace() -> Path:
@@ -498,9 +586,10 @@ if __name__ == "__main__":
     test_annotation_is_level_preserving()
     test_keepout_boundary_mutation_does_not_loosen_the_threshold()
     test_combined_tags_preserve_the_level_when_both_predicates_fire()
+    test_pour_outline_not_fully_enclosed_exact_kind_severity_detail_and_message()
     test_seeded_foreign_short_is_still_hard()
     test_foreign_net_geometric_contact_or_spacing_exact_kind_severity_detail_and_message()
     test_multi_label_co_island_not_same_net_exact_kind_severity_detail_and_message()
     test_multi_label_island_with_unresolved_pour_outline_exact_kind_severity_detail_and_message()
     test_pour_full_enclosure_and_keepout_exact_kind_severity_detail_and_message()
-    print("15 disposition tests passed")
+    print("16 disposition tests passed")
