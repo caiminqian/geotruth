@@ -38,12 +38,12 @@ def test_quarter_arc_preserves_endpoints_and_midpoint():
 
 def test_negative_sweep_uses_the_clockwise_side_of_the_chord():
     points = _parse_polyline([0.0, 0.0, "ARC", -90.0, 10.0, -10.0])
-    assert points is not None and len(points) > 3, points
+    assert points is not None and len(points) == 19, points
     midpoint = points[len(points) // 2]
     # The arc starts at (0,0), heads east, turns clockwise and ends at
     # (10,-10); its centre is below the chord, so the sampled midpoint lies
     # above the chord midpoint (5,-5).
-    assert midpoint[1] > -5.0, midpoint
+    assert midpoint == (7.071067811865477, -2.9289321881345263), midpoint
 
 
 def test_consecutive_arcs_turn_by_their_declared_angles():
@@ -92,7 +92,7 @@ def test_load_elements_keeps_a_polyline_with_arcs():
         assert len(elements) == 1, elements
         element = elements[0]
         assert element.kind == "POUR" and element.primitive_id == "arc-pour"
-        assert len(element.points) > 3
+        assert len(element.points) == 19, len(element.points)
     finally:
         path.unlink()
 
