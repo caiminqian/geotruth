@@ -112,7 +112,16 @@ def test_partially_covered_circle_keeps_the_wedge_of_copper():
         assert len(pads) == 1 and isinstance(pads[0], Circle), elements
         assert pads[0].hole_radius == 18.0, pads[0]
         findings = check_spacing(path)
-        assert any(f.kind == "FOREIGN_NET_SHORT" for f in findings), findings
+        assert len(findings) == 1, findings
+        shorts = [f for f in findings if f.kind == "FOREIGN_NET_SHORT"]
+        assert len(shorts) == 1, findings
+        assert shorts[0].kind == "FOREIGN_NET_SHORT", findings
+        assert shorts[0].level == "HARD", findings
+        assert shorts[0].detail["kind_a"] == "LINE", findings
+        assert shorts[0].detail["kind_b"] == "PAD", findings
+        assert shorts[0].detail["primitive_id_a"] == "line0", findings
+        assert shorts[0].detail["primitive_id_b"] == "p0", findings
+        assert shorts[0].detail["clearance"] == -1.0, findings
     finally:
         path.unlink()
 
