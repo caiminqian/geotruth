@@ -483,7 +483,7 @@ def test_pin_refs_every_entry_matches_fixture_symbol_attr():
         assert fixture_pins[model] == expected, (model, fixture_pins[model], expected)
         assert "tests/fixtures/" in row["source"], row["source"]
     # 本轮新增的是 Power-5V / Ground-GND 两个库内网络符号；允许后续继续扩充条目。
-    assert "KT-0603R" in {row["model"] for row in parts if row.get("polarity_sensitive")}
+    assert {row["model"] for row in parts if row.get("polarity_sensitive")} == {"KT-0603R"}
     assert {"Power-5V", "Ground-GND"} <= {
         row["model"] for row in parts if row.get("lcsc_number") is None}
 
