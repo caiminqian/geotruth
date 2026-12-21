@@ -152,9 +152,24 @@ def test_to_check3_elements_has_expected_primitives_and_counts():
 def test_accident_board_reports_foreign_net_short():
     findings = kicad.check_kicad_pcb(ACCIDENT)
     assert findings, "事故版必须至少报出一条几何短路/间距 HARD"
+    assert [(f.kind, f.level) for f in findings] == [
+        ("SPACING_VIOLATION", "HARD"),
+        ("FOREIGN_NET_SHORT", "HARD"),
+    ], [(f.kind, f.level) for f in findings]
     shorts = [f for f in findings if f.kind == "FOREIGN_NET_SHORT"]
     assert shorts, findings
+    assert len(shorts) == 1, len(shorts)
     assert all(f.level == "HARD" for f in shorts)
+    assert [
+        (f.detail["net_a"], f.detail["net_b"], f.detail["primitive_id_a"],
+         f.detail["primitive_id_b"], f.detail["kind_a"], f.detail["kind_b"])
+        for f in shorts
+    ] == [("3V3", "GND", "pad:J1-4P-TH-2.54:1", "segment:4",
+           "PAD", "LINE")], [
+        (f.detail["net_a"], f.detail["net_b"], f.detail["primitive_id_a"],
+         f.detail["primitive_id_b"], f.detail["kind_a"], f.detail["kind_b"])
+        for f in shorts
+    ]
 
     # The decisive finding is a GND trace crossing the 3V3 J1 pad
     # (pad 1, circle, drill 1.0 mm). It is not a threshold artefact:
