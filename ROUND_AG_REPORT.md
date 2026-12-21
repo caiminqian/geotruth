@@ -1,25 +1,51 @@
-# Round AG Report — MULTI_LABEL_CO_ISLAND_NOT_SAME_NET
+# Round AG Report
 
-Baseline: 9a5aef3. Scope: thin-kind mutation round for the disposition rule emitted at `src/geotruth/check3.py:569` only.
+- Baseline/commit: `d6d749b` (`test(disposition): add exact MULTI_LABEL_CO_ISLAND_NOT_SAME_NET regression`)
+- Scope: tests only; no src changes, no push.
 
-## Step 1 — Existing test hit and emitter
+## What changed
 
-- Emitter: `src/geotruth/check3.py:569`, `rule = "MULTI_LABEL_CO_ISLAND_NOT_SAME_NET"` (multi-label copper island, not a same-net exoneration).
-- Existing test hit: `tests/test_disposition.py::test_multi_label_island_is_evidence_not_exoneration` (checked `disposition`, but no exact kind/severity/detail/message assertion).
-- Ran `python3 tests/test_disposition.py`: `12 disposition tests passed`, rc=0.
+Added `test_multi_label_co_island_not_same_net_exact_kind_severity_detail_and_message`
+in `tests/test_disposition.py:297`.
 
-## Step 2 — Mutation check (temp only; no fixture/src mutation)
+## Exact assertions
 
-Temp script `/tmp/opencode/round_ag_mutation_check.py` used two touching PAD circles:
-- Baseline same net (`NET_A`/`NET_A`): 0 findings.
-- Perturbed second label to `NET_B`: 1 finding, `disposition_rule=MULTI_LABEL_CO_ISLAND_NOT_SAME_NET`.
-- Reverted to `NET_A`: 0 findings.
-- `MUTATION_EVIDENCE_OK`, rc=0. Rule requires the perturbed multi-label co-island and disappears when perturbation is removed. No src defect found; no src change.
+Fixture: two circles `NET_A` at (0,0) r=3 and `NET_B` at (6,0) r=3,
+both `PAD`, scanned at 6.0 spacing/keepout.
 
-## Step 3 — Regression test and commit
+- `len(findings) == 1`
+- `finding.kind == "FOREIGN_NET_SHORT"`
+- `finding.level == "HARD"` and `finding.severity == "HARD"`
+- `finding.detail` asserted as an exact dict, including:
+  `disposition_rule == "MULTI_LABEL_CO_ISLAND_NOT_SAME_NET"`,
+  `disposition == disposition_tag == "multi_label_island_review"`,
+  `co_island True`, `island_distinct_labels 2`, `island_size 2`,
+  `multi_label_island True`, `pour_outline_unresolved False`,
+  full `disposition_predicate`, `disposition_changed False`,
+  `level_before/level_after == "HARD"`, `evidence_tags == ["multi_label_copper_island"]`.
+- `finding.message` asserted exactly:
+  `"异网元素 PAD 'NET_A' 与 PAD 'NET_B' 接触/重叠（间距 0 mil）"`
 
-Added `test_multi_label_co_island_not_same_net_exact_kind_severity_detail_and_message` to `tests/test_disposition.py`, asserting exact `kind=FOREIGN_NET_SHORT`, `level/severity=HARD`, all exact detail fields (including `disposition_rule`, predicate, evidence tags), and exact Chinese message. Added to `__main__`; runner count updated 12 -> 13. Ran `python3 tests/test_disposition.py`: `13 disposition tests passed`, rc=0. Committed code+test as d6d749b (author caiminqian/caiminqian@gmail.com); no push.
+## Verification
+
+- `python3 tests/test_disposition.py` -> `13 disposition tests passed`, rc=0.
+- Test count: 13.
+
+## Mutation evidence
+
+From `opencode-round-ag.log` (perturbation script):
+- baseline same-net (`NET_A`/`NET_A`): `baseline_same_net_findings 0`
+- perturbed (`NET_B`): `perturbed_findings 1 rule MULTI_LABEL_CO_ISLAND_NOT_SAME_NET`
+- reverted: `reverted_same_net_findings 0`
+- `MUTATION_EVIDENCE_OK`, rc=0.
 
 ## Next queue
 
-Next thin kind lacking exact-kind regression: `MULTI_LABEL_ISLAND_WITH_UNRESOLVED_POUR_OUTLINE` (`src/geotruth/check3.py:566`; only generic combined test currently, no exact detail/message regression).
+Disposition rules still lacking an exact-kind regression assertion:
+
+- `MULTI_LABEL_ISLAND_WITH_UNRESOLVED_POUR_OUTLINE` — emitter `src/geotruth/check3.py:566`
+- `POUR_FULL_ENCLOSURE_AND_KEEPOUT` — emitter `src/geotruth/check3.py:561`
+- `POUR_OUTLINE_NOT_FULLY_ENCLOSED` — emitter `src/geotruth/check3.py:572`
+
+Pick next: `MULTI_LABEL_ISLAND_WITH_UNRESOLVED_POUR_OUTLINE`
+(emitter `src/geotruth/check3.py:566`), the multi-label + unresolved pour-outline branch.
