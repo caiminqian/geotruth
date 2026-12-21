@@ -19,6 +19,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
 from geotruth.check4 import check_production, DEFAULT_TOLERANCE_MM
 from geotruth import cli
+from geotruth.report_html import normalize_level
 
 
 PRODUCTION = Path(__file__).parent / "fixtures" / "production"
@@ -154,6 +155,29 @@ def test_deleting_bom_line_reports_missing_device():
         hits = [f for f in result["findings"] if f["kind"] == "BOM_DEVICE_MISSING"]
         assert any(f["detail"]["designator"] == "R1" for f in hits), result["findings"]
         assert all(f["kind"] != "BOM_DEVICE_EXTRA" for f in result["findings"])
+    finally:
+        shutil.rmtree(pack.parent, ignore_errors=True)
+
+
+def test_bom_device_missing_detail_exact_kind_and_fields():
+    """专用回归：删 BOM 的 R1 行后 BOM_DEVICE_MISSING 的 kind/severity/detail/message 精确。"""
+    pack = _pack_copy()
+    try:
+        _mutate_bom_deleting(pack, "R1")
+        result = check_production(pack, PCB)
+        hits = [f for f in result["findings"]
+                if f["kind"] == "BOM_DEVICE_MISSING"]
+        assert len(hits) == 1, result["findings"]
+        hit = hits[0]
+        assert hit["kind"] == "BOM_DEVICE_MISSING"
+        serialized = hit
+        assert "severity" not in serialized  # check4 与 check1 Finding 均无 severity 字段
+        assert normalize_level(serialized) == "HARD"  # 默认 HARD 级别
+        assert serialized["net"] is None
+        assert serialized["x"] is None
+        assert serialized["y"] is None
+        assert serialized["detail"] == {"designator": "R1", "source": "pcb"}
+        assert serialized["message"] == "BOM 中没有源工程器件 R1 的位号"
     finally:
         shutil.rmtree(pack.parent, ignore_errors=True)
 
