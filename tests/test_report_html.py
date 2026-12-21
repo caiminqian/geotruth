@@ -117,14 +117,14 @@ def test_demo_report_deterministic():
     a = generate_report(DEMO)
     b = generate_report(DEMO)
     assert a == b
-    assert len(a.encode("utf-8")) > 5000
+    assert len(a.encode("utf-8")) == 11119, len(a.encode("utf-8"))
 
 
 def test_sixlayer_report_deterministic():
     a = generate_report(SIXLAYER)
     b = generate_report(SIXLAYER)
     assert a == b
-    assert len(a.encode("utf-8")) > 20000
+    assert len(a.encode("utf-8")) == 132292, len(a.encode("utf-8"))
 
 
 def test_committed_samples_reproducible():
