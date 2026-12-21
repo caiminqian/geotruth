@@ -187,8 +187,8 @@ def test_keepout_boundary_mutation_does_not_loosen_the_threshold():
     assert len(findings) == 1, findings
     assert findings[0].level == "HARD", findings[0]
     assert findings[0].detail["containment_margin"] < 6.0
-    assert findings[0].detail["disposition"] != (
-        check3.DISPOSITION_POUR_ASSUMED_WARN)
+    assert findings[0].detail["disposition"] == (
+        check3.DISPOSITION_MULTI_LABEL_REVIEW), findings[0].detail["disposition"]
 
 
 def test_combined_tags_preserve_the_level_when_both_predicates_fire():
