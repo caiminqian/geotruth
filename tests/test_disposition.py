@@ -310,6 +310,13 @@ def test_seeded_foreign_short_is_still_hard():
         shorts = [case for case in cases
                   if case.failure_class == inject.FAILURE_FOREIGN_SHORT]
         assert len(shorts) == 5, shorts
+        expected_counts = {
+            "foreign_short-01": 4,
+            "foreign_short-02": 2,
+            "foreign_short-03": 3,
+            "foreign_short-04": 2,
+            "foreign_short-05": 2,
+        }
         for case in shorts:
             findings = check3.check_spacing(workspace / case.artifacts[0])
             expected = {case.detection["source_net"],
@@ -319,6 +326,9 @@ def test_seeded_foreign_short_is_still_hard():
                         and {finding.detail["net_a"],
                              finding.detail["net_b"]} == expected]
             assert relevant, case.case_id
+            assert len(relevant) == expected_counts[case.case_id], \
+                f"{case.case_id}: got {len(relevant)}, " \
+                f"expected {expected_counts[case.case_id]}"
             assert all(finding.level == "HARD" for finding in relevant), case.case_id
             assert all(finding.detail["disposition"]
                        != check3.DISPOSITION_POUR_ASSUMED_WARN
