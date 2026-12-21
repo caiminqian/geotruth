@@ -1,6 +1,8 @@
 # Round AN Report (baseline e1e5528)
 
 ## Scope
+- Note: pack1 attempt died silently; this retry reused the already-known
+  mutation evidence (not redone conceptually) and tightened the test/report.
 - Tightened partial-detail assertion in `tests/test_check3.py`:
   `test_near_parallel_wide_tracks_are_short_at_three_mil_centerline`.
 - Test count unchanged: `python3 tests/test_check3.py` -> `17 check3 tests passed`, rc=0.
