@@ -391,8 +391,9 @@ def test_package_drift_cases_copy_full_package_and_mutate_one_file():
                 assert bom.read_bytes() != original_bom
                 mutated = bom.read_text(encoding="utf-16").splitlines()
                 designators = [line.split("\t")[3] for line in mutated[1:]]
-                assert "D1" not in designators
-                assert "D1X" in designators
+                assert designators == ["D1X", "R1"], (
+                    f"expected ['D1X', 'R1'] after renaming D1 to D1X, got {designators}"
+                )
             elif case.mechanism == "shift_pick_and_place_position":
                 assert pnp.read_bytes() != original_pnp
                 # Only the PnP table changes; BOM and Gerber remain byte-identical.
