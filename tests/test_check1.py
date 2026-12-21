@@ -70,13 +70,22 @@ def test_missing_vcc_stub_flag_unattached():
     kinds = _kinds(findings)
     assert "NET_FLAG_UNATTACHED" in kinds
     flag_hit = [f for f in findings if f.kind == "NET_FLAG_UNATTACHED"]
-    assert any(f.net == "VCC" and (f.x, f.y) == (280.0, 300.0)
-               for f in flag_hit)
+    assert len(flag_hit) == 1, f"实际发现：{findings}"
+    flag = flag_hit[0]
+    assert flag.net == "VCC"
+    assert (flag.x, flag.y) == (280.0, 300.0)
+    assert flag.detail == {"component_id": VCC_FLAG_COMP_ID}
     # 同一脱接点也是 R1 的引脚，应同时报引脚未连接
     assert "PIN_UNCONNECTED" in kinds
     pin_hit = [f for f in findings if f.kind == "PIN_UNCONNECTED"]
-    assert any((f.x, f.y) == (280.0, 300.0)
-               and f.detail.get("designator") == "R1" for f in pin_hit)
+    assert len(pin_hit) == 1, f"实际发现：{findings}"
+    pin = pin_hit[0]
+    assert (pin.x, pin.y) == (280.0, 300.0)
+    assert pin.detail == {
+        "designator": "R1",
+        "part_id": "0603WAF1002T5E.1",
+        "component_id": "082aed1b23535510",
+    }
 
 
 def test_duplicate_vcc_flag_creates_islands():
@@ -145,11 +154,22 @@ def test_shifted_wire_start_near_miss():
     kinds = _kinds(findings)
     assert "WIRE_ENDPOINT_NEAR_MISS" in kinds
     nm = [f for f in findings if f.kind == "WIRE_ENDPOINT_NEAR_MISS"]
-    assert any((f.x, f.y) == (325.0, 300.0)
-               and f.detail.get("target") == [320.0, 300.0] for f in nm)
+    assert len(nm) == 1, f"实际发现：{findings}"
+    assert (nm[0].x, nm[0].y) == (325.0, 300.0)
+    assert nm[0].detail == {
+        "wire_id": "502da926e2406f5c",
+        "target": [320.0, 300.0],
+        "distance": 5.0,
+    }
     assert "PIN_UNCONNECTED" in kinds
     pin_hit = [f for f in findings if f.kind == "PIN_UNCONNECTED"]
-    assert any((f.x, f.y) == (320.0, 300.0) for f in pin_hit)
+    assert len(pin_hit) == 1, f"实际发现：{findings}"
+    assert (pin_hit[0].x, pin_hit[0].y) == (320.0, 300.0)
+    assert pin_hit[0].detail == {
+        "designator": "R1",
+        "part_id": "0603WAF1002T5E.1",
+        "component_id": "082aed1b23535510",
+    }
 
 
 def test_wire_endpoint_near_miss_detail_exact_kind_and_fields():
@@ -232,7 +252,7 @@ def test_floating_wire_detected():
     findings = check_connectivity(_write_tmp(lines + extra))
     hits = [f for f in findings if f.kind == "FLOATING_WIRE"]
     assert len(hits) == 1, f"实际发现：{findings}"
-    assert hits[0].detail.get("wire_ids") == ["floatwire0000001"]
+    assert hits[0].detail == {"wire_ids": ["floatwire0000001"]}
 
 
 def test_floating_wire_detail_exact_kind_and_fields():
