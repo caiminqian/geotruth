@@ -180,8 +180,8 @@ def test_sixlayer_pour_cut_through_pad_center_is_hard():
     assert "tag" not in finding.detail
     assert "pour_clearance_assumed" not in finding.detail
     assert {finding.detail["net_a"], finding.detail["net_b"]} == {"5V", "3V3"}
-    assert "e1" in (finding.detail["primitive_id_a"],
-                    finding.detail["primitive_id_b"])
+    assert finding.detail["primitive_id_a"] == "e36", finding.detail["primitive_id_a"]
+    assert finding.detail["primitive_id_b"] == "e1", finding.detail["primitive_id_b"]
 
 
 def test_sixlayer_pour_intrudes_past_pad_edge_is_hard():
@@ -203,8 +203,8 @@ def test_sixlayer_pour_intrudes_past_pad_edge_is_hard():
     assert "tag" not in finding.detail
     assert "pour_clearance_assumed" not in finding.detail
     assert {finding.detail["net_a"], finding.detail["net_b"]} == {"5V", "3V3"}
-    assert "e1" in (finding.detail["primitive_id_a"],
-                    finding.detail["primitive_id_b"])
+    assert finding.detail["primitive_id_a"] == "e36", finding.detail["primitive_id_a"]
+    assert finding.detail["primitive_id_b"] == "e1", finding.detail["primitive_id_b"]
 
 
 def test_sixlayer_pour_margin_below_keepout_is_hard():
