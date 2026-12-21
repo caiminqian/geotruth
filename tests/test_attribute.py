@@ -137,6 +137,10 @@ def test_all_cause_evidence_ids_are_from_the_same_finding():
     expected_evidence_ids = {
         "foreign_net_contact": {"ev-geometry", "ev-nets"},
     }
+    cause_ids = _cause_ids(tree)
+    assert cause_ids == ["foreign_net_contact"], (
+        f"actual candidate cause ids {cause_ids}"
+    )
     for node in tree.candidate_leaves():
         assert node.evidence_ids, node.cause_id
         assert (
