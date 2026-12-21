@@ -155,8 +155,8 @@ def test_demo_key_elements():
     _assert_no_external(text)
     # 7 条走线、1 个过孔、4 个矩形焊盘（与 check3 元素盘点一致）
     assert checker.tags.get("line") == 7
-    assert checker.tags.get("circle") >= 1
-    assert checker.tags.get("polygon") >= 4
+    assert checker.tags.get("circle") == 1, checker.tags.get("circle")
+    assert checker.tags.get("polygon") == 4, checker.tags.get("polygon")
     # 零发现：三张级别卡都是 0，结论为 OK 口径
     assert '<div class="n">0</div>' in text
     assert "verdict-OK" in text
@@ -183,7 +183,7 @@ def test_sixlayer_key_elements():
     assert '<div class="card card-WARN"><div class="n">64</div>' in text
     # 板框与铺铜、层图例
     assert 'id="board-outline"' in text
-    assert text.count("<polygon") >= 5  # 板框 + 4 POUR + 矩形焊盘
+    assert text.count("<polygon") == 49, text.count("<polygon")  # 板框 + 4 POUR + 矩形焊盘
     for name in ("In1.Cu (GND)", "In2.Cu (Power)", "In4.Cu (GND)",
                  "多层贯穿 (MULTI)"):
         assert name in text, name
