@@ -130,7 +130,7 @@ def test_same_net_disconnected_islands_detail():
     assert hit.kind == "SAME_NET_DISCONNECTED_ISLANDS"
     assert hit.net == "VCC"
     assert hit.detail == {"components": [0, 1]}
-    assert "2 个互不相连" in hit.message
+    assert hit.message == "网络 VCC 的标号落在 2 个互不相连的导线分量上（同名异岛）"
 
 
 def test_shifted_wire_start_near_miss():
