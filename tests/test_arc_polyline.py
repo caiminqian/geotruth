@@ -26,13 +26,14 @@ def _record(kind, body, head=None):
 
 def test_quarter_arc_preserves_endpoints_and_midpoint():
     points = _parse_polyline([0.0, 0.0, "ARC", 90.0, 10.0, 10.0])
-    assert points is not None and len(points) > 3, points
+    assert points is not None, points
+    assert len(points) == 19, points
     assert points[0] == (0.0, 0.0)
     assert points[-1] == (10.0, 10.0)
     midpoint = points[len(points) // 2]
     distance = ((midpoint[0] - 7.0710678118654755) ** 2
                 + (midpoint[1] - 2.9289321881345245) ** 2) ** 0.5
-    assert distance < 1e-6, posts
+    assert distance < 1e-6, points
 
 
 def test_negative_sweep_uses_the_clockwise_side_of_the_chord():
