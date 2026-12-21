@@ -107,7 +107,7 @@ def test_line_in_hole_close_to_copper_is_spacing_not_short():
     findings = scan_elements([pad, line], 6, 6)
     assert len(findings) == 1, findings
     assert findings[0].kind == "SPACING_VIOLATION", findings
-    assert 0.0 < findings[0].detail["clearance"] < 1.0, findings
+    assert findings[0].detail["clearance"] == 0.084, findings
 
 
 def test_line_envelope_crossing_inner_copper_ring_is_a_short():
@@ -121,7 +121,7 @@ def test_line_envelope_crossing_inner_copper_ring_is_a_short():
     findings = scan_elements([pad, line], 6, 6)
     assert len(findings) == 1, findings
     assert findings[0].kind == "FOREIGN_NET_SHORT", findings
-    assert findings[0].detail["clearance"] < 0.0, findings
+    assert findings[0].detail["clearance"] == -1.913, findings
 
 
 def test_polygon_wholly_inside_drill_hole_is_not_a_short():
