@@ -131,6 +131,9 @@ def test_sixlayer_pour_findings_are_all_cross_net_overlaps():
     assert all(f.level == "WARN" for f in findings)
     assert all(f.detail["tag"] == "pour-clearance-assumed" for f in findings)
     assert all(f.detail["pour_clearance_assumed"] is True for f in findings)
+    kind_pairs = Counter(
+        (f.detail["kind_a"], f.detail["kind_b"]) for f in findings)
+    assert set(kind_pairs) == {("POUR", "PAD")}, kind_pairs
     for finding in findings:
         a, b = finding.detail["net_a"], finding.detail["net_b"]
         assert a != b
@@ -138,7 +141,6 @@ def test_sixlayer_pour_findings_are_all_cross_net_overlaps():
         # intentionally exempt; no such pair may appear in the report.
         assert not (a == "GND" and b == "GND")
         assert not (a == "5V" and b == "5V")
-        assert "PAD" in {finding.detail["kind_a"], finding.detail["kind_b"]}
         if finding.detail["kind_b"] == "PAD":
             # Only the plated through-hole pads (covered by all six copper
             # layers) are allowed to touch an inner layer. A layer-1-only
