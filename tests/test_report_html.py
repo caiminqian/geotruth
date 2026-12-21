@@ -297,7 +297,7 @@ def test_collect_board_outline_and_widths():
     board = collect_board(SIXLAYER)
     assert board["outline"] is not None
     xs = [p[0] for p in board["outline"]]
-    assert min(xs) == 0.0 and max(xs) > 3500  # 90mm 板框（mil）
+    assert min(xs) == 0.0 and max(xs) == 3543.309  # 90mm 板框（mil）
     assert board["copper_ids"] == (1, 2, 15, 16, 17, 18)
     assert board["layer_names"][15] == "In1.Cu (GND)"
     demo = collect_board(DEMO)
