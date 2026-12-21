@@ -165,9 +165,9 @@ def test_accident_board_reports_foreign_net_short():
         and (str(f.detail["primitive_id_a"]).startswith("pad:J1-4P-TH-2.54:1")
              or str(f.detail["primitive_id_b"]).startswith("pad:J1-4P-TH-2.54:1"))
     ]
-    assert crossing, shorts
-    assert any(f.detail["kind_a"] == "PAD" and
-               f.detail["kind_b"] == "LINE" for f in crossing)
+    assert len(crossing) == 1
+    assert crossing[0].detail["kind_a"] == "PAD"
+    assert crossing[0].detail["kind_b"] == "LINE"
 
 
 def test_accident_board_also_reports_near_pad_edge_spacing():
@@ -222,7 +222,12 @@ def test_default_threshold_not_tuned_to_create_geometry():
     # the foreign-net-short above is zero distance.
     accident = kicad.check_kicad_pcb(ACCIDENT, min_spacing=6.0)
     fixed = kicad.check_kicad_pcb(FIXED, min_spacing=6.0)
-    assert any(f.kind == "FOREIGN_NET_SHORT" for f in accident)
+    assert len(accident) == 2
+    shorts = [f for f in accident if f.kind == "FOREIGN_NET_SHORT"]
+    assert len(shorts) == 1
+    assert shorts[0].kind == "FOREIGN_NET_SHORT"
+    assert shorts[0].detail["kind_a"] == "PAD"
+    assert shorts[0].detail["kind_b"] == "LINE"
     assert fixed == []
 
 
