@@ -186,7 +186,8 @@ def test_keepout_boundary_mutation_does_not_loosen_the_threshold():
     findings = scan_elements([pour, just_below], 6.0, 6.0)
     assert len(findings) == 1, findings
     assert findings[0].level == "HARD", findings[0]
-    assert findings[0].detail["containment_margin"] < 6.0
+    assert findings[0].detail["containment_margin"] == 5.999, (
+        findings[0].detail["containment_margin"])
     assert findings[0].detail["disposition"] == (
         check3.DISPOSITION_MULTI_LABEL_REVIEW), findings[0].detail["disposition"]
 
