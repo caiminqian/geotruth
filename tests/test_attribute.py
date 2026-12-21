@@ -60,7 +60,11 @@ def test_contact_candidate_is_bound_to_existing_evidence():
     contact = next(node for node in tree.candidate_leaves()
                    if node.cause_id == "foreign_net_contact")
     assert contact.action is attribute.Action.INSPECT_GEOMETRY
-    assert set(contact.evidence_ids) <= {item.evidence_id for item in tree.evidence}
+    assert {item.evidence_id for item in tree.evidence} == {
+        "ev-geometry",
+        "ev-level",
+        "ev-nets",
+    }
     assert contact.evidence_ids == ("ev-geometry", "ev-nets")
     assert tree.to_dict()["actions"] == ["inspect_geometry"]
 
@@ -129,10 +133,17 @@ def test_all_cause_evidence_ids_are_from_the_same_finding():
         pour_id=None,
     )
     tree = attribute.attribute_finding(finding)
-    ids = [item.evidence_id for item in tree.evidence]
+    ids = {item.evidence_id for item in tree.evidence}
+    expected_evidence_ids = {
+        "foreign_net_contact": {"ev-geometry", "ev-nets"},
+    }
     for node in tree.candidate_leaves():
         assert node.evidence_ids, node.cause_id
-        assert set(node.evidence_ids) <= set(ids)
+        assert (
+            set(node.evidence_ids)
+            == expected_evidence_ids.get(node.cause_id)
+        ), node.cause_id
+        assert set(node.evidence_ids) <= ids, node.cause_id
 
 
 def test_unknown_kind_escalates_instead_of_inventing_a_cause():
