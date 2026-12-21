@@ -131,9 +131,18 @@ def test_polygon_wholly_inside_drill_hole_is_not_a_short():
                               (5.0, 5.0), (-5.0, 5.0)),
                       1, "foreign", "PAD", (1,))
     findings = scan_elements([pad, foreign], 6, 6)
+    assert len(findings) == 1, findings
     assert not [f for f in findings if f.kind == "FOREIGN_NET_SHORT"], findings
     # 间隙 2.93 mil < 6 mil，仍属真实间距问题，不等于“无发现”。
-    assert any(f.kind == "SPACING_VIOLATION" for f in findings), findings
+    spacings = [f for f in findings if f.kind == "SPACING_VIOLATION"]
+    assert len(spacings) == 1, findings
+    assert spacings[0].kind == "SPACING_VIOLATION", findings
+    assert spacings[0].level == "HARD", findings
+    assert spacings[0].detail["kind_a"] == "PAD", findings
+    assert spacings[0].detail["kind_b"] == "PAD", findings
+    assert spacings[0].detail["primitive_id_a"] == "pad", findings
+    assert spacings[0].detail["primitive_id_b"] == "foreign", findings
+    assert spacings[0].detail["clearance"] == 2.929, findings
 
 
 def test_polygon_crossing_annular_copper_is_a_short():
