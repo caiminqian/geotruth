@@ -114,6 +114,8 @@ def test_same_seed_manifest_and_artifacts_are_deterministic():
         assert [case.case_id for case in cases_a] == [
             case.case_id for case in cases_b
         ]
+        assert len(cases_a) == 25, f"cases_a: expected 25, got {len(cases_a)}"
+        assert len(cases_b) == 25, f"cases_b: expected 25, got {len(cases_b)}"
         for case_a, case_b in zip(cases_a, cases_b):
             assert case_a.target == case_b.target
             assert case_a.magnitude == case_b.magnitude
@@ -175,6 +177,8 @@ def test_different_seed_is_recorded_without_changing_artifacts():
         cases_b, manifest_b = inject.inject_all(FIXTURES, second, seed=11)
         seeds = (manifest_a["generator_seed"], manifest_b["generator_seed"])
         assert seeds == (10, 11), seeds
+        assert len(cases_a) == 25, f"cases_a: expected 25, got {len(cases_a)}"
+        assert len(cases_b) == 25, f"cases_b: expected 25, got {len(cases_b)}"
         for case_a, case_b in zip(cases_a, cases_b):
             assert case_a.seed == 10 + int(case_a.case_id[-1]) - 1
             assert case_b.seed == 11 + int(case_b.case_id[-1]) - 1
