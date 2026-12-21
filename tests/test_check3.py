@@ -84,7 +84,7 @@ def test_clean_fixture_models_expected_elements():
         counts[e.kind] = counts.get(e.kind, 0) + 1
     assert counts == {"LINE": 7, "VIA": 1, "PAD": 4}, counts
     nets = {e.net for e in elements}
-    assert {"VCC", "GND", "$1N1"}.issubset(nets), nets
+    assert nets == {"VCC", "GND", "$1N1"}, nets
 
 
 def test_larger_threshold_reports_real_spacing_violation():
