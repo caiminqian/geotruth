@@ -328,6 +328,52 @@ def test_foreign_net_short_detail_exact_kind_and_fields():
     )
 
 
+def test_spacing_violation_detail_exact_kind_and_fields():
+    """专用回归：异网平行 LINE 铜包络净间距 5 mil < 6 mil，SPACING_VIOLATION 的 kind/severity/detail/message 精确。"""
+    a_line = Segment(net="A", a=(0.0, 0.0), b=(10.0, 0.0),
+                     layer=1, primitive_id="a", width=2.0)
+    b_line = Segment(net="B", a=(0.0, 7.0), b=(10.0, 7.0),
+                     layer=1, primitive_id="b", width=2.0)
+    findings = scan_elements([a_line, b_line], min_spacing=6.0,
+                             attach_dispositions=False)
+    hits = [f for f in findings if f.kind == "SPACING_VIOLATION"]
+    assert len(hits) == 1, findings
+    hit = hits[0]
+    assert hit.kind == "SPACING_VIOLATION"
+    assert hit.severity == "HARD"
+    assert hit.level == "HARD"
+    serialized = hit.to_dict()
+    assert "severity" not in serialized  # severity 是 level 的只读别名
+    assert serialized["kind"] == "SPACING_VIOLATION"
+    assert serialized["level"] == "HARD"
+    assert normalize_level(serialized) == "HARD"
+    assert serialized["net"] == "A"
+    assert serialized["x"] == 5.0
+    assert serialized["y"] == 0.0
+    assert serialized["detail"] == {
+        "kind_a": "LINE",
+        "primitive_id_a": "a",
+        "net_a": "A",
+        "layer_a": 1,
+        "layers_a": [1],
+        "center_a": [5.0, 0.0],
+        "kind_b": "LINE",
+        "primitive_id_b": "b",
+        "net_b": "B",
+        "layer_b": 1,
+        "layers_b": [1],
+        "center_b": [5.0, 7.0],
+        "clearance": 5.0,
+        "threshold": 6.0,
+        "level": "HARD",
+        "level_before": "HARD",
+        "pour_clearance": 6.0,
+    }
+    assert serialized["message"] == (
+        "异网间距 5.000 mil 小于阈值 6 mil：'A' 的 LINE 与 'B' 的 LINE"
+    )
+
+
 if __name__ == "__main__":
     test_clean_fixture_has_no_foreign_net_short()
     test_clean_fixture_models_expected_elements()
@@ -345,4 +391,5 @@ if __name__ == "__main__":
     test_cli_rejects_missing_spacing_value()
     test_cli_check3_accepts_pour_clearance_option()
     test_foreign_net_short_detail_exact_kind_and_fields()
-    print("16 check3 tests passed")
+    test_spacing_violation_detail_exact_kind_and_fields()
+    print("17 check3 tests passed")
