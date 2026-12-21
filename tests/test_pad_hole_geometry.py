@@ -132,7 +132,7 @@ def test_polygon_wholly_inside_drill_hole_is_not_a_short():
                       1, "foreign", "PAD", (1,))
     findings = scan_elements([pad, foreign], 6, 6)
     assert len(findings) == 1, findings
-    assert not [f for f in findings if f.kind == "FOREIGN_NET_SHORT"], findings
+    assert [f.kind for f in findings] == ["SPACING_VIOLATION"], findings
     # 间隙 2.93 mil < 6 mil，仍属真实间距问题，不等于“无发现”。
     spacings = [f for f in findings if f.kind == "SPACING_VIOLATION"]
     assert len(spacings) == 1, findings
