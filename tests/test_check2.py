@@ -221,10 +221,10 @@ def test_symbol_pins_are_not_shared_between_instances():
     components = _load_schematic(SCHEMATIC)
     network_symbols = [c for c in components
                        if c.part_id == "pid8a0e77bacb214e"]
-    assert len(network_symbols) >= 2
+    assert len(network_symbols) == 3
     first, second = network_symbols[0], network_symbols[1]
     assert first.pins is not second.pins
-    assert not any(a is b for a in first.pins for b in second.pins)
+    assert sum(1 for a in first.pins for b in second.pins if a is b) == 0
     assert len(first.pins) == len(second.pins) == 2
 
 
@@ -261,7 +261,14 @@ def test_mutated_pad_number_breaks_number_set():
     assert "PIN_PAD_NUMBER_MISMATCH" in kinds, kinds
     hits = [f for f in result["findings"]
             if f["kind"] == "PIN_PAD_NUMBER_MISMATCH"]
-    assert any(f["detail"]["pad_only"] == ["3"] for f in hits), hits
+    assert len(hits) == 1, hits
+    assert hits[0]["detail"] == {
+        "designator": "D1",
+        "pad_numbers": ["1", "3"],
+        "pad_only": ["3"],
+        "symbol_only": ["2"],
+        "symbol_pins": ["1", "2"],
+    }
 
 
 def test_symmetric_resistor_number_swap_is_not_an_error():
@@ -460,7 +467,7 @@ def test_pin_refs_every_entry_matches_fixture_symbol_attr():
     refs_path = Path(__file__).resolve().parents[1] / "src" / "geotruth" / "pin_refs.json"
     raw = json.loads(refs_path.read_text(encoding="utf-8"))
     parts = raw["parts"]
-    assert len(parts) >= 4
+    assert len(parts) == 4
     assert len({row["model"] for row in parts}) == len(parts)
     fixture_pins = {}
     for component in _load_schematic(SCHEMATIC):
