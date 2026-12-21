@@ -153,9 +153,11 @@ def test_missing_supported_fields_escalate_instead_of_unknown_evidence():
 
     assert _cause_ids(tree) == ["unmatched_finding_shape"]
     assert tree.actions() == (attribute.Action.ESCALATE,)
-    assert set(tree.candidate_leaves()[0].evidence_ids) <= {
-        item.evidence_id for item in tree.evidence
-    }
+    assert (
+        set(tree.candidate_leaves()[0].evidence_ids)
+        == {item.evidence_id for item in tree.evidence}
+        == {"ev-level"}
+    )
 
 
 def test_network_only_failure_does_not_invent_a_geometry_contact():
@@ -202,7 +204,7 @@ def test_mapping_finding_prefers_top_level_level():
     level_evidence = next(item for item in tree.evidence
                           if item.evidence_id == "ev-level")
     assert level_evidence.data["level"] == "WARN"
-    assert "foreign_net_contact" in _cause_ids(tree)
+    assert _cause_ids(tree) == ["foreign_net_contact"]
 
 
 def _capture_bohrium_opener(payload):
@@ -293,7 +295,7 @@ def test_model_candidates_are_added_without_changing_finding_attributes():
     assert _cause_ids(tree) == ["vendor-contact"]
     contact = tree.candidate_leaves()[0]
     assert contact.action is attribute.Action.INSPECT_GEOMETRY
-    assert set(contact.evidence_ids) <= {item.evidence_id for item in tree.evidence}
+    assert set(contact.evidence_ids) == {"ev-geometry", "ev-nets"}
     assert finding.level == "HARD"
 
 
