@@ -11,6 +11,7 @@
 import json
 import sys
 import tempfile
+from collections import Counter
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
@@ -36,7 +37,22 @@ def test_sixlayer_loads_all_connected_pads_and_pour_polys():
     assert len({e.net for e in pads}) == 22
     # Unconnected I2C-header pads have no PAD_NET; the non-plated mounting
     # hole is not copper. Neither may be assigned a guessed net.
-    assert not any(e.net == "" for e in elements)
+    net_counts = Counter(e.net for e in elements)
+    expected_net_counts = {
+        "3V3": 9, "5V": 14, "GND": 21,
+        "GPIO2": 1, "GPIO6": 1,
+        "GPIO10": 1, "GPIO11": 1, "GPIO12": 1, "GPIO13": 1, "GPIO14": 1,
+        "GPIO15": 1, "GPIO16": 1, "GPIO17": 1, "GPIO18": 1,
+        "GPIO21": 1,
+        "LED_CHAIN1": 2, "LED_CHAIN2": 2, "LED_DIN": 2,
+        "SCL": 2, "SDA": 2, "SPK_N": 1, "SPK_P": 1,
+    }
+    assert len(elements) == 68, (
+        f"expected 68 elements, got {len(elements)}: {net_counts}"
+    )
+    assert net_counts == expected_net_counts, (
+        f"unexpected element net counts: {net_counts}"
+    )
 
 
 def test_sixlayer_pad_lanes_cover_the_full_copper_stack():
