@@ -183,8 +183,10 @@ def test_deleting_bom_line_reports_missing_device():
         _mutate_bom_deleting(pack, "R1")
         result = check_production(pack, PCB)
         hits = [f for f in result["findings"] if f["kind"] == "BOM_DEVICE_MISSING"]
-        assert any(f["detail"]["designator"] == "R1" for f in hits), result["findings"]
-        assert all(f["kind"] != "BOM_DEVICE_EXTRA" for f in result["findings"])
+        assert len(hits) == 1, result["findings"]
+        assert hits[0]["detail"] == {"designator": "R1", "source": "pcb"}
+        extras = [f for f in result["findings"] if f["kind"] == "BOM_DEVICE_EXTRA"]
+        assert len(extras) == 0, result["findings"]
     finally:
         shutil.rmtree(pack.parent, ignore_errors=True)
 
@@ -240,8 +242,17 @@ def test_small_pick_place_deviation_is_reported():
         _mutate_pnp_position(pack, "D1", "5.75mm")
         result = check_production(pack, PCB)
         hits = [f for f in result["findings"] if f["kind"] == "PICKPLACE_POSITION_DEVIATION"]
-        assert hits, result["findings"]
-        assert any(abs(f["detail"].get("deviation_mm", 0.0) - 0.5) < 0.01 for f in hits), hits
+        assert len(hits) == 1, result["findings"]
+        assert hits[0]["detail"] == {
+            "designator": "D1",
+            "source_mm": [5.24957, -5.828015],
+            "file_mm": [5.75, -5.828],
+            "delta_x_mm": 0.50043,
+            "delta_y_mm": 1.5e-05,
+            "deviation_mm": 0.50043,
+            "tolerance_mm": DEFAULT_TOLERANCE_MM,
+        }
+        assert hits[0]["detail"]["deviation_mm"] == 0.50043
     finally:
         shutil.rmtree(pack.parent, ignore_errors=True)
 
@@ -306,8 +317,10 @@ def test_extra_pick_place_designator_is_reported():
         _mutate_pnp_add_fake(pack, "U99")
         result = check_production(pack, PCB)
         hits = [f for f in result["findings"] if f["kind"] == "PICKPLACE_DEVICE_EXTRA"]
-        assert any(f["detail"]["designator"] == "U99" for f in hits), result["findings"]
-        assert not any(f["kind"] == "PICKPLACE_DEVICE_MISSING" for f in result["findings"])
+        assert len(hits) == 1, result["findings"]
+        assert hits[0]["detail"] == {"designator": "U99", "source": "pick_and_place"}
+        missing = [f for f in result["findings"] if f["kind"] == "PICKPLACE_DEVICE_MISSING"]
+        assert len(missing) == 0, result["findings"]
     finally:
         shutil.rmtree(pack.parent, ignore_errors=True)
 
@@ -345,11 +358,19 @@ def test_shifted_top_pad_endpoint_in_copied_zip_is_reported():
         result = check_production(pack, PCB)
         hits = [f for f in result["findings"] if f["kind"] == "GERBER_PAD_MISSING"]
         extras = [f for f in result["findings"] if f["kind"] == "GERBER_PAD_EXTRA"]
-        assert any(
-            f["detail"]["designator"] == "D1" and f["detail"]["layer"].startswith("TOP:")
-            for f in hits
-        ), result["findings"]
-        assert extras, result["findings"]
+        assert len(hits) == 1, result["findings"]
+        assert hits[0]["detail"] == {
+            "designator": "D1",
+            "layer": "TOP:Top Layer",
+            "match_mode": "pad-stroke-endpoints",
+            "nearest_distance_mm": 0.100001,
+            "nearest_gerber_endpoint_mm": [4.59956, -5.82807],
+            "net": "GND",
+            "pad": "2",
+            "source_center_mm": [4.499559, -5.828066],
+        }
+        assert len(extras) == 1, result["findings"]
+        assert extras[0]["detail"]["layer"] == "TOP:Top Layer"
     finally:
         shutil.rmtree(pack.parent, ignore_errors=True)
 
@@ -371,9 +392,15 @@ def test_bottom_copper_pad_stroke_is_checked_after_layer_mapping():
         _rewrite_zip_member(pack, "Gerber_BottomLayer.GBL", inject_bottom_pad)
         result = check_production(pack, PCB)
         extras = [f for f in result["findings"] if f["kind"] == "GERBER_PAD_EXTRA"]
-        assert any(
-            f["detail"]["layer"].startswith("BOTTOM:") for f in extras
-        ), result["findings"]
+        assert len(extras) == 1, result["findings"]
+        assert extras[0]["detail"]["layer"] == "BOTTOM:Bottom Layer"
+        assert extras[0]["detail"] == {
+            "layer": "BOTTOM:Bottom Layer",
+            "match_mode": "pad-stroke-endpoints",
+            "nearest_source_distance_mm": float("inf"),
+            "point_mm": [1.0, 0.0],
+            "source": "gerber",
+        }
     finally:
         shutil.rmtree(pack.parent, ignore_errors=True)
 
@@ -562,7 +589,8 @@ def test_extra_drill_hole_is_reported():
         extras = [f for f in result["findings"] if f["kind"] == "DRILL_HOLE_EXTRA"]
         assert len(extras) == 1, result["findings"]
         assert extras[0]["detail"]["center_mm"] == [1.0, 1.0]
-        assert not any(f["kind"] == "DRILL_HOLE_MISSING" for f in result["findings"])
+        missing = [f for f in result["findings"] if f["kind"] == "DRILL_HOLE_MISSING"]
+        assert len(missing) == 0, result["findings"]
     finally:
         shutil.rmtree(pack.parent, ignore_errors=True)
 
