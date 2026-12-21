@@ -27,6 +27,19 @@ from geotruth.check3 import (
 
 FIXTURE = Path(__file__).parent / "fixtures" / "sixlayer" / "fixed-node-6l.epru"
 
+EXPECTED_NET_PAIRS = {
+    ("3V3", "5V"), ("3V3", "GND"), ("3V3", "GPIO17"), ("3V3", "GPIO2"),
+    ("3V3", "SCL"), ("3V3", "SDA"),
+    ("5V", "GND"), ("5V", "GPIO11"), ("5V", "GPIO12"), ("5V", "GPIO13"),
+    ("5V", "GPIO14"), ("5V", "GPIO15"), ("5V", "GPIO16"), ("5V", "GPIO18"),
+    ("5V", "GPIO21"), ("5V", "GPIO6"), ("5V", "SPK_N"), ("5V", "SPK_P"),
+    ("GND", "3V3"), ("GND", "5V"), ("GND", "GPIO11"), ("GND", "GPIO12"),
+    ("GND", "GPIO13"), ("GND", "GPIO14"), ("GND", "GPIO15"), ("GND", "GPIO16"),
+    ("GND", "GPIO17"), ("GND", "GPIO18"), ("GND", "GPIO2"), ("GND", "GPIO21"),
+    ("GND", "GPIO6"), ("GND", "SCL"), ("GND", "SDA"), ("GND", "SPK_N"),
+    ("GND", "SPK_P"),
+}
+
 
 def test_sixlayer_loads_all_connected_pads_and_pour_polys():
     elements = load_elements(FIXTURE)
@@ -134,9 +147,11 @@ def test_sixlayer_pour_findings_are_all_cross_net_overlaps():
     kind_pairs = Counter(
         (f.detail["kind_a"], f.detail["kind_b"]) for f in findings)
     assert set(kind_pairs) == {("POUR", "PAD")}, kind_pairs
+    net_pairs = set()
     for finding in findings:
         a, b = finding.detail["net_a"], finding.detail["net_b"]
-        assert a != b
+        assert (a, b) in EXPECTED_NET_PAIRS, (a, b)
+        net_pairs.add((a, b))
         # Same-net pad/GND-plane pairs and same-net plane-plane pairs are
         # intentionally exempt; no such pair may appear in the report.
         assert not (a == "GND" and b == "GND")
@@ -148,6 +163,7 @@ def test_sixlayer_pour_findings_are_all_cross_net_overlaps():
             assert finding.detail["layer_b"] == 12
         margin = finding.detail["containment_margin"]
         assert margin is not None and margin >= DEFAULT_POUR_CLEARANCE - 1e-9
+    assert net_pairs == EXPECTED_NET_PAIRS, net_pairs
 
 
 def test_sixlayer_pour_cut_through_pad_center_is_hard():
