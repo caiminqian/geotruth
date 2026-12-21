@@ -425,6 +425,48 @@ def test_top_pad_findings_are_not_duplicated():
         shutil.rmtree(pack.parent, ignore_errors=True)
 
 
+def test_gerber_pad_extra_exact_kind_severity_detail_and_message():
+    """专用回归：顶层新增孤立 Pad stroke 端点后 GERBER_PAD_EXTRA 的字段精确。"""
+    pack = _pack_copy()
+    try:
+        def inject_extra_top_pad(text: str) -> str:
+            block = (
+                "G04 Pad Start*\n"
+                "G54D10*\n"
+                "G01X100000Y-582807D03*\n"
+                "G04 Pad End*\n\n"
+            )
+            marker = "G04 Via Start*"
+            assert marker in text
+            return text.replace(marker, block + marker, 1)
+
+        _rewrite_zip_member(pack, "Gerber_TopLayer.GTL", inject_extra_top_pad)
+        result = check_production(pack, PCB)
+        extras = [f for f in result["findings"]
+                  if f["kind"] == "GERBER_PAD_EXTRA"]
+        assert len(extras) == 1, result["findings"]
+        assert result["summary"]["total_findings"] == 1
+        hit = extras[0]
+        assert hit["kind"] == "GERBER_PAD_EXTRA"
+        assert "severity" not in hit
+        assert normalize_level(hit) == "HARD"
+        assert hit["net"] is None
+        assert hit["x"] == 1.0
+        assert hit["y"] == -5.82807
+        assert hit["detail"] == {
+            "source": "gerber",
+            "layer": "TOP:Top Layer",
+            "point_mm": [1.0, -5.82807],
+            "nearest_source_distance_mm": 0.292077,
+            "match_mode": "pad-stroke-endpoints",
+        }
+        assert hit["message"] == (
+            "顶层 Gerber Pad stroke 端点没有对应的源工程焊盘（1.000,-5.828 mm）"
+        )
+    finally:
+        shutil.rmtree(pack.parent, ignore_errors=True)
+
+
 def test_zip_non_gerber_binary_members_are_ignored():
     pack = _pack_copy()
     try:
