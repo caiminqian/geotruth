@@ -351,6 +351,73 @@ def test_multi_label_co_island_not_same_net_exact_kind_severity_detail_and_messa
     )
 
 
+def test_multi_label_island_with_unresolved_pour_outline_exact_kind_severity_detail_and_message():
+    pour = _pour()
+    line = Segment("NET", (-10.0, 10.0), (90.0, 10.0), 1,
+                   "line", "LINE", (1,), width=4.0)
+    elements = [pour, line]
+    findings = scan_elements(elements, 6.0, 6.0)
+    assert len(findings) == 1, findings
+    annotate_dispositions(findings, elements)
+    finding = findings[0]
+    assert finding.kind == "FOREIGN_NET_SHORT"
+    assert finding.level == "HARD"
+    assert finding.severity == "HARD"
+    assert finding.detail == {
+        "kind_a": "POUR",
+        "primitive_id_a": "pour",
+        "net_a": "GND",
+        "layer_a": 1,
+        "layers_a": [1],
+        "center_a": [50.0, 50.0],
+        "kind_b": "LINE",
+        "primitive_id_b": "line",
+        "net_b": "NET",
+        "layer_b": 1,
+        "layers_b": [1],
+        "center_b": [40.0, 10.0],
+        "clearance": -2.0,
+        "threshold": 6.0,
+        "level": "HARD",
+        "level_before": "HARD",
+        "pour_clearance": 6.0,
+        "pour_id": "pour",
+        "pour_net": "GND",
+        "foreign_kind": "LINE",
+        "containment_margin": None,
+        "co_island": True,
+        "island_n_labels": 2,
+        "island_size": 2,
+        "multi_label_island": True,
+        "pour_outline_unresolved": True,
+        "evidence_tags": [
+            "multi_label_copper_island",
+            "pour_outline_unresolved",
+        ],
+        "disposition": "multi_label_island__pour_outline_review",
+        "disposition_tag": "multi_label_island__pour_outline_review",
+        "disposition_rule": (
+            "MULTI_LABEL_ISLAND_WITH_UNRESOLVED_POUR_OUTLINE"),
+        "disposition_predicate": {
+            "island_connected": True,
+            "island_distinct_labels": 2,
+            "island_size": 2,
+            "contains_pour": True,
+            "pour_id": "pour",
+            "foreign_kind": "LINE",
+            "foreign_fully_inside_pour": False,
+            "containment_margin": None,
+            "pour_keepout": 6.0,
+            "spacing_threshold": 6.0,
+        },
+        "disposition_changed": False,
+        "level_after": "HARD",
+    }
+    assert finding.message == (
+        "异网元素 POUR 'GND' 与 LINE 'NET' 接触/重叠（间距 -2 mil）"
+    )
+
+
 if __name__ == "__main__":
     test_multi_label_island_is_evidence_not_exoneration()
     test_multi_label_label_count_is_recomputed_from_current_labels()
@@ -365,4 +432,5 @@ if __name__ == "__main__":
     test_seeded_foreign_short_is_still_hard()
     test_foreign_net_geometric_contact_or_spacing_exact_kind_severity_detail_and_message()
     test_multi_label_co_island_not_same_net_exact_kind_severity_detail_and_message()
-    print("13 disposition tests passed")
+    test_multi_label_island_with_unresolved_pour_outline_exact_kind_severity_detail_and_message()
+    print("14 disposition tests passed")
