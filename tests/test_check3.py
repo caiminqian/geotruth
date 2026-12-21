@@ -256,9 +256,58 @@ def test_line_to_pad_distance_uses_the_line_half_width():
                    "line", "LINE", (1,), width=4.0)
     findings = scan_elements([pad, line], min_spacing=6.0)
     assert len(findings) == 1, findings
-    assert findings[0].kind == "SPACING_VIOLATION", findings
-    assert abs(findings[0].detail.get("clearance", 0.0) - 3.0) < 1e-9, \
-        findings[0].detail
+    assert [f.kind for f in findings] == ["SPACING_VIOLATION"], findings
+    hit = findings[0]
+    assert hit.kind == "SPACING_VIOLATION"
+    assert hit.level == "HARD"
+    assert hit.net == "BUS"
+    assert hit.x == 5.0
+    assert hit.y == 5.0
+    assert hit.detail == {
+        "kind_a": "PAD",
+        "primitive_id_a": "pad",
+        "net_a": "BUS",
+        "layer_a": 1,
+        "layers_a": [1],
+        "center_a": [5.0, 5.0],
+        "kind_b": "LINE",
+        "primitive_id_b": "line",
+        "net_b": "NET",
+        "layer_b": 1,
+        "layers_b": [1],
+        "center_b": [5.0, 17.5],
+        "clearance": 3.0,
+        "threshold": 6.0,
+        "level": "HARD",
+        "level_before": "HARD",
+        "pour_clearance": 6.0,
+        "co_island": False,
+        "island_n_labels": None,
+        "island_size": None,
+        "multi_label_island": False,
+        "pour_outline_unresolved": False,
+        "evidence_tags": [],
+        "disposition": "foreign_net_hard",
+        "disposition_tag": "foreign_net_hard",
+        "disposition_rule": "FOREIGN_NET_GEOMETRIC_CONTACT_OR_SPACING",
+        "disposition_predicate": {
+            "island_connected": False,
+            "island_distinct_labels": None,
+            "island_size": None,
+            "contains_pour": False,
+            "pour_id": None,
+            "foreign_kind": "",
+            "foreign_fully_inside_pour": False,
+            "containment_margin": None,
+            "pour_keepout": 6.0,
+            "spacing_threshold": 6.0,
+        },
+        "disposition_changed": False,
+        "level_after": "HARD",
+    }
+    assert hit.message == (
+        "异网间距 3.000 mil 小于阈值 6 mil：'BUS' 的 PAD 与 'NET' 的 LINE"
+    )
 
     # The same 4 mil line at 9 mil centerline clearance opens a full
     # 7 mil copper gap and therefore is not a finding at the 6 mil gate.
