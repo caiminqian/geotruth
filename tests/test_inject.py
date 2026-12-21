@@ -204,7 +204,8 @@ def test_open_circuit_cases_delete_lines_or_move_one_endpoint():
                     head, _body = _split_line(line)
                     if line not in lines:
                         removed_ids.append(head.get("id"))
-                assert case.target["line_id"] in removed_ids
+                assert removed_ids == [case.target["line_id"]], (
+                    case.case_id, removed_ids, case.target["line_id"])
             else:
                 assert len(lines) == len(original)
                 field = case.magnitude["field"]
