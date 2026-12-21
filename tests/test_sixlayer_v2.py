@@ -76,6 +76,12 @@ def test_sixlayer_pad_lanes_cover_the_full_copper_stack():
                     if e.kind == "PAD" and e.layers == (1,)]
     assert all_layer_pads, "expected the plated through-hole pads"
     assert surface_pads, "expected the surface pads"
+    assert len(all_layer_pads) == 27, (
+        f"expected 27 plated through-hole pads, got {len(all_layer_pads)}"
+    )
+    assert len(surface_pads) == 37, (
+        f"expected 37 surface pads, got {len(surface_pads)}"
+    )
     assert all(set(e.layers) == {1, 2, 15, 16, 17, 18}
                for e in all_layer_pads)
     assert all(len(e.layers) == 1 for e in surface_pads)
