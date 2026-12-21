@@ -82,9 +82,7 @@ def test_clean_fixture_models_expected_elements():
     counts = {}
     for e in elements:
         counts[e.kind] = counts.get(e.kind, 0) + 1
-    assert counts.get("LINE") == 7, counts
-    assert counts.get("VIA") == 1, counts
-    assert counts.get("PAD") == 4, counts
+    assert counts == {"LINE": 7, "VIA": 1, "PAD": 4}, counts
     nets = {e.net for e in elements}
     assert {"VCC", "GND", "$1N1"}.issubset(nets), nets
 
