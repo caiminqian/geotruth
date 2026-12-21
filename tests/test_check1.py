@@ -68,7 +68,7 @@ def test_missing_vcc_stub_flag_unattached():
     assert len(lines) == len(_read_lines()) - 1  # 确实删掉了一行
     findings = check_connectivity(_write_tmp(lines))
     kinds = _kinds(findings)
-    assert "NET_FLAG_UNATTACHED" in kinds
+    assert kinds == ["NET_FLAG_UNATTACHED", "PIN_UNCONNECTED"]
     flag_hit = [f for f in findings if f.kind == "NET_FLAG_UNATTACHED"]
     assert len(flag_hit) == 1, f"实际发现：{findings}"
     flag = flag_hit[0]
@@ -76,7 +76,7 @@ def test_missing_vcc_stub_flag_unattached():
     assert (flag.x, flag.y) == (280.0, 300.0)
     assert flag.detail == {"component_id": VCC_FLAG_COMP_ID}
     # 同一脱接点也是 R1 的引脚，应同时报引脚未连接
-    assert "PIN_UNCONNECTED" in kinds
+    assert kinds == ["NET_FLAG_UNATTACHED", "PIN_UNCONNECTED"]
     pin_hit = [f for f in findings if f.kind == "PIN_UNCONNECTED"]
     assert len(pin_hit) == 1, f"实际发现：{findings}"
     pin = pin_hit[0]
@@ -152,7 +152,7 @@ def test_shifted_wire_start_near_miss():
         lines.append(ln)
     findings = check_connectivity(_write_tmp(lines))
     kinds = _kinds(findings)
-    assert "WIRE_ENDPOINT_NEAR_MISS" in kinds
+    assert kinds == ["PIN_UNCONNECTED", "WIRE_ENDPOINT_NEAR_MISS"]
     nm = [f for f in findings if f.kind == "WIRE_ENDPOINT_NEAR_MISS"]
     assert len(nm) == 1, f"实际发现：{findings}"
     assert (nm[0].x, nm[0].y) == (325.0, 300.0)
@@ -161,7 +161,7 @@ def test_shifted_wire_start_near_miss():
         "target": [320.0, 300.0],
         "distance": 5.0,
     }
-    assert "PIN_UNCONNECTED" in kinds
+    assert kinds == ["PIN_UNCONNECTED", "WIRE_ENDPOINT_NEAR_MISS"]
     pin_hit = [f for f in findings if f.kind == "PIN_UNCONNECTED"]
     assert len(pin_hit) == 1, f"实际发现：{findings}"
     assert (pin_hit[0].x, pin_hit[0].y) == (320.0, 300.0)
