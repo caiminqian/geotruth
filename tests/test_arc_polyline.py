@@ -63,7 +63,7 @@ def test_consecutive_arcs_turn_by_their_declared_angles():
     ]
     points = _parse_polyline(path)
     assert points is not None
-    assert len(points) >= 50, len(points)
+    assert len(points) == 53, len(points)
     assert points[0] == (-351.694, 300.3537)
     assert points[-1] != points[0]
     xs = [p[0] for p in points]
@@ -110,7 +110,7 @@ def test_skystar_arc_pour_is_loaded_when_the_corpus_is_available():
     pour = pours[0]
     assert pour.net == "AGND"
     assert pour.layer == 2
-    assert len(pour.points) >= 50
+    assert len(pour.points) == 53, len(pour.points)
 
 
 if __name__ == "__main__":
