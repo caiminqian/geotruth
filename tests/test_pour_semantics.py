@@ -29,6 +29,24 @@ def _levels(findings) -> list[str]:
     return [f.level for f in findings]
 
 
+# Exact key sets for FOREIGN_NET_SHORT pour findings. WARN (assumed
+# clearance) findings carry the assumption keys; HARD findings omit them
+# entirely (``tag`` is absent, not None).
+HARD_DETAIL_KEYS = {
+    "center_a", "center_b", "clearance", "co_island", "containment_margin",
+    "disposition", "disposition_changed", "disposition_predicate",
+    "disposition_rule", "disposition_tag", "evidence_tags", "foreign_kind",
+    "island_n_labels", "island_size", "kind_a", "kind_b", "layer_a",
+    "layer_b", "layers_a", "layers_b", "level", "level_after",
+    "level_before", "multi_label_island", "net_a", "net_b",
+    "pour_clearance", "pour_id", "pour_net", "pour_outline_unresolved",
+    "primitive_id_a", "primitive_id_b", "threshold",
+}
+WARN_DETAIL_KEYS = HARD_DETAIL_KEYS | {
+    "assumed_keepout_mil", "pour_clearance_assumed", "tag",
+}
+
+
 def test_fully_enclosed_line_with_keepout_margin_is_warn():
     # 线心到形状边界 10 mil，线宽 4 mil；铜包络到边界还有 8 mil，
     # 足以容纳默认 6 mil anti-pad。
@@ -39,10 +57,13 @@ def test_fully_enclosed_line_with_keepout_margin_is_warn():
     finding = findings[0]
     assert finding.kind == "FOREIGN_NET_SHORT"
     assert finding.level == "WARN"
-    assert finding.detail.get("containment_margin") == 8.0
+    assert set(finding.detail) == WARN_DETAIL_KEYS
     # The keepout margin is boundary-to-copper-edge; the line half-width is
     # already subtracted there and must not be subtracted a second time.
-    assert finding.detail.get("tag") == "pour-clearance-assumed"
+    assert finding.detail["containment_margin"] == 8.0
+    assert finding.detail["tag"] == "pour-clearance-assumed"
+    assert finding.detail["clearance"] == -2.0
+    assert finding.detail["disposition"] == "pour_clearance_assumed_warn"
 
 
 def test_line_width_consumes_keepout_margin():
@@ -52,8 +73,11 @@ def test_line_width_consumes_keepout_margin():
     findings = scan_elements([_pour(), line], 6, 6)
     assert len(findings) == 1, findings
     assert findings[0].level == "HARD"
-    assert findings[0].detail.get("containment_margin") == 4.0
-    assert findings[0].detail.get("tag") is None
+    assert set(findings[0].detail) == HARD_DETAIL_KEYS
+    assert findings[0].detail["containment_margin"] == 4.0
+    assert "tag" not in findings[0].detail
+    assert findings[0].detail["clearance"] == -6.0
+    assert findings[0].detail["disposition"] == "multi_label_island_review"
 
 
 def test_line_crossing_pour_boundary_stays_hard():
@@ -62,8 +86,13 @@ def test_line_crossing_pour_boundary_stays_hard():
     findings = scan_elements([_pour(), line], 6, 6)
     assert len(findings) == 1, findings
     assert findings[0].level == "HARD"
-    assert findings[0].detail.get("containment_margin") is None
-    assert findings[0].detail.get("tag") is None
+    assert set(findings[0].detail) == HARD_DETAIL_KEYS
+    assert "containment_margin" in findings[0].detail
+    assert findings[0].detail["containment_margin"] is None
+    assert "tag" not in findings[0].detail
+    assert findings[0].detail["disposition"] == (
+        "multi_label_island__pour_outline_review")
+    assert findings[0].detail["pour_outline_unresolved"] is True
 
 
 def test_via_inside_pour_is_treated_like_pad():
@@ -71,12 +100,15 @@ def test_via_inside_pour_is_treated_like_pad():
     findings = scan_elements([_pour(), via], 6, 6)
     assert len(findings) == 1, findings
     assert findings[0].level == "WARN"
-    assert findings[0].detail.get("containment_margin") == 47.0
+    assert set(findings[0].detail) == WARN_DETAIL_KEYS
+    assert findings[0].detail["containment_margin"] == 47.0
     # VIA records carry no layerId: the finding keeps that null on the VIA
     # side (``layer_b`` here) while exposing the copper layers that are known.
-    assert findings[0].detail.get("layer_b") is None
-    assert findings[0].detail.get("layers_b") == [1]
-    assert findings[0].detail.get("layer_a") == 1
+    assert "layer_b" in findings[0].detail
+    assert findings[0].detail["layer_b"] is None
+    assert findings[0].detail["layers_b"] == [1]
+    assert findings[0].detail["layer_a"] == 1
+    assert findings[0].detail["tag"] == "pour-clearance-assumed"
 
 
 def _epru_record(kind, body, head=None):
