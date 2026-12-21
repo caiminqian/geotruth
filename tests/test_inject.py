@@ -129,6 +129,7 @@ def test_manifest_artifact_records_match_bytes_and_stay_inside_workspace():
     workspace = _workspace()
     try:
         _cases, manifest = inject.inject_all(FIXTURES, workspace)
+        assert len(manifest["cases"]) == 25, len(manifest["cases"])
         for record in manifest["cases"]:
             assert record["seed"] == inject.DEFAULT_SEED + int(record["case_id"][-1]) - 1
             expected_artifacts = {
