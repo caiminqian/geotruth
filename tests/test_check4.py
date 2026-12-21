@@ -55,6 +55,22 @@ def _mutate_bom_deleting(pack: Path, designator: str) -> None:
     _write_text(path, "\r\n".join(new_lines) + "\r\n")
 
 
+def _mutate_pnp_deleting(pack: Path, designator: str) -> str:
+    path = pack / "PickAndPlace_cli-demo.csv"
+    lines = _read_text(path).splitlines()
+    removed = None
+    kept = []
+    for line in lines:
+        if line.lstrip().startswith(f'"{designator}"'):
+            assert removed is None, f"{designator} 行数应为 1"
+            removed = line
+            continue
+        kept.append(line)
+    assert removed is not None, f"应删除 {designator} 一行"
+    _write_text(path, "\r\n".join(kept) + "\r\n")
+    return removed
+
+
 def _mutate_pnp_position(pack: Path, designator: str, new_x: str) -> None:
     path = pack / "PickAndPlace_cli-demo.csv"
     text = _read_text(path)
@@ -190,6 +206,28 @@ def test_small_pick_place_deviation_is_reported():
         hits = [f for f in result["findings"] if f["kind"] == "PICKPLACE_POSITION_DEVIATION"]
         assert hits, result["findings"]
         assert any(abs(f["detail"].get("deviation_mm", 0.0) - 0.5) < 0.01 for f in hits), hits
+    finally:
+        shutil.rmtree(pack.parent, ignore_errors=True)
+
+
+def test_pick_place_device_missing_detail_exact_kind_and_fields():
+    """专用回归：删 PnP 的 R1 行后 PICKPLACE_DEVICE_MISSING 的 kind/severity/detail/message 精确。"""
+    pack = _pack_copy()
+    try:
+        _mutate_pnp_deleting(pack, "R1")
+        result = check_production(pack, PCB)
+        hits = [f for f in result["findings"]
+                if f["kind"] == "PICKPLACE_DEVICE_MISSING"]
+        assert len(hits) == 1, result["findings"]
+        hit = hits[0]
+        assert hit["kind"] == "PICKPLACE_DEVICE_MISSING"
+        assert "severity" not in hit
+        assert normalize_level(hit) == "HARD"
+        assert hit["net"] is None
+        assert hit["x"] is None
+        assert hit["y"] is None
+        assert hit["detail"] == {"designator": "R1", "source": "pcb"}
+        assert hit["message"] == "坐标文件中没有源工程器件 R1 的装配位置"
     finally:
         shutil.rmtree(pack.parent, ignore_errors=True)
 
