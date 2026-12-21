@@ -250,7 +250,11 @@ def test_swapping_d1_pin_numbers_is_found():
     lines = _swap_pin_numbers(lines, D1_PART_ID, {"1": "2", "2": "1"})
     result = check_pin_mapping(_write_tmp(lines, ".esch2"), PCB)
     kinds = _error_kinds(result)
-    assert "PIN_FUNCTION_MISMATCH" in kinds or "POLARITY_NET_SUSPECT" in kinds, kinds
+    assert kinds == [
+        "PIN_FUNCTION_MISMATCH",
+        "PIN_FUNCTION_MISMATCH",
+        "POLARITY_NET_SUSPECT",
+    ], kinds
 
 
 def test_mutated_pad_number_breaks_number_set():
@@ -258,7 +262,7 @@ def test_mutated_pad_number_breaks_number_set():
     lines = _replace_pad_num(lines, D1_PAD_2_ID, "3")
     result = check_pin_mapping(SCHEMATIC, _write_tmp(lines, ".epcb2"))
     kinds = _error_kinds(result)
-    assert "PIN_PAD_NUMBER_MISMATCH" in kinds, kinds
+    assert kinds == ["PIN_PAD_NUMBER_MISMATCH"], kinds
     hits = [f for f in result["findings"]
             if f["kind"] == "PIN_PAD_NUMBER_MISMATCH"]
     assert len(hits) == 1, hits
@@ -276,7 +280,6 @@ def test_symmetric_resistor_number_swap_is_not_an_error():
     lines = SCHEMATIC.read_text(encoding="utf-8").splitlines()
     lines = _swap_pin_numbers(lines, R1_PART_ID, {"1": "2", "2": "1"})
     result = check_pin_mapping(_write_tmp(lines, ".esch2"), PCB)
-    assert "PIN_FUNCTION_MISMATCH" not in _error_kinds(result), result["findings"]
     assert _error_kinds(result) == [], result["findings"]
 
 
