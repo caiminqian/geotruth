@@ -172,7 +172,8 @@ def test_different_seed_is_recorded_without_changing_artifacts():
     try:
         cases_a, manifest_a = inject.inject_all(FIXTURES, first, seed=10)
         cases_b, manifest_b = inject.inject_all(FIXTURES, second, seed=11)
-        assert manifest_a["generator_seed"] != manifest_b["generator_seed"]
+        seeds = (manifest_a["generator_seed"], manifest_b["generator_seed"])
+        assert seeds == (10, 11), seeds
         for case_a, case_b in zip(cases_a, cases_b):
             assert case_a.seed == 10 + int(case_a.case_id[-1]) - 1
             assert case_b.seed == 11 + int(case_b.case_id[-1]) - 1
