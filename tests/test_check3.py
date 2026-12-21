@@ -383,12 +383,60 @@ def test_near_parallel_track_envelope_is_spacing_violation_not_short():
                              startX=110.0, startY=-198.0,
                              endX=130.0, endY=-198.0)
     findings = check_spacing(_write_tmp(lines))
-    kinds = _kinds(findings)
-    assert "FOREIGN_NET_SHORT" not in kinds, findings
+    assert len(findings) == 1, findings
+    assert _kinds(findings) == ["SPACING_VIOLATION"], findings
     hits = [f for f in findings if f.kind == "SPACING_VIOLATION"]
-    assert hits, findings
-    assert any(abs(f.detail.get("clearance", 0.0) - 3.0) < 1e-6
-               for f in hits), [f.detail for f in hits]
+    assert len(hits) == 1, findings
+    hit = hits[0]
+    assert hit.kind == "SPACING_VIOLATION"
+    assert hit.level == "HARD"
+    assert hit.net == "$1N1"
+    assert (hit.x, hit.y) == (143.6, -185.0)
+    assert hit.detail == {
+        "kind_a": "LINE",
+        "primitive_id_a": "eac46fcae6f8a8f5",
+        "net_a": "$1N1",
+        "layer_a": 1,
+        "layers_a": [1],
+        "center_a": [143.6, -185.0],
+        "kind_b": "LINE",
+        "primitive_id_b": "7a3077466510ddd9",
+        "net_b": "GND",
+        "layer_b": 1,
+        "layers_b": [1],
+        "center_b": [120.0, -198.0],
+        "clearance": 3.0,
+        "threshold": 6.0,
+        "pour_clearance": 6.0,
+        "level": "HARD",
+        "level_before": "HARD",
+        "level_after": "HARD",
+        "disposition": "foreign_net_hard",
+        "disposition_rule": "FOREIGN_NET_GEOMETRIC_CONTACT_OR_SPACING",
+        "disposition_tag": "foreign_net_hard",
+        "disposition_changed": False,
+        "disposition_predicate": {
+            "contains_pour": False,
+            "foreign_fully_inside_pour": False,
+            "foreign_kind": "",
+            "pour_id": None,
+            "pour_keepout": 6.0,
+            "spacing_threshold": 6.0,
+            "containment_margin": None,
+            "island_connected": False,
+            "island_distinct_labels": None,
+            "island_size": None,
+        },
+        "co_island": False,
+        "evidence_tags": [],
+        "island_n_labels": None,
+        "island_size": None,
+        "multi_label_island": False,
+        "pour_outline_unresolved": False,
+    }, hit.detail
+    assert hit.message == (
+        "异网间距 3.000 mil 小于阈值 6 mil：'$1N1' 的 LINE 与 'GND' 的 LINE"
+    ), hit.message
 
 
 def test_wide_tracks_beyond_centerline_bbox_still_use_the_copper_envelope():
