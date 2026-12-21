@@ -362,7 +362,14 @@ def test_package_drift_cases_copy_full_package_and_mutate_one_file():
                 assert bom.read_bytes() != original_bom
                 mutated = bom.read_text(encoding="utf-16").splitlines()
                 assert len(mutated) == len(original_lines) - 1
-                assert not any(line.split("\t")[3] == "D1" for line in mutated[1:])
+                data_rows = mutated[1:]
+                designators = [line.split("\t")[3] for line in data_rows]
+                assert len(data_rows) == 1, (
+                    f"expected 1 BOM data row after deleting D1, got {len(data_rows)}: {designators}"
+                )
+                assert designators == ["R1"], (
+                    f"expected only ['R1'] after deleting D1, got {designators}"
+                )
             elif case.mechanism == "rename_bom_designator":
                 assert bom.read_bytes() != original_bom
                 mutated = bom.read_text(encoding="utf-16").splitlines()
