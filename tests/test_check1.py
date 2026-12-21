@@ -202,6 +202,40 @@ def test_floating_wire_detected():
     assert hits[0].detail.get("wire_ids") == ["floatwire0000001"]
 
 
+def test_floating_wire_detail_exact_kind_and_fields():
+    """专用回归：克隆孤立导线，FLOATING_WIRE 的 kind/severity/detail/message 精确。"""
+    lines = _read_lines()
+    extra: list[str] = []
+    for ln in lines:
+        if "||" not in ln:
+            continue
+        head, body = _split(ln)
+        if head.get("type") == "WIRE" and head.get("id") == "502da926e2406f5c":
+            extra.append(_join(dict(head, id="floatwire0000001"), body))
+        elif head.get("type") == "LINE" and head.get("id") == MAIN_WIRE_LINE_ID:
+            extra.append(_join(
+                dict(head, id="floatline0000001"),
+                dict(body, lineGroup="floatwire0000001",
+                     startX=900, startY=900, endX=950, endY=900)))
+    assert len(extra) == 2
+    findings = check_connectivity(_write_tmp(lines + extra))
+    hits = [f for f in findings if f.kind == "FLOATING_WIRE"]
+    assert len(hits) == 1, f"实际发现：{findings}"
+    hit = hits[0]
+    assert hit.kind == "FLOATING_WIRE"
+    serialized = hit.to_dict()
+    assert "severity" not in serialized  # check1 无 severity 字段
+    assert normalize_level(serialized) == "HARD"  # 默认 HARD 级别
+    assert serialized["kind"] == "FLOATING_WIRE"
+    assert serialized["net"] is None
+    assert serialized["x"] is None
+    assert serialized["y"] is None
+    assert serialized["detail"] == {"wire_ids": ["floatwire0000001"]}
+    assert serialized["message"] == (
+        "导线分量上既无器件引脚也无网络标号（悬空导线）"
+    )
+
+
 def test_net_flag_unattached_detail_exact_kind_and_fields():
     """专用回归：删掉 VCC 线桩后 VCC 标号脱接，kind/severity/detail/message 精确。"""
     lines = [ln for ln in _read_lines()
@@ -237,5 +271,6 @@ if __name__ == "__main__":
     test_shifted_wire_start_near_miss()
     test_pin_unconnected_detail_exact_kind_and_fields()
     test_floating_wire_detected()
+    test_floating_wire_detail_exact_kind_and_fields()
     test_net_flag_unattached_detail_exact_kind_and_fields()
-    print("8 check1 tests passed")
+    print("9 check1 tests passed")
