@@ -291,6 +291,51 @@ def test_overlapping_gnd_track_is_foreign_short():
     }
 
 
+def _expected_gnd_short_detail(primitive_id_a, center_a, clearance):
+    return {
+        "kind_a": "LINE",
+        "primitive_id_a": primitive_id_a,
+        "net_a": "$1N1",
+        "layer_a": 1,
+        "layers_a": [1],
+        "center_a": center_a,
+        "kind_b": "LINE",
+        "primitive_id_b": "7a3077466510ddd9",
+        "net_b": "GND",
+        "layer_b": 1,
+        "layers_b": [1],
+        "center_b": [105.0, -188.0],
+        "clearance": clearance,
+        "threshold": 6.0,
+        "level": "HARD",
+        "level_before": "HARD",
+        "pour_clearance": 6.0,
+        "co_island": True,
+        "island_n_labels": 2,
+        "island_size": 9,
+        "multi_label_island": True,
+        "pour_outline_unresolved": False,
+        "evidence_tags": ["multi_label_copper_island"],
+        "disposition": "multi_label_island_review",
+        "disposition_tag": "multi_label_island_review",
+        "disposition_rule": "MULTI_LABEL_CO_ISLAND_NOT_SAME_NET",
+        "disposition_predicate": {
+            "island_connected": True,
+            "island_distinct_labels": 2,
+            "island_size": 9,
+            "contains_pour": False,
+            "pour_id": None,
+            "foreign_kind": "",
+            "foreign_fully_inside_pour": False,
+            "containment_margin": None,
+            "pour_keepout": 6.0,
+            "spacing_threshold": 6.0,
+        },
+        "disposition_changed": False,
+        "level_after": "HARD",
+    }
+
+
 def test_near_parallel_wide_tracks_are_short_at_three_mil_centerline():
     # The fixture's productive tracks are 10 mil wide. Two parallel tracks
     # whose centerlines are only 3 mil apart have copper envelopes that
@@ -300,10 +345,33 @@ def test_near_parallel_wide_tracks_are_short_at_three_mil_centerline():
                              startX=95.0, startY=-188.0,
                              endX=115.0, endY=-188.0)
     findings = check_spacing(_write_tmp(lines))
+    assert len(findings) == 2, findings
     shorts = [f for f in findings if f.kind == "FOREIGN_NET_SHORT"]
-    assert shorts, findings
-    assert any({f.detail.get("net_a"), f.detail.get("net_b")}
-               == {"GND", "$1N1"} for f in shorts), shorts
+    assert len(shorts) == 2, shorts
+    pairs = sorted((f.detail["net_a"], f.detail["net_b"],
+                    f.detail["clearance"]) for f in shorts)
+    assert pairs == [("$1N1", "GND", -7.0), ("$1N1", "GND", -2.2)], pairs
+    near = [f for f in shorts if f.detail["clearance"] == -7.0]
+    other = [f for f in shorts if f.detail["clearance"] == -2.2]
+    assert len(near) == 1 and len(other) == 1, shorts
+    near = near[0]
+    assert near.kind == "FOREIGN_NET_SHORT"
+    assert near.level == "HARD"
+    assert near.net == "$1N1"
+    assert (near.x, near.y) == (143.6, -185.0)
+    assert near.detail == _expected_gnd_short_detail(
+        "eac46fcae6f8a8f5", [143.6, -185.0], -7.0)
+    assert near.message == (
+        "异网元素 LINE '$1N1' 与 LINE 'GND' 接触/重叠（间距 -7 mil）")
+    other = other[0]
+    assert other.kind == "FOREIGN_NET_SHORT"
+    assert other.level == "HARD"
+    assert other.net == "$1N1"
+    assert (other.x, other.y) == (87.2, -207.2)
+    assert other.detail == _expected_gnd_short_detail(
+        "41e89457aba326d9", [87.2, -207.2], -2.2)
+    assert other.message == (
+        "异网元素 LINE '$1N1' 与 LINE 'GND' 接触/重叠（间距 -2.2 mil）")
 
 
 def test_near_parallel_track_envelope_is_spacing_violation_not_short():
