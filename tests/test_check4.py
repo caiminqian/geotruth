@@ -551,8 +551,7 @@ def test_moved_drill_holes_reports_missing_and_extra():
         )
         result = check_production(pack, PCB)
         kinds = _kinds(result)
-        assert "DRILL_HOLE_MISSING" in kinds, result["findings"]
-        assert "DRILL_HOLE_EXTRA" in kinds, result["findings"]
+        assert kinds == ["DRILL_HOLE_MISSING", "DRILL_HOLE_EXTRA"], result["findings"]
     finally:
         shutil.rmtree(pack.parent, ignore_errors=True)
 
