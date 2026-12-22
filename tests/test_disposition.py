@@ -813,6 +813,22 @@ def test_seeded_foreign_short_is_still_hard():
             "foreign_short-04": 2,
             "foreign_short-05": 2,
         }
+        # Exact sorted disposition multiset and detail key count per finding,
+        # probed from two byte-identical processes.
+        expected_dispositions = {
+            "foreign_short-01": ["multi_label_island_review"] * 4,
+            "foreign_short-02": ["multi_label_island_review"] * 2,
+            "foreign_short-03": ["multi_label_island_review"] * 3,
+            "foreign_short-04": ["multi_label_island_review"] * 2,
+            "foreign_short-05": ["multi_label_island_review"] * 2,
+        }
+        expected_detail_key_counts = {
+            "foreign_short-01": [29, 29, 29, 29],
+            "foreign_short-02": [29, 29],
+            "foreign_short-03": [29, 29, 29],
+            "foreign_short-04": [29, 29],
+            "foreign_short-05": [29, 29],
+        }
         for case in shorts:
             findings = check3.check_spacing(workspace / case.artifacts[0])
             expected = {case.detection["source_net"],
@@ -826,6 +842,12 @@ def test_seeded_foreign_short_is_still_hard():
                 f"{case.case_id}: got {len(relevant)}, " \
                 f"expected {expected_counts[case.case_id]}"
             assert all(finding.level == "HARD" for finding in relevant), case.case_id
+            assert sorted(finding.detail["disposition"]
+                          for finding in relevant) == \
+                expected_dispositions[case.case_id], case.case_id
+            assert sorted(len(finding.detail)
+                          for finding in relevant) == \
+                expected_detail_key_counts[case.case_id], case.case_id
             assert all(finding.detail["disposition"]
                        != check3.DISPOSITION_POUR_ASSUMED_WARN
                        for finding in relevant), case.case_id
