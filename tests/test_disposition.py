@@ -381,7 +381,55 @@ def test_pour_spacing_is_not_falsely_reported_as_an_outline_gap():
     assert len(findings) == 1 and findings[0].kind == "SPACING_VIOLATION", findings
     annotate_dispositions(findings, [pour, line])
     detail = findings[0].detail
-    assert detail["containment_margin"] is None  # not computed for a gap
+    # Full-dict pin: exact match to probed sorted JSON (33 keys)
+    assert detail == {
+        "center_a": [50.0, 50.0],
+        "center_b": [107.5, 10.0],
+        "clearance": 3.0,
+        "co_island": False,
+        "containment_margin": None,
+        "disposition": check3.DISPOSITION_FOREIGN_NET_HARD,
+        "disposition_changed": False,
+        "disposition_predicate": {
+            "containment_margin": None,
+            "contains_pour": True,
+            "foreign_fully_inside_pour": False,
+            "foreign_kind": "LINE",
+            "island_connected": False,
+            "island_distinct_labels": None,
+            "island_size": None,
+            "pour_id": "pour",
+            "pour_keepout": 6.0,
+            "spacing_threshold": 6.0,
+        },
+        "disposition_rule": "FOREIGN_NET_GEOMETRIC_CONTACT_OR_SPACING",
+        "disposition_tag": check3.DISPOSITION_FOREIGN_NET_HARD,
+        "evidence_tags": [],
+        "foreign_kind": "LINE",
+        "island_n_labels": None,
+        "island_size": None,
+        "kind_a": "POUR",
+        "kind_b": "LINE",
+        "layer_a": 1,
+        "layer_b": 1,
+        "layers_a": [1],
+        "layers_b": [1],
+        "level": "HARD",
+        "level_after": "HARD",
+        "level_before": "HARD",
+        "multi_label_island": False,
+        "net_a": "GND",
+        "net_b": "NET",
+        "pour_clearance": 6.0,
+        "pour_id": "pour",
+        "pour_net": "GND",
+        "pour_outline_unresolved": False,
+        "primitive_id_a": "pour",
+        "primitive_id_b": "line",
+        "threshold": 6.0,
+    }
+    # Keep original small asserts as secondary checks (redundant but explicit)
+    assert detail["containment_margin"] is None
     assert detail["pour_outline_unresolved"] is False
     assert findings[0].level == "HARD"
 
