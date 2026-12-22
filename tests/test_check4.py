@@ -280,6 +280,15 @@ def test_bom_device_missing_detail_exact_kind_and_fields():
         assert serialized["y"] is None
         assert serialized["detail"] == {"designator": "R1", "source": "pcb"}
         assert serialized["message"] == "BOM 中没有源工程器件 R1 的位号"
+        assert hit == {
+            "detail": {"designator": "R1", "source": "pcb"},
+            "kind": "BOM_DEVICE_MISSING",
+            "message": "BOM 中没有源工程器件 R1 的位号",
+            "net": None,
+            "x": None,
+            "y": None,
+        }
+        assert result["findings"] == [hit]
     finally:
         shutil.rmtree(pack.parent, ignore_errors=True)
 
@@ -302,6 +311,15 @@ def test_bom_device_extra_detail_exact_kind_and_fields():
         assert hit["y"] is None
         assert hit["detail"] == {"designator": "U99", "source": "bom"}
         assert hit["message"] == "BOM 中有 U99，但源工程 PCB 没有该器件"
+        assert hit == {
+            "detail": {"designator": "U99", "source": "bom"},
+            "kind": "BOM_DEVICE_EXTRA",
+            "message": "BOM 中有 U99，但源工程 PCB 没有该器件",
+            "net": None,
+            "x": None,
+            "y": None,
+        }
+        assert result["findings"] == [hit]
     finally:
         shutil.rmtree(pack.parent, ignore_errors=True)
 
