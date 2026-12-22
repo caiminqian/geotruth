@@ -25,6 +25,54 @@ PCB = ROOT / "tests" / "fixtures" / "pcb_wired" / "PCB2.epcb2"
 PACKAGE = ROOT / "tests" / "fixtures" / "production"
 FIXTURES = inject.FixtureSet.from_repo(ROOT)
 
+_EXPECTED_CASE_IDS = (
+    "open_circuit-01", "open_circuit-02", "open_circuit-03",
+    "open_circuit-04", "open_circuit-05",
+    "foreign_short-01", "foreign_short-02", "foreign_short-03",
+    "foreign_short-04", "foreign_short-05",
+    "pin_swap-01", "pin_swap-02", "pin_swap-03", "pin_swap-04", "pin_swap-05",
+    "via_failure-01", "via_failure-02", "via_failure-03",
+    "via_failure-04", "via_failure-05",
+    "package_drift-01", "package_drift-02", "package_drift-03",
+    "package_drift-04", "package_drift-05",
+)
+_EXPECTED_SAMPLE_COUNTS = {
+    "open_circuit": 5,
+    "foreign_short": 5,
+    "pin_swap": 5,
+    "via_failure": 5,
+    "package_drift": 5,
+}
+_EXPECTED_ARTIFACT_COUNT = 45
+_EXPECTED_ARTIFACT_DIGEST = (
+    "e66cdd6bb60122255d60800cacf9962db00e19c4b9049184548c69e672a76292"
+)
+_EXPECTED_CASES_DIGEST = (
+    "53dec58b5733104575d5622d307ebdedd1f1ffec9a3e9b3425e9efe1da5e1509"
+)
+
+
+def _canonical_digest(value) -> str:
+    payload = json.dumps(
+        value, sort_keys=True, separators=(",", ":")
+    ).encode("utf-8")
+    return hashlib.sha256(payload).hexdigest()
+
+
+def _artifact_digest(workspace: Path, cases) -> str:
+    rows = []
+    for case in cases:
+        for record in _sha_records(workspace, case.artifacts):
+            rows.append([record["path"], record["bytes"], record["sha256"]])
+    return _canonical_digest(sorted(rows))
+
+
+def _cases_digest(manifest) -> str:
+    return _canonical_digest([
+        [record["case_id"], record["target"], record["magnitude"]]
+        for record in manifest["cases"]
+    ])
+
 
 def _split_line(line: str) -> tuple[dict, dict]:
     try:
@@ -123,6 +171,11 @@ def test_same_seed_manifest_and_artifacts_are_deterministic():
             records_a = _sha_records(first, case_a.artifacts)
             records_b = _sha_records(second, case_b.artifacts)
             assert records_a == records_b
+        assert manifest_a["sample_counts"] == _EXPECTED_SAMPLE_COUNTS
+        assert tuple(case.case_id for case in cases_a) == _EXPECTED_CASE_IDS
+        assert sum(len(case.artifacts) for case in cases_a) == _EXPECTED_ARTIFACT_COUNT
+        assert _artifact_digest(first, cases_a) == _EXPECTED_ARTIFACT_DIGEST
+        assert _cases_digest(manifest_a) == _EXPECTED_CASES_DIGEST
     finally:
         _cleanup([first, second])
 
@@ -185,6 +238,16 @@ def test_different_seed_is_recorded_without_changing_artifacts():
             records_a = _sha_records(first, case_a.artifacts)
             records_b = _sha_records(second, case_b.artifacts)
             assert records_a == records_b
+        assert manifest_a["sample_counts"] == _EXPECTED_SAMPLE_COUNTS
+        assert manifest_b["sample_counts"] == _EXPECTED_SAMPLE_COUNTS
+        assert tuple(case.case_id for case in cases_a) == _EXPECTED_CASE_IDS
+        assert tuple(case.case_id for case in cases_b) == _EXPECTED_CASE_IDS
+        assert sum(len(case.artifacts) for case in cases_a) == _EXPECTED_ARTIFACT_COUNT
+        assert sum(len(case.artifacts) for case in cases_b) == _EXPECTED_ARTIFACT_COUNT
+        assert _artifact_digest(first, cases_a) == _EXPECTED_ARTIFACT_DIGEST
+        assert _artifact_digest(second, cases_b) == _EXPECTED_ARTIFACT_DIGEST
+        assert _cases_digest(manifest_a) == _EXPECTED_CASES_DIGEST
+        assert _cases_digest(manifest_b) == _EXPECTED_CASES_DIGEST
     finally:
         _cleanup([first, second])
 
