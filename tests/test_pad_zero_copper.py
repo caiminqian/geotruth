@@ -84,6 +84,56 @@ def test_solid_pad_still_reports_line_through_center():
         findings = check_spacing(path)
         assert len(findings) == 1, findings
         assert findings[0].kind == "FOREIGN_NET_SHORT", findings
+        assert findings[0].to_dict() == {
+            "kind": "FOREIGN_NET_SHORT",
+            "message": "异网元素 LINE 'SIG' 与 PAD 'GND' 接触/重叠（间距 -21 mil）",
+            "net": "SIG",
+            "x": 115.0,
+            "y": 100.0,
+            "detail": {
+                "kind_a": "LINE",
+                "primitive_id_a": "line0",
+                "net_a": "SIG",
+                "layer_a": 1,
+                "layers_a": [1],
+                "center_a": [115.0, 100.0],
+                "kind_b": "PAD",
+                "primitive_id_b": "p0",
+                "net_b": "GND",
+                "layer_b": 12,
+                "layers_b": [1],
+                "center_b": [100.0, 100.0],
+                "clearance": -21.0,
+                "threshold": 6.0,
+                "level": "HARD",
+                "level_before": "HARD",
+                "pour_clearance": 6.0,
+                "co_island": True,
+                "island_n_labels": 2,
+                "island_size": 2,
+                "multi_label_island": True,
+                "pour_outline_unresolved": False,
+                "evidence_tags": ["multi_label_copper_island"],
+                "disposition": "multi_label_island_review",
+                "disposition_tag": "multi_label_island_review",
+                "disposition_rule": "MULTI_LABEL_CO_ISLAND_NOT_SAME_NET",
+                "disposition_predicate": {
+                    "island_connected": True,
+                    "island_distinct_labels": 2,
+                    "island_size": 2,
+                    "contains_pour": False,
+                    "pour_id": None,
+                    "foreign_kind": "",
+                    "foreign_fully_inside_pour": False,
+                    "containment_margin": None,
+                    "pour_keepout": 6.0,
+                    "spacing_threshold": 6.0,
+                },
+                "disposition_changed": False,
+                "level_after": "HARD",
+            },
+            "level": "HARD",
+        }, findings
     finally:
         path.unlink()
 
@@ -96,6 +146,8 @@ def test_zero_width_annular_ring_is_not_copper():
     try:
         assert [e for e in load_elements(path) if e.kind == "PAD"] == []
         assert check_spacing(path) == []
+        findings = check_spacing(path)
+        assert findings == [], findings
     finally:
         path.unlink()
 
