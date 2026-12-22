@@ -94,6 +94,8 @@ def test_pad_angle_is_applied():
         ys = [p[1] for p in points]
         assert round(max(xs) - min(xs), 3) == 30.0, points
         assert round(max(ys) - min(ys), 3) == 10.0, points
+        assert points == ((115.0, 95.0), (115.0, 105.0),
+                          (85.0, 105.0), (85.0, 95.0)), points
     finally:
         path.unlink()
 
@@ -110,6 +112,8 @@ def test_relative_angle_does_not_double_pad_angle():
         ys = [p[1] for p in points]
         assert round(max(xs) - min(xs), 3) == 30.0, points
         assert round(max(ys) - min(ys), 3) == 10.0, points
+        assert points == ((115.0, 95.0), (115.0, 105.0),
+                          (85.0, 105.0), (85.0, 95.0)), points
     finally:
         path.unlink()
 
