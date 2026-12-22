@@ -153,7 +153,9 @@ def test_baseline_reports_consistent_package():
     assert top_layer["mapped"] is True
     assert top_layer["source_layer_id"] == "1"
     assert top_layer["source_layer_name"] == "Top Layer"
-    assert top_layer["mapping_evidence"]
+    assert top_layer["mapping_evidence"] == (
+        "gerber G04 Layer 'TopLayer' == source LAYER[1].layerName 'Top Layer'"
+    ), top_layer["mapping_evidence"]
     assert top_layer["counts"] == {
         "pad_strokes": 2,
         "pad_endpoints": 4,
@@ -166,7 +168,9 @@ def test_baseline_reports_consistent_package():
     assert bottom_layer["mapped"] is True
     assert bottom_layer["source_layer_id"] == "2"
     assert bottom_layer["source_layer_name"] == "Bottom Layer"
-    assert bottom_layer["mapping_evidence"]
+    assert bottom_layer["mapping_evidence"] == (
+        "gerber G04 Layer 'BottomLayer' == source LAYER[2].layerName 'Bottom Layer'"
+    ), bottom_layer["mapping_evidence"]
     assert bottom_layer["counts"] == {
         "pad_strokes": 0,
         "pad_endpoints": 0,
