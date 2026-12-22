@@ -137,6 +137,7 @@ def test_all_cause_evidence_ids_are_from_the_same_finding():
     )
     tree = attribute.attribute_finding(finding)
     ids = {item.evidence_id for item in tree.evidence}
+    assert tree.to_dict() == {'finding_kind': 'FOREIGN_NET_SHORT', 'source': 'deterministic-rule-layer', 'root': {'cause_id': 'finding-context', 'claim': '下面只是从同一批几何/声明证据派生的候选解释；不改变 finding.level，也不把候选当作已确认根因。', 'evidence_ids': [], 'children': [{'cause_id': 'foreign_net_contact', 'claim': '不同已声明网络的铜包络在当前层的 XY 投影下接触或重叠；这是几何层面的短路候选。anti-pad、POUR 翻空等最终铜皮信息不在本几何模型中，因此不能据此断言制造后的失效。', 'evidence_ids': ['ev-geometry', 'ev-nets'], 'children': [], 'action': 'inspect_geometry'}], 'action': None}, 'candidates': [{'cause_id': 'foreign_net_contact', 'claim': '不同已声明网络的铜包络在当前层的 XY 投影下接触或重叠；这是几何层面的短路候选。anti-pad、POUR 翻空等最终铜皮信息不在本几何模型中，因此不能据此断言制造后的失效。', 'evidence_ids': ['ev-geometry', 'ev-nets'], 'children': [], 'action': 'inspect_geometry'}], 'evidence': [{'evidence_id': 'ev-geometry', 'kind': 'xy-projected geometry', 'summary': 'XY 投影下的图元类型、ID、净距与近似中心。', 'data': {'kind_a': 'VIA', 'kind_b': 'LINE', 'primitive_id_a': None, 'primitive_id_b': None, 'clearance': 0.0, 'center_a': None, 'center_b': None}}, {'evidence_id': 'ev-nets', 'kind': 'declared-net labels', 'summary': '发现涉及的声明网络名；标签本身不等于电气连通证明。', 'data': {'net_a': 'GND', 'net_b': 'GND'}}, {'evidence_id': 'ev-level', 'kind': 'checker level', 'summary': '检查器给出的 level/tag 及其 evidence tags。', 'data': {'level': 'HARD', 'tag': None, 'evidence_tags': []}}], 'actions': ['inspect_geometry'], 'evidence_ids': ['ev-geometry', 'ev-nets', 'ev-level']}
     expected_evidence_ids = {
         "foreign_net_contact": {"ev-geometry", "ev-nets"},
     }
@@ -171,6 +172,7 @@ def test_missing_supported_fields_escalate_instead_of_unknown_evidence():
     # ValueError。缺证据应降级为“无法定性”，而不是让整条报告构建失败。
     finding = _finding(kind="FOREIGN_NET_SHORT")
     tree = attribute.attribute_finding(finding)
+    assert tree.to_dict() == {'finding_kind': 'FOREIGN_NET_SHORT', 'source': 'deterministic-rule-layer', 'root': {'cause_id': 'finding-context', 'claim': '下面只是从同一批几何/声明证据派生的候选解释；不改变 finding.level，也不把候选当作已确认根因。', 'evidence_ids': [], 'children': [{'cause_id': 'unmatched_finding_shape', 'claim': '没有可用于该 checker 的确定性归因规则。该 finding 的类别可识别，但缺少可用的几何或网络字段，因此没有足够的证据把它变成具体候选。只保留原始 finding 的等级，不替它伪造一个具体原因。', 'evidence_ids': ['ev-level'], 'children': [], 'action': 'escalate_to_human'}], 'action': None}, 'candidates': [{'cause_id': 'unmatched_finding_shape', 'claim': '没有可用于该 checker 的确定性归因规则。该 finding 的类别可识别，但缺少可用的几何或网络字段，因此没有足够的证据把它变成具体候选。只保留原始 finding 的等级，不替它伪造一个具体原因。', 'evidence_ids': ['ev-level'], 'children': [], 'action': 'escalate_to_human'}], 'evidence': [{'evidence_id': 'ev-level', 'kind': 'checker level', 'summary': '检查器给出的 level/tag 及其 evidence tags。', 'data': {'level': 'HARD', 'tag': None, 'evidence_tags': []}}], 'actions': ['escalate_to_human'], 'evidence_ids': ['ev-level']}
 
     assert _cause_ids(tree) == ["unmatched_finding_shape"]
     assert tree.actions() == (attribute.Action.ESCALATE,)
