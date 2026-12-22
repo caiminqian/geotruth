@@ -205,6 +205,36 @@ def test_wire_endpoint_near_miss_detail_exact_kind_and_fields():
         "导线端点 (325,300) 距连接点 (320,300) 仅 5.0 单位却未接上"
         "（疑似差一点没连上）"
     )
+    assert serialized == {
+        "kind": "WIRE_ENDPOINT_NEAR_MISS",
+        "net": None,
+        "x": 325.0,
+        "y": 300.0,
+        "detail": {
+            "wire_id": "502da926e2406f5c",
+            "target": [320.0, 300.0],
+            "distance": 5.0,
+        },
+        "message": (
+            "导线端点 (325,300) 距连接点 (320,300) 仅 5.0 单位却未接上"
+            "（疑似差一点没连上）"
+        ),
+    }
+    assert serialized == {
+        "kind": "WIRE_ENDPOINT_NEAR_MISS",
+        "net": None,
+        "x": 325.0,
+        "y": 300.0,
+        "detail": {
+            "wire_id": "502da926e2406f5c",
+            "target": [320.0, 300.0],
+            "distance": 5.0,
+        },
+        "message": (
+            "导线端点 (325,300) 距连接点 (320,300) 仅 5.0 单位却未接上"
+            "（疑似差一点没连上）"
+        ),
+    }
 
 
 def test_pin_unconnected_detail_exact_kind_and_fields():
@@ -233,6 +263,34 @@ def test_pin_unconnected_detail_exact_kind_and_fields():
     assert serialized["message"] == (
         "器件 R1 有引脚在 (280,300) 未落在任何导线段上"
     )
+    assert serialized == {
+        "kind": "PIN_UNCONNECTED",
+        "net": None,
+        "x": 280.0,
+        "y": 300.0,
+        "detail": {
+            "designator": "R1",
+            "part_id": "0603WAF1002T5E.1",
+            "component_id": "082aed1b23535510",
+        },
+        "message": (
+            "器件 R1 有引脚在 (280,300) 未落在任何导线段上"
+        ),
+    }
+    assert serialized == {
+        "kind": "PIN_UNCONNECTED",
+        "net": None,
+        "x": 280.0,
+        "y": 300.0,
+        "detail": {
+            "designator": "R1",
+            "part_id": "0603WAF1002T5E.1",
+            "component_id": "082aed1b23535510",
+        },
+        "message": (
+            "器件 R1 有引脚在 (280,300) 未落在任何导线段上"
+        ),
+    }
 
 
 def test_floating_wire_detected():
