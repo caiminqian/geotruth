@@ -676,6 +676,34 @@ def test_moved_drill_holes_reports_missing_and_extra():
         result = check_production(pack, PCB)
         kinds = _kinds(result)
         assert kinds == ["DRILL_HOLE_MISSING", "DRILL_HOLE_EXTRA"], result["findings"]
+        assert result["findings"] == [
+            {
+                "detail": {
+                    "designator": None,
+                    "nearest_drill_distance_mm": 10.0,
+                    "pad": None,
+                    "source_center_mm": [5.08, -4.699],
+                },
+                "kind": "DRILL_HOLE_MISSING",
+                "message": "源工程孔 via/TH hole 在钻孔文件中没有对应坐标（中心 5.080,-4.699 mm）",
+                "net": None,
+                "x": 5.08,
+                "y": -4.699,
+            },
+            {
+                "detail": {
+                    "center_mm": [15.08, -4.699],
+                    "diameter_mm": 0.508,
+                    "nearest_source_distance_mm": 10.0,
+                    "source": "drill",
+                },
+                "kind": "DRILL_HOLE_EXTRA",
+                "message": "钻孔文件中 (x=15.080, y=-4.699 mm) 在源工程没有对应孔",
+                "net": None,
+                "x": None,
+                "y": None,
+            },
+        ], result["findings"]
     finally:
         shutil.rmtree(pack.parent, ignore_errors=True)
 
