@@ -576,6 +576,40 @@ _EXPECTED_CATHODE_SUPPLY_COVERAGE = {
     "matched_components_with_reference": 2,
 }
 
+_EXPECTED_FUNCTION_MISMATCH_SUMMARY = {
+    "matched": 2,
+    "error_findings": 1,
+    "info_findings": 0,
+    "no_reference": 0,
+    "by_kind": {"PIN_FUNCTION_MISMATCH": 1},
+}
+
+_EXPECTED_FUNCTION_MISMATCH_COVERAGE = {
+    "schematic_instances": 5,
+    "physical_components_matched": 2,
+    "schematic_instances_without_pcb": 3,
+    "pcb_components_without_schematic": 0,
+    "reference_entries": 4,
+    "matched_components_with_reference": 2,
+}
+
+_EXPECTED_NO_REFERENCE_SUMMARY = {
+    "matched": 2,
+    "error_findings": 0,
+    "info_findings": 2,
+    "no_reference": 2,
+    "by_kind": {"NO_REFERENCE": 2},
+}
+
+_EXPECTED_NO_REFERENCE_COVERAGE = {
+    "schematic_instances": 5,
+    "physical_components_matched": 2,
+    "schematic_instances_without_pcb": 3,
+    "pcb_components_without_schematic": 0,
+    "reference_entries": 0,
+    "matched_components_with_reference": 0,
+}
+
 
 def _expected_swap_d1_findings() -> list[dict]:
     return [
@@ -644,6 +678,60 @@ def _expected_pad_num_finding() -> dict:
             "symbol_pins": ["1", "2"],
         },
     }
+
+
+def _expected_pin_function_mismatch_finding() -> dict:
+    return {
+        "kind": "PIN_FUNCTION_MISMATCH",
+        "severity": "error",
+        "message": "器件 D1：焊盘 1 的符号功能 'Z' 与参考定义 'A' 不一致",
+        "net": "$1N1",
+        "x": None,
+        "y": None,
+        "detail": {
+            "designator": "D1",
+            "number": "1",
+            "symbol_name": "Z",
+            "reference": "A",
+        },
+    }
+
+
+def _expected_no_reference_findings() -> list[dict]:
+    return [
+        {
+            "kind": "NO_REFERENCE",
+            "severity": "info",
+            "message": (
+                "器件 D1（型号 KT-0603R）不在 pins.json 参照表中，"
+                "未启用功能/极性判定"
+            ),
+            "net": None,
+            "x": None,
+            "y": None,
+            "detail": {
+                "designator": "D1",
+                "model": "KT-0603R",
+                "schematic_part_id": "KT-0603R.1",
+            },
+        },
+        {
+            "kind": "NO_REFERENCE",
+            "severity": "info",
+            "message": (
+                "器件 R1（型号 0603WAF1002T5E）不在 pins.json 参照表中，"
+                "未启用功能/极性判定"
+            ),
+            "net": None,
+            "x": None,
+            "y": None,
+            "detail": {
+                "designator": "R1",
+                "model": "0603WAF1002T5E",
+                "schematic_part_id": "0603WAF1002T5E.1",
+            },
+        },
+    ]
 
 
 def _expected_r1_component() -> dict:
@@ -778,6 +866,68 @@ def _expected_pad_num_result(pcb_path: Path) -> dict:
         "summary": dict(_EXPECTED_PAD_NUM_SUMMARY,
                         by_kind={"PIN_PAD_NUMBER_MISMATCH": 1}),
         "coverage": dict(_EXPECTED_PAD_NUM_COVERAGE),
+    }
+
+
+def _expected_function_mismatch_result(schematic_path: Path) -> dict:
+    return {
+        "schematic": str(Path(schematic_path)),
+        "pcb": str(PCB),
+        "reference_file": _reference_file_path(),
+        "components": [
+            _expected_d1_component(
+                [
+                    {
+                        "number": "2",
+                        "name": "K",
+                        "net": "GND",
+                        "position": (520.0, 300.0),
+                    },
+                    {
+                        "number": "1",
+                        "name": "Z",
+                        "net": None,
+                        "position": (480.0, 300.0),
+                    },
+                ],
+                [dict(p) for p in _D1_BASELINE_PCB_PADS],
+            ),
+            _expected_r1_component(),
+        ],
+        "matched": 2,
+        "unmatched_schematic": [dict(u) for u in _UNMATCHED_SCHEMATIC_BASELINE],
+        "unmatched_pcb": [],
+        "findings": [_expected_pin_function_mismatch_finding()],
+        "summary": dict(
+            _EXPECTED_FUNCTION_MISMATCH_SUMMARY,
+            by_kind={"PIN_FUNCTION_MISMATCH": 1},
+        ),
+        "coverage": dict(_EXPECTED_FUNCTION_MISMATCH_COVERAGE),
+    }
+
+
+def _expected_no_reference_result() -> dict:
+    d1 = _expected_d1_component(
+        [dict(p) for p in _D1_BASELINE_SYMBOL_PINS],
+        [dict(p) for p in _D1_BASELINE_PCB_PADS],
+    )
+    d1["reference_model"] = None
+    r1 = _expected_r1_component()
+    r1["reference_model"] = None
+    return {
+        "schematic": str(SCHEMATIC),
+        "pcb": str(PCB),
+        "reference_file": None,
+        "components": [d1, r1],
+        "matched": 2,
+        "unmatched_schematic": [dict(u) for u in _UNMATCHED_SCHEMATIC_BASELINE],
+        "unmatched_pcb": [],
+        "findings": _expected_no_reference_findings(),
+        "summary": dict(
+            _EXPECTED_NO_REFERENCE_SUMMARY,
+            by_kind={"NO_REFERENCE": 2},
+        ),
+        "coverage": dict(_EXPECTED_NO_REFERENCE_COVERAGE),
     }
 
 
@@ -1176,7 +1326,8 @@ def test_pin_function_mismatch_detail_exact_kind_and_fields():
     # PIN_FUNCTION_MISMATCH，且 kind/net/detail/message 逐字段精确。
     lines = SCHEMATIC.read_text(encoding="utf-8").splitlines()
     lines = _replace_pin_name(lines, D1_PART_ID, "A", "Z")
-    result = check_pin_mapping(_write_tmp(lines, ".esch2"), PCB)
+    tmp = _write_tmp(lines, ".esch2")
+    result = check_pin_mapping(tmp, PCB)
     assert _error_kinds(result) == ["PIN_FUNCTION_MISMATCH"], result["findings"]
     (finding,) = result["findings"]
     assert finding["kind"] == "PIN_FUNCTION_MISMATCH"
@@ -1192,6 +1343,15 @@ def test_pin_function_mismatch_detail_exact_kind_and_fields():
         "器件 D1：焊盘 1 的符号功能 'Z' 与参考定义 'A' 不一致"
     )
     assert result["summary"]["error_findings"] == 1
+    expected_finding = _expected_pin_function_mismatch_finding()
+    assert finding == expected_finding
+    assert result["findings"] == [expected_finding]
+    assert result["summary"] == dict(
+        _EXPECTED_FUNCTION_MISMATCH_SUMMARY,
+        by_kind={"PIN_FUNCTION_MISMATCH": 1},
+    )
+    assert result["coverage"] == _EXPECTED_FUNCTION_MISMATCH_COVERAGE
+    assert result == _expected_function_mismatch_result(tmp)
 
 
 def test_pin_pad_number_mismatch_detail_exact_kind_and_fields():
@@ -1199,7 +1359,8 @@ def test_pin_pad_number_mismatch_detail_exact_kind_and_fields():
     # PIN_PAD_NUMBER_MISMATCH，且 kind/severity/detail/message 逐字段精确。
     lines = PCB.read_text(encoding="utf-8").splitlines()
     lines = _replace_pad_num(lines, D1_PAD_2_ID, "3")
-    result = check_pin_mapping(SCHEMATIC, _write_tmp(lines, ".epcb2"))
+    tmp = _write_tmp(lines, ".epcb2")
+    result = check_pin_mapping(SCHEMATIC, tmp)
     assert _error_kinds(result) == ["PIN_PAD_NUMBER_MISMATCH"], result["findings"]
     (finding,) = result["findings"]
     assert finding["kind"] == "PIN_PAD_NUMBER_MISMATCH"
@@ -1216,6 +1377,15 @@ def test_pin_pad_number_mismatch_detail_exact_kind_and_fields():
         "仅符号=['2']，仅焊盘=['3']"
     )
     assert result["summary"]["error_findings"] == 1
+    expected_finding = _expected_pad_num_finding()
+    assert finding == expected_finding
+    assert result["findings"] == [expected_finding]
+    assert result["summary"] == dict(
+        _EXPECTED_PAD_NUM_SUMMARY,
+        by_kind={"PIN_PAD_NUMBER_MISMATCH": 1},
+    )
+    assert result["coverage"] == _EXPECTED_PAD_NUM_COVERAGE
+    assert result == _expected_pad_num_result(tmp)
 
 
 def test_missing_reference_is_info_not_error():
@@ -1257,6 +1427,17 @@ def test_no_reference_detail_exact_kind_and_fields():
     assert result["summary"]["no_reference"] == 2
     assert result["summary"]["info_findings"] == 2
     assert result["summary"]["error_findings"] == 0
+    expected_findings = _expected_no_reference_findings()
+    assert d1 == expected_findings[0]
+    assert r1 == expected_findings[1]
+    assert result["findings"] == expected_findings
+    assert result["summary"] == dict(
+        _EXPECTED_NO_REFERENCE_SUMMARY,
+        by_kind={"NO_REFERENCE": 2},
+    )
+    assert result["coverage"] == _EXPECTED_NO_REFERENCE_COVERAGE
+    assert result["reference_file"] is None
+    assert result == _expected_no_reference_result()
 
 
 def test_cli_check2_baseline_and_usage():
