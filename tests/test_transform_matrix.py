@@ -56,8 +56,7 @@ def test_expected_values_for_asymmetric_point():
     ]
     for rot, mirror, expected in cases:
         got = c1_transform(3.0, 7.0, rot, mirror, *CENTER)
-        assert math.isclose(got[0], expected[0], abs_tol=1e-9), (rot, mirror, got)
-        assert math.isclose(got[1], expected[1], abs_tol=1e-9), (rot, mirror, got)
+        assert got == expected, (rot, mirror, got, expected)
 
 
 def test_mirror_twice_is_identity():
@@ -71,8 +70,7 @@ def test_mirror_twice_is_identity():
             else:
                 p1 = fn(x, y, 0, True, 0.0, 0.0)
                 p2 = fn(p1[0], p1[1], 0, True, 0.0, 0.0)
-            assert math.isclose(p2[0], x, abs_tol=1e-9), (x, y, p1, p2)
-            assert math.isclose(p2[1], y, abs_tol=1e-9), (x, y, p1, p2)
+            assert p2 == (x, y), (x, y, p1, p2)
 
 
 def test_rotation_360_is_identity():
