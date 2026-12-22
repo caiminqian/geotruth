@@ -471,9 +471,56 @@ def test_keepout_boundary_mutation_does_not_loosen_the_threshold():
     findings = scan_elements([pour, at_threshold], 6.0, 6.0)
     assert len(findings) == 1, findings
     assert findings[0].level == "WARN", findings[0]
-    assert findings[0].detail["containment_margin"] == 6.0, findings[0]
-    assert findings[0].detail["disposition"] == (
-        check3.DISPOSITION_POUR_ASSUMED_WARN)
+    assert findings[0].detail == {
+        "assumed_keepout_mil": 6.0,
+        "center_a": [50.0, 50.0],
+        "center_b": [50.0, 8.0],
+        "clearance": -2.0,
+        "co_island": True,
+        "containment_margin": 6.0,
+        "disposition": check3.DISPOSITION_POUR_ASSUMED_WARN,
+        "disposition_changed": True,
+        "disposition_predicate": {
+            "containment_margin": 6.0,
+            "contains_pour": True,
+            "foreign_fully_inside_pour": True,
+            "foreign_kind": "LINE",
+            "island_connected": True,
+            "island_distinct_labels": 2,
+            "island_size": 2,
+            "keepout_satisfied": True,
+            "pour_id": "pour",
+            "pour_keepout": 6.0,
+            "spacing_threshold": 6.0,
+        },
+        "disposition_rule": "POUR_FULL_ENCLOSURE_AND_KEEPOUT",
+        "disposition_tag": check3.DISPOSITION_POUR_ASSUMED_WARN,
+        "evidence_tags": ["multi_label_copper_island"],
+        "foreign_kind": "LINE",
+        "island_n_labels": 2,
+        "island_size": 2,
+        "kind_a": "POUR",
+        "kind_b": "LINE",
+        "layer_a": 1,
+        "layer_b": 1,
+        "layers_a": [1],
+        "layers_b": [1],
+        "level": "WARN",
+        "level_after": "WARN",
+        "level_before": "HARD",
+        "multi_label_island": True,
+        "net_a": "GND",
+        "net_b": "NET",
+        "pour_clearance": 6.0,
+        "pour_clearance_assumed": True,
+        "pour_id": "pour",
+        "pour_net": "GND",
+        "pour_outline_unresolved": False,
+        "primitive_id_a": "pour",
+        "primitive_id_b": "line",
+        "tag": "pour-clearance-assumed",
+        "threshold": 6.0,
+    }
 
     just_below = replace(at_threshold, b=(90.0, 7.999))
     findings = scan_elements([pour, just_below], 6.0, 6.0)
