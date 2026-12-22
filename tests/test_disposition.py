@@ -526,10 +526,52 @@ def test_keepout_boundary_mutation_does_not_loosen_the_threshold():
     findings = scan_elements([pour, just_below], 6.0, 6.0)
     assert len(findings) == 1, findings
     assert findings[0].level == "HARD", findings[0]
-    assert findings[0].detail["containment_margin"] == 5.999, (
-        findings[0].detail["containment_margin"])
-    assert findings[0].detail["disposition"] == (
-        check3.DISPOSITION_MULTI_LABEL_REVIEW), findings[0].detail["disposition"]
+    assert findings[0].detail == {
+        "center_a": [50.0, 50.0],
+        "center_b": [50.0, 7.999],
+        "clearance": -2.0,
+        "co_island": True,
+        "containment_margin": 5.999,
+        "disposition": check3.DISPOSITION_MULTI_LABEL_REVIEW,
+        "disposition_changed": False,
+        "disposition_predicate": {
+            "containment_margin": 5.999,
+            "contains_pour": True,
+            "foreign_fully_inside_pour": True,
+            "foreign_kind": "LINE",
+            "island_connected": True,
+            "island_distinct_labels": 2,
+            "island_size": 2,
+            "pour_id": "pour",
+            "pour_keepout": 6.0,
+            "spacing_threshold": 6.0,
+        },
+        "disposition_rule": "MULTI_LABEL_CO_ISLAND_NOT_SAME_NET",
+        "disposition_tag": check3.DISPOSITION_MULTI_LABEL_REVIEW,
+        "evidence_tags": ["multi_label_copper_island"],
+        "foreign_kind": "LINE",
+        "island_n_labels": 2,
+        "island_size": 2,
+        "kind_a": "POUR",
+        "kind_b": "LINE",
+        "layer_a": 1,
+        "layer_b": 1,
+        "layers_a": [1],
+        "layers_b": [1],
+        "level": "HARD",
+        "level_after": "HARD",
+        "level_before": "HARD",
+        "multi_label_island": True,
+        "net_a": "GND",
+        "net_b": "NET",
+        "pour_clearance": 6.0,
+        "pour_id": "pour",
+        "pour_net": "GND",
+        "pour_outline_unresolved": False,
+        "primitive_id_a": "pour",
+        "primitive_id_b": "line",
+        "threshold": 6.0,
+    }
 
 
 def test_combined_tags_preserve_the_level_when_both_predicates_fire():
