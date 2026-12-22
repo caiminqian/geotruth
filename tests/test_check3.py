@@ -10,6 +10,8 @@ SPACING_VIOLATION（阈值可配置、按实测报数，不硬凑零）。
 
 运行：python -m pytest tests/ -q，或用纯 python runner 逐个调用 test_* 函数。
 """
+import contextlib
+import io
 import json
 import sys
 import tempfile
@@ -52,6 +54,14 @@ def _write_tmp(lines):
     f.write("\n".join(lines))
     f.close()
     return Path(f.name)
+
+
+def _capture_cli(argv):
+    from geotruth import cli
+    out, err = io.StringIO(), io.StringIO()
+    with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+        rc = cli.main(argv)
+    return rc, out.getvalue(), err.getvalue()
 
 
 def _mutate_gnd_line(lines, **kwargs):
@@ -985,6 +995,87 @@ def test_spacing_bands_do_not_absorb_other_dispositions():
     assert [f.to_dict() for f in findings] == [expected_serialized], findings
 
 
+def _expected_cli_spacing_detail(pour_clearance):
+    return {
+        "kind_a": "VIA",
+        "primitive_id_a": "521e6f62e8a0c5d3",
+        "net_a": "$1N1",
+        "layer_a": None,
+        "layers_a": [1, 2, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26,
+                     27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40,
+                     41, 42, 43, 44, 45, 46],
+        "center_a": [200.0, -185.0],
+        "kind_b": "PAD",
+        "primitive_id_b": "e15",
+        "net_b": "GND",
+        "layer_b": 1,
+        "layers_b": [1],
+        "center_b": [177.148, -229.451],
+        "clearance": 9.569,
+        "threshold": 10.0,
+        "level": "HARD",
+        "level_before": "HARD",
+        "pour_clearance": pour_clearance,
+        "co_island": False,
+        "island_n_labels": None,
+        "island_size": None,
+        "multi_label_island": False,
+        "pour_outline_unresolved": False,
+        "evidence_tags": [],
+        "disposition": "foreign_net_hard",
+        "disposition_tag": "foreign_net_hard",
+        "disposition_rule": "FOREIGN_NET_GEOMETRIC_CONTACT_OR_SPACING",
+        "disposition_predicate": {
+            "island_connected": False,
+            "island_distinct_labels": None,
+            "island_size": None,
+            "contains_pour": False,
+            "pour_id": None,
+            "foreign_kind": "",
+            "foreign_fully_inside_pour": False,
+            "containment_margin": None,
+            "pour_keepout": pour_clearance,
+            "spacing_threshold": 10.0,
+        },
+        "disposition_changed": False,
+        "level_after": "HARD",
+    }
+
+
+def _expected_cli_check3_output(pour_clearance):
+    findings = [{
+        "kind": "SPACING_VIOLATION",
+        "message": (
+            "异网间距 9.569 mil 小于阈值 10 mil："
+            "'$1N1' 的 VIA 与 'GND' 的 PAD"
+        ),
+        "net": "$1N1",
+        "x": 200.0,
+        "y": -185.0,
+        "detail": _expected_cli_spacing_detail(pour_clearance),
+        "level": "HARD",
+    }]
+    return {
+        "file": str(FIXTURE),
+        "min_spacing": 10.0,
+        "pour_clearance": pour_clearance,
+        "elements": 12,
+        "element_counts": {"LINE": 7, "VIA": 1, "PAD": 4},
+        "raw_hard": 1,
+        "dispositioned_hard": 1,
+        "hard_downgrades": 0,
+        "disposition_counts": {"foreign_net_hard": 1},
+        "spacing_bands": {
+            "foreign_total": 1,
+            "foreign_short": 0,
+            "lt_4_mil": 0,
+            "4_to_6_mil": 0,
+            "over_6_mil": 1,
+        },
+        "findings": findings,
+    }
+
+
 def test_cli_check3_returns_findings_and_summary():
     from geotruth import cli
     out = cli.check3(str(FIXTURE), min_spacing=10.0)
@@ -999,12 +1090,30 @@ def test_cli_check3_returns_findings_and_summary():
     # The sole 9.569 mil clearance is above the 6 mil band boundary.
     assert bands["4_to_6_mil"] == 0, bands
     assert bands["over_6_mil"] == 1, bands
+    expected_output = _expected_cli_check3_output(6.0)
+    expected_summary = {
+        "foreign_total": 1,
+        "foreign_short": 0,
+        "lt_4_mil": 0,
+        "4_to_6_mil": 0,
+        "over_6_mil": 1,
+    }
+    assert bands == expected_summary, bands
+    assert out["findings"] == expected_output["findings"], out["findings"]
+    assert out == expected_output, out
 
 
 def test_cli_rejects_missing_spacing_value():
     from geotruth import cli
+    usage = (
+        "usage: geotruth check3 <file.epcb2> [--min-spacing N] "
+        "[--pour-clearance N]\n"
+    )
     assert cli.main(["check3"]) == 2
+    assert _capture_cli(["check3"]) == (2, "", usage)
     assert cli.main(["check3", str(FIXTURE), "--min-spacing", "abc"]) == 2
+    assert _capture_cli([
+        "check3", str(FIXTURE), "--min-spacing", "abc"]) == (2, "", usage)
 
 
 def test_cli_check3_accepts_pour_clearance_option():
@@ -1016,6 +1125,28 @@ def test_cli_check3_accepts_pour_clearance_option():
     assert cli.main(["check3", str(FIXTURE), "--min-spacing", "10",
                      "--pour-clearance", "8"]) == 0
     assert cli.main(["check3", str(FIXTURE), "--pour-clearance=-1"]) == 2
+    expected_output = _expected_cli_check3_output(8.0)
+    expected_summary = {
+        "foreign_total": 1,
+        "foreign_short": 0,
+        "lt_4_mil": 0,
+        "4_to_6_mil": 0,
+        "over_6_mil": 1,
+    }
+    assert out["spacing_bands"] == expected_summary, out["spacing_bands"]
+    assert out["findings"] == expected_output["findings"], out["findings"]
+    assert out == expected_output, out
+    expected_stdout = json.dumps(
+        expected_output, ensure_ascii=False, indent=2) + "\n"
+    usage = (
+        "usage: geotruth check3 <file.epcb2> [--min-spacing N] "
+        "[--pour-clearance N]\n"
+    )
+    assert _capture_cli([
+        "check3", str(FIXTURE), "--min-spacing", "10",
+        "--pour-clearance", "8"]) == (0, expected_stdout, "")
+    assert _capture_cli([
+        "check3", str(FIXTURE), "--pour-clearance=-1"]) == (2, "", usage)
 
 
 def test_foreign_net_short_detail_exact_kind_and_fields():
