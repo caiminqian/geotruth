@@ -1206,6 +1206,18 @@ def test_absent_drill_file_does_not_report_holes():
                 target.writestr(info, data)
         result = check_production(pack, PCB)
         assert result["findings"] == [], result["findings"]
+        assert result["summary"] == {
+            "total_findings": 0,
+            "bom_device_missing": 0,
+            "bom_device_extra": 0,
+            "pickplace_device_missing": 0,
+            "pickplace_device_extra": 0,
+            "pickplace_position_deviation": 0,
+            "gerber_pad_missing": 0,
+            "gerber_pad_extra": 0,
+            "drill_hole_missing": 0,
+            "drill_hole_extra": 0,
+        }
     finally:
         shutil.rmtree(pack.parent, ignore_errors=True)
 
@@ -1237,6 +1249,18 @@ def test_extra_drill_hole_is_reported():
                 "y": None,
             }
         ], result["findings"]
+        assert result["summary"] == {
+            "total_findings": 1,
+            "bom_device_missing": 0,
+            "bom_device_extra": 0,
+            "pickplace_device_missing": 0,
+            "pickplace_device_extra": 0,
+            "pickplace_position_deviation": 0,
+            "gerber_pad_missing": 0,
+            "gerber_pad_extra": 0,
+            "drill_hole_missing": 0,
+            "drill_hole_extra": 1,
+        }
         assert extras[0]["detail"]["center_mm"] == [1.0, 1.0]
         missing = [f for f in result["findings"] if f["kind"] == "DRILL_HOLE_MISSING"]
         assert len(missing) == 0, result["findings"]
@@ -1258,6 +1282,18 @@ def test_extra_drill_hole_exact_kind_severity_detail_and_message():
         assert len(extras) == 1, result["findings"]
         hit = extras[0]
         assert result["findings"] == [hit]
+        assert result["summary"] == {
+            "total_findings": 1,
+            "bom_device_missing": 0,
+            "bom_device_extra": 0,
+            "pickplace_device_missing": 0,
+            "pickplace_device_extra": 0,
+            "pickplace_position_deviation": 0,
+            "gerber_pad_missing": 0,
+            "gerber_pad_extra": 0,
+            "drill_hole_missing": 0,
+            "drill_hole_extra": 1,
+        }
         assert hit == {
             "kind": "DRILL_HOLE_EXTRA",
             "net": None,
@@ -1338,6 +1374,18 @@ def test_gerber_pad_missing_exact_kind_severity_detail_and_message():
             },
             hit,
         ]
+        assert result["summary"] == {
+            "total_findings": 2,
+            "bom_device_missing": 0,
+            "bom_device_extra": 0,
+            "pickplace_device_missing": 0,
+            "pickplace_device_extra": 0,
+            "pickplace_position_deviation": 0,
+            "gerber_pad_missing": 1,
+            "gerber_pad_extra": 1,
+            "drill_hole_missing": 0,
+            "drill_hole_extra": 0,
+        }
         assert hit["kind"] == "GERBER_PAD_MISSING"
         assert "severity" not in hit
         assert normalize_level(hit) == "HARD"
