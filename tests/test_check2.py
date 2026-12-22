@@ -1140,6 +1140,7 @@ def test_pin_number_name_and_net_fields_are_readable():
     assert pads["2"]["net"] == "GND"
     assert d1["reference_model"] == "KT-0603R"
     assert d1["schematic_model"] == d1["pcb_model"] == "KT-0603R"
+    assert result == _expected_baseline_result()
 
 
 def test_swapping_d1_pin_numbers_is_found():
@@ -1461,6 +1462,7 @@ def test_cli_check2_baseline_and_usage():
     result = cli.check2(str(SCHEMATIC), str(PCB))
     assert result["matched"] == 2
     assert _error_kinds(result) == []
+    assert result == _expected_baseline_result()
     assert cli.main(["check2"]) == 2
     assert cli.main(["check2", str(SCHEMATIC)]) == 2
 
