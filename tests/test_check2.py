@@ -165,6 +165,311 @@ def _component(result: dict, designator: str) -> dict:
     return next(c for c in result["components"] if c["designator"] == designator)
 
 
+_EXPECTED_BASELINE_SUMMARY = {
+    "matched": 2,
+    "error_findings": 0,
+    "info_findings": 0,
+    "no_reference": 0,
+    "by_kind": {},
+}
+
+_EXPECTED_BASELINE_COVERAGE = {
+    "schematic_instances": 5,
+    "physical_components_matched": 2,
+    "schematic_instances_without_pcb": 3,
+    "pcb_components_without_schematic": 0,
+    "reference_entries": 4,
+    "matched_components_with_reference": 2,
+}
+
+_EXPECTED_DUPLICATE_FINDING = {
+    "kind": "DUPLICATE_DESIGNATOR",
+    "severity": "error",
+    "message": (
+        "位号 'd1' 实例数量不唯一（符号侧 2 个、PCB 侧 1 个），"
+        "无法唯一配对，该位号不进入逐器件对账"
+    ),
+    "detail": {
+        "designator": "d1",
+        "schematic_count": 2,
+        "pcb_count": 1,
+        "schematic_component_ids": [D1_COMPONENT_ID, "e9900001"],
+        "pcb_component_ids": ["8052bcab54d49116"],
+    },
+    "net": None,
+    "x": None,
+    "y": None,
+}
+
+_EXPECTED_DUPLICATE_SUMMARY = {
+    "matched": 1,
+    "error_findings": 1,
+    "info_findings": 0,
+    "no_reference": 0,
+    "by_kind": {"DUPLICATE_DESIGNATOR": 1},
+}
+
+_EXPECTED_DUPLICATE_COVERAGE = {
+    "schematic_instances": 6,
+    "physical_components_matched": 1,
+    "schematic_instances_without_pcb": 5,
+    "pcb_components_without_schematic": 1,
+    "reference_entries": 4,
+    "matched_components_with_reference": 1,
+}
+
+
+def _expected_baseline_result() -> dict:
+    return {
+        "schematic": str(SCHEMATIC),
+        "pcb": str(PCB),
+        "reference_file": str(
+            Path(__file__).resolve().parents[1] / "src" / "geotruth"
+            / "pin_refs.json"),
+        "components": [
+            {
+                "designator": "D1",
+                "model": "KT-0603R",
+                "schematic_model": "KT-0603R",
+                "pcb_model": "KT-0603R",
+                "schematic_part_id": "KT-0603R.1",
+                "pcb_component_id": "8052bcab54d49116",
+                "reference_model": "KT-0603R",
+                "symbol_pins": [
+                    {
+                        "number": "2",
+                        "name": "K",
+                        "net": "GND",
+                        "position": (520.0, 300.0),
+                    },
+                    {
+                        "number": "1",
+                        "name": "A",
+                        "net": None,
+                        "position": (480.0, 300.0),
+                    },
+                ],
+                "pcb_pads": [
+                    {
+                        "number": "2",
+                        "net": "GND",
+                        "local_center": [-29.528, -0.002],
+                        "center": [177.148, -229.4514],
+                    },
+                    {
+                        "number": "1",
+                        "net": "$1N1",
+                        "local_center": [29.532, -0.002],
+                        "center": [236.208, -229.4514],
+                    },
+                ],
+            },
+            {
+                "designator": "R1",
+                "model": "0603WAF1002T5E",
+                "schematic_model": "0603WAF1002T5E",
+                "pcb_model": "0603WAF1002T5E",
+                "schematic_part_id": "0603WAF1002T5E.1",
+                "pcb_component_id": "da46aaf6401a214b",
+                "reference_model": "0603WAF1002T5E",
+                "symbol_pins": [
+                    {
+                        "number": "2",
+                        "name": "2",
+                        "net": None,
+                        "position": (320.0, 300.0),
+                    },
+                    {
+                        "number": "1",
+                        "name": "1",
+                        "net": "VCC",
+                        "position": (280.0, 300.0),
+                    },
+                ],
+                "pcb_pads": [
+                    {
+                        "number": "2",
+                        "net": "$1N1",
+                        "local_center": [29.66, 0.0],
+                        "center": [87.191, -229.4494],
+                    },
+                    {
+                        "number": "1",
+                        "net": "VCC",
+                        "local_center": [-29.66, 0.0],
+                        "center": [27.871, -229.4494],
+                    },
+                ],
+            },
+        ],
+        "matched": 2,
+        "unmatched_schematic": [
+            {
+                "designator": None,
+                "model": "3faece34a69a1152",
+                "part_id": "pid8a0e77bacb214e",
+                "reason": "no PCB component with this designator",
+            },
+            {
+                "designator": None,
+                "model": "Power-5V",
+                "part_id": "pid8a0e77bacb214e",
+                "reason": "no PCB component with this designator",
+            },
+            {
+                "designator": None,
+                "model": "Ground-GND",
+                "part_id": "pid8a0e77bacb214e",
+                "reason": "no PCB component with this designator",
+            },
+        ],
+        "unmatched_pcb": [],
+        "findings": [],
+        "summary": {
+            "matched": 2,
+            "error_findings": 0,
+            "info_findings": 0,
+            "no_reference": 0,
+            "by_kind": {},
+        },
+        "coverage": {
+            "schematic_instances": 5,
+            "physical_components_matched": 2,
+            "schematic_instances_without_pcb": 3,
+            "pcb_components_without_schematic": 0,
+            "reference_entries": 4,
+            "matched_components_with_reference": 2,
+        },
+    }
+
+
+def _expected_duplicate_finding() -> dict:
+    return {
+        "kind": "DUPLICATE_DESIGNATOR",
+        "severity": "error",
+        "message": (
+            "位号 'd1' 实例数量不唯一（符号侧 2 个、PCB 侧 1 个），"
+            "无法唯一配对，该位号不进入逐器件对账"
+        ),
+        "net": None,
+        "x": None,
+        "y": None,
+        "detail": {
+            "designator": "d1",
+            "schematic_count": 2,
+            "pcb_count": 1,
+            "schematic_component_ids": [D1_COMPONENT_ID, "e9900001"],
+            "pcb_component_ids": ["8052bcab54d49116"],
+        },
+    }
+
+
+def _expected_duplicate_result(schematic_path: Path) -> dict:
+    return {
+        "schematic": str(Path(schematic_path)),
+        "pcb": str(PCB),
+        "reference_file": str(
+            Path(__file__).resolve().parents[1] / "src" / "geotruth"
+            / "pin_refs.json"),
+        "components": [
+            {
+                "designator": "R1",
+                "model": "0603WAF1002T5E",
+                "schematic_model": "0603WAF1002T5E",
+                "pcb_model": "0603WAF1002T5E",
+                "schematic_part_id": "0603WAF1002T5E.1",
+                "pcb_component_id": "da46aaf6401a214b",
+                "reference_model": "0603WAF1002T5E",
+                "symbol_pins": [
+                    {
+                        "number": "2",
+                        "name": "2",
+                        "net": None,
+                        "position": (320.0, 300.0),
+                    },
+                    {
+                        "number": "1",
+                        "name": "1",
+                        "net": "VCC",
+                        "position": (280.0, 300.0),
+                    },
+                ],
+                "pcb_pads": [
+                    {
+                        "number": "2",
+                        "net": "$1N1",
+                        "local_center": [29.66, 0.0],
+                        "center": [87.191, -229.4494],
+                    },
+                    {
+                        "number": "1",
+                        "net": "VCC",
+                        "local_center": [-29.66, 0.0],
+                        "center": [27.871, -229.4494],
+                    },
+                ],
+            },
+        ],
+        "matched": 1,
+        "unmatched_schematic": [
+            {
+                "designator": None,
+                "model": "3faece34a69a1152",
+                "part_id": "pid8a0e77bacb214e",
+                "reason": "no PCB component with this designator",
+            },
+            {
+                "designator": "D1",
+                "model": "KT-0603R",
+                "part_id": "KT-0603R.1",
+                "reason": "no PCB component with this designator",
+            },
+            {
+                "designator": None,
+                "model": "Power-5V",
+                "part_id": "pid8a0e77bacb214e",
+                "reason": "no PCB component with this designator",
+            },
+            {
+                "designator": None,
+                "model": "Ground-GND",
+                "part_id": "pid8a0e77bacb214e",
+                "reason": "no PCB component with this designator",
+            },
+            {
+                "designator": "D1",
+                "model": "KT-0603R",
+                "part_id": "KT-0603R.1",
+                "reason": "no PCB component with this designator",
+            },
+        ],
+        "unmatched_pcb": [
+            {
+                "designator": "D1",
+                "model": "KT-0603R",
+                "component_id": "8052bcab54d49116",
+                "reason": "no schematic component with this designator",
+            },
+        ],
+        "findings": [_expected_duplicate_finding()],
+        "summary": {
+            "matched": 1,
+            "error_findings": 1,
+            "info_findings": 0,
+            "no_reference": 0,
+            "by_kind": {"DUPLICATE_DESIGNATOR": 1},
+        },
+        "coverage": {
+            "schematic_instances": 6,
+            "physical_components_matched": 1,
+            "schematic_instances_without_pcb": 5,
+            "pcb_components_without_schematic": 1,
+            "reference_entries": 4,
+            "matched_components_with_reference": 1,
+        },
+    }
+
+
 def test_baseline_is_handoff_clean():
     result = check_pin_mapping(SCHEMATIC, PCB)
     assert result["matched"] == 2, result["matched"]
@@ -172,12 +477,18 @@ def test_baseline_is_handoff_clean():
     assert result["summary"]["no_reference"] == 0
     assert result["coverage"]["physical_components_matched"] == 2
     assert result["coverage"]["matched_components_with_reference"] == 2
+    assert result["findings"] == []
+    assert result["summary"] == _EXPECTED_BASELINE_SUMMARY
+    assert result["coverage"] == _EXPECTED_BASELINE_COVERAGE
+    assert result["findings"] == []
+    assert result == _expected_baseline_result()
 
 
 def test_duplicate_designator_is_reported_not_silently_skipped():
     lines = SCHEMATIC.read_text(encoding="utf-8").splitlines()
     lines = _duplicate_designator(lines, D1_COMPONENT_ID, "e9900001")
-    result = check_pin_mapping(_write_tmp(lines, ".esch2"), PCB)
+    tmp = _write_tmp(lines, ".esch2")
+    result = check_pin_mapping(tmp, PCB)
     hits = [f for f in result["findings"]
             if f["kind"] == "DUPLICATE_DESIGNATOR"]
     assert len(hits) == 1, result["findings"]
@@ -190,6 +501,10 @@ def test_duplicate_designator_is_reported_not_silently_skipped():
     # D1 不再参与配对；唯一的其余配对 R1 仍保持干净。
     assert result["matched"] == 1, result["matched"]
     assert result["summary"]["info_findings"] == 0
+    expected_finding = _expected_duplicate_finding()
+    assert hit == expected_finding
+    assert result["findings"] == [expected_finding]
+    assert result == _expected_duplicate_result(tmp)
 
 
 def test_duplicate_designator_detail_exact_kind_and_fields():
@@ -197,7 +512,8 @@ def test_duplicate_designator_detail_exact_kind_and_fields():
     # 且 kind/severity/detail/message 逐字段精确。
     lines = SCHEMATIC.read_text(encoding="utf-8").splitlines()
     lines = _duplicate_designator(lines, D1_COMPONENT_ID, "e9900001")
-    result = check_pin_mapping(_write_tmp(lines, ".esch2"), PCB)
+    tmp = _write_tmp(lines, ".esch2")
+    result = check_pin_mapping(tmp, PCB)
     assert _error_kinds(result) == ["DUPLICATE_DESIGNATOR"], result["findings"]
     (finding,) = result["findings"]
     assert finding["kind"] == "DUPLICATE_DESIGNATOR"
@@ -215,6 +531,10 @@ def test_duplicate_designator_detail_exact_kind_and_fields():
     )
     assert result["summary"]["by_kind"]["DUPLICATE_DESIGNATOR"] == 1
     assert result["summary"]["error_findings"] == 1
+    expected_finding = _expected_duplicate_finding()
+    assert finding == expected_finding
+    assert result["findings"] == [expected_finding]
+    assert result == _expected_duplicate_result(tmp)
 
 
 def test_symbol_pins_are_not_shared_between_instances():
