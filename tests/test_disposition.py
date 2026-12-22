@@ -99,16 +99,96 @@ def test_multi_label_label_count_is_recomputed_from_current_labels():
     findings = scan_elements([first, second, extra], 6.0, 6.0)
     annotate_dispositions(findings, [first, second, extra])
     detail = findings[0].detail
-    assert detail["island_n_labels"] == 2, detail
-    assert detail["island_size"] == 3, detail
+    assert detail == {
+        "center_a": [0.0, 0.0],
+        "center_b": [6.0, 0.0],
+        "clearance": 0.0,
+        "co_island": True,
+        "disposition": check3.DISPOSITION_MULTI_LABEL_REVIEW,
+        "disposition_changed": False,
+        "disposition_predicate": {
+            "containment_margin": None,
+            "contains_pour": False,
+            "foreign_fully_inside_pour": False,
+            "foreign_kind": "",
+            "island_connected": True,
+            "island_distinct_labels": 2,
+            "island_size": 3,
+            "pour_id": None,
+            "pour_keepout": 6.0,
+            "spacing_threshold": 6.0,
+        },
+        "disposition_rule": "MULTI_LABEL_CO_ISLAND_NOT_SAME_NET",
+        "disposition_tag": "multi_label_island_review",
+        "evidence_tags": ["multi_label_copper_island"],
+        "island_n_labels": 2,
+        "island_size": 3,
+        "kind_a": "PAD",
+        "kind_b": "PAD",
+        "layer_a": 1,
+        "layer_b": 1,
+        "layers_a": [1],
+        "layers_b": [1],
+        "level": "HARD",
+        "level_after": "HARD",
+        "level_before": "HARD",
+        "multi_label_island": True,
+        "net_a": "NET_A",
+        "net_b": "NET_B",
+        "pour_clearance": 6.0,
+        "pour_outline_unresolved": False,
+        "primitive_id_a": "a",
+        "primitive_id_b": "b",
+        "threshold": 6.0,
+    }
     # Relabel the third island member; the tag must be recomputed from the
     # current label set instead of caching the earlier count.
     renamed_extra = replace(extra, net="NET_C")
     findings = scan_elements([first, second, renamed_extra], 6.0, 6.0)
     annotate_dispositions(findings, [first, second, renamed_extra])
     detail = findings[0].detail
-    assert detail["island_n_labels"] == 3, detail
-    assert detail["island_size"] == 3, detail
+    assert detail == {
+        "center_a": [0.0, 0.0],
+        "center_b": [6.0, 0.0],
+        "clearance": 0.0,
+        "co_island": True,
+        "disposition": check3.DISPOSITION_MULTI_LABEL_REVIEW,
+        "disposition_changed": False,
+        "disposition_predicate": {
+            "containment_margin": None,
+            "contains_pour": False,
+            "foreign_fully_inside_pour": False,
+            "foreign_kind": "",
+            "island_connected": True,
+            "island_distinct_labels": 3,
+            "island_size": 3,
+            "pour_id": None,
+            "pour_keepout": 6.0,
+            "spacing_threshold": 6.0,
+        },
+        "disposition_rule": "MULTI_LABEL_CO_ISLAND_NOT_SAME_NET",
+        "disposition_tag": "multi_label_island_review",
+        "evidence_tags": ["multi_label_copper_island"],
+        "island_n_labels": 3,
+        "island_size": 3,
+        "kind_a": "PAD",
+        "kind_b": "PAD",
+        "layer_a": 1,
+        "layer_b": 1,
+        "layers_a": [1],
+        "layers_b": [1],
+        "level": "HARD",
+        "level_after": "HARD",
+        "level_before": "HARD",
+        "multi_label_island": True,
+        "net_a": "NET_A",
+        "net_b": "NET_B",
+        "pour_clearance": 6.0,
+        "pour_outline_unresolved": False,
+        "primitive_id_a": "a",
+        "primitive_id_b": "b",
+        "threshold": 6.0,
+    }
     assert findings[0].level == "HARD", findings[0]
 
 
