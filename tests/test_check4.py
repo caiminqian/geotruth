@@ -977,6 +977,18 @@ def test_top_pad_findings_are_not_duplicated():
         }
         assert result["summary"]["total_findings"] == 2
         assert result["findings"] == [extras[0], missing[0]]
+        assert result["summary"] == {
+            "total_findings": 2,
+            "bom_device_missing": 0,
+            "bom_device_extra": 0,
+            "pickplace_device_missing": 0,
+            "pickplace_device_extra": 0,
+            "pickplace_position_deviation": 0,
+            "gerber_pad_missing": 1,
+            "gerber_pad_extra": 1,
+            "drill_hole_missing": 0,
+            "drill_hole_extra": 0,
+        }
     finally:
         shutil.rmtree(pack.parent, ignore_errors=True)
 
@@ -1004,6 +1016,18 @@ def test_gerber_pad_extra_exact_kind_severity_detail_and_message():
         assert result["summary"]["total_findings"] == 1
         hit = extras[0]
         assert result["findings"] == [hit]
+        assert result["summary"] == {
+            "total_findings": 1,
+            "bom_device_missing": 0,
+            "bom_device_extra": 0,
+            "pickplace_device_missing": 0,
+            "pickplace_device_extra": 0,
+            "pickplace_position_deviation": 0,
+            "gerber_pad_missing": 0,
+            "gerber_pad_extra": 1,
+            "drill_hole_missing": 0,
+            "drill_hole_extra": 0,
+        }
         assert hit == {
             "detail": {
                 "source": "gerber",
@@ -1082,6 +1106,18 @@ def test_deleted_drill_holes_reports_missing():
                 "y": -4.699,
             }
         ], result["findings"]
+        assert result["summary"] == {
+            "total_findings": 1,
+            "bom_device_missing": 0,
+            "bom_device_extra": 0,
+            "pickplace_device_missing": 0,
+            "pickplace_device_extra": 0,
+            "pickplace_position_deviation": 0,
+            "gerber_pad_missing": 0,
+            "gerber_pad_extra": 0,
+            "drill_hole_missing": 1,
+            "drill_hole_extra": 0,
+        }
         assert missing[0]["detail"]["source_center_mm"] == [5.08, -4.699]
         assert missing[0]["detail"]["nearest_drill_distance_mm"] is None
         assert extras == [], result["findings"]
@@ -1139,6 +1175,18 @@ def test_moved_drill_holes_reports_missing_and_extra():
                 "y": None,
             },
         ], result["findings"]
+        assert result["summary"] == {
+            "total_findings": 2,
+            "bom_device_missing": 0,
+            "bom_device_extra": 0,
+            "pickplace_device_missing": 0,
+            "pickplace_device_extra": 0,
+            "pickplace_position_deviation": 0,
+            "gerber_pad_missing": 0,
+            "gerber_pad_extra": 0,
+            "drill_hole_missing": 1,
+            "drill_hole_extra": 1,
+        }
     finally:
         shutil.rmtree(pack.parent, ignore_errors=True)
 
