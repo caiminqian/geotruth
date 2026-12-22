@@ -373,6 +373,25 @@ def test_pick_place_position_deviation_detail_exact_kind_and_fields():
         assert hit["message"] == (
             "坐标文件中 D1 的位置偏离源工程（5.250,-5.828 mm → 5.750,-5.828 mm）"
         )
+        assert hit == {
+            "detail": {
+                "designator": "D1",
+                "source_mm": [5.24957, -5.828015],
+                "file_mm": [5.75, -5.828],
+                "delta_x_mm": 0.50043,
+                "delta_y_mm": 1.5e-05,
+                "deviation_mm": 0.50043,
+                "tolerance_mm": DEFAULT_TOLERANCE_MM,
+            },
+            "kind": "PICKPLACE_POSITION_DEVIATION",
+            "message": (
+                "坐标文件中 D1 的位置偏离源工程（5.250,-5.828 mm → 5.750,-5.828 mm）"
+            ),
+            "net": None,
+            "x": 5.2495704,
+            "y": -5.828014759999999,
+        }
+        assert result["findings"] == [hit]
     finally:
         shutil.rmtree(pack.parent, ignore_errors=True)
 
@@ -395,6 +414,15 @@ def test_pick_place_device_missing_detail_exact_kind_and_fields():
         assert hit["y"] is None
         assert hit["detail"] == {"designator": "R1", "source": "pcb"}
         assert hit["message"] == "坐标文件中没有源工程器件 R1 的装配位置"
+        assert hit == {
+            "detail": {"designator": "R1", "source": "pcb"},
+            "kind": "PICKPLACE_DEVICE_MISSING",
+            "message": "坐标文件中没有源工程器件 R1 的装配位置",
+            "net": None,
+            "x": None,
+            "y": None,
+        }
+        assert result["findings"] == [hit]
     finally:
         shutil.rmtree(pack.parent, ignore_errors=True)
 
@@ -431,6 +459,15 @@ def test_pick_place_device_extra_detail_exact_kind_and_fields():
         assert hit["y"] is None
         assert hit["detail"] == {"designator": "U99", "source": "pick_and_place"}
         assert hit["message"] == "坐标文件中存在 U99，但源工程 PCB 没有该器件"
+        assert hit == {
+            "detail": {"designator": "U99", "source": "pick_and_place"},
+            "kind": "PICKPLACE_DEVICE_EXTRA",
+            "message": "坐标文件中存在 U99，但源工程 PCB 没有该器件",
+            "net": None,
+            "x": None,
+            "y": None,
+        }
+        assert result["findings"] == [hit]
     finally:
         shutil.rmtree(pack.parent, ignore_errors=True)
 
