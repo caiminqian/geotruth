@@ -481,6 +481,18 @@ def test_bom_device_missing_detail_exact_kind_and_fields():
             "y": None,
         }
         assert result["findings"] == [hit]
+        assert result["summary"] == {
+            "total_findings": 1,
+            "bom_device_missing": 1,
+            "bom_device_extra": 0,
+            "pickplace_device_missing": 0,
+            "pickplace_device_extra": 0,
+            "pickplace_position_deviation": 0,
+            "gerber_pad_missing": 0,
+            "gerber_pad_extra": 0,
+            "drill_hole_missing": 0,
+            "drill_hole_extra": 0,
+        }
     finally:
         shutil.rmtree(pack.parent, ignore_errors=True)
 
@@ -563,6 +575,18 @@ def test_small_pick_place_deviation_is_reported():
             "y": -5.828014759999999,
         }
         assert result["findings"] == [expected_hit]
+        assert result["summary"] == {
+            "total_findings": 1,
+            "bom_device_missing": 0,
+            "bom_device_extra": 0,
+            "pickplace_device_missing": 0,
+            "pickplace_device_extra": 0,
+            "pickplace_position_deviation": 1,
+            "gerber_pad_missing": 0,
+            "gerber_pad_extra": 0,
+            "drill_hole_missing": 0,
+            "drill_hole_extra": 0,
+        }
     finally:
         shutil.rmtree(pack.parent, ignore_errors=True)
 
@@ -614,6 +638,18 @@ def test_pick_place_position_deviation_detail_exact_kind_and_fields():
             "y": -5.828014759999999,
         }
         assert result["findings"] == [hit]
+        assert result["summary"] == {
+            "total_findings": 1,
+            "bom_device_missing": 0,
+            "bom_device_extra": 0,
+            "pickplace_device_missing": 0,
+            "pickplace_device_extra": 0,
+            "pickplace_position_deviation": 1,
+            "gerber_pad_missing": 0,
+            "gerber_pad_extra": 0,
+            "drill_hole_missing": 0,
+            "drill_hole_extra": 0,
+        }
     finally:
         shutil.rmtree(pack.parent, ignore_errors=True)
 
@@ -645,6 +681,18 @@ def test_pick_place_device_missing_detail_exact_kind_and_fields():
             "y": None,
         }
         assert result["findings"] == [hit]
+        assert result["summary"] == {
+            "total_findings": 1,
+            "bom_device_missing": 0,
+            "bom_device_extra": 0,
+            "pickplace_device_missing": 1,
+            "pickplace_device_extra": 0,
+            "pickplace_position_deviation": 0,
+            "gerber_pad_missing": 0,
+            "gerber_pad_extra": 0,
+            "drill_hole_missing": 0,
+            "drill_hole_extra": 0,
+        }
     finally:
         shutil.rmtree(pack.parent, ignore_errors=True)
 
