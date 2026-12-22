@@ -189,14 +189,58 @@ def test_via_inside_pour_is_treated_like_pad():
     assert len(findings) == 1, findings
     assert findings[0].level == "WARN"
     assert set(findings[0].detail) == WARN_DETAIL_KEYS
-    assert findings[0].detail["containment_margin"] == 47.0
     # VIA records carry no layerId: the finding keeps that null on the VIA
     # side (``layer_b`` here) while exposing the copper layers that are known.
-    assert "layer_b" in findings[0].detail
-    assert findings[0].detail["layer_b"] is None
-    assert findings[0].detail["layers_b"] == [1]
-    assert findings[0].detail["layer_a"] == 1
-    assert findings[0].detail["tag"] == "pour-clearance-assumed"
+    assert findings[0].detail == {
+        "assumed_keepout_mil": 6.0,
+        "center_a": [50.0, 50.0],
+        "center_b": [50.0, 50.0],
+        "clearance": -3.0,
+        "co_island": True,
+        "containment_margin": 47.0,
+        "disposition": "pour_clearance_assumed_warn",
+        "disposition_changed": True,
+        "disposition_predicate": {
+            "containment_margin": 47.0,
+            "contains_pour": True,
+            "foreign_fully_inside_pour": True,
+            "foreign_kind": "VIA",
+            "island_connected": True,
+            "island_distinct_labels": 2,
+            "island_size": 2,
+            "keepout_satisfied": True,
+            "pour_id": "pour",
+            "pour_keepout": 6.0,
+            "spacing_threshold": 6.0,
+        },
+        "disposition_rule": "POUR_FULL_ENCLOSURE_AND_KEEPOUT",
+        "disposition_tag": "pour_clearance_assumed_warn",
+        "evidence_tags": ["multi_label_copper_island"],
+        "foreign_kind": "VIA",
+        "island_n_labels": 2,
+        "island_size": 2,
+        "kind_a": "POUR",
+        "kind_b": "VIA",
+        "layer_a": 1,
+        "layer_b": None,
+        "layers_a": [1],
+        "layers_b": [1],
+        "level": "WARN",
+        "level_after": "WARN",
+        "level_before": "HARD",
+        "multi_label_island": True,
+        "net_a": "GND",
+        "net_b": "NET",
+        "pour_clearance": 6.0,
+        "pour_clearance_assumed": True,
+        "pour_id": "pour",
+        "pour_net": "GND",
+        "pour_outline_unresolved": False,
+        "primitive_id_a": "pour",
+        "primitive_id_b": "via",
+        "tag": "pour-clearance-assumed",
+        "threshold": 6.0,
+    }
 
 
 def _epru_record(kind, body, head=None):
