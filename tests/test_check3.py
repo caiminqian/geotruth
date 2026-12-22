@@ -299,7 +299,7 @@ def test_line_to_pad_distance_uses_the_line_half_width():
     assert hit.net == "BUS"
     assert hit.x == 5.0
     assert hit.y == 5.0
-    assert hit.detail == {
+    expected_detail = {
         "kind_a": "PAD",
         "primitive_id_a": "pad",
         "net_a": "BUS",
@@ -341,9 +341,22 @@ def test_line_to_pad_distance_uses_the_line_half_width():
         "disposition_changed": False,
         "level_after": "HARD",
     }
-    assert hit.message == (
-        "异网间距 3.000 mil 小于阈值 6 mil：'BUS' 的 PAD 与 'NET' 的 LINE"
-    )
+    expected_serialized = {
+        "kind": "SPACING_VIOLATION",
+        "level": "HARD",
+        "net": "BUS",
+        "x": 5.0,
+        "y": 5.0,
+        "detail": expected_detail,
+        "message": (
+            "异网间距 3.000 mil 小于阈值 6 mil："
+            "'BUS' 的 PAD 与 'NET' 的 LINE"
+        ),
+    }
+    assert hit.detail == expected_detail
+    assert hit.message == expected_serialized["message"]
+    assert hit.to_dict() == expected_serialized, hit.to_dict()
+    assert [f.to_dict() for f in findings] == [expected_serialized], findings
 
     # The same 4 mil line at 9 mil centerline clearance opens a full
     # 7 mil copper gap and therefore is not a finding at the 6 mil gate.
@@ -372,7 +385,7 @@ def test_overlapping_gnd_track_is_foreign_short():
         "FOREIGN_NET_SHORT", "HARD", "$1N1", 87.2, -207.2)
     assert first.message == (
         "异网元素 LINE '$1N1' 与 LINE 'GND' 接触/重叠（间距 -2.2 mil）")
-    assert first.detail == {
+    expected_first_detail = {
         "center_a": [87.2, -207.2],
         "center_b": [105.0, -185.0],
         "clearance": -2.2,
@@ -414,13 +427,25 @@ def test_overlapping_gnd_track_is_foreign_short():
         "primitive_id_b": "7a3077466510ddd9",
         "threshold": 6.0,
     }
+    expected_first = {
+        "kind": "FOREIGN_NET_SHORT",
+        "level": "HARD",
+        "net": "$1N1",
+        "x": 87.2,
+        "y": -207.2,
+        "detail": expected_first_detail,
+        "message": (
+            "异网元素 LINE '$1N1' 与 LINE 'GND' 接触/重叠（间距 -2.2 mil）"
+        ),
+    }
+    assert first.detail == expected_first_detail
 
     second = by_clearance[-10.0]
     assert (second.kind, second.level, second.net, second.x, second.y) == (
         "FOREIGN_NET_SHORT", "HARD", "$1N1", 143.6, -185.0)
     assert second.message == (
         "异网元素 LINE '$1N1' 与 LINE 'GND' 接触/重叠（间距 -10 mil）")
-    assert second.detail == {
+    expected_second_detail = {
         "center_a": [143.6, -185.0],
         "center_b": [105.0, -185.0],
         "clearance": -10.0,
@@ -462,6 +487,22 @@ def test_overlapping_gnd_track_is_foreign_short():
         "primitive_id_b": "7a3077466510ddd9",
         "threshold": 6.0,
     }
+    expected_second = {
+        "kind": "FOREIGN_NET_SHORT",
+        "level": "HARD",
+        "net": "$1N1",
+        "x": 143.6,
+        "y": -185.0,
+        "detail": expected_second_detail,
+        "message": (
+            "异网元素 LINE '$1N1' 与 LINE 'GND' 接触/重叠（间距 -10 mil）"
+        ),
+    }
+    assert second.detail == expected_second_detail
+    assert first.to_dict() == expected_first, first.to_dict()
+    assert second.to_dict() == expected_second, second.to_dict()
+    assert [f.to_dict() for f in findings] == [
+        expected_first, expected_second], findings
 
 
 def _expected_gnd_short_detail(primitive_id_a, center_a, clearance):
@@ -532,19 +573,47 @@ def test_near_parallel_wide_tracks_are_short_at_three_mil_centerline():
     assert near.level == "HARD"
     assert near.net == "$1N1"
     assert (near.x, near.y) == (143.6, -185.0)
-    assert near.detail == _expected_gnd_short_detail(
+    expected_near = {
+        "kind": "FOREIGN_NET_SHORT",
+        "level": "HARD",
+        "net": "$1N1",
+        "x": 143.6,
+        "y": -185.0,
+        "detail": _expected_gnd_short_detail(
+            "eac46fcae6f8a8f5", [143.6, -185.0], -7.0),
+        "message": (
+            "异网元素 LINE '$1N1' 与 LINE 'GND' 接触/重叠（间距 -7 mil）"
+        ),
+    }
+    near_detail = _expected_gnd_short_detail(
         "eac46fcae6f8a8f5", [143.6, -185.0], -7.0)
-    assert near.message == (
-        "异网元素 LINE '$1N1' 与 LINE 'GND' 接触/重叠（间距 -7 mil）")
+    assert near.detail == near_detail
+    assert near.message == expected_near["message"]
     other = other[0]
     assert other.kind == "FOREIGN_NET_SHORT"
     assert other.level == "HARD"
     assert other.net == "$1N1"
     assert (other.x, other.y) == (87.2, -207.2)
-    assert other.detail == _expected_gnd_short_detail(
+    expected_other = {
+        "kind": "FOREIGN_NET_SHORT",
+        "level": "HARD",
+        "net": "$1N1",
+        "x": 87.2,
+        "y": -207.2,
+        "detail": _expected_gnd_short_detail(
+            "41e89457aba326d9", [87.2, -207.2], -2.2),
+        "message": (
+            "异网元素 LINE '$1N1' 与 LINE 'GND' 接触/重叠（间距 -2.2 mil）"
+        ),
+    }
+    other_detail = _expected_gnd_short_detail(
         "41e89457aba326d9", [87.2, -207.2], -2.2)
-    assert other.message == (
-        "异网元素 LINE '$1N1' 与 LINE 'GND' 接触/重叠（间距 -2.2 mil）")
+    assert other.detail == other_detail
+    assert other.message == expected_other["message"]
+    assert near.to_dict() == expected_near, near.to_dict()
+    assert other.to_dict() == expected_other, other.to_dict()
+    assert [f.to_dict() for f in findings] == [
+        expected_other, expected_near], findings
 
 
 def test_near_parallel_track_envelope_is_spacing_violation_not_short():
