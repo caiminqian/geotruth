@@ -16,11 +16,12 @@ All other counters 0 in each pin.
 `TMPDIR=/dev/shm/geotruth-tmp ~/workspace/.venvs/srs-server/bin/python -m pytest tests/test_check4.py -q` → `23 passed in 3.08s`.
 
 ## Code commit
-- `a7cec5e` test(check4): pin gerber pad and drill mutation summaries exactly (+48 lines, tests/test_check4.py only).
+- `a7cec5e0a0b440ea1a678aed349a63e7005aab01` — `test(check4): pin gerber pad and drill mutation summaries exactly` (+48 lines, tests/test_check4.py only).
 
 ## DW proposal
-Next unpinned summary tests in file order (read each first, derive exact counters):
+Next unpinned summary tests in file order after `test_moved_drill_holes_reports_missing_and_extra` (original L1098; coordinator derives exact counters by reading each test first):
 1. `test_absent_drill_file_does_not_report_holes`
 2. `test_extra_drill_hole_is_reported`
 3. `test_extra_drill_hole_exact_kind_severity_detail_and_message`
 4. `test_gerber_pad_missing_exact_kind_severity_detail_and_message`
+5. `test_missing_drill_hole_exact_kind_severity_detail_and_message`
