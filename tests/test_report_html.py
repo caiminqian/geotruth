@@ -15,6 +15,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
 from geotruth import cli
+from geotruth.check3 import Polygon, Segment
 from geotruth.report_html import (
     build_report,
     collect_board,
@@ -303,10 +304,97 @@ def test_collect_board_outline_and_widths():
     assert min(xs) == 0.0 and max(xs) == 3543.309  # 90mm 板框（mil）
     assert board["copper_ids"] == (1, 2, 15, 16, 17, 18)
     assert board["layer_names"][15] == "In1.Cu (GND)"
+    six_scalars = {k: v for k, v in board.items() if k != "elements"}
+    assert six_scalars == {
+        "outline": ((0.0, 0.0), (0.0, 3543.309),
+                    (3543.309, 3543.309), (3543.309, 0.0)),
+        "line_widths": {},
+        "layer_names": {
+            1: "Top Layer", 2: "Bottom Layer",
+            3: "Top Silkscreen Layer", 4: "Bottom Silkscreen Layer",
+            5: "Top Solder Mask Layer", 6: "Bottom Solder Mask Layer",
+            7: "Top Paste Mask Layer", 8: "Bottom Paste Mask Layer",
+            9: "Top Assembly Layer", 10: "Bottom Assembly Layer",
+            11: "Board Outline Layer", 12: "Multi-Layer",
+            13: "Document Layer", 14: "Mechanical Layer",
+            15: "In1.Cu (GND)", 16: "In2.Cu (Power)",
+            17: "In3.Cu", 18: "In4.Cu (GND)",
+            361: "Dielectric 1", 362: "Dielectric 2",
+            363: "Dielectric 3", 364: "Dielectric 4",
+            365: "Dielectric 5",
+        },
+        "copper_ids": (1, 2, 15, 16, 17, 18),
+        "unit": "mm",
+    }
+    assert set(board) == set(six_scalars) | {"elements"}
+    assert len(board["elements"]) == 68
+    assert board["elements"][0] == Polygon(
+        net="GND",
+        points=((39.3701, 39.3701), (39.3701, 3503.9389),
+                (3503.9389, 3503.9389), (3503.9389, 39.3701)),
+        layer=15, primitive_id="e33", kind="POUR", layers=(15,),
+    )
+    assert board["elements"][-1] == Polygon(
+        net="GND",
+        points=((2068.89875, 135.82685), (2104.33185, 135.82685),
+                (2104.33185, 179.13395), (2068.89875, 179.13395)),
+        layer=1, primitive_id="e2", kind="PAD", layers=(1,),
+    )
     demo = collect_board(DEMO)
     assert demo["outline"] is None  # Demo 无板框，回退包围盒
     assert len(demo["line_widths"]) == 7
     assert all(w == 10.0 for w in demo["line_widths"].values())
+    demo_scalars = {k: v for k, v in demo.items() if k != "elements"}
+    assert demo_scalars == {
+        "outline": None,
+        "line_widths": {
+            "aea348dcead51a73": 10.0, "41e89457aba326d9": 10.0,
+            "eac46fcae6f8a8f5": 10.0, "135d43e0da851640": 10.0,
+            "9818c327e7b39094": 10.0, "2d70ba12e580effd": 10.0,
+            "7a3077466510ddd9": 10.0,
+        },
+        "layer_names": {
+            1: "Top Layer", 2: "Bottom Layer",
+            3: "Top Silkscreen Layer", 4: "Bottom Silkscreen Layer",
+            5: "Top Solder Mask Layer", 6: "Bottom Solder Mask Layer",
+            7: "Top Paste Mask Layer", 8: "Bottom Paste Mask Layer",
+            9: "Top Assembly Layer", 10: "Bottom Assembly Layer",
+            11: "Board Outline Layer", 12: "Multi-Layer",
+            13: "Document Layer", 14: "Mechanical Layer",
+            15: "Inner1", 16: "Inner2", 17: "Inner3", 18: "Inner4",
+            19: "Inner5", 20: "Inner6", 21: "Inner7", 22: "Inner8",
+            23: "Inner9", 24: "Inner10", 25: "Inner11", 26: "Inner12",
+            27: "Inner13", 28: "Inner14", 29: "Inner15", 30: "Inner16",
+            31: "Inner17", 32: "Inner18", 33: "Inner19", 34: "Inner20",
+            35: "Inner21", 36: "Inner22", 37: "Inner23", 38: "Inner24",
+            39: "Inner25", 40: "Inner26", 41: "Inner27", 42: "Inner28",
+            43: "Inner29", 44: "Inner30", 45: "Inner31", 46: "Inner32",
+            47: "Hole Layer", 48: "Component Shape Layer",
+            49: "Component Marking Layer", 50: "Pin Soldering Layer",
+            51: "Pin Floating Layer", 52: "Component Model Layer",
+            53: "3D Shell Outline Layer", 54: "3D Top Layer",
+            55: "3D Bottom Layer", 56: "Drill Drawing Layer",
+            57: "Ratline Layer", 58: "Top Stiffener Layer",
+            59: "Bottom Stiffener Layer", 361: "Dielectric1",
+        },
+        "copper_ids": (1, 2, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25,
+                       26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38,
+                       39, 40, 41, 42, 43, 44, 45, 46),
+        "unit": "mil",
+    }
+    assert set(demo) == set(demo_scalars) | {"elements"}
+    assert len(demo["elements"]) == 12
+    assert demo["elements"][0] == Segment(
+        net="VCC", a=(27.9, -229.4), b=(10.0, -229.4),
+        layer=1, primitive_id="aea348dcead51a73", kind="LINE",
+        layers=(1,), width=10.0,
+    )
+    assert demo["elements"][-1] == Polygon(
+        net="VCC",
+        points=((11.995499999999998, -246.4574), (43.7465, -246.4574),
+                (43.7465, -212.4414), (11.995499999999998, -212.4414)),
+        layer=1, primitive_id="e8", kind="PAD", layers=(1,),
+    )
 
 
 # ---------- CLI report 子命令 ----------
@@ -335,6 +423,16 @@ def test_cli_report_sixlayer_summary():
         summary = json.loads(out.getvalue())
         assert summary["findings"] == 64
         assert summary["warn"] == 64 and summary["hard"] == 0
+        assert summary == {
+            "file": str(SIXLAYER),
+            "output": str(path),
+            "bytes": 132293,
+            "findings": 64,
+            "hard": 0,
+            "warn": 64,
+            "info": 0,
+        }
+        assert path.stat().st_size == 132293
 
 
 def test_cli_report_bad_usage():
