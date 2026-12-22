@@ -647,6 +647,21 @@ def test_deleted_drill_holes_reports_missing():
         missing = [f for f in result["findings"] if f["kind"] == "DRILL_HOLE_MISSING"]
         extras = [f for f in result["findings"] if f["kind"] == "DRILL_HOLE_EXTRA"]
         assert len(missing) == 1, result["findings"]
+        assert result["findings"] == [
+            {
+                "detail": {
+                    "designator": None,
+                    "nearest_drill_distance_mm": None,
+                    "pad": None,
+                    "source_center_mm": [5.08, -4.699],
+                },
+                "kind": "DRILL_HOLE_MISSING",
+                "message": "源工程孔 via/TH hole 在钻孔文件中没有对应坐标（中心 5.080,-4.699 mm）",
+                "net": None,
+                "x": 5.08,
+                "y": -4.699,
+            }
+        ], result["findings"]
         assert missing[0]["detail"]["source_center_mm"] == [5.08, -4.699]
         assert missing[0]["detail"]["nearest_drill_distance_mm"] is None
         assert extras == [], result["findings"]
@@ -739,6 +754,21 @@ def test_extra_drill_hole_is_reported():
         result = check_production(pack, PCB)
         extras = [f for f in result["findings"] if f["kind"] == "DRILL_HOLE_EXTRA"]
         assert len(extras) == 1, result["findings"]
+        assert result["findings"] == [
+            {
+                "detail": {
+                    "center_mm": [1.0, 1.0],
+                    "diameter_mm": 0.508,
+                    "nearest_source_distance_mm": 7.008923,
+                    "source": "drill",
+                },
+                "kind": "DRILL_HOLE_EXTRA",
+                "message": "钻孔文件中 (x=1.000, y=1.000 mm) 在源工程没有对应孔",
+                "net": None,
+                "x": None,
+                "y": None,
+            }
+        ], result["findings"]
         assert extras[0]["detail"]["center_mm"] == [1.0, 1.0]
         missing = [f for f in result["findings"] if f["kind"] == "DRILL_HOLE_MISSING"]
         assert len(missing) == 0, result["findings"]
