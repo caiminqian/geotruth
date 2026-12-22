@@ -716,6 +716,18 @@ def test_extra_pick_place_designator_is_reported():
             "y": None,
         }
         assert result["findings"] == [expected_hit]
+        assert result["summary"] == {
+            "total_findings": 1,
+            "bom_device_missing": 0,
+            "bom_device_extra": 0,
+            "pickplace_device_missing": 0,
+            "pickplace_device_extra": 1,
+            "pickplace_position_deviation": 0,
+            "gerber_pad_missing": 0,
+            "gerber_pad_extra": 0,
+            "drill_hole_missing": 0,
+            "drill_hole_extra": 0,
+        }
     finally:
         shutil.rmtree(pack.parent, ignore_errors=True)
 
@@ -747,6 +759,18 @@ def test_pick_place_device_extra_detail_exact_kind_and_fields():
             "y": None,
         }
         assert result["findings"] == [hit]
+        assert result["summary"] == {
+            "total_findings": 1,
+            "bom_device_missing": 0,
+            "bom_device_extra": 0,
+            "pickplace_device_missing": 0,
+            "pickplace_device_extra": 1,
+            "pickplace_position_deviation": 0,
+            "gerber_pad_missing": 0,
+            "gerber_pad_extra": 0,
+            "drill_hole_missing": 0,
+            "drill_hole_extra": 0,
+        }
     finally:
         shutil.rmtree(pack.parent, ignore_errors=True)
 
@@ -807,6 +831,18 @@ def test_shifted_top_pad_endpoint_in_copied_zip_is_reported():
         }
         assert result["summary"]["total_findings"] == 2
         assert result["findings"] == [extras[0], hits[0]]
+        assert result["summary"] == {
+            "total_findings": 2,
+            "bom_device_missing": 0,
+            "bom_device_extra": 0,
+            "pickplace_device_missing": 0,
+            "pickplace_device_extra": 0,
+            "pickplace_position_deviation": 0,
+            "gerber_pad_missing": 1,
+            "gerber_pad_extra": 1,
+            "drill_hole_missing": 0,
+            "drill_hole_extra": 0,
+        }
     finally:
         shutil.rmtree(pack.parent, ignore_errors=True)
 
@@ -846,6 +882,18 @@ def test_bottom_copper_pad_stroke_is_checked_after_layer_mapping():
         }
         assert result["summary"]["total_findings"] == 1
         assert result["findings"] == [extras[0]]
+        assert result["summary"] == {
+            "total_findings": 1,
+            "bom_device_missing": 0,
+            "bom_device_extra": 0,
+            "pickplace_device_missing": 0,
+            "pickplace_device_extra": 0,
+            "pickplace_position_deviation": 0,
+            "gerber_pad_missing": 0,
+            "gerber_pad_extra": 1,
+            "drill_hole_missing": 0,
+            "drill_hole_extra": 0,
+        }
     finally:
         shutil.rmtree(pack.parent, ignore_errors=True)
 
