@@ -732,6 +732,19 @@ def test_extra_drill_hole_exact_kind_severity_detail_and_message():
         assert len(extras) == 1, result["findings"]
         hit = extras[0]
         assert result["findings"] == [hit]
+        assert hit == {
+            "kind": "DRILL_HOLE_EXTRA",
+            "net": None,
+            "x": None,
+            "y": None,
+            "detail": {
+                "source": "drill",
+                "center_mm": [1.0, 1.0],
+                "diameter_mm": 0.508,
+                "nearest_source_distance_mm": 7.008923,
+            },
+            "message": "钻孔文件中 (x=1.000, y=1.000 mm) 在源工程没有对应孔",
+        }
         assert hit["kind"] == "DRILL_HOLE_EXTRA"
         assert "severity" not in hit
         assert normalize_level(hit) == "HARD"
@@ -800,6 +813,19 @@ def test_missing_drill_hole_exact_kind_severity_detail_and_message():
         assert len(hits) == 1, result["findings"]
         hit = hits[0]
         assert result["findings"] == [hit]
+        assert hit == {
+            "kind": "DRILL_HOLE_MISSING",
+            "net": None,
+            "x": 5.08,
+            "y": -4.699,
+            "detail": {
+                "designator": None,
+                "pad": None,
+                "source_center_mm": [5.08, -4.699],
+                "nearest_drill_distance_mm": None,
+            },
+            "message": "源工程孔 via/TH hole 在钻孔文件中没有对应坐标（中心 5.080,-4.699 mm）",
+        }
         assert hit["kind"] == "DRILL_HOLE_MISSING"
         assert "severity" not in hit
         assert normalize_level(hit) == "HARD"
