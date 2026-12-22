@@ -122,12 +122,58 @@ def test_full_enclosure_keepout_is_the_only_warn_transition():
     annotate_dispositions(findings, [pour, line])
     finding = findings[0]
     assert finding.level == "WARN", finding
-    assert finding.detail["tag"] == "pour-clearance-assumed"
-    assert finding.detail["disposition"] == check3.DISPOSITION_POUR_ASSUMED_WARN
-    assert finding.detail["disposition_predicate"]["keepout_satisfied"] is True
     # The already-WARN finding is still inside the same multi-label island;
     # the island tag is additive and must not be promoted to a downgrade rule.
-    assert finding.detail["multi_label_island"] is True
+    assert finding.detail == {
+        "assumed_keepout_mil": 6.0,
+        "center_a": [50.0, 50.0],
+        "center_b": [50.0, 10.0],
+        "clearance": -2.0,
+        "co_island": True,
+        "containment_margin": 8.0,
+        "disposition": "pour_clearance_assumed_warn",
+        "disposition_changed": True,
+        "disposition_predicate": {
+            "containment_margin": 8.0,
+            "contains_pour": True,
+            "foreign_fully_inside_pour": True,
+            "foreign_kind": "LINE",
+            "island_connected": True,
+            "island_distinct_labels": 2,
+            "island_size": 2,
+            "keepout_satisfied": True,
+            "pour_id": "pour",
+            "pour_keepout": 6.0,
+            "spacing_threshold": 6.0,
+        },
+        "disposition_rule": "POUR_FULL_ENCLOSURE_AND_KEEPOUT",
+        "disposition_tag": "pour_clearance_assumed_warn",
+        "evidence_tags": ["multi_label_copper_island"],
+        "foreign_kind": "LINE",
+        "island_n_labels": 2,
+        "island_size": 2,
+        "kind_a": "POUR",
+        "kind_b": "LINE",
+        "layer_a": 1,
+        "layer_b": 1,
+        "layers_a": [1],
+        "layers_b": [1],
+        "level": "WARN",
+        "level_after": "WARN",
+        "level_before": "HARD",
+        "multi_label_island": True,
+        "net_a": "GND",
+        "net_b": "NET",
+        "pour_clearance": 6.0,
+        "pour_clearance_assumed": True,
+        "pour_id": "pour",
+        "pour_net": "GND",
+        "pour_outline_unresolved": False,
+        "primitive_id_a": "pour",
+        "primitive_id_b": "line",
+        "tag": "pour-clearance-assumed",
+        "threshold": 6.0,
+    }
 
 
 def test_pour_spacing_is_not_falsely_reported_as_an_outline_gap():
