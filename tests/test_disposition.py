@@ -439,9 +439,71 @@ def test_annotation_flag_can_be_separated_from_geometry():
     second = Circle("NET_B", (6.0, 0.0), 3.0, 1, "b", "PAD", (1,))
     findings = scan_elements([first, second], 6.0, 6.0,
                              attach_dispositions=False)
-    assert "co_island" not in findings[0].detail, findings[0].detail
+    # Full-dict pin before annotation: exact probed detail (17 keys, no
+    # co_island/disposition keys yet)
+    assert findings[0].detail == {
+        "center_a": [0.0, 0.0],
+        "center_b": [6.0, 0.0],
+        "clearance": 0.0,
+        "kind_a": "PAD",
+        "kind_b": "PAD",
+        "layer_a": 1,
+        "layer_b": 1,
+        "layers_a": [1],
+        "layers_b": [1],
+        "level": "HARD",
+        "level_before": "HARD",
+        "net_a": "NET_A",
+        "net_b": "NET_B",
+        "pour_clearance": 6.0,
+        "primitive_id_a": "a",
+        "primitive_id_b": "b",
+        "threshold": 6.0,
+    }, findings[0].detail
     annotate_dispositions(findings, [first, second])
-    assert findings[0].detail["co_island"] is True
+    # Full-dict pin after annotation (29 keys)
+    assert findings[0].detail == {
+        "center_a": [0.0, 0.0],
+        "center_b": [6.0, 0.0],
+        "clearance": 0.0,
+        "co_island": True,
+        "disposition": check3.DISPOSITION_MULTI_LABEL_REVIEW,
+        "disposition_changed": False,
+        "disposition_predicate": {
+            "containment_margin": None,
+            "contains_pour": False,
+            "foreign_fully_inside_pour": False,
+            "foreign_kind": "",
+            "island_connected": True,
+            "island_distinct_labels": 2,
+            "island_size": 2,
+            "pour_id": None,
+            "pour_keepout": 6.0,
+            "spacing_threshold": 6.0,
+        },
+        "disposition_rule": "MULTI_LABEL_CO_ISLAND_NOT_SAME_NET",
+        "disposition_tag": check3.DISPOSITION_MULTI_LABEL_REVIEW,
+        "evidence_tags": ["multi_label_copper_island"],
+        "island_n_labels": 2,
+        "island_size": 2,
+        "kind_a": "PAD",
+        "kind_b": "PAD",
+        "layer_a": 1,
+        "layer_b": 1,
+        "layers_a": [1],
+        "layers_b": [1],
+        "level": "HARD",
+        "level_after": "HARD",
+        "level_before": "HARD",
+        "multi_label_island": True,
+        "net_a": "NET_A",
+        "net_b": "NET_B",
+        "pour_clearance": 6.0,
+        "pour_outline_unresolved": False,
+        "primitive_id_a": "a",
+        "primitive_id_b": "b",
+        "threshold": 6.0,
+    }, findings[0].detail
     assert findings[0].level == "HARD"
 
 
@@ -453,12 +515,19 @@ def test_annotation_is_level_preserving():
     annotate_dispositions(findings, [first, second])
     assert _levels(findings) == before
     summary = summarize_dispositions(findings)
-    assert summary["levels"] == {"HARD": 1}, summary
-    assert summary["raw_hard"] == 1, summary
-    assert summary["dispositioned_hard"] == 1, summary
-    assert summary["hard_downgrades"] == 0, summary
-    assert summary["dispositions"] == {
-        check3.DISPOSITION_MULTI_LABEL_REVIEW: 1}
+    assert summary == {
+        "dispositioned_hard": 1,
+        "dispositions": {check3.DISPOSITION_MULTI_LABEL_REVIEW: 1},
+        "evidence_tags": {
+            "co_island": 1,
+            "multi_label_island": 1,
+            "pour_outline_unresolved": 0,
+        },
+        "findings": 1,
+        "hard_downgrades": 0,
+        "levels": {"HARD": 1},
+        "raw_hard": 1,
+    }, summary
 
 
 def test_keepout_boundary_mutation_does_not_loosen_the_threshold():
