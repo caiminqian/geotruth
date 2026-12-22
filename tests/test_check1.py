@@ -107,9 +107,11 @@ def test_duplicate_vcc_flag_creates_islands():
                 dict(body, parentId=new_comp_id)))
     assert len(extra) == 16 and n_attr == 15, (len(extra), n_attr)  # 克隆确实生成
     findings = check_connectivity(_write_tmp(lines + extra))
+    assert _kinds(findings) == ["SAME_NET_DISCONNECTED_ISLANDS"], f"实际发现：{findings}"
     hits = [f for f in findings
             if f.kind == "SAME_NET_DISCONNECTED_ISLANDS"]
-    assert hits and hits[0].net == "VCC", f"实际发现：{findings}"
+    assert len(hits) == 1, f"实际发现：{findings}"
+    assert hits[0].net == "VCC", f"实际发现：{findings}"
 
 
 def test_same_net_disconnected_islands_detail():
