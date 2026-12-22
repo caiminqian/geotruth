@@ -634,7 +634,7 @@ def test_near_parallel_track_envelope_is_spacing_violation_not_short():
     assert hit.level == "HARD"
     assert hit.net == "$1N1"
     assert (hit.x, hit.y) == (143.6, -185.0)
-    assert hit.detail == {
+    expected_detail = {
         "kind_a": "LINE",
         "primitive_id_a": "eac46fcae6f8a8f5",
         "net_a": "$1N1",
@@ -675,10 +675,23 @@ def test_near_parallel_track_envelope_is_spacing_violation_not_short():
         "island_size": None,
         "multi_label_island": False,
         "pour_outline_unresolved": False,
-    }, hit.detail
-    assert hit.message == (
-        "异网间距 3.000 mil 小于阈值 6 mil：'$1N1' 的 LINE 与 'GND' 的 LINE"
-    ), hit.message
+    }
+    expected_serialized = {
+        "kind": "SPACING_VIOLATION",
+        "level": "HARD",
+        "net": "$1N1",
+        "x": 143.6,
+        "y": -185.0,
+        "detail": expected_detail,
+        "message": (
+            "异网间距 3.000 mil 小于阈值 6 mil："
+            "'$1N1' 的 LINE 与 'GND' 的 LINE"
+        ),
+    }
+    assert hit.detail == expected_detail, hit.detail
+    assert hit.message == expected_serialized["message"], hit.message
+    assert hit.to_dict() == expected_serialized, hit.to_dict()
+    assert [f.to_dict() for f in findings] == [expected_serialized], findings
 
 
 def test_wide_tracks_beyond_centerline_bbox_still_use_the_copper_envelope():
@@ -786,7 +799,7 @@ def test_foreign_net_short_detail_exact_kind_and_fields():
     assert serialized["net"] == "A"
     assert serialized["x"] == 5.0
     assert serialized["y"] == 0.0
-    assert serialized["detail"] == {
+    expected_detail = {
         "kind_a": "LINE",
         "primitive_id_a": "a",
         "net_a": "A",
@@ -805,9 +818,21 @@ def test_foreign_net_short_detail_exact_kind_and_fields():
         "level_before": "HARD",
         "pour_clearance": 6.0,
     }
-    assert serialized["message"] == (
-        "异网元素 LINE 'A' 与 LINE 'B' 接触/重叠（间距 -1 mil）"
-    )
+    expected_serialized = {
+        "kind": "FOREIGN_NET_SHORT",
+        "level": "HARD",
+        "net": "A",
+        "x": 5.0,
+        "y": 0.0,
+        "detail": expected_detail,
+        "message": (
+            "异网元素 LINE 'A' 与 LINE 'B' 接触/重叠（间距 -1 mil）"
+        ),
+    }
+    assert serialized["detail"] == expected_detail
+    assert serialized["message"] == expected_serialized["message"]
+    assert serialized == expected_serialized, serialized
+    assert [f.to_dict() for f in findings] == [expected_serialized], findings
 
 
 def test_spacing_violation_detail_exact_kind_and_fields():
@@ -832,7 +857,7 @@ def test_spacing_violation_detail_exact_kind_and_fields():
     assert serialized["net"] == "A"
     assert serialized["x"] == 5.0
     assert serialized["y"] == 0.0
-    assert serialized["detail"] == {
+    expected_detail = {
         "kind_a": "LINE",
         "primitive_id_a": "a",
         "net_a": "A",
@@ -851,9 +876,22 @@ def test_spacing_violation_detail_exact_kind_and_fields():
         "level_before": "HARD",
         "pour_clearance": 6.0,
     }
-    assert serialized["message"] == (
-        "异网间距 5.000 mil 小于阈值 6 mil：'A' 的 LINE 与 'B' 的 LINE"
-    )
+    expected_serialized = {
+        "kind": "SPACING_VIOLATION",
+        "level": "HARD",
+        "net": "A",
+        "x": 5.0,
+        "y": 0.0,
+        "detail": expected_detail,
+        "message": (
+            "异网间距 5.000 mil 小于阈值 6 mil："
+            "'A' 的 LINE 与 'B' 的 LINE"
+        ),
+    }
+    assert serialized["detail"] == expected_detail
+    assert serialized["message"] == expected_serialized["message"]
+    assert serialized == expected_serialized, serialized
+    assert [f.to_dict() for f in findings] == [expected_serialized], findings
 
 
 if __name__ == "__main__":
