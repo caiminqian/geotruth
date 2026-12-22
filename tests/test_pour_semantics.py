@@ -175,12 +175,53 @@ def test_line_crossing_pour_boundary_stays_hard():
     assert len(findings) == 1, findings
     assert findings[0].level == "HARD"
     assert set(findings[0].detail) == HARD_DETAIL_KEYS
-    assert "containment_margin" in findings[0].detail
-    assert findings[0].detail["containment_margin"] is None
-    assert "tag" not in findings[0].detail
-    assert findings[0].detail["disposition"] == (
-        "multi_label_island__pour_outline_review")
-    assert findings[0].detail["pour_outline_unresolved"] is True
+    assert findings[0].detail == {
+        "center_a": [50.0, 50.0],
+        "center_b": [40.0, 10.0],
+        "clearance": -2.0,
+        "co_island": True,
+        "containment_margin": None,
+        "disposition": "multi_label_island__pour_outline_review",
+        "disposition_changed": False,
+        "disposition_predicate": {
+            "containment_margin": None,
+            "contains_pour": True,
+            "foreign_fully_inside_pour": False,
+            "foreign_kind": "LINE",
+            "island_connected": True,
+            "island_distinct_labels": 2,
+            "island_size": 2,
+            "pour_id": "pour",
+            "pour_keepout": 6.0,
+            "spacing_threshold": 6.0,
+        },
+        "disposition_rule": "MULTI_LABEL_ISLAND_WITH_UNRESOLVED_POUR_OUTLINE",
+        "disposition_tag": "multi_label_island__pour_outline_review",
+        "evidence_tags": ["multi_label_copper_island",
+                          "pour_outline_unresolved"],
+        "foreign_kind": "LINE",
+        "island_n_labels": 2,
+        "island_size": 2,
+        "kind_a": "POUR",
+        "kind_b": "LINE",
+        "layer_a": 1,
+        "layer_b": 1,
+        "layers_a": [1],
+        "layers_b": [1],
+        "level": "HARD",
+        "level_after": "HARD",
+        "level_before": "HARD",
+        "multi_label_island": True,
+        "net_a": "GND",
+        "net_b": "NET",
+        "pour_clearance": 6.0,
+        "pour_id": "pour",
+        "pour_net": "GND",
+        "pour_outline_unresolved": True,
+        "primitive_id_a": "pour",
+        "primitive_id_b": "line",
+        "threshold": 6.0,
+    }
 
 
 def test_via_inside_pour_is_treated_like_pad():
