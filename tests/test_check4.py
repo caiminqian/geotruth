@@ -440,7 +440,20 @@ def test_shifted_top_pad_endpoint_in_copied_zip_is_reported():
             "source_center_mm": [4.499559, -5.828066],
         }
         assert len(extras) == 1, result["findings"]
-        assert extras[0]["detail"]["layer"] == "TOP:Top Layer"
+        assert extras[0] == {
+            "detail": {
+                "layer": "TOP:Top Layer",
+                "match_mode": "pad-stroke-endpoints",
+                "nearest_source_distance_mm": 0.100001,
+                "point_mm": [4.59956, -5.82807],
+                "source": "gerber",
+            },
+            "kind": "GERBER_PAD_EXTRA",
+            "message": "顶层 Gerber Pad stroke 端点没有对应的源工程焊盘（4.600,-5.828 mm）",
+            "net": None,
+            "x": 4.59956,
+            "y": -5.82807,
+        }
     finally:
         shutil.rmtree(pack.parent, ignore_errors=True)
 
@@ -749,8 +762,8 @@ def test_gerber_pad_missing_exact_kind_severity_detail_and_message():
         assert "severity" not in hit
         assert normalize_level(hit) == "HARD"
         assert hit["net"] == "GND"
-        assert abs(hit["x"] - 4.499559) < 1e-6
-        assert abs(hit["y"] + 5.828066) < 1e-6
+        assert hit["x"] == 4.499559199999999
+        assert hit["y"] == -5.82806556
         assert hit["detail"] == {
             "designator": "D1",
             "pad": "2",
