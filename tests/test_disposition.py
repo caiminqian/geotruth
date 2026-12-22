@@ -583,12 +583,59 @@ def test_combined_tags_preserve_the_level_when_both_predicates_fire():
                    "line", "LINE", (1,), width=4.0)
     findings = scan_elements([pour, line], 6.0, 6.0)
     assert len(findings) == 1, findings
-    detail = findings[0].detail
-    assert detail["pour_outline_unresolved"] is True
-    assert detail["multi_label_island"] is True
-    assert detail["disposition"] == (
-        check3.DISPOSITION_MULTI_LABEL_POUR_OUTLINE_REVIEW)
     assert findings[0].level == "HARD", findings[0]
+    assert findings[0].detail == {
+        "center_a": [50.0, 50.0],
+        "center_b": [40.0, 10.0],
+        "clearance": -2.0,
+        "co_island": True,
+        "containment_margin": None,
+        "disposition": (
+            check3.DISPOSITION_MULTI_LABEL_POUR_OUTLINE_REVIEW),
+        "disposition_changed": False,
+        "disposition_predicate": {
+            "containment_margin": None,
+            "contains_pour": True,
+            "foreign_fully_inside_pour": False,
+            "foreign_kind": "LINE",
+            "island_connected": True,
+            "island_distinct_labels": 2,
+            "island_size": 2,
+            "pour_id": "pour",
+            "pour_keepout": 6.0,
+            "spacing_threshold": 6.0,
+        },
+        "disposition_rule": (
+            "MULTI_LABEL_ISLAND_WITH_UNRESOLVED_POUR_OUTLINE"),
+        "disposition_tag": (
+            check3.DISPOSITION_MULTI_LABEL_POUR_OUTLINE_REVIEW),
+        "evidence_tags": [
+            "multi_label_copper_island",
+            "pour_outline_unresolved",
+        ],
+        "foreign_kind": "LINE",
+        "island_n_labels": 2,
+        "island_size": 2,
+        "kind_a": "POUR",
+        "kind_b": "LINE",
+        "layer_a": 1,
+        "layer_b": 1,
+        "layers_a": [1],
+        "layers_b": [1],
+        "level": "HARD",
+        "level_after": "HARD",
+        "level_before": "HARD",
+        "multi_label_island": True,
+        "net_a": "GND",
+        "net_b": "NET",
+        "pour_clearance": 6.0,
+        "pour_id": "pour",
+        "pour_net": "GND",
+        "pour_outline_unresolved": True,
+        "primitive_id_a": "pour",
+        "primitive_id_b": "line",
+        "threshold": 6.0,
+    }, findings[0]
 
 
 def test_pour_outline_not_fully_enclosed_exact_kind_severity_detail_and_message():
