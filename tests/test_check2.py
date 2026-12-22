@@ -1213,7 +1213,8 @@ def test_two_pad_component_with_both_pads_on_same_net_collapses():
     # D1 的两个焊盘都落到 $1N1：LED 两端被旁路，属于可客观复核的映射错误。
     lines = PCB.read_text(encoding="utf-8").splitlines()
     lines = _replace_pad_net(lines, D1_PAD_2_ID, "$1N1")
-    result = check_pin_mapping(SCHEMATIC, _write_tmp(lines, ".epcb2"))
+    tmp = _write_tmp(lines, ".epcb2")
+    result = check_pin_mapping(SCHEMATIC, tmp)
     hits = [f for f in result["findings"]
             if f["kind"] == "PIN_NET_COLLAPSE"]
     assert len(hits) == 1, result["findings"]
@@ -1222,6 +1223,13 @@ def test_two_pad_component_with_both_pads_on_same_net_collapses():
     assert hits[0]["detail"]["designator"] == "D1"
     assert sorted(hits[0]["detail"]["numbers"]) == ["1", "2"]
     assert result["summary"]["error_findings"] == 1
+    expected_finding = _expected_pin_net_collapse_finding()
+    assert hits[0] == expected_finding
+    assert result["findings"] == [expected_finding]
+    assert result["summary"] == dict(
+        _EXPECTED_COLLAPSE_SUMMARY, by_kind={"PIN_NET_COLLAPSE": 1})
+    assert result["coverage"] == _EXPECTED_COLLAPSE_COVERAGE
+    assert result == _expected_collapse_result(tmp)
 
 
 def test_pin_net_collapse_detail_exact_kind_and_fields():
@@ -1395,6 +1403,15 @@ def test_missing_reference_is_info_not_error():
     assert result["summary"]["error_findings"] == 0
     assert result["summary"]["info_findings"] == 2
     assert result["summary"]["no_reference"] == 2
+    expected_findings = _expected_no_reference_findings()
+    assert result["findings"] == expected_findings
+    assert result["summary"] == dict(
+        _EXPECTED_NO_REFERENCE_SUMMARY,
+        by_kind={"NO_REFERENCE": 2},
+    )
+    assert result["coverage"] == _EXPECTED_NO_REFERENCE_COVERAGE
+    assert result["reference_file"] is None
+    assert result == _expected_no_reference_result()
 
 
 def test_no_reference_detail_exact_kind_and_fields():
