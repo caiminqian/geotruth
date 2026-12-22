@@ -477,12 +477,19 @@ def test_bottom_copper_pad_stroke_is_checked_after_layer_mapping():
         extras = [f for f in result["findings"] if f["kind"] == "GERBER_PAD_EXTRA"]
         assert len(extras) == 1, result["findings"]
         assert extras[0]["detail"]["layer"] == "BOTTOM:Bottom Layer"
-        assert extras[0]["detail"] == {
-            "layer": "BOTTOM:Bottom Layer",
-            "match_mode": "pad-stroke-endpoints",
-            "nearest_source_distance_mm": float("inf"),
-            "point_mm": [1.0, 0.0],
-            "source": "gerber",
+        assert extras[0] == {
+            "detail": {
+                "layer": "BOTTOM:Bottom Layer",
+                "match_mode": "pad-stroke-endpoints",
+                "nearest_source_distance_mm": float("inf"),
+                "point_mm": [1.0, 0.0],
+                "source": "gerber",
+            },
+            "kind": "GERBER_PAD_EXTRA",
+            "message": "底层 Gerber Pad stroke 端点没有对应的源工程焊盘（1.000,0.000 mm）",
+            "net": None,
+            "x": 1.0,
+            "y": 0.0,
         }
     finally:
         shutil.rmtree(pack.parent, ignore_errors=True)
