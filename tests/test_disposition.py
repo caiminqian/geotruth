@@ -261,12 +261,52 @@ def test_inside_pour_margin_below_keepout_stays_hard_without_a_false_gap_tag():
     assert len(findings) == 1, findings
     annotate_dispositions(findings, [pour, line])
     detail = findings[0].detail
-    assert detail["level"] == "HARD", detail
-    assert detail["containment_margin"] == 5.999, detail
-    assert detail["pour_outline_unresolved"] is False
-    assert "tag" not in detail
-    assert detail["disposition"] == "multi_label_island_review"
-    assert detail["evidence_tags"] == ["multi_label_copper_island"]
+    assert detail == {
+        "center_a": [50.0, 50.0],
+        "center_b": [50.0, 7.999],
+        "clearance": -2.0,
+        "co_island": True,
+        "containment_margin": 5.999,
+        "disposition": check3.DISPOSITION_MULTI_LABEL_REVIEW,
+        "disposition_changed": False,
+        "disposition_predicate": {
+            "containment_margin": 5.999,
+            "contains_pour": True,
+            "foreign_fully_inside_pour": True,
+            "foreign_kind": "LINE",
+            "island_connected": True,
+            "island_distinct_labels": 2,
+            "island_size": 2,
+            "pour_id": "pour",
+            "pour_keepout": 6.0,
+            "spacing_threshold": 6.0,
+        },
+        "disposition_rule": "MULTI_LABEL_CO_ISLAND_NOT_SAME_NET",
+        "disposition_tag": "multi_label_island_review",
+        "evidence_tags": ["multi_label_copper_island"],
+        "foreign_kind": "LINE",
+        "island_n_labels": 2,
+        "island_size": 2,
+        "kind_a": "POUR",
+        "kind_b": "LINE",
+        "layer_a": 1,
+        "layer_b": 1,
+        "layers_a": [1],
+        "layers_b": [1],
+        "level": "HARD",
+        "level_after": "HARD",
+        "level_before": "HARD",
+        "multi_label_island": True,
+        "net_a": "GND",
+        "net_b": "NET",
+        "pour_clearance": 6.0,
+        "pour_id": "pour",
+        "pour_net": "GND",
+        "pour_outline_unresolved": False,
+        "primitive_id_a": "pour",
+        "primitive_id_b": "line",
+        "threshold": 6.0,
+    }, detail
     assert findings[0].level == "HARD"
 
 
