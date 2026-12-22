@@ -653,6 +653,21 @@ def test_gerber_pad_extra_exact_kind_severity_detail_and_message():
         assert len(extras) == 1, result["findings"]
         assert result["summary"]["total_findings"] == 1
         hit = extras[0]
+        assert result["findings"] == [hit]
+        assert hit == {
+            "detail": {
+                "source": "gerber",
+                "layer": "TOP:Top Layer",
+                "point_mm": [1.0, -5.82807],
+                "nearest_source_distance_mm": 0.292077,
+                "match_mode": "pad-stroke-endpoints",
+            },
+            "kind": "GERBER_PAD_EXTRA",
+            "message": "顶层 Gerber Pad stroke 端点没有对应的源工程焊盘（1.000,-5.828 mm）",
+            "net": None,
+            "x": 1.0,
+            "y": -5.82807,
+        }
         assert hit["kind"] == "GERBER_PAD_EXTRA"
         assert "severity" not in hit
         assert normalize_level(hit) == "HARD"
@@ -891,6 +906,40 @@ def test_gerber_pad_missing_exact_kind_severity_detail_and_message():
                 if f["kind"] == "GERBER_PAD_MISSING"]
         assert len(hits) == 1, result["findings"]
         hit = hits[0]
+        assert hit == {
+            "detail": {
+                "designator": "D1",
+                "pad": "2",
+                "net": "GND",
+                "layer": "TOP:Top Layer",
+                "source_center_mm": [4.499559, -5.828066],
+                "nearest_gerber_endpoint_mm": [4.59956, -5.82807],
+                "nearest_distance_mm": 0.100001,
+                "match_mode": "pad-stroke-endpoints",
+            },
+            "kind": "GERBER_PAD_MISSING",
+            "message": "顶层 Gerber 缺少 D1 2 焊盘（源中心 4.500,-5.828 mm）",
+            "net": "GND",
+            "x": 4.499559199999999,
+            "y": -5.82806556,
+        }
+        assert result["findings"] == [
+            {
+                "detail": {
+                    "layer": "TOP:Top Layer",
+                    "match_mode": "pad-stroke-endpoints",
+                    "nearest_source_distance_mm": 0.100001,
+                    "point_mm": [4.59956, -5.82807],
+                    "source": "gerber",
+                },
+                "kind": "GERBER_PAD_EXTRA",
+                "message": "顶层 Gerber Pad stroke 端点没有对应的源工程焊盘（4.600,-5.828 mm）",
+                "net": None,
+                "x": 4.59956,
+                "y": -5.82807,
+            },
+            hit,
+        ]
         assert hit["kind"] == "GERBER_PAD_MISSING"
         assert "severity" not in hit
         assert normalize_level(hit) == "HARD"
