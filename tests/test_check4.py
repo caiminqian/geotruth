@@ -309,6 +309,18 @@ def test_baseline_reports_consistent_package():
     result = check_production(PRODUCTION, PCB)
     assert result == _expected_baseline_result()
     assert result["findings"] == [], result["findings"]
+    assert result["summary"] == {
+        "total_findings": 0,
+        "bom_device_missing": 0,
+        "bom_device_extra": 0,
+        "pickplace_device_missing": 0,
+        "pickplace_device_extra": 0,
+        "pickplace_position_deviation": 0,
+        "gerber_pad_missing": 0,
+        "gerber_pad_extra": 0,
+        "drill_hole_missing": 0,
+        "drill_hole_extra": 0,
+    }
     assert result["summary"]["total_findings"] == 0
     assert result["top_layer"]["counts"]["pad_endpoints"] == 4
     assert result["source"]["pad_count"] == 4
@@ -915,6 +927,18 @@ def test_directory_package_includes_bottom_copper_layer():
     try:
         result = check_production(pack, PCB)
         assert result["findings"] == [], result["findings"]
+        assert result["summary"] == {
+            "total_findings": 0,
+            "bom_device_missing": 0,
+            "bom_device_extra": 0,
+            "pickplace_device_missing": 0,
+            "pickplace_device_extra": 0,
+            "pickplace_position_deviation": 0,
+            "gerber_pad_missing": 0,
+            "gerber_pad_extra": 0,
+            "drill_hole_missing": 0,
+            "drill_hole_extra": 0,
+        }
         copper = {layer["member"]: layer for layer in result["copper_layers"]}
         # 目录包按排序后的文件名发现铜层，顺序与 zip 成员顺序相反。
         assert [layer["member"] for layer in result["copper_layers"]] == [
@@ -1070,6 +1094,18 @@ def test_zip_non_gerber_binary_members_are_ignored():
             target.writestr("assets/logo.png", bytes(range(256)) * 4)
         result = check_production(pack, PCB)
         assert result["findings"] == [], result["findings"]
+        assert result["summary"] == {
+            "total_findings": 0,
+            "bom_device_missing": 0,
+            "bom_device_extra": 0,
+            "pickplace_device_missing": 0,
+            "pickplace_device_extra": 0,
+            "pickplace_position_deviation": 0,
+            "gerber_pad_missing": 0,
+            "gerber_pad_extra": 0,
+            "drill_hole_missing": 0,
+            "drill_hole_extra": 0,
+        }
         assert result["package"]["gerber"]["copper_files"] == [
             "Gerber_TopLayer.GTL",
             "Gerber_BottomLayer.GBL",
@@ -1421,6 +1457,18 @@ def test_missing_drill_hole_exact_kind_severity_detail_and_message():
         assert len(hits) == 1, result["findings"]
         hit = hits[0]
         assert result["findings"] == [hit]
+        assert result["summary"] == {
+            "total_findings": 1,
+            "bom_device_missing": 0,
+            "bom_device_extra": 0,
+            "pickplace_device_missing": 0,
+            "pickplace_device_extra": 0,
+            "pickplace_position_deviation": 0,
+            "gerber_pad_missing": 0,
+            "gerber_pad_extra": 0,
+            "drill_hole_missing": 1,
+            "drill_hole_extra": 0,
+        }
         assert hit == {
             "kind": "DRILL_HOLE_MISSING",
             "net": None,
@@ -1456,6 +1504,18 @@ def test_missing_drill_hole_exact_kind_severity_detail_and_message():
 def test_cli_check4_baseline_and_usage():
     result = cli.check4(str(PRODUCTION), str(PCB))
     assert result["findings"] == []
+    assert result["summary"] == {
+        "total_findings": 0,
+        "bom_device_missing": 0,
+        "bom_device_extra": 0,
+        "pickplace_device_missing": 0,
+        "pickplace_device_extra": 0,
+        "pickplace_position_deviation": 0,
+        "gerber_pad_missing": 0,
+        "gerber_pad_extra": 0,
+        "drill_hole_missing": 0,
+        "drill_hole_extra": 0,
+    }
     assert result["tolerance_mm"] == DEFAULT_TOLERANCE_MM
     assert cli.main(["check4"]) == 2
     assert cli.main(["check4", str(PRODUCTION), str(PCB), "--tolerance", "abc"]) == 2
