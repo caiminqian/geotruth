@@ -148,7 +148,73 @@ def test_baseline_reports_consistent_package():
         "Gerber_BottomLayer.GBL",
     ]
     copper = {layer["member"]: layer for layer in result["copper_layers"]}
-    assert set(copper) == {"Gerber_TopLayer.GTL", "Gerber_BottomLayer.GBL"}
+    assert result["copper_layers"] == [
+        {
+            "bbox_mm": [0.254, -6.604, 6.35, -4.699],
+            "counts": {
+                "pad_endpoints": 4,
+                "pad_strokes": 2,
+                "track_segments": 9,
+                "via_points": 1,
+            },
+            "file": "Gerber_cli-demo.zip::Gerber_TopLayer.GTL",
+            "gerber_layer_name": "TopLayer",
+            "mapped": True,
+            "mapping_evidence": (
+                "gerber G04 Layer 'TopLayer' == source LAYER[1].layerName 'Top Layer'"
+            ),
+            "member": "Gerber_TopLayer.GTL",
+            "pad_comparison": {
+                "candidate_count": 4,
+                "extra_count": 0,
+                "layer": "TOP:Top Layer",
+                "method": "pad-stroke-endpoints",
+                "missing_count": 0,
+                "note": (
+                    "未比较 pad 外形：当前导出器把两焊脚 SMD 的 Pad 写成一条开放连线，"
+                    "端点才对应焊盘中心；闭合 pad 外形的其他导出格式不在 v1 验证范围。"
+                ),
+                "pad_endpoint_count": 4,
+                "source_pad_count": 4,
+                "status": "matched",
+            },
+            "source_layer_id": "1",
+            "source_layer_name": "Top Layer",
+            "source_layer_type": "TOP",
+            "unmapped_reason": None,
+        },
+        {
+            "bbox_mm": [5.08, -4.699, 5.08, -4.699],
+            "counts": {
+                "pad_endpoints": 0,
+                "pad_strokes": 0,
+                "track_segments": 0,
+                "via_points": 1,
+            },
+            "file": "Gerber_cli-demo.zip::Gerber_BottomLayer.GBL",
+            "gerber_layer_name": "BottomLayer",
+            "mapped": True,
+            "mapping_evidence": (
+                "gerber G04 Layer 'BottomLayer' == source LAYER[2].layerName 'Bottom Layer'"
+            ),
+            "member": "Gerber_BottomLayer.GBL",
+            "pad_comparison": {
+                "candidate_count": 0,
+                "extra_count": 0,
+                "layer": "BOTTOM:Bottom Layer",
+                "method": "pad-stroke-endpoints",
+                "missing_count": 0,
+                "pad_endpoint_count": 0,
+                "reason": "no source pads on this copper layer",
+                "source_pad_count": 0,
+                "status": "no-source-pads",
+            },
+            "source_layer_id": "2",
+            "source_layer_name": "Bottom Layer",
+            "source_layer_type": "BOTTOM",
+            "unmapped_reason": None,
+        },
+    ]
     top_layer = copper["Gerber_TopLayer.GTL"]
     assert top_layer["mapped"] is True
     assert top_layer["source_layer_id"] == "1"
@@ -427,13 +493,17 @@ def test_directory_package_includes_bottom_copper_layer():
         result = check_production(pack, PCB)
         assert result["findings"] == [], result["findings"]
         copper = {layer["member"]: layer for layer in result["copper_layers"]}
-        assert set(copper) == {"Gerber_TopLayer.GTL", "Gerber_BottomLayer.GBL"}
+        # 目录包按排序后的文件名发现铜层，顺序与 zip 成员顺序相反。
+        assert [layer["member"] for layer in result["copper_layers"]] == [
+            "Gerber_BottomLayer.GBL",
+            "Gerber_TopLayer.GTL",
+        ]
         assert copper["Gerber_BottomLayer.GBL"]["mapped"] is True
         assert copper["Gerber_BottomLayer.GBL"]["source_layer_id"] == "2"
-        assert set(result["package"]["gerber"]["copper_files"]) == {
-            "Gerber_TopLayer.GTL",
+        assert result["package"]["gerber"]["copper_files"] == [
             "Gerber_BottomLayer.GBL",
-        }
+            "Gerber_TopLayer.GTL",
+        ]
     finally:
         shutil.rmtree(pack.parent, ignore_errors=True)
 
@@ -536,10 +606,10 @@ def test_zip_non_gerber_binary_members_are_ignored():
             target.writestr("assets/logo.png", bytes(range(256)) * 4)
         result = check_production(pack, PCB)
         assert result["findings"] == [], result["findings"]
-        assert set(result["package"]["gerber"]["copper_files"]) == {
+        assert result["package"]["gerber"]["copper_files"] == [
             "Gerber_TopLayer.GTL",
             "Gerber_BottomLayer.GBL",
-        }
+        ]
     finally:
         shutil.rmtree(pack.parent, ignore_errors=True)
 
