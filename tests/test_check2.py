@@ -542,6 +542,40 @@ _EXPECTED_SYM_R1_COVERAGE = {
     "matched_components_with_reference": 2,
 }
 
+_EXPECTED_COLLAPSE_SUMMARY = {
+    "matched": 2,
+    "error_findings": 1,
+    "info_findings": 0,
+    "no_reference": 0,
+    "by_kind": {"PIN_NET_COLLAPSE": 1},
+}
+
+_EXPECTED_COLLAPSE_COVERAGE = {
+    "schematic_instances": 5,
+    "physical_components_matched": 2,
+    "schematic_instances_without_pcb": 3,
+    "pcb_components_without_schematic": 0,
+    "reference_entries": 4,
+    "matched_components_with_reference": 2,
+}
+
+_EXPECTED_CATHODE_SUPPLY_SUMMARY = {
+    "matched": 2,
+    "error_findings": 1,
+    "info_findings": 0,
+    "no_reference": 0,
+    "by_kind": {"POLARITY_NET_SUSPECT": 1},
+}
+
+_EXPECTED_CATHODE_SUPPLY_COVERAGE = {
+    "schematic_instances": 5,
+    "physical_components_matched": 2,
+    "schematic_instances_without_pcb": 3,
+    "pcb_components_without_schematic": 0,
+    "reference_entries": 4,
+    "matched_components_with_reference": 2,
+}
+
 
 def _expected_swap_d1_findings() -> list[dict]:
     return [
@@ -744,6 +778,98 @@ def _expected_pad_num_result(pcb_path: Path) -> dict:
         "summary": dict(_EXPECTED_PAD_NUM_SUMMARY,
                         by_kind={"PIN_PAD_NUMBER_MISMATCH": 1}),
         "coverage": dict(_EXPECTED_PAD_NUM_COVERAGE),
+    }
+
+
+def _expected_pin_net_collapse_finding() -> dict:
+    return {
+        "kind": "PIN_NET_COLLAPSE",
+        "severity": "error",
+        "message": "器件 D1：焊盘 ['1', '2'] 同接同一网络 '$1N1'，两端被旁路",
+        "net": "$1N1",
+        "x": None,
+        "y": None,
+        "detail": {
+            "designator": "D1",
+            "numbers": ["1", "2"],
+            "net": "$1N1",
+        },
+    }
+
+
+def _expected_cathode_supply_finding() -> dict:
+    return {
+        "kind": "POLARITY_NET_SUSPECT",
+        "severity": "error",
+        "message": "极性器件 D1：阴极引脚 2 接到 VCC 类网络 'VCC'",
+        "net": "VCC",
+        "x": None,
+        "y": None,
+        "detail": {
+            "designator": "D1",
+            "number": "2",
+            "function": "K",
+            "net": "VCC",
+            "reason": "cathode_on_supply_like_net",
+        },
+    }
+
+
+def _expected_collapse_result(pcb_path: Path) -> dict:
+    collapsed_pads = [
+        {
+            "number": "2",
+            "net": "$1N1",
+            "local_center": [-29.528, -0.002],
+            "center": [177.148, -229.4514],
+        },
+        dict(_D1_BASELINE_PCB_PADS[1]),
+    ]
+    return {
+        "schematic": str(SCHEMATIC),
+        "pcb": str(Path(pcb_path)),
+        "reference_file": _reference_file_path(),
+        "components": [
+            _expected_d1_component([dict(p) for p in _D1_BASELINE_SYMBOL_PINS],
+                                   collapsed_pads),
+            _expected_r1_component(),
+        ],
+        "matched": 2,
+        "unmatched_schematic": [dict(u) for u in _UNMATCHED_SCHEMATIC_BASELINE],
+        "unmatched_pcb": [],
+        "findings": [_expected_pin_net_collapse_finding()],
+        "summary": dict(_EXPECTED_COLLAPSE_SUMMARY,
+                        by_kind={"PIN_NET_COLLAPSE": 1}),
+        "coverage": dict(_EXPECTED_COLLAPSE_COVERAGE),
+    }
+
+
+def _expected_cathode_supply_result(pcb_path: Path) -> dict:
+    supply_pads = [
+        {
+            "number": "2",
+            "net": "VCC",
+            "local_center": [-29.528, -0.002],
+            "center": [177.148, -229.4514],
+        },
+        dict(_D1_BASELINE_PCB_PADS[1]),
+    ]
+    return {
+        "schematic": str(SCHEMATIC),
+        "pcb": str(Path(pcb_path)),
+        "reference_file": _reference_file_path(),
+        "components": [
+            _expected_d1_component([dict(p) for p in _D1_BASELINE_SYMBOL_PINS],
+                                   supply_pads),
+            _expected_r1_component(),
+        ],
+        "matched": 2,
+        "unmatched_schematic": [dict(u) for u in _UNMATCHED_SCHEMATIC_BASELINE],
+        "unmatched_pcb": [],
+        "findings": [_expected_cathode_supply_finding()],
+        "summary": dict(_EXPECTED_CATHODE_SUPPLY_SUMMARY,
+                        by_kind={"POLARITY_NET_SUSPECT": 1}),
+        "coverage": dict(_EXPECTED_CATHODE_SUPPLY_COVERAGE),
     }
 
 
@@ -953,7 +1079,8 @@ def test_pin_net_collapse_detail_exact_kind_and_fields():
     # 且 kind/net/detail 逐字段精确。
     lines = PCB.read_text(encoding="utf-8").splitlines()
     lines = _replace_pad_net(lines, D1_PAD_2_ID, "$1N1")
-    result = check_pin_mapping(SCHEMATIC, _write_tmp(lines, ".epcb2"))
+    tmp = _write_tmp(lines, ".epcb2")
+    result = check_pin_mapping(SCHEMATIC, tmp)
     assert _error_kinds(result) == ["PIN_NET_COLLAPSE"], result["findings"]
     (finding,) = result["findings"]
     assert finding["kind"] == "PIN_NET_COLLAPSE"
@@ -967,6 +1094,13 @@ def test_pin_net_collapse_detail_exact_kind_and_fields():
     assert finding["message"] == (
         "器件 D1：焊盘 ['1', '2'] 同接同一网络 '$1N1'，两端被旁路"
     )
+    expected_finding = _expected_pin_net_collapse_finding()
+    assert finding == expected_finding
+    assert result["findings"] == [expected_finding]
+    assert result["summary"] == dict(
+        _EXPECTED_COLLAPSE_SUMMARY, by_kind={"PIN_NET_COLLAPSE": 1})
+    assert result["coverage"] == _EXPECTED_COLLAPSE_COVERAGE
+    assert result == _expected_collapse_result(tmp)
 
 
 def test_polarity_cathode_on_supply_detail_exact_kind_and_fields():
@@ -974,7 +1108,8 @@ def test_polarity_cathode_on_supply_detail_exact_kind_and_fields():
     # POLARITY_NET_SUSPECT，且 kind/net/detail 逐字段精确。
     lines = PCB.read_text(encoding="utf-8").splitlines()
     lines = _replace_pad_net(lines, D1_PAD_2_ID, "VCC")
-    result = check_pin_mapping(SCHEMATIC, _write_tmp(lines, ".epcb2"))
+    tmp = _write_tmp(lines, ".epcb2")
+    result = check_pin_mapping(SCHEMATIC, tmp)
     assert _error_kinds(result) == ["POLARITY_NET_SUSPECT"], result["findings"]
     (finding,) = result["findings"]
     assert finding["kind"] == "POLARITY_NET_SUSPECT"
@@ -988,6 +1123,14 @@ def test_polarity_cathode_on_supply_detail_exact_kind_and_fields():
         "reason": "cathode_on_supply_like_net",
     }
     assert result["summary"]["error_findings"] == 1
+    expected_finding = _expected_cathode_supply_finding()
+    assert finding == expected_finding
+    assert result["findings"] == [expected_finding]
+    assert result["summary"] == dict(
+        _EXPECTED_CATHODE_SUPPLY_SUMMARY,
+        by_kind={"POLARITY_NET_SUSPECT": 1})
+    assert result["coverage"] == _EXPECTED_CATHODE_SUPPLY_COVERAGE
+    assert result == _expected_cathode_supply_result(tmp)
 
 
 def test_polarity_net_suspect_detail_exact_kind_and_fields():
@@ -995,7 +1138,8 @@ def test_polarity_net_suspect_detail_exact_kind_and_fields():
     # 一条 POLARITY_NET_SUSPECT，且极性发现的 detail 逐字段精确。
     lines = SCHEMATIC.read_text(encoding="utf-8").splitlines()
     lines = _swap_pin_numbers(lines, D1_PART_ID, {"1": "2", "2": "1"})
-    result = check_pin_mapping(_write_tmp(lines, ".esch2"), PCB)
+    tmp = _write_tmp(lines, ".esch2")
+    result = check_pin_mapping(tmp, PCB)
     assert _error_kinds(result) == [
         "PIN_FUNCTION_MISMATCH",
         "PIN_FUNCTION_MISMATCH",
@@ -1017,6 +1161,14 @@ def test_polarity_net_suspect_detail_exact_kind_and_fields():
     assert finding["message"] == (
         "极性器件 D1：阳极引脚 2 接到 GND 类网络 'GND'"
     )
+    expected_findings = _expected_swap_d1_findings()
+    assert finding == expected_findings[2]
+    assert result["findings"] == expected_findings
+    assert result["summary"] == dict(
+        _EXPECTED_SWAP_D1_SUMMARY,
+        by_kind={"PIN_FUNCTION_MISMATCH": 2, "POLARITY_NET_SUSPECT": 1})
+    assert result["coverage"] == _EXPECTED_SWAP_D1_COVERAGE
+    assert result == _expected_swap_d1_result(tmp)
 
 
 def test_pin_function_mismatch_detail_exact_kind_and_fields():
