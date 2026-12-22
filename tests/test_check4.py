@@ -257,6 +257,15 @@ def test_deleting_bom_line_reports_missing_device():
         assert hits[0]["detail"] == {"designator": "R1", "source": "pcb"}
         extras = [f for f in result["findings"] if f["kind"] == "BOM_DEVICE_EXTRA"]
         assert len(extras) == 0, result["findings"]
+        expected_hit = {
+            "detail": {"designator": "R1", "source": "pcb"},
+            "kind": "BOM_DEVICE_MISSING",
+            "message": "BOM 中没有源工程器件 R1 的位号",
+            "net": None,
+            "x": None,
+            "y": None,
+        }
+        assert result["findings"] == [expected_hit]
     finally:
         shutil.rmtree(pack.parent, ignore_errors=True)
 
@@ -340,7 +349,25 @@ def test_small_pick_place_deviation_is_reported():
             "deviation_mm": 0.50043,
             "tolerance_mm": DEFAULT_TOLERANCE_MM,
         }
-        assert hits[0]["detail"]["deviation_mm"] == 0.50043
+        expected_hit = {
+            "detail": {
+                "designator": "D1",
+                "source_mm": [5.24957, -5.828015],
+                "file_mm": [5.75, -5.828],
+                "delta_x_mm": 0.50043,
+                "delta_y_mm": 1.5e-05,
+                "deviation_mm": 0.50043,
+                "tolerance_mm": DEFAULT_TOLERANCE_MM,
+            },
+            "kind": "PICKPLACE_POSITION_DEVIATION",
+            "message": (
+                "坐标文件中 D1 的位置偏离源工程（5.250,-5.828 mm → 5.750,-5.828 mm）"
+            ),
+            "net": None,
+            "x": 5.2495704,
+            "y": -5.828014759999999,
+        }
+        assert result["findings"] == [expected_hit]
     finally:
         shutil.rmtree(pack.parent, ignore_errors=True)
 
@@ -437,6 +464,15 @@ def test_extra_pick_place_designator_is_reported():
         assert hits[0]["detail"] == {"designator": "U99", "source": "pick_and_place"}
         missing = [f for f in result["findings"] if f["kind"] == "PICKPLACE_DEVICE_MISSING"]
         assert len(missing) == 0, result["findings"]
+        expected_hit = {
+            "detail": {"designator": "U99", "source": "pick_and_place"},
+            "kind": "PICKPLACE_DEVICE_EXTRA",
+            "message": "坐标文件中存在 U99，但源工程 PCB 没有该器件",
+            "net": None,
+            "x": None,
+            "y": None,
+        }
+        assert result["findings"] == [expected_hit]
     finally:
         shutil.rmtree(pack.parent, ignore_errors=True)
 
@@ -494,6 +530,23 @@ def test_shifted_top_pad_endpoint_in_copied_zip_is_reported():
             "pad": "2",
             "source_center_mm": [4.499559, -5.828066],
         }
+        assert hits[0] == {
+            "detail": {
+                "designator": "D1",
+                "layer": "TOP:Top Layer",
+                "match_mode": "pad-stroke-endpoints",
+                "nearest_distance_mm": 0.100001,
+                "nearest_gerber_endpoint_mm": [4.59956, -5.82807],
+                "net": "GND",
+                "pad": "2",
+                "source_center_mm": [4.499559, -5.828066],
+            },
+            "kind": "GERBER_PAD_MISSING",
+            "message": "顶层 Gerber 缺少 D1 2 焊盘（源中心 4.500,-5.828 mm）",
+            "net": "GND",
+            "x": 4.499559199999999,
+            "y": -5.82806556,
+        }
         assert len(extras) == 1, result["findings"]
         assert extras[0] == {
             "detail": {
@@ -509,6 +562,8 @@ def test_shifted_top_pad_endpoint_in_copied_zip_is_reported():
             "x": 4.59956,
             "y": -5.82807,
         }
+        assert result["summary"]["total_findings"] == 2
+        assert result["findings"] == [extras[0], hits[0]]
     finally:
         shutil.rmtree(pack.parent, ignore_errors=True)
 
@@ -546,6 +601,8 @@ def test_bottom_copper_pad_stroke_is_checked_after_layer_mapping():
             "x": 1.0,
             "y": 0.0,
         }
+        assert result["summary"]["total_findings"] == 1
+        assert result["findings"] == [extras[0]]
     finally:
         shutil.rmtree(pack.parent, ignore_errors=True)
 
@@ -627,6 +684,8 @@ def test_top_pad_findings_are_not_duplicated():
             "x": 4.59956,
             "y": -5.82807,
         }
+        assert result["summary"]["total_findings"] == 2
+        assert result["findings"] == [extras[0], missing[0]]
     finally:
         shutil.rmtree(pack.parent, ignore_errors=True)
 
