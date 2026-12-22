@@ -47,12 +47,48 @@ def test_multi_label_island_is_evidence_not_exoneration():
     assert _levels(findings) == ["HARD"], findings
     annotate_dispositions(findings, [first, second])
     detail = findings[0].detail
-    assert detail["co_island"] is True
-    assert detail["island_n_labels"] == 2
-    assert detail["island_size"] == 2
-    assert detail["multi_label_island"] is True
-    assert detail["disposition"] == check3.DISPOSITION_MULTI_LABEL_REVIEW
-    assert detail["disposition_predicate"]["island_distinct_labels"] == 2
+    assert detail == {
+        "center_a": [0.0, 0.0],
+        "center_b": [6.0, 0.0],
+        "clearance": 0.0,
+        "co_island": True,
+        "disposition": check3.DISPOSITION_MULTI_LABEL_REVIEW,
+        "disposition_changed": False,
+        "disposition_predicate": {
+            "containment_margin": None,
+            "contains_pour": False,
+            "foreign_fully_inside_pour": False,
+            "foreign_kind": "",
+            "island_connected": True,
+            "island_distinct_labels": 2,
+            "island_size": 2,
+            "pour_id": None,
+            "pour_keepout": 6.0,
+            "spacing_threshold": 6.0,
+        },
+        "disposition_rule": "MULTI_LABEL_CO_ISLAND_NOT_SAME_NET",
+        "disposition_tag": "multi_label_island_review",
+        "evidence_tags": ["multi_label_copper_island"],
+        "island_n_labels": 2,
+        "island_size": 2,
+        "kind_a": "PAD",
+        "kind_b": "PAD",
+        "layer_a": 1,
+        "layer_b": 1,
+        "layers_a": [1],
+        "layers_b": [1],
+        "level": "HARD",
+        "level_after": "HARD",
+        "level_before": "HARD",
+        "multi_label_island": True,
+        "net_a": "NET_A",
+        "net_b": "NET_B",
+        "pour_clearance": 6.0,
+        "pour_outline_unresolved": False,
+        "primitive_id_a": "a",
+        "primitive_id_b": "b",
+        "threshold": 6.0,
+    }
     assert findings[0].level == "HARD", "island membership must not soften the level"
 
 
