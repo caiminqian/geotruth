@@ -220,21 +220,6 @@ def test_wire_endpoint_near_miss_detail_exact_kind_and_fields():
             "（疑似差一点没连上）"
         ),
     }
-    assert serialized == {
-        "kind": "WIRE_ENDPOINT_NEAR_MISS",
-        "net": None,
-        "x": 325.0,
-        "y": 300.0,
-        "detail": {
-            "wire_id": "502da926e2406f5c",
-            "target": [320.0, 300.0],
-            "distance": 5.0,
-        },
-        "message": (
-            "导线端点 (325,300) 距连接点 (320,300) 仅 5.0 单位却未接上"
-            "（疑似差一点没连上）"
-        ),
-    }
 
 
 def test_pin_unconnected_detail_exact_kind_and_fields():
@@ -263,20 +248,6 @@ def test_pin_unconnected_detail_exact_kind_and_fields():
     assert serialized["message"] == (
         "器件 R1 有引脚在 (280,300) 未落在任何导线段上"
     )
-    assert serialized == {
-        "kind": "PIN_UNCONNECTED",
-        "net": None,
-        "x": 280.0,
-        "y": 300.0,
-        "detail": {
-            "designator": "R1",
-            "part_id": "0603WAF1002T5E.1",
-            "component_id": "082aed1b23535510",
-        },
-        "message": (
-            "器件 R1 有引脚在 (280,300) 未落在任何导线段上"
-        ),
-    }
     assert serialized == {
         "kind": "PIN_UNCONNECTED",
         "net": None,
@@ -347,6 +318,16 @@ def test_floating_wire_detail_exact_kind_and_fields():
     assert serialized["message"] == (
         "导线分量上既无器件引脚也无网络标号（悬空导线）"
     )
+    assert serialized == {
+        "kind": "FLOATING_WIRE",
+        "net": None,
+        "x": None,
+        "y": None,
+        "detail": {"wire_ids": ["floatwire0000001"]},
+        "message": (
+            "导线分量上既无器件引脚也无网络标号（悬空导线）"
+        ),
+    }
 
 
 def test_net_flag_unattached_detail_exact_kind_and_fields():
@@ -374,6 +355,17 @@ def test_net_flag_unattached_detail_exact_kind_and_fields():
         "网络标号 VCC 在 (280,300) 未落在任何导线段上"
         "——仅与引脚坐标重合不构成连接"
     )
+    assert serialized == {
+        "kind": "NET_FLAG_UNATTACHED",
+        "net": "VCC",
+        "x": 280.0,
+        "y": 300.0,
+        "detail": {"component_id": "d28a8ade45cd0fed"},
+        "message": (
+            "网络标号 VCC 在 (280,300) 未落在任何导线段上"
+            "——仅与引脚坐标重合不构成连接"
+        ),
+    }
 
 
 if __name__ == "__main__":
