@@ -98,7 +98,7 @@ def test_larger_threshold_reports_real_spacing_violation():
     assert hit.level == "HARD"
     assert hit.net == "$1N1"
     assert (hit.x, hit.y) == (200.0, -185.0)
-    assert hit.detail == {
+    expected_detail = {
         "kind_a": "VIA",
         "primitive_id_a": "521e6f62e8a0c5d3",
         "net_a": "$1N1",
@@ -141,10 +141,24 @@ def test_larger_threshold_reports_real_spacing_violation():
         "island_size": None,
         "multi_label_island": False,
         "pour_outline_unresolved": False,
-    }, hit.detail
+    }
+    assert hit.detail == expected_detail, hit.detail
     assert hit.message == (
         "异网间距 9.569 mil 小于阈值 10 mil：'$1N1' 的 VIA 与 'GND' 的 PAD"
     ), hit.message
+    expected_hit = {
+        "kind": "SPACING_VIOLATION",
+        "message": (
+            "异网间距 9.569 mil 小于阈值 10 mil：'$1N1' 的 VIA 与 'GND' 的 PAD"
+        ),
+        "net": "$1N1",
+        "x": 200.0,
+        "y": -185.0,
+        "detail": expected_detail,
+        "level": "HARD",
+    }
+    assert hit.to_dict() == expected_hit, hit.to_dict()
+    assert [f.to_dict() for f in findings] == [expected_hit], findings
 
 
 def test_thick_foreign_line_is_copper_contact_not_wider_spacing():
@@ -165,7 +179,7 @@ def test_thick_foreign_line_is_copper_contact_not_wider_spacing():
     assert f.net == "A"
     assert f.x == 5.0
     assert f.y == 0.0
-    assert f.detail == {
+    expected_detail = {
         "kind_a": "LINE",
         "primitive_id_a": "a",
         "net_a": "A",
@@ -183,10 +197,22 @@ def test_thick_foreign_line_is_copper_contact_not_wider_spacing():
         "level": "HARD",
         "level_before": "HARD",
         "pour_clearance": 6.0,
-    }, f.detail
+    }
+    assert f.detail == expected_detail, f.detail
     assert f.message == (
         "异网元素 LINE 'A' 与 LINE 'B' 接触/重叠（间距 -1 mil）"
     ), f.message
+    expected_hit = {
+        "kind": "FOREIGN_NET_SHORT",
+        "message": "异网元素 LINE 'A' 与 LINE 'B' 接触/重叠（间距 -1 mil）",
+        "net": "A",
+        "x": 5.0,
+        "y": 0.0,
+        "detail": expected_detail,
+        "level": "HARD",
+    }
+    assert f.to_dict() == expected_hit, f.to_dict()
+    assert [x.to_dict() for x in findings] == [expected_hit], findings
 
 
 def test_spacing_clearance_is_reduced_by_half_widths():
@@ -212,7 +238,7 @@ def test_spacing_clearance_is_reduced_by_half_widths():
     assert serialized["net"] == "A"
     assert serialized["x"] == 5.0
     assert serialized["y"] == 0.0
-    assert serialized["detail"] == {
+    expected_detail = {
         "kind_a": "LINE",
         "primitive_id_a": "a",
         "net_a": "A",
@@ -231,9 +257,21 @@ def test_spacing_clearance_is_reduced_by_half_widths():
         "level_before": "HARD",
         "pour_clearance": 6.0,
     }
+    assert serialized["detail"] == expected_detail
     assert serialized["message"] == (
         "异网间距 5.000 mil 小于阈值 6 mil：'A' 的 LINE 与 'B' 的 LINE"
     )
+    expected_serialized = {
+        "kind": "SPACING_VIOLATION",
+        "message": "异网间距 5.000 mil 小于阈值 6 mil：'A' 的 LINE 与 'B' 的 LINE",
+        "net": "A",
+        "x": 5.0,
+        "y": 0.0,
+        "detail": expected_detail,
+        "level": "HARD",
+    }
+    assert serialized == expected_serialized, serialized
+    assert [x.to_dict() for x in findings] == [expected_serialized], findings
 
     # Moving the lines apart to a 7 mil copper gap opens the 6 mil gate
     # and must report no findings at all.
