@@ -94,6 +94,56 @@ def test_line_crossing_annular_copper_is_a_short():
     findings = scan_elements([pad, line], 6, 6)
     assert len(findings) == 1, findings
     assert findings[0].kind == "FOREIGN_NET_SHORT", findings
+    assert findings[0].to_dict() == {
+        "kind": "FOREIGN_NET_SHORT",
+        "message": "异网元素 PAD 'GND' 与 LINE 'SIG' 接触/重叠（间距 -2 mil）",
+        "net": "GND",
+        "x": 0.0,
+        "y": 0.0,
+        "detail": {
+            "kind_a": "PAD",
+            "primitive_id_a": "pad",
+            "net_a": "GND",
+            "layer_a": 1,
+            "layers_a": [1],
+            "center_a": [0.0, 0.0],
+            "kind_b": "LINE",
+            "primitive_id_b": "line",
+            "net_b": "SIG",
+            "layer_b": 1,
+            "layers_b": [1],
+            "center_b": [0.0, 10.5],
+            "clearance": -2.0,
+            "threshold": 6.0,
+            "level": "HARD",
+            "level_before": "HARD",
+            "pour_clearance": 6.0,
+            "co_island": True,
+            "island_n_labels": 2,
+            "island_size": 2,
+            "multi_label_island": True,
+            "pour_outline_unresolved": False,
+            "evidence_tags": ["multi_label_copper_island"],
+            "disposition": "multi_label_island_review",
+            "disposition_tag": "multi_label_island_review",
+            "disposition_rule": "MULTI_LABEL_CO_ISLAND_NOT_SAME_NET",
+            "disposition_predicate": {
+                "island_connected": True,
+                "island_distinct_labels": 2,
+                "island_size": 2,
+                "contains_pour": False,
+                "pour_id": None,
+                "foreign_kind": "",
+                "foreign_fully_inside_pour": False,
+                "containment_margin": None,
+                "pour_keepout": 6.0,
+                "spacing_threshold": 6.0,
+            },
+            "disposition_changed": False,
+            "level_after": "HARD",
+        },
+        "level": "HARD",
+    }, findings
 
 
 def test_line_in_hole_close_to_copper_is_spacing_not_short():
@@ -108,6 +158,56 @@ def test_line_in_hole_close_to_copper_is_spacing_not_short():
     assert len(findings) == 1, findings
     assert findings[0].kind == "SPACING_VIOLATION", findings
     assert findings[0].detail["clearance"] == 0.084, findings
+    assert findings[0].to_dict() == {
+        "kind": "SPACING_VIOLATION",
+        "message": "异网间距 0.084 mil 小于阈值 6 mil：'GND' 的 PAD 与 'SIG' 的 LINE",
+        "net": "GND",
+        "x": 0.0,
+        "y": 0.0,
+        "detail": {
+            "kind_a": "PAD",
+            "primitive_id_a": "pad",
+            "net_a": "GND",
+            "layer_a": 1,
+            "layers_a": [1],
+            "center_a": [0.0, 0.0],
+            "kind_b": "LINE",
+            "primitive_id_b": "line",
+            "net_b": "SIG",
+            "layer_b": 1,
+            "layers_b": [1],
+            "center_b": [0.0, 7.9],
+            "clearance": 0.084,
+            "threshold": 6.0,
+            "level": "HARD",
+            "level_before": "HARD",
+            "pour_clearance": 6.0,
+            "co_island": False,
+            "island_n_labels": None,
+            "island_size": None,
+            "multi_label_island": False,
+            "pour_outline_unresolved": False,
+            "evidence_tags": [],
+            "disposition": "foreign_net_hard",
+            "disposition_tag": "foreign_net_hard",
+            "disposition_rule": "FOREIGN_NET_GEOMETRIC_CONTACT_OR_SPACING",
+            "disposition_predicate": {
+                "island_connected": False,
+                "island_distinct_labels": None,
+                "island_size": None,
+                "contains_pour": False,
+                "pour_id": None,
+                "foreign_kind": "",
+                "foreign_fully_inside_pour": False,
+                "containment_margin": None,
+                "pour_keepout": 6.0,
+                "spacing_threshold": 6.0,
+            },
+            "disposition_changed": False,
+            "level_after": "HARD",
+        },
+        "level": "HARD",
+    }, findings
 
 
 def test_line_envelope_crossing_inner_copper_ring_is_a_short():
