@@ -451,7 +451,37 @@ def test_top_pad_findings_are_not_duplicated():
         extras = [f for f in result["findings"] if f["kind"] == "GERBER_PAD_EXTRA"]
         assert len(missing) == 1, result["findings"]
         assert len(extras) == 1, result["findings"]
-        assert all(f["detail"]["layer"].startswith("TOP:") for f in missing + extras)
+        assert missing[0] == {
+            "detail": {
+                "designator": "D1",
+                "layer": "TOP:Top Layer",
+                "match_mode": "pad-stroke-endpoints",
+                "nearest_distance_mm": 0.100001,
+                "nearest_gerber_endpoint_mm": [4.59956, -5.82807],
+                "net": "GND",
+                "pad": "2",
+                "source_center_mm": [4.499559, -5.828066],
+            },
+            "kind": "GERBER_PAD_MISSING",
+            "message": "顶层 Gerber 缺少 D1 2 焊盘（源中心 4.500,-5.828 mm）",
+            "net": "GND",
+            "x": 4.499559199999999,
+            "y": -5.82806556,
+        }
+        assert extras[0] == {
+            "detail": {
+                "layer": "TOP:Top Layer",
+                "match_mode": "pad-stroke-endpoints",
+                "nearest_source_distance_mm": 0.100001,
+                "point_mm": [4.59956, -5.82807],
+                "source": "gerber",
+            },
+            "kind": "GERBER_PAD_EXTRA",
+            "message": "顶层 Gerber Pad stroke 端点没有对应的源工程焊盘（4.600,-5.828 mm）",
+            "net": None,
+            "x": 4.59956,
+            "y": -5.82807,
+        }
     finally:
         shutil.rmtree(pack.parent, ignore_errors=True)
 
