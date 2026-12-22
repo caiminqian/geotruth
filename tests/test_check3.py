@@ -706,6 +706,63 @@ def test_wide_tracks_beyond_centerline_bbox_still_use_the_copper_envelope():
     findings = scan_elements([top, bottom], 6.0, 6.0)
     assert len(findings) == 1, findings
     assert findings[0].kind == "FOREIGN_NET_SHORT", findings
+    expected_detail = {
+        "kind_a": "LINE",
+        "primitive_id_a": "top",
+        "net_a": "NET_A",
+        "layer_a": 1,
+        "layers_a": [1],
+        "center_a": [5.0, 0.0],
+        "kind_b": "LINE",
+        "primitive_id_b": "bottom",
+        "net_b": "NET_B",
+        "layer_b": 1,
+        "layers_b": [1],
+        "center_b": [5.0, 30.0],
+        "clearance": 0.0,
+        "threshold": 6.0,
+        "pour_clearance": 6.0,
+        "level": "HARD",
+        "level_before": "HARD",
+        "level_after": "HARD",
+        "disposition": "multi_label_island_review",
+        "disposition_rule": "MULTI_LABEL_CO_ISLAND_NOT_SAME_NET",
+        "disposition_tag": "multi_label_island_review",
+        "disposition_changed": False,
+        "disposition_predicate": {
+            "contains_pour": False,
+            "foreign_fully_inside_pour": False,
+            "foreign_kind": "",
+            "pour_id": None,
+            "pour_keepout": 6.0,
+            "spacing_threshold": 6.0,
+            "containment_margin": None,
+            "island_connected": True,
+            "island_distinct_labels": 2,
+            "island_size": 2,
+        },
+        "co_island": True,
+        "evidence_tags": ["multi_label_copper_island"],
+        "island_n_labels": 2,
+        "island_size": 2,
+        "multi_label_island": True,
+        "pour_outline_unresolved": False,
+    }
+    expected_serialized = {
+        "kind": "FOREIGN_NET_SHORT",
+        "level": "HARD",
+        "net": "NET_A",
+        "x": 5.0,
+        "y": 0.0,
+        "detail": expected_detail,
+        "message": (
+            "异网元素 LINE 'NET_A' 与 LINE 'NET_B' 接触/重叠（间距 0 mil）"
+        ),
+    }
+    assert findings[0].detail == expected_detail, findings[0].detail
+    assert findings[0].message == expected_serialized["message"], findings[0].message
+    assert findings[0].to_dict() == expected_serialized, findings[0].to_dict()
+    assert [f.to_dict() for f in findings] == [expected_serialized], findings
 
 
 def test_spacing_bands_split_foreign_clearance_at_four_and_six_mil():
@@ -728,6 +785,124 @@ def test_spacing_bands_split_foreign_clearance_at_four_and_six_mil():
     assert summary["over_6_mil"] == 0, summary
     assert summary["foreign_short"] == 0, summary
     assert summary["foreign_total"] == 2, summary
+    expected_below_detail = {
+        "kind_a": "LINE",
+        "primitive_id_a": "below",
+        "net_a": "A",
+        "layer_a": 1,
+        "layers_a": [1],
+        "center_a": [5.0, 0.0],
+        "kind_b": "LINE",
+        "primitive_id_b": "below_partner",
+        "net_b": "B",
+        "layer_b": 1,
+        "layers_b": [1],
+        "center_b": [5.0, 5.0],
+        "clearance": 3.0,
+        "threshold": 6.0,
+        "pour_clearance": 6.0,
+        "level": "HARD",
+        "level_before": "HARD",
+        "level_after": "HARD",
+        "disposition": "foreign_net_hard",
+        "disposition_rule": "FOREIGN_NET_GEOMETRIC_CONTACT_OR_SPACING",
+        "disposition_tag": "foreign_net_hard",
+        "disposition_changed": False,
+        "disposition_predicate": {
+            "contains_pour": False,
+            "foreign_fully_inside_pour": False,
+            "foreign_kind": "",
+            "pour_id": None,
+            "pour_keepout": 6.0,
+            "spacing_threshold": 6.0,
+            "containment_margin": None,
+            "island_connected": False,
+            "island_distinct_labels": None,
+            "island_size": None,
+        },
+        "co_island": False,
+        "evidence_tags": [],
+        "island_n_labels": None,
+        "island_size": None,
+        "multi_label_island": False,
+        "pour_outline_unresolved": False,
+    }
+    expected_below = {
+        "kind": "SPACING_VIOLATION",
+        "level": "HARD",
+        "net": "A",
+        "x": 5.0,
+        "y": 0.0,
+        "detail": expected_below_detail,
+        "message": (
+            "异网间距 3.000 mil 小于阈值 6 mil：'A' 的 LINE 与 'B' 的 LINE"
+        ),
+    }
+    expected_band_detail = {
+        "kind_a": "LINE",
+        "primitive_id_a": "band",
+        "net_a": "C",
+        "layer_a": 1,
+        "layers_a": [1],
+        "center_a": [5.0, 30.0],
+        "kind_b": "LINE",
+        "primitive_id_b": "band_partner",
+        "net_b": "D",
+        "layer_b": 1,
+        "layers_b": [1],
+        "center_b": [5.0, 37.0],
+        "clearance": 5.0,
+        "threshold": 6.0,
+        "pour_clearance": 6.0,
+        "level": "HARD",
+        "level_before": "HARD",
+        "level_after": "HARD",
+        "disposition": "foreign_net_hard",
+        "disposition_rule": "FOREIGN_NET_GEOMETRIC_CONTACT_OR_SPACING",
+        "disposition_tag": "foreign_net_hard",
+        "disposition_changed": False,
+        "disposition_predicate": {
+            "contains_pour": False,
+            "foreign_fully_inside_pour": False,
+            "foreign_kind": "",
+            "pour_id": None,
+            "pour_keepout": 6.0,
+            "spacing_threshold": 6.0,
+            "containment_margin": None,
+            "island_connected": False,
+            "island_distinct_labels": None,
+            "island_size": None,
+        },
+        "co_island": False,
+        "evidence_tags": [],
+        "island_n_labels": None,
+        "island_size": None,
+        "multi_label_island": False,
+        "pour_outline_unresolved": False,
+    }
+    expected_band = {
+        "kind": "SPACING_VIOLATION",
+        "level": "HARD",
+        "net": "C",
+        "x": 5.0,
+        "y": 30.0,
+        "detail": expected_band_detail,
+        "message": (
+            "异网间距 5.000 mil 小于阈值 6 mil：'C' 的 LINE 与 'D' 的 LINE"
+        ),
+    }
+    expected_summary = {
+        "lt_4_mil": 1,
+        "4_to_6_mil": 1,
+        "over_6_mil": 0,
+        "foreign_short": 0,
+        "foreign_total": 2,
+    }
+    assert summary == expected_summary, summary
+    assert findings[0].to_dict() == expected_below, findings[0].to_dict()
+    assert findings[1].to_dict() == expected_band, findings[1].to_dict()
+    assert [f.to_dict() for f in findings] == [
+        expected_below, expected_band], findings
 
 
 def test_spacing_bands_do_not_absorb_other_dispositions():
@@ -742,6 +917,72 @@ def test_spacing_bands_do_not_absorb_other_dispositions():
     assert summary["4_to_6_mil"] == 0, summary
     assert summary["foreign_short"] == 0, summary
     assert summary["over_6_mil"] == 0, summary
+    expected_detail = {
+        "kind_a": "PAD",
+        "primitive_id_a": "left",
+        "net_a": "NET_A",
+        "layer_a": 1,
+        "layers_a": [1],
+        "center_a": [0.0, 0.0],
+        "kind_b": "PAD",
+        "primitive_id_b": "right",
+        "net_b": "NET_B",
+        "layer_b": 1,
+        "layers_b": [1],
+        "center_b": [6.0, 0.0],
+        "clearance": 0.0,
+        "threshold": 6.0,
+        "pour_clearance": 6.0,
+        "level": "HARD",
+        "level_before": "HARD",
+        "level_after": "HARD",
+        "disposition": "multi_label_island_review",
+        "disposition_rule": "MULTI_LABEL_CO_ISLAND_NOT_SAME_NET",
+        "disposition_tag": "multi_label_island_review",
+        "disposition_changed": False,
+        "disposition_predicate": {
+            "contains_pour": False,
+            "foreign_fully_inside_pour": False,
+            "foreign_kind": "",
+            "pour_id": None,
+            "pour_keepout": 6.0,
+            "spacing_threshold": 6.0,
+            "containment_margin": None,
+            "island_connected": True,
+            "island_distinct_labels": 2,
+            "island_size": 2,
+        },
+        "co_island": True,
+        "evidence_tags": ["multi_label_copper_island"],
+        "island_n_labels": 2,
+        "island_size": 2,
+        "multi_label_island": True,
+        "pour_outline_unresolved": False,
+    }
+    expected_serialized = {
+        "kind": "FOREIGN_NET_SHORT",
+        "level": "HARD",
+        "net": "NET_A",
+        "x": 0.0,
+        "y": 0.0,
+        "detail": expected_detail,
+        "message": (
+            "异网元素 PAD 'NET_A' 与 PAD 'NET_B' 接触/重叠（间距 0 mil）"
+        ),
+    }
+    expected_summary = {
+        "lt_4_mil": 0,
+        "4_to_6_mil": 0,
+        "over_6_mil": 0,
+        "foreign_short": 0,
+        "foreign_total": 0,
+    }
+    assert summary == expected_summary, summary
+    assert len(findings) == 1, findings
+    assert findings[0].detail == expected_detail, findings[0].detail
+    assert findings[0].message == expected_serialized["message"], findings[0].message
+    assert findings[0].to_dict() == expected_serialized, findings[0].to_dict()
+    assert [f.to_dict() for f in findings] == [expected_serialized], findings
 
 
 def test_cli_check3_returns_findings_and_summary():
