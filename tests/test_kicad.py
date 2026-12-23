@@ -92,6 +92,7 @@ def test_parse_inventory_counts():
     assert [t.identifier for t in accident.traces] == [f"segment:{i}" for i in range(1, 14)]
     assert [t.identifier for t in fixed.traces] == [f"segment:{i}" for i in range(1, 9)]
     assert sorted(set(p.net for p in accident.pads)) == ["3V3", "GND", "SCL", "SDA"]
+    assert [(p.footprint, p.id, p.net) for p in fixed.pads] == [("SHT40-MOD-4P-2.54", "1", "3V3"), ("SHT40-MOD-4P-2.54", "2", "GND"), ("SHT40-MOD-4P-2.54", "3", "SDA"), ("SHT40-MOD-4P-2.54", "4", "SCL"), ("J1-4P-TH-2.54", "1", "GND"), ("J1-4P-TH-2.54", "2", "3V3"), ("J1-4P-TH-2.54", "3", "SDA"), ("J1-4P-TH-2.54", "4", "SCL")]
 
 
 def test_pad_position_net_layer_and_drill():
@@ -176,6 +177,7 @@ def test_to_check3_elements_has_expected_primitives_and_counts():
 
 def test_accident_board_reports_foreign_net_short():
     findings = kicad.check_kicad_pcb(ACCIDENT)
+    assert [(f.kind, f.level, f.detail["clearance"]) for f in findings] == [("SPACING_VIOLATION", "HARD", 3.937), ("FOREIGN_NET_SHORT", "HARD", -15.748)]
     assert findings, "事故版必须至少报出一条几何短路/间距 HARD"
     assert [(f.kind, f.level) for f in findings] == [
         ("SPACING_VIOLATION", "HARD"),
