@@ -152,6 +152,10 @@ def test_parse_inventory_counts():
     assert (_empty.pads, _empty.traces, _empty.vias, _empty.layers, _empty.nets, _empty.version, _empty.generator) == ((), (), (), (), {}, "", "")
     assert _empty.copper_layer_ids == () and _empty.copper_layer_names == ()
     assert _empty.nets_used() == ()
+    assert kicad.Point(1.5, -2.5).as_tuple() == (1.5, -2.5)
+    assert kicad.KiCadLayer(0, "F.Cu", "signal").is_copper is True
+    assert kicad.KiCadLayer(36, "B.SilkS", "user").is_copper is False
+    assert kicad.KiCadLayer(44, "Edge.Cuts", "user").is_copper is False
 
 
 def test_pad_position_net_layer_and_drill():
