@@ -136,6 +136,10 @@ def test_parse_inventory_counts():
     assert accident.nets == {0: "", 1: "GND", 2: "3V3", 3: "SDA", 4: "SCL"}
     assert (fixed.version, fixed.generator, fixed.vias) == ("20211014", "sht40-mod-fpc-gen", ())
     assert (accident.version, accident.generator, accident.vias) == ("20211014", "sht40-fpc-gen", ())
+    assert [(layer.id, layer.name, layer.kind) for layer in fixed.layers] == [(0, "F.Cu", "signal"), (31, "B.Cu", "signal"), (36, "B.SilkS", "user"), (37, "F.SilkS", "user"), (38, "B.Mask", "user"), (39, "F.Mask", "user"), (40, "Dwgs.User", "user"), (41, "Cmts.User", "user"), (42, "Eco1.User", "user"), (43, "Eco2.User", "user"), (44, "Edge.Cuts", "user")]
+    assert [(layer.id, layer.name, layer.kind) for layer in accident.layers] == [(0, "F.Cu", "signal"), (31, "B.Cu", "signal"), (36, "B.SilkS", "user"), (37, "F.SilkS", "user"), (38, "B.Mask", "user"), (39, "F.Mask", "user"), (40, "Dwgs.User", "user"), (41, "Cmts.User", "user"), (42, "Eco1.User", "user"), (43, "Eco2.User", "user"), (44, "Edge.Cuts", "user")]
+    assert (fixed.copper_layer_ids, fixed.nets_used()) == ((0, 31), ("3V3", "GND", "SCL", "SDA"))
+    assert (accident.copper_layer_ids, accident.nets_used()) == ((0, 31), ("3V3", "GND", "SCL", "SDA"))
 
 
 def test_pad_position_net_layer_and_drill():
