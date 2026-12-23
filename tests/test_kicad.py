@@ -148,6 +148,10 @@ def test_parse_inventory_counts():
     assert (len(accident.pads), len(accident.traces), len(accident.vias), len(accident.layers), len(accident.nets)) == (10, 13, 0, 11, 5)
     assert [layer.is_copper for layer in fixed.layers] == [True, True] + [False] * 9
     assert [layer.is_copper for layer in accident.layers] == [True, True] + [False] * 9
+    _empty = kicad.KicadBoard()
+    assert (_empty.pads, _empty.traces, _empty.vias, _empty.layers, _empty.nets, _empty.version, _empty.generator) == ((), (), (), (), {}, "", "")
+    assert _empty.copper_layer_ids == () and _empty.copper_layer_names == ()
+    assert _empty.nets_used() == ()
 
 
 def test_pad_position_net_layer_and_drill():
