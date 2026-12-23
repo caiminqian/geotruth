@@ -149,6 +149,20 @@ def test_to_check3_elements_has_expected_primitives_and_counts():
                        ("Polygon", "PAD"): 6,
                        ("Circle", "PAD"): 4,
                    })
+    assert len(elements) == 23
+    assert Counter((type(e).__name__, e.kind) for e in elements) == Counter({
+        ("Segment", "LINE"): 13,
+        ("Polygon", "PAD"): 6,
+        ("Circle", "PAD"): 4,
+    })
+    assert [e.primitive_id for e in elements] == [
+        "pad:SHT40-DFN-4:1", "pad:SHT40-DFN-4:2", "pad:SHT40-DFN-4:3",
+        "pad:SHT40-DFN-4:4", "pad:C-0603:1", "pad:C-0603:2",
+        "pad:J1-4P-TH-2.54:1", "pad:J1-4P-TH-2.54:2", "pad:J1-4P-TH-2.54:3",
+        "pad:J1-4P-TH-2.54:4", "segment:1", "segment:2", "segment:3",
+        "segment:4", "segment:5", "segment:6", "segment:7", "segment:8",
+        "segment:9", "segment:10", "segment:11", "segment:12", "segment:13",
+    ]
 
 
 # ---------------------------------------------------------------------------
