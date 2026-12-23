@@ -163,6 +163,9 @@ def test_parse_inventory_counts():
     v = kicad.Via(center=kicad.Point(1.0, 2.0), diameter_mm=0.6, net="GND", net_number=1)
     assert (v.layer_names, v.copper_layer_ids, v.drill_mm) == ((), (), None)
     assert (kicad.MIL_PER_MM, kicad.COPPER_TRACKS, kicad.CENTRELINE_TRACKS) == (39.37007874015748, "copper", "centerline")
+    assert kicad.Trace(start=kicad.Point(0.0, 0.0), end=kicad.Point(1.0, 0.0), width_mm=0.25, net="GND", net_number=1, layer="F.Cu", layer_id=0).identifier == ""
+    assert (kicad.KiCadLayer(2, "In1.Cu", "signal").is_copper, kicad.KiCadLayer(31, "B.Cu", "signal").is_copper) == (True, True)
+    assert (kicad.Point(1.5, -2.5).x, kicad.Point(1.5, -2.5).y) == (1.5, -2.5)
 
 
 def test_pad_position_net_layer_and_drill():
