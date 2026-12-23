@@ -124,14 +124,17 @@ def test_trace_geometry_width_and_net():
     gnd = _trace(accident, "GND", (6.5, 5.5), (32.54, 5.5))
     assert _close(gnd.width_mm, 0.30)
     assert gnd.layer == "F.Cu" and gnd.layer_id == 0
+    assert gnd == kicad.Trace(start=kicad.Point(x=6.5, y=5.5), end=kicad.Point(x=32.54, y=5.5), width_mm=0.3, net='GND', net_number=1, layer='F.Cu', layer_id=0, identifier='segment:4')
 
     sda = _trace(accident, "SDA", (35.08, 4.0), (35.08, 6.0))
     assert _close(sda.width_mm, 0.25)
+    assert sda == kicad.Trace(start=kicad.Point(x=35.08, y=4.0), end=kicad.Point(x=35.08, y=6.0), width_mm=0.25, net='SDA', net_number=3, layer='F.Cu', layer_id=0, identifier='segment:3')
 
     fixed = kicad.parse_kicad_pcb(FIXED)
     gnd = _trace(fixed, "GND", (29.0, 6.73), (44.0, 6.73))
     assert _close(gnd.width_mm, 0.30)
     assert gnd.layer_id == 0
+    assert gnd == kicad.Trace(start=kicad.Point(x=29.0, y=6.73), end=kicad.Point(x=44.0, y=6.73), width_mm=0.3, net='GND', net_number=1, layer='F.Cu', layer_id=0, identifier='segment:3')
 
 
 def test_to_check3_elements_has_expected_primitives_and_counts():
