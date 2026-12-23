@@ -126,6 +126,8 @@ def test_parse_inventory_counts():
     assert [p.id for p in accident.pads] == ["1", "2", "3", "4", "1", "2", "1", "2", "3", "4"]
     assert [(p.at.x, p.at.y) for p in fixed.pads] == [(29.0, 4.19), (29.0, 6.73), (29.0, 9.27), (29.0, 11.81), (44.0, 8.0), (46.54, 8.0), (49.08, 8.0), (51.62, 8.0)]
     assert [(p.at.x, p.at.y) for p in accident.pads] == [(5.5, 5.5), (5.5, 6.5), (6.5, 6.5), (6.5, 5.5), (9.2, 6.0), (10.8, 6.0), (30.0, 6.0), (32.54, 6.0), (35.08, 6.0), (37.62, 6.0)]
+    assert [(p.footprint_at.x, p.footprint_at.y) for p in fixed.pads] == [(0.0, 0.0)] * 8
+    assert [(p.footprint_at.x, p.footprint_at.y) for p in accident.pads] == [(6.0, 6.0)] * 4 + [(10.0, 6.0)] * 2 + [(33.81, 6.0)] * 4
 
 
 def test_pad_position_net_layer_and_drill():
