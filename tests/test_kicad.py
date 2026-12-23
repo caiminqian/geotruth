@@ -140,6 +140,10 @@ def test_parse_inventory_counts():
     assert [(layer.id, layer.name, layer.kind) for layer in accident.layers] == [(0, "F.Cu", "signal"), (31, "B.Cu", "signal"), (36, "B.SilkS", "user"), (37, "F.SilkS", "user"), (38, "B.Mask", "user"), (39, "F.Mask", "user"), (40, "Dwgs.User", "user"), (41, "Cmts.User", "user"), (42, "Eco1.User", "user"), (43, "Eco2.User", "user"), (44, "Edge.Cuts", "user")]
     assert (fixed.copper_layer_ids, fixed.nets_used()) == ((0, 31), ("3V3", "GND", "SCL", "SDA"))
     assert (accident.copper_layer_ids, accident.nets_used()) == ((0, 31), ("3V3", "GND", "SCL", "SDA"))
+    assert fixed.segments is fixed.traces
+    assert accident.segments is accident.traces
+    assert (type(fixed.pads), type(fixed.traces), type(fixed.layers), type(fixed.nets)) == (tuple, tuple, tuple, dict)
+    assert (type(accident.pads), type(accident.traces), type(accident.layers), type(accident.nets)) == (tuple, tuple, tuple, dict)
 
 
 def test_pad_position_net_layer_and_drill():
