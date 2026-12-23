@@ -93,6 +93,9 @@ def test_parse_inventory_counts():
     assert [t.identifier for t in fixed.traces] == [f"segment:{i}" for i in range(1, 9)]
     assert sorted(set(p.net for p in accident.pads)) == ["3V3", "GND", "SCL", "SDA"]
     assert [(p.footprint, p.id, p.net) for p in fixed.pads] == [("SHT40-MOD-4P-2.54", "1", "3V3"), ("SHT40-MOD-4P-2.54", "2", "GND"), ("SHT40-MOD-4P-2.54", "3", "SDA"), ("SHT40-MOD-4P-2.54", "4", "SCL"), ("J1-4P-TH-2.54", "1", "GND"), ("J1-4P-TH-2.54", "2", "3V3"), ("J1-4P-TH-2.54", "3", "SDA"), ("J1-4P-TH-2.54", "4", "SCL")]
+    assert [(p.footprint, p.id, p.net) for p in accident.pads] == [("SHT40-DFN-4", "1", "SDA"), ("SHT40-DFN-4", "2", "SCL"), ("SHT40-DFN-4", "3", "3V3"), ("SHT40-DFN-4", "4", "GND"), ("C-0603", "1", "3V3"), ("C-0603", "2", "GND"), ("J1-4P-TH-2.54", "1", "3V3"), ("J1-4P-TH-2.54", "2", "GND"), ("J1-4P-TH-2.54", "3", "SDA"), ("J1-4P-TH-2.54", "4", "SCL")]
+    assert [t.net for t in fixed.traces] == ["3V3", "3V3", "GND", "GND", "SDA", "SDA", "SCL", "SCL"]
+    assert [t.net for t in accident.traces] == ["SDA", "SDA", "SDA", "GND", "GND", "3V3", "3V3", "3V3", "SCL", "SCL", "SCL", "3V3", "GND"]
 
 
 def test_pad_position_net_layer_and_drill():
