@@ -98,21 +98,25 @@ def test_pad_position_net_layer_and_drill():
     assert u1.net == "SDA" and u1.net_number == 3
     assert u1.copper_layer_ids == (0,)
     assert u1.drill is None
+    assert u1 == kicad.Pad(id='1', shape='rect', at=kicad.Point(x=5.5, y=5.5), size=(0.4, 0.5), drill=None, net='SDA', net_number=3, layer_names=('F.Cu', 'F.Paste', 'F.Mask'), copper_layer_ids=(0,), copper_layer_names=('F.Cu',), footprint='SHT40-DFN-4', footprint_at=kicad.Point(x=6.0, y=6.0), footprint_angle=0.0, pad_angle=0.0)
 
     j1 = _pad(accident, "J1-4P-TH-2.54", "1")
     assert _point_close(j1.at, kicad.Point(30.0, 6.0))
     assert j1.net == "3V3" and _close(j1.drill, 1.0)
     # Thru-hole pad is an annular copper on all copper layers.
     assert j1.copper_layer_ids == (0, 31)
+    assert j1 == kicad.Pad(id='1', shape='circle', at=kicad.Point(x=30.0, y=6.0), size=(1.8, 1.8), drill=1.0, net='3V3', net_number=2, layer_names=('*.Cu', '*.Mask'), copper_layer_ids=(0, 31), copper_layer_names=('F.Cu', 'B.Cu'), footprint='J1-4P-TH-2.54', footprint_at=kicad.Point(x=33.81, y=6.0), footprint_angle=0.0, pad_angle=0.0)
 
     fixed = kicad.parse_kicad_pcb(FIXED)
     module = _pad(fixed, "SHT40-MOD-4P-2.54", "1")
     assert _point_close(module.at, kicad.Point(29.0, 4.19))
     assert module.net == "3V3" and _close(module.drill, 1.0)
     assert module.copper_layer_ids == (0, 31)
+    assert module == kicad.Pad(id='1', shape='circle', at=kicad.Point(x=29.0, y=4.19), size=(1.8, 1.8), drill=1.0, net='3V3', net_number=2, layer_names=('*.Cu', '*.Mask'), copper_layer_ids=(0, 31), copper_layer_names=('F.Cu', 'B.Cu'), footprint='SHT40-MOD-4P-2.54', footprint_at=kicad.Point(x=0.0, y=0.0), footprint_angle=0.0, pad_angle=0.0)
     j1 = _pad(fixed, "J1-4P-TH-2.54", "1")
     assert _point_close(j1.at, kicad.Point(44.0, 8.0))
     assert j1.net == "GND"
+    assert j1 == kicad.Pad(id='1', shape='circle', at=kicad.Point(x=44.0, y=8.0), size=(1.8, 1.8), drill=1.0, net='GND', net_number=1, layer_names=('*.Cu', '*.Mask'), copper_layer_ids=(0, 31), copper_layer_names=('F.Cu', 'B.Cu'), footprint='J1-4P-TH-2.54', footprint_at=kicad.Point(x=0.0, y=0.0), footprint_angle=0.0, pad_angle=0.0)
 
 
 def test_trace_geometry_width_and_net():
