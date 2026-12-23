@@ -96,6 +96,10 @@ def test_parse_inventory_counts():
     assert [(p.footprint, p.id, p.net) for p in accident.pads] == [("SHT40-DFN-4", "1", "SDA"), ("SHT40-DFN-4", "2", "SCL"), ("SHT40-DFN-4", "3", "3V3"), ("SHT40-DFN-4", "4", "GND"), ("C-0603", "1", "3V3"), ("C-0603", "2", "GND"), ("J1-4P-TH-2.54", "1", "3V3"), ("J1-4P-TH-2.54", "2", "GND"), ("J1-4P-TH-2.54", "3", "SDA"), ("J1-4P-TH-2.54", "4", "SCL")]
     assert [t.net for t in fixed.traces] == ["3V3", "3V3", "GND", "GND", "SDA", "SDA", "SCL", "SCL"]
     assert [t.net for t in accident.traces] == ["SDA", "SDA", "SDA", "GND", "GND", "3V3", "3V3", "3V3", "SCL", "SCL", "SCL", "3V3", "GND"]
+    assert [t.width_mm for t in fixed.traces] == [0.3, 0.3, 0.3, 0.3, 0.25, 0.25, 0.25, 0.25]
+    assert [t.width_mm for t in accident.traces] == [0.25, 0.25, 0.25, 0.3, 0.3, 0.3, 0.3, 0.3, 0.25, 0.25, 0.25, 0.25, 0.25]
+    assert [p.net_number for p in fixed.pads] == [2, 1, 3, 4, 1, 2, 3, 4]
+    assert [p.net_number for p in accident.pads] == [3, 4, 2, 1, 2, 1, 2, 1, 3, 4]
 
 
 def test_pad_position_net_layer_and_drill():
