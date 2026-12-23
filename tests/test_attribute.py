@@ -382,6 +382,7 @@ def test_transport_failure_falls_back_to_deterministic_tree():
 
     assert tree.source == "deterministic-rule-layer"
     assert _cause_ids(tree) == ["unmatched_finding_shape"]
+    assert tree.to_dict() == {'finding_kind': 'FOREIGN_NET_SHORT', 'source': 'deterministic-rule-layer', 'root': {'cause_id': 'finding-context', 'claim': '下面只是从同一批几何/声明证据派生的候选解释；不改变 finding.level，也不把候选当作已确认根因。', 'evidence_ids': [], 'children': [{'cause_id': 'unmatched_finding_shape', 'claim': '没有可用于该 checker 的确定性归因规则。该 finding 的类别可识别，但缺少可用的几何或网络字段，因此没有足够的证据把它变成具体候选。只保留原始 finding 的等级，不替它伪造一个具体原因。', 'evidence_ids': ['ev-nets', 'ev-level'], 'children': [], 'action': 'escalate_to_human'}], 'action': None}, 'candidates': [{'cause_id': 'unmatched_finding_shape', 'claim': '没有可用于该 checker 的确定性归因规则。该 finding 的类别可识别，但缺少可用的几何或网络字段，因此没有足够的证据把它变成具体候选。只保留原始 finding 的等级，不替它伪造一个具体原因。', 'evidence_ids': ['ev-nets', 'ev-level'], 'children': [], 'action': 'escalate_to_human'}], 'evidence': [{'evidence_id': 'ev-nets', 'kind': 'declared-net labels', 'summary': '发现涉及的声明网络名；标签本身不等于电气连通证明。', 'data': {'net_a': 'GND', 'net_b': '3V3'}}, {'evidence_id': 'ev-level', 'kind': 'checker level', 'summary': '检查器给出的 level/tag 及其 evidence tags。', 'data': {'level': 'HARD', 'tag': None, 'evidence_tags': []}}], 'actions': ['escalate_to_human'], 'evidence_ids': ['ev-nets', 'ev-level']}
 
 
 def test_api_key_can_be_loaded_from_the_opencode_env_file():
