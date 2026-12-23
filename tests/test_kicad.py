@@ -132,6 +132,10 @@ def test_parse_inventory_counts():
     assert [(t.start.x, t.start.y) for t in accident.traces] == [(5.5, 5.5), (5.5, 4.0), (35.08, 4.0), (6.5, 5.5), (32.54, 5.5), (6.5, 6.5), (6.5, 7.2), (30.0, 7.2), (5.5, 6.5), (5.5, 8.0), (37.62, 8.0), (9.2, 6.0), (10.8, 6.0)]
     assert [(t.end.x, t.end.y) for t in fixed.traces] == [(46.54, 4.19), (46.54, 8.0), (44.0, 6.73), (44.0, 8.0), (49.08, 9.27), (49.08, 8.0), (51.62, 11.81), (51.62, 8.0)]
     assert [(t.end.x, t.end.y) for t in accident.traces] == [(5.5, 4.0), (35.08, 4.0), (35.08, 6.0), (32.54, 5.5), (32.54, 6.0), (6.5, 7.2), (30.0, 7.2), (30.0, 6.0), (5.5, 8.0), (37.62, 8.0), (37.62, 6.0), (9.2, 7.2), (10.8, 5.6)]
+    assert fixed.nets == {0: "", 1: "GND", 2: "3V3", 3: "SDA", 4: "SCL"}
+    assert accident.nets == {0: "", 1: "GND", 2: "3V3", 3: "SDA", 4: "SCL"}
+    assert (fixed.version, fixed.generator, fixed.vias) == ("20211014", "sht40-mod-fpc-gen", ())
+    assert (accident.version, accident.generator, accident.vias) == ("20211014", "sht40-fpc-gen", ())
 
 
 def test_pad_position_net_layer_and_drill():
