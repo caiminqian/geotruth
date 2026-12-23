@@ -104,6 +104,10 @@ def test_parse_inventory_counts():
     assert [t.net_number for t in accident.traces] == [3, 3, 3, 1, 1, 2, 2, 2, 4, 4, 4, 2, 1]
     assert [p.shape for p in fixed.pads] == ["circle"] * 8
     assert [p.shape for p in accident.pads] == ["rect"] * 6 + ["circle"] * 4
+    assert [p.size for p in fixed.pads] == [(1.8, 1.8)] * 8
+    assert [p.size for p in accident.pads] == [(0.4, 0.5)] * 4 + [(0.9, 0.8)] * 2 + [(1.8, 1.8)] * 4
+    assert [p.drill for p in fixed.pads] == [1.0] * 8
+    assert [p.drill for p in accident.pads] == [None] * 6 + [1.0] * 4
 
 
 def test_pad_position_net_layer_and_drill():
