@@ -156,6 +156,10 @@ def test_parse_inventory_counts():
     assert kicad.KiCadLayer(0, "F.Cu", "signal").is_copper is True
     assert kicad.KiCadLayer(36, "B.SilkS", "user").is_copper is False
     assert kicad.KiCadLayer(44, "Edge.Cuts", "user").is_copper is False
+    p = kicad.Pad(id="7", shape="rect", at=kicad.Point(1.0, 2.0), size=(0.5, 0.6))
+    assert (p.number, p.connected, p.drill, p.net, p.net_number) == ("7", False, None, None, None)
+    assert (p.layer_names, p.copper_layer_ids, p.copper_layer_names, p.footprint, p.footprint_at, p.footprint_angle, p.pad_angle) == ((), (), (), None, None, 0.0, 0.0)
+    assert kicad.Trace(start=kicad.Point(0.0, 0.0), end=kicad.Point(3.0, 4.0), width_mm=0.25, net="GND", net_number=1, layer="F.Cu", layer_id=0).length_mm == 5.0
 
 
 def test_pad_position_net_layer_and_drill():
