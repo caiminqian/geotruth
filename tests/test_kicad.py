@@ -116,6 +116,10 @@ def test_parse_inventory_counts():
     assert [p.copper_layer_names for p in accident.pads] == [("F.Cu",)] * 6 + [("F.Cu", "B.Cu")] * 4
     assert [t.layer_id for t in fixed.traces] == [0] * 8
     assert [t.layer_id for t in accident.traces] == [0] * 13
+    assert [p.layer_names for p in fixed.pads] == [("*.Cu", "*.Mask")] * 8
+    assert [p.layer_names for p in accident.pads] == [("F.Cu", "F.Paste", "F.Mask")] * 6 + [("*.Cu", "*.Mask")] * 4
+    assert [(p.footprint_angle, p.pad_angle) for p in fixed.pads] == [(0.0, 0.0)] * 8
+    assert [(p.footprint_angle, p.pad_angle) for p in accident.pads] == [(0.0, 0.0)] * 10
 
 
 def test_pad_position_net_layer_and_drill():
