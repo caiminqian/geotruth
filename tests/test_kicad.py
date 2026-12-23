@@ -120,6 +120,10 @@ def test_parse_inventory_counts():
     assert [p.layer_names for p in accident.pads] == [("F.Cu", "F.Paste", "F.Mask")] * 6 + [("*.Cu", "*.Mask")] * 4
     assert [(p.footprint_angle, p.pad_angle) for p in fixed.pads] == [(0.0, 0.0)] * 8
     assert [(p.footprint_angle, p.pad_angle) for p in accident.pads] == [(0.0, 0.0)] * 10
+    assert [p.footprint for p in fixed.pads] == ["SHT40-MOD-4P-2.54"] * 4 + ["J1-4P-TH-2.54"] * 4
+    assert [p.footprint for p in accident.pads] == ["SHT40-DFN-4"] * 4 + ["C-0603"] * 2 + ["J1-4P-TH-2.54"] * 4
+    assert [p.id for p in fixed.pads] == ["1", "2", "3", "4", "1", "2", "3", "4"]
+    assert [p.id for p in accident.pads] == ["1", "2", "3", "4", "1", "2", "1", "2", "3", "4"]
 
 
 def test_pad_position_net_layer_and_drill():
