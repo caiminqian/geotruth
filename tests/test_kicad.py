@@ -88,6 +88,10 @@ def test_parse_inventory_counts():
     }
     # Cu layers in both files are F.Cu = 0 and B.Cu = 31.
     assert fixed.copper_layer_names == ("F.Cu", "B.Cu")
+    assert accident.copper_layer_names == ("F.Cu", "B.Cu")
+    assert [t.identifier for t in accident.traces] == [f"segment:{i}" for i in range(1, 14)]
+    assert [t.identifier for t in fixed.traces] == [f"segment:{i}" for i in range(1, 9)]
+    assert sorted(set(p.net for p in accident.pads)) == ["3V3", "GND", "SCL", "SDA"]
 
 
 def test_pad_position_net_layer_and_drill():
