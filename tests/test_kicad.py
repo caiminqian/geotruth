@@ -144,6 +144,8 @@ def test_parse_inventory_counts():
     assert accident.segments is accident.traces
     assert (type(fixed.pads), type(fixed.traces), type(fixed.layers), type(fixed.nets)) == (tuple, tuple, tuple, dict)
     assert (type(accident.pads), type(accident.traces), type(accident.layers), type(accident.nets)) == (tuple, tuple, tuple, dict)
+    assert (len(fixed.pads), len(fixed.traces), len(fixed.vias), len(fixed.layers), len(fixed.nets)) == (8, 8, 0, 11, 5)
+    assert (len(accident.pads), len(accident.traces), len(accident.vias), len(accident.layers), len(accident.nets)) == (10, 13, 0, 11, 5)
 
 
 def test_pad_position_net_layer_and_drill():
