@@ -541,6 +541,9 @@ def test_parse_inventory_counts():
     assert kicad.Pad(id="130", shape="rect", at=kicad.Point(54.0, 45.5), size=(7.0, 5.7), net="SDA", net_number=96).size == (7.0, 5.7)
     assert kicad.KiCadLayer(163, "In126.Cu", "signal").name == "In126.Cu"
     assert kicad.Via(center=kicad.Point(50.5, -57.5), diameter_mm=6.35, net="SCL", net_number=95).net_number == 95
+    assert kicad.Pad(id="131", shape="rect", at=kicad.Point(54.5, 46.0), size=(7.1, 5.8), net="SDA", net_number=97).size == (7.1, 5.8)
+    assert kicad.KiCadLayer(164, "In127.Cu", "signal").name == "In127.Cu"
+    assert kicad.Via(center=kicad.Point(51.0, -58.0), diameter_mm=6.4, net="SCL", net_number=96).net_number == 96
 
 
 def test_pad_position_net_layer_and_drill():
