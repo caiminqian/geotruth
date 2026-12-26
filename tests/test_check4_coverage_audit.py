@@ -194,36 +194,64 @@ def test_injected_pour_region_produces_no_finding():
 # irregular pad / 多点 stroke
 # ---------------------------------------------------------------------------
 
-def test_closed_irregular_pad_outline_collapses_to_one_corner():
-    # 缺口（误读）：闭合五边形异形焊盘轮廓在 Pad 区段内只取首尾点，
-    # 首尾同为 (0,0) 一个角点；bbox 塌缩为单点。匹配时去重后只剩
-    # 1 个候选角点，真正的焊盘中心不在候选集里。
+def test_closed_irregular_pad_outline_is_counted_uncovered():
+    # 已降级（Round ND，NA S1-1）：闭合五边形异形焊盘轮廓在 Pad
+    # 区段内不再取首尾角点 (0,0) 作焊盘中心候选，整条 stroke 计入
+    # outline 未覆盖计数并披露；轮廓几何本身仍不对账。
     layer = _layer(
         "G04 Pad Start*\nG54D10*\n"
         "G01X0Y0D02*\nG01X100000Y0D01*\nG01X150000Y80000D01*\n"
         "G01X50000Y120000D01*\nG01X-50000Y80000D01*\nG01X0Y0D01*\n"
         "G04 Pad End*\nM02*\n"
     )
-    assert layer.pad_endpoints == [(0.0, 0.0), (0.0, 0.0)]
-    assert _top_layer_summary(layer)["bbox_mm"] == [0.0, 0.0, 0.0, 0.0]
+    assert layer.pad_endpoints == []
+    assert layer.outline_stroke_count == 1
+    summary = _top_layer_summary(layer)
+    assert summary["counts"]["pad_strokes"] == 1
+    assert summary["counts"]["pad_endpoints"] == 0
+    assert summary["bbox_mm"] is None
+    assert summary["unreconciled_counts"] == {"outline_strokes": 1}
+    # 边界：2 点首尾重合（退化闭合）同样降级；单点 flash 与正常
+    # 两点开放 stroke（当前语料形态）行为不变。
+    degenerate = _layer(
+        "G04 Pad Start*\nG54D10*\n"
+        "G01X0Y0D02*\nG01X0Y0D01*\nG04 Pad End*\nM02*\n"
+    )
+    assert degenerate.pad_endpoints == []
+    assert degenerate.outline_stroke_count == 1
+    normal = _layer(
+        "G04 Pad Start*\nG54D10*\n"
+        "G01X0Y0D03*\nG01X200000Y0D03*\nG04 Pad End*\nM02*\n"
+    )
+    assert normal.pad_endpoints == [(0.0, 0.0), (2.0, 0.0)]
+    assert normal.outline_stroke_count == 0
+    assert "unreconciled_counts" not in _top_layer_summary(normal)
 
 
-def test_open_pad_stroke_interior_points_ignored():
-    # 缺口（近似）：3 点开放 pad stroke 的中间点 (1, 0.5) 被丢弃，
-    # 只剩两端点参与对账；多焊脚/异形 pad 的中间焊脚不可见。
+def test_multi_point_pad_stroke_is_counted_uncovered():
+    # 已降级（Round ND，NA S2-10）：3 点开放 pad stroke 不再只取
+    # 两端点参与对账（中间点 (1, 0.5) 原被静默丢弃），整条计入
+    # outline 未覆盖计数；多焊脚/异形 pad 几何仍不对账。
     layer = _layer(
         "G04 Pad Start*\nG54D10*\n"
         "G01X0Y0D03*\nG01X100000Y50000D03*\nG01X200000Y0D03*\n"
         "G04 Pad End*\nM02*\n"
     )
-    assert layer.pad_endpoints == [(0.0, 0.0), (2.0, 0.0)]
+    assert layer.pad_endpoints == []
+    assert layer.outline_stroke_count == 1
+    assert _top_layer_summary(layer)["unreconciled_counts"] == {
+        "outline_strokes": 1,
+    }
 
 
-def test_irregular_closed_pad_causes_false_missing():
-    # 缺口（端到端假阳性）：把 D1 的两焊盘 flash 换成一条闭合三角轮廓
-    # （首顶点恰在 D1 pad2 中心），结果 1 条 GERBER_PAD_MISSING、
-    # 0 条 EXTRA——轮廓式导出的异形焊盘会被误报缺焊盘，
-    # 而非如实报「outline 格式未覆盖」。
+def test_irregular_closed_pad_is_disclosed_uncovered():
+    # 已降级披露（Round ND，NA S1-1）：把 D1 的两焊盘 flash 换成
+    # 一条闭合三角轮廓（首顶点恰在 D1 pad2 中心）。轮廓角点不再
+    # 冒充 pad2 中心，D1 两焊盘均无候选、报 2 条 MISSING（修复前
+    # 角点偶然命中 pad2、只报 1 条）；但 pad_comparison 计数与
+    # coverage/not_covered 动态文案明说本包含 1 条 outline stroke
+    # 未对账，MISSING 须结合该披露解读，不再是无痕迹的假阳性。
+    # MISSING 本身未被抑制——outline 可能覆盖哪些源焊盘无法判定。
     def irregular(text: str) -> str:
         return text.replace(
             "G54D10*\nG01X449956Y-582807D03*\nG01X599968Y-582807D03*",
@@ -233,9 +261,22 @@ def test_irregular_closed_pad_causes_false_missing():
 
     result = _mutated_result(irregular)
     kinds = [f["kind"] for f in result["findings"]]
-    assert kinds == ["GERBER_PAD_MISSING"]
-    assert result["summary"]["gerber_pad_missing"] == 1
+    assert kinds == ["GERBER_PAD_MISSING", "GERBER_PAD_MISSING"]
+    assert result["summary"]["gerber_pad_missing"] == 2
     assert result["summary"]["gerber_pad_extra"] == 0
+    assert result["pad_comparison"]["outline_strokes_uncovered"] == 1
+    assert result["pad_comparison"]["pad_endpoint_count"] == 2
+    assert result["pad_comparison"]["candidate_count"] == 2
+    assert result["top_layer"]["unreconciled_counts"] == {
+        "outline_strokes": 1,
+    }
+    assert any(
+        "1 条闭合/多点 pad outline stroke" in line
+        for line in result["not_covered"]
+    )
+    assert "1 closed/multi-point pad outline stroke(s)" in result[
+        "coverage"
+    ]["gerber_unreconciled_primitives"]
 
 
 # ---------------------------------------------------------------------------
@@ -260,7 +301,8 @@ def test_modal_coordinate_lines_inherit_unchanged_axis():
         ((1.0, 0.0), (1.0, 1.0)),
         ((1.0, 1.0), (2.0, 1.0)),
     )
-    # Pad 区段同理：单轴行补全后 stroke 端点不丢。
+    # Pad 区段同理：单轴行补全后 3 点 stroke 完整解析（Round ND 后
+    # 多点 pad stroke 降级为 outline 未覆盖计数，端点不作候选）。
     pad_layer = _layer(
         "G04 Pad Start*\nG54D10*\n"
         "G01X0Y0D02*\n"
@@ -268,7 +310,9 @@ def test_modal_coordinate_lines_inherit_unchanged_axis():
         "G01Y100000D01*\n"
         "G04 Pad End*\nM02*\n"
     )
-    assert pad_layer.pad_endpoints == [(0.0, 0.0), (2.0, 1.0)]
+    assert pad_layer.pad_strokes[0].n == 3
+    assert pad_layer.pad_endpoints == []
+    assert pad_layer.outline_stroke_count == 1
 
 
 def test_clear_polarity_pad_is_excluded_and_counted():
