@@ -31,6 +31,7 @@ from geotruth.check4 import (
     load_pcb,
     parse_gerber,
     _gerber_arc_region_metrics,
+    _gerber_multi_ring_arc_region_metrics,
     _match_pour_regions,
     _parse_source_arc_pour_probe,
     _match_track_segments,
@@ -1228,7 +1229,8 @@ def test_gerber_arc_region_degenerate_downgraded():
         "G01X-100000Y0D01*\nG37*\nM02*\n")
     assert layer.regions[0].arc_edges[0][2] is None
     assert _gerber_arc_region_metrics(layer.regions[0], 0.01) is None
-    # 多环弧边 region：净面积/质心语义不猜，降级不判。
+    # 多环弧边 region：单环函数不判（Round NM 多环净面积另见
+    # test_multi_ring_arc_region_net_area_centroid_disclosure）。
     layer = _layer(
         "G36*\nG01X-100000Y0D02*\n"
         "G03X100000Y0I100000J0D01*\nG01X-100000Y0D01*\n"
@@ -1419,3 +1421,239 @@ def test_arc_pour_matching_exact_and_mismatch_deltas():
     assert deltas[0]["centroid_delta_mm"] == 0.0
     assert deltas[0]["source_arc"] is True
     assert deltas[0]["gerber_arc"] is True
+
+
+# ---------------------------------------------------------------------------
+# G74/G75 象限模式与多环弧边 region（Round NM：只披露）
+# ---------------------------------------------------------------------------
+
+def test_g74_g75_quadrant_mode_region_and_bbox():
+    # Round NM：G75 多象限（及未声明的既有口径）弧边起点=终点
+    # 按整圆；G74 单象限起点=终点不按整圆、扫掠超 90° 不可判，
+    # 一律降级不猜。G74 四分之一圆（扫掠恰 90°）仍可判。
+    full = (
+        "G36*\nG01X100000Y0D02*\n"
+        "G03X100000Y0I-100000J0D01*\nG37*\nM02*\n"
+    )
+    for prefix in ("", "G75*\n"):
+        layer = _layer(prefix + full)
+        assert layer.regions[0].arc_edges[0][4] is False
+        area, perimeter, _a, centroid, _e = (
+            _gerber_arc_region_metrics(layer.regions[0], 0.01)
+        )
+        assert abs(area - math.pi) < 1e-12
+        assert abs(perimeter - 2 * math.pi) < 1e-12
+        assert abs(centroid[0]) < 1e-12
+        assert abs(centroid[1]) < 1e-12
+    layer = _layer("G74*\n" + full)
+    assert layer.regions[0].arc_edges[0][4] is True
+    assert _gerber_arc_region_metrics(layer.regions[0], 0.01) is None
+    # G74 降级进 arc_or_unclosed 计数，不进匹配、不报 finding。
+    empty = PcbModel(path="probe", components={}, pads=[], holes=[])
+    notes = _match_pour_regions(
+        empty, [(layer, "1", "TOP:Top Layer")], 0.01)
+    assert notes["arc_or_unclosed_region_count"] == 1
+    assert notes["matched_count"] == 0
+    assert "gerber_arc_region_area_perimeter" not in notes
+    # G74 四分之一圆盘可判，解析值同 NL。
+    layer = _layer(
+        "G74*\nG36*\nG01X100000Y0D02*\n"
+        "G03X0Y100000I-100000J0D01*\n"
+        "G01X0Y0D01*\nX100000Y0D01*\nG37*\nM02*\n")
+    area, _p, _a, centroid, _e = _gerber_arc_region_metrics(
+        layer.regions[0], 0.01)
+    offset = 4 / (3 * math.pi)
+    assert abs(area - math.pi / 4) < 1e-12
+    assert abs(centroid[0] - offset) < 1e-12
+    assert abs(centroid[1] - offset) < 1e-12
+    # G74 半圆扫掠 180° 超单象限，不可判。
+    layer = _layer(
+        "G74*\nG36*\nG01X-100000Y0D02*\n"
+        "G03X100000Y0I100000J0D01*\n"
+        "G01X-100000Y0D01*\nG37*\nM02*\n")
+    assert _gerber_arc_region_metrics(layer.regions[0], 0.01) is None
+    # bbox 同口径：G74 起点=终点不采样整圆、半圆退回弦；
+    # G75 整圆/半圆采样不变。绘制段钉住 single_quadrant。
+    def track_bbox(prefix, arc_line):
+        layer = _layer(
+            prefix + "G04 Track Start*\nG54D13*\n"
+            "G01X0Y0D02*\n" + arc_line + "G04 Track End*\nM02*\n")
+        return layer, _top_layer_summary(layer)["bbox_mm"]
+
+    layer, bbox = track_bbox("G74*\n", "G03X0Y0I100000J0D01*\n")
+    assert bbox == [0.0, 0.0, 0.0, 0.0]
+    assert layer.drawn_track_segments[0].single_quadrant is True
+    layer, bbox = track_bbox("G75*\n", "G03X0Y0I100000J0D01*\n")
+    assert bbox == [0.0, -1.0, 2.0, 1.0]
+    assert layer.drawn_track_segments[0].single_quadrant is False
+    _layer74, bbox = track_bbox(
+        "G74*\n", "G03X200000Y0I100000J0D01*\n")
+    assert bbox == [0.0, 0.0, 2.0, 0.0]
+    _layer75, bbox = track_bbox(
+        "G75*\n", "G03X200000Y0I100000J0D01*\n")
+    assert bbox == [0.0, -1.0, 2.0, 0.0]
+
+
+def test_g74_g75_mode_switch_mid_file():
+    # Round NM：象限模式 modal，文件内切换逐弧边生效——同一
+    # 整圆几何 G74 下降级、切 G75 后可判、切回 G74 再降级；
+    # region 内切换逐边钉住（四段四分之一弧拼整圆）。
+    full = (
+        "G36*\nG01X100000Y0D02*\n"
+        "G03X100000Y0I-100000J0D01*\nG37*\n"
+    )
+    layer = _layer("G74*\n" + full + "G75*\n" + full
+                   + "G74*\n" + full + "M02*\n")
+    assert [region.arc_edges[0][4] for region in layer.regions] == [
+        True, False, True]
+    assert _gerber_arc_region_metrics(layer.regions[0], 0.01) is None
+    area, _p, _a, _c, _e = _gerber_arc_region_metrics(
+        layer.regions[1], 0.01)
+    assert abs(area - math.pi) < 1e-12
+    assert _gerber_arc_region_metrics(layer.regions[2], 0.01) is None
+    # region 内切换：首边 G74 四分之一弧，其余 G75，四边拼
+    # 整圆 r=1，面积/周长/质心解析值对账，逐边标记钉住。
+    layer = _layer(
+        "G74*\nG36*\nG01X100000Y0D02*\n"
+        "G03X0Y100000I-100000J0D01*\n"
+        "G75*\nG03X-100000Y0I0J-100000D01*\n"
+        "G03X0Y-100000I100000J0D01*\n"
+        "G03X100000Y0I0J100000D01*\nG37*\nM02*\n")
+    assert [edge[4] for edge in layer.regions[0].arc_edges] == [
+        True, False, False, False]
+    area, perimeter, arcs, centroid, _e = (
+        _gerber_arc_region_metrics(layer.regions[0], 0.01))
+    assert arcs == 4
+    assert abs(area - math.pi) < 1e-12
+    assert abs(perimeter - 2 * math.pi) < 1e-12
+    assert abs(centroid[0]) < 1e-12
+    assert abs(centroid[1]) < 1e-12
+
+
+def _circle_ring(cx, radius, code):
+    x = int(round((cx + radius) * 100000))
+    i = int(round(-radius * 100000))
+    return f"G01X{x}Y0D02*\n{code}X{x}Y0I{i}J0D01*\n"
+
+
+def test_multi_ring_arc_region_net_area_centroid_disclosure():
+    # Round NM：多环弧边 region 嵌套/环向可判时披露精确净
+    # 面积/质心（外减挖空、带符号合成），不进浇铜匹配、不计
+    # unmatched、不报 finding。外圆 r=2 CCW、挖空 r=1 CW
+    # 圆心 (0.5,0)：净面积 3π、周长和 6π、质心 (-1/6, 0)。
+    layer = _layer(
+        "G75*\nG36*\n" + _circle_ring(0, 2, "G03")
+        + _circle_ring(0.5, 1, "G02") + "G37*\nM02*\n")
+    area, perimeter, arcs, centroid, rings = (
+        _gerber_multi_ring_arc_region_metrics(layer.regions[0], 0.01))
+    assert (arcs, rings) == (2, 2)
+    assert abs(area - 3 * math.pi) < 1e-12
+    assert abs(perimeter - 6 * math.pi) < 1e-12
+    assert abs(centroid[0] + 1 / 6) < 1e-12
+    assert abs(centroid[1]) < 1e-12
+    empty = PcbModel(path="probe", components={}, pads=[], holes=[])
+    notes = _match_pour_regions(
+        empty, [(layer, "1", "TOP:Top Layer")], 0.01)
+    assert notes["multi_ring_arc_region_count"] == 1
+    assert notes["matched_count"] == 0
+    assert "arc_or_unclosed_region_count" not in notes
+    assert "multi_ring_region_count" not in notes
+    assert "unmatched_gerber_region_count" not in notes
+    assert "arc_pour_matching" not in notes
+    probe = notes["gerber_multi_ring_arc_region_area_perimeter"]
+    assert len(probe) == 1
+    assert abs(probe[0]["area_mm2"] - 3 * math.pi) < 1e-6
+    assert abs(probe[0]["centroid_x_mm"] + 1 / 6) < 1e-6
+    assert probe[0]["ring_count"] == 2
+    assert "not included in pour matching" in (
+        notes["multi_ring_arc_region_note"])
+    # 外环 CW、挖空 CCW（环向整体翻转）净值不变。
+    layer = _layer(
+        "G36*\n" + _circle_ring(0, 2, "G02")
+        + _circle_ring(0.5, 1, "G03") + "G37*\nM02*\n")
+    area, _p, _a, centroid, _r = (
+        _gerber_multi_ring_arc_region_metrics(layer.regions[0], 0.01))
+    assert abs(area - 3 * math.pi) < 1e-12
+    assert abs(centroid[0] + 1 / 6) < 1e-12
+    # 两孤岛同向：净面积为和，质心居中。
+    layer = _layer(
+        "G36*\n" + _circle_ring(0, 1, "G03")
+        + _circle_ring(4, 1, "G03") + "G37*\nM02*\n")
+    area, perimeter, _a, centroid, _r = (
+        _gerber_multi_ring_arc_region_metrics(layer.regions[0], 0.01))
+    assert abs(area - 2 * math.pi) < 1e-12
+    assert abs(perimeter - 4 * math.pi) < 1e-12
+    assert abs(centroid[0] - 2.0) < 1e-12
+    # 三环嵌套（外 r=3、挖空 r=2、孤岛 r=1，同心）：净 6π。
+    layer = _layer(
+        "G36*\n" + _circle_ring(0, 3, "G03")
+        + _circle_ring(0, 2, "G02") + _circle_ring(0, 1, "G03")
+        + "G37*\nM02*\n")
+    area, _p, _a, centroid, rings = (
+        _gerber_multi_ring_arc_region_metrics(layer.regions[0], 0.01))
+    assert rings == 3
+    assert abs(area - 6 * math.pi) < 1e-12
+    assert abs(centroid[0]) < 1e-12
+    assert abs(centroid[1]) < 1e-12
+    # 直边外框 + 弧边挖空：方框 4x4 CCW 减 r=1 圆，质心居中。
+    layer = _layer(
+        "G36*\nG01X-200000Y-200000D02*\nG01X200000Y-200000D01*\n"
+        "G01X200000Y200000D01*\nG01X-200000Y200000D01*\n"
+        "G01X-200000Y-200000D01*\n"
+        + _circle_ring(0, 1, "G02") + "G37*\nM02*\n")
+    area, perimeter, arcs, centroid, _r = (
+        _gerber_multi_ring_arc_region_metrics(layer.regions[0], 0.01))
+    assert arcs == 1
+    assert abs(area - (16 - math.pi)) < 1e-12
+    assert abs(perimeter - (16 + 2 * math.pi)) < 1e-12
+    assert abs(centroid[0]) < 1e-12
+    assert abs(centroid[1]) < 1e-12
+
+
+def test_multi_ring_arc_region_ambiguous_downgraded():
+    # Round NM 降级口径：环向与嵌套不一致、环界相交/相切、
+    # 缺 I/J、G74 整圆环、环未闭合、G36 无 G37，一律不判，
+    # 保留 arc_or_unclosed 计数，不猜挖空/孤岛语义。
+    bodies = [
+        # 嵌套同向（挖空未反向）
+        _circle_ring(0, 2, "G03") + _circle_ring(0, 1, "G03"),
+        # 孤岛反向
+        _circle_ring(0, 1, "G03") + _circle_ring(4, 1, "G02"),
+        # 环界相交
+        _circle_ring(0, 2, "G03") + _circle_ring(2, 2, "G02"),
+        # 挖空与外环相切
+        _circle_ring(0, 2, "G03") + _circle_ring(1, 1, "G02"),
+        # 缺 I/J
+        _circle_ring(0, 2, "G03")
+        + "G01X100000Y0D02*\nG02X100000Y0D01*\n",
+        # 第二环未闭合（首尾不重合）
+        _circle_ring(0, 2, "G03")
+        + "G01X0Y0D02*\nG01X100000Y0D01*\nG01X100000Y100000D01*\n",
+        # 端点不在圆上
+        _circle_ring(0, 2, "G03")
+        + "G01X100000Y0D02*\nG02X200000Y0I-100000J0D01*\n"
+        + "G01X100000Y0D01*\n",
+    ]
+    for body in bodies:
+        layer = _layer("G36*\n" + body + "G37*\nM02*\n")
+        assert _gerber_multi_ring_arc_region_metrics(
+            layer.regions[0], 0.01) is None, body
+    # G74 下整圆环不可判，多环同样降级。
+    layer = _layer(
+        "G74*\nG36*\n" + _circle_ring(0, 2, "G03")
+        + _circle_ring(0, 1, "G02") + "G37*\nM02*\n")
+    assert _gerber_multi_ring_arc_region_metrics(
+        layer.regions[0], 0.01) is None
+    # G36 无 G37 收尾：unclosed 降级并进 arc_or_unclosed 计数。
+    layer = _layer(
+        "G36*\n" + _circle_ring(0, 2, "G03")
+        + _circle_ring(0, 1, "G02") + "M02*\n")
+    assert layer.regions[0].unclosed is True
+    assert _gerber_multi_ring_arc_region_metrics(
+        layer.regions[0], 0.01) is None
+    empty = PcbModel(path="probe", components={}, pads=[], holes=[])
+    notes = _match_pour_regions(
+        empty, [(layer, "1", "TOP:Top Layer")], 0.01)
+    assert notes["arc_or_unclosed_region_count"] == 1
+    assert "multi_ring_arc_region_count" not in notes
+    assert "gerber_multi_ring_arc_region_area_perimeter" not in notes
