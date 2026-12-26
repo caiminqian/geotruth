@@ -103,7 +103,17 @@
   并计数；无 Track 区块或源 LINE 所在层无已映射 Gerber 时只披露
   不报。零差且零披露时报告 schema 与引入本检查前逐字一致
   （summary/track_comparison/coverage/not_covered 均不加键）。
-  源 ``ARC`` 记录形态未钉（fixture 无），不解析；弧走线只计数披露。
+  源弧形态（Round NJ 钉住）：仓库 fixture/corpus 无独立 ``ARC``
+  记录、也无含 POUR 的 epcb2 与其 Gerber 的配对语料；已钉的只有
+  check3 语料的 path 内 ``ARC``/``CARC`` 段——前一点为起点、
+  ``ARC 有符号扫掠角(度, 逆时针为正) endX endY``，坐标随宿主
+  path 为 mil，无圆心/半径字段（可由弦+扫掠角导出），层/网络/
+  线宽随宿主 POUR/FILL/POLY 记录。独立 ``ARC``/``CARC`` 记录
+  若出现在 PCB 文档，形态未钉、不解析几何，只计数披露；path
+  内弧段使宿主浇铜 path 不可判，弧段数另行动态披露。Gerber
+  弧段钉住方向（G02 顺/G03 逆）与 I/J 圆心偏移（缺一即未知、
+  不按 0 猜），但源弧走线形态未钉，弧段仍不参与段匹配、只
+  计数披露并抑制 MISSING，不猜对应关系。
 - 浇铜 region 面积对账（Round NI）：源 ``POUR`` 是铺铜**意图**外框
   （check3 语料钉住：body 含 netName/layerId/path，path 为多边形列表
   嵌套格式、单环闭合 ``L`` 多边形，单位 mil；无 POURED 结果层），
@@ -180,6 +190,12 @@ class DrawnTrackSegment:
     aperture: int | None = None
     arc: bool = False
     region: bool = False
+    # 弧段几何钉住（Round NJ）：clockwise 为 G02 顺/G03 逆，
+    # center_offset 为 I/J 圆心偏移（相对起点，mm）；非弧段均为
+    # None，弧行缺 I/J 任一时 center_offset 为 None（不按 0 猜）。
+    # 只钉住形态供后续对账，本轮不参与匹配判定。
+    center_offset: Point | None = None
+    clockwise: bool | None = None
 
 
 @dataclass(frozen=True)
@@ -331,6 +347,11 @@ class PcbModel:
     # 源浇铜候选与不可解析浇铜记录数，Round NI region 对账用。
     pours: list[PourSource] = field(default_factory=list)
     pour_uncovered_count: int = 0
+    # 源弧披露（Round NJ）：浇铜候选 path 内 ARC/CARC 段数（宿主
+    # 记录已计入 pour_uncovered_count，此为弧段级显式计数）与
+    # PCB 文档独立 ARC/CARC 记录数（形态未钉、不解析几何）。
+    source_arc_segment_count: int = 0
+    arc_record_uncovered_count: int = 0
 
 
 @dataclass
@@ -575,6 +596,25 @@ def _parse_source_pour_ring(raw: object) -> tuple[Point, ...] | None:
     return ring if len(set(ring)) >= 3 else None
 
 
+def _count_source_arc_segments(raw: object) -> int:
+    """源 path（可嵌套多边形列表）内 ARC/CARC 段 token 数。
+
+    形态钉住（check3 语料）：``x y ARC angle endX endY``，角度为
+    有符号扫掠角（度、逆时针为正），坐标随宿主 path 为 mil。
+    这里只计数披露，不采样、不导出圆心——弧边浇铜的面积口径
+    未与 Gerber 弧边 region 配对实测，不猜。
+    """
+    count = 0
+    stack = [raw]
+    while stack:
+        item = stack.pop()
+        if isinstance(item, list):
+            stack.extend(item)
+        elif item in ("ARC", "CARC"):
+            count += 1
+    return count
+
+
 def load_pcb(path: str | Path) -> PcbModel:
     """读取 ``.epcb2`` 的元件绝对位置、焊盘中心和孔。"""
     components_raw: dict[str, tuple[float, float, float, bool]] = {}
@@ -583,6 +623,7 @@ def load_pcb(path: str | Path) -> PcbModel:
     vias: list[tuple[Point, float]] = []
     lines: list[TrackSource] = []
     pour_candidates: list[tuple[str, str, str, object]] = []
+    arc_record_uncovered_count = 0
     designator_attrs: dict[str, str] = {}
     layers: dict[str, dict[str, str]] = {}
     doc_type = ""
@@ -688,6 +729,12 @@ def load_pcb(path: str | Path) -> PcbModel:
                 )
             )
             continue
+        if kind in ("ARC", "CARC") and doc_type == "PCB":
+            # 独立 ARC 记录形态未钉（fixture/corpus 均无，Round
+            # NJ 有界检索实测）：不解析几何、不猜字段，只计数
+            # 披露，避免静默丢弃源弧走线。
+            arc_record_uncovered_count += 1
+            continue
         if kind in ("POUR", "FILL", "POLY") and doc_type == "PCB":
             # 浇铜候选（Round NI）：只收 PCB 文档（FOOTPRINT/SYMBOL
             # 文档的 FILL/POLY 是封装/符号描画，不是板级浇铜）。
@@ -707,6 +754,7 @@ def load_pcb(path: str | Path) -> PcbModel:
 
     pours: list[PourSource] = []
     pour_uncovered_count = 0
+    source_arc_segment_count = 0
     for kind, layer_id, net, raw_path in pour_candidates:
         info = layers.get(layer_id)
         if kind in ("FILL", "POLY") and info is not None and not (
@@ -715,6 +763,7 @@ def load_pcb(path: str | Path) -> PcbModel:
         ):
             # 已知非铜层的 FILL/POLY 导出到丝印等层，不是浇铜候选。
             continue
+        source_arc_segment_count += _count_source_arc_segments(raw_path)
         ring = _parse_source_pour_ring(raw_path)
         if not layer_id or ring is None:
             pour_uncovered_count += 1
@@ -789,6 +838,8 @@ def load_pcb(path: str | Path) -> PcbModel:
         lines=lines,
         pours=pours,
         pour_uncovered_count=pour_uncovered_count,
+        source_arc_segment_count=source_arc_segment_count,
+        arc_record_uncovered_count=arc_record_uncovered_count,
     )
 # ---------------------------------------------------------------------------
 # Gerber
@@ -1081,13 +1132,24 @@ def parse_gerber(text: str, path: str) -> GerberLayer:
                     drawn_previous = point
                 else:
                     if drawn_previous is not None:
+                        is_arc = interpolation in (2, 3)
                         drawn_track_segments.append(
                             DrawnTrackSegment(
                                 start=drawn_previous,
                                 end=point,
                                 aperture=current_aperture,
-                                arc=interpolation in (2, 3),
+                                arc=is_arc,
                                 region=in_region,
+                                center_offset=(
+                                    (ij_values["I"], ij_values["J"])
+                                    if is_arc
+                                    and "I" in ij_values
+                                    and "J" in ij_values
+                                    else None
+                                ),
+                                clockwise=(
+                                    interpolation == 2 if is_arc else None
+                                ),
                             )
                         )
                     drawn_previous = point
@@ -2057,9 +2119,11 @@ def _match_track_segments(
     报告 schema 不加键。
     """
     if not layers:
-        if not unmapped_track_segment_count:
+        if not unmapped_track_segment_count and not (
+            model.arc_record_uncovered_count
+        ):
             return [], None
-        return [], {
+        notes: dict[str, object] = {
             "method": "track-segment-per-layer",
             "status": "unmapped",
             "source_line_count": len(model.lines),
@@ -2067,8 +2131,16 @@ def _match_track_segments(
             "matched_count": 0,
             "missing_count": 0,
             "extra_count": 0,
-            "unmapped_track_segment_count": unmapped_track_segment_count,
         }
+        if unmapped_track_segment_count:
+            notes["unmapped_track_segment_count"] = (
+                unmapped_track_segment_count
+            )
+        if model.arc_record_uncovered_count:
+            notes["arc_record_uncovered_count"] = (
+                model.arc_record_uncovered_count
+            )
+        return [], notes
 
     findings: list[Finding] = []
     counts = {
@@ -2089,6 +2161,7 @@ def _match_track_segments(
         "degenerate_gerber_segment_count": 0,
         "missing_suppressed_count": 0,
         "unavailable_source_line_count": 0,
+        "arc_record_uncovered_count": model.arc_record_uncovered_count,
     }
     mapped_layer_ids = {layer_id for _layer, layer_id, _label in layers}
     without_mapped = sum(
@@ -2367,6 +2440,7 @@ def _match_pour_regions(
         "degenerate_region_count": 0,
         "clear_region_count": unmapped_clear_region_count,
         "source_pour_uncovered_count": model.pour_uncovered_count,
+        "source_arc_segment_count": model.source_arc_segment_count,
         "source_pours_without_mapped_layer_count": 0,
         "unmapped_region_count": unmapped_region_count,
     }
@@ -2635,6 +2709,7 @@ def _coverage(package: dict, bom_info: dict | None,
         or track_notes.get("degenerate_gerber_segment_count")
         or track_notes.get("unmapped_track_segment_count")
         or track_notes.get("source_lines_without_mapped_layer_count")
+        or track_notes.get("arc_record_uncovered_count")
         or track_notes.get("status") in ("unavailable", "unmapped")
     )
     if (
@@ -2752,6 +2827,12 @@ def _coverage(package: dict, bom_info: dict | None,
                     "source track line(s) on layer(s) without mapped "
                     "copper Gerber, not reconciled"
                 )
+            if track_notes.get("arc_record_uncovered_count"):
+                parts.append(
+                    f"{track_notes['arc_record_uncovered_count']} source "
+                    "ARC record(s) with unpinned form, excluded from "
+                    "track reconciliation"
+                )
             if track_notes.get("status") in ("unavailable", "unmapped"):
                 parts.append(
                     "track reconciliation unavailable (no Track Start "
@@ -2798,6 +2879,12 @@ def _coverage(package: dict, bom_info: dict | None,
                 pour_parts.append(
                     f"{pour_notes['unmapped_region_count']} region(s) on "
                     "unmapped copper layer(s)"
+                )
+            if pour_notes.get("source_arc_segment_count"):
+                pour_parts.append(
+                    f"{pour_notes['source_arc_segment_count']} source "
+                    "ARC/CARC path segment(s) in pour outline(s), "
+                    "excluded from pour area reconciliation"
                 )
             if pour_notes.get("source_pours_without_mapped_layer_count"):
                 pour_parts.append(
@@ -3284,6 +3371,12 @@ def check_production(
                 f"{track_notes['source_lines_without_mapped_layer_count']} "
                 "条走线所在层无已映射铜皮 Gerber，未做走线对账"
             )
+        if track_notes.get("arc_record_uncovered_count"):
+            not_covered.append(
+                f"源工程有 {track_notes['arc_record_uncovered_count']} "
+                "条独立 ARC/CARC 记录，形态未钉、未解析几何，"
+                "未参与走线对账"
+            )
         if track_notes.get("status") == "unavailable":
             not_covered.append(
                 "已映射铜皮 Gerber 无 Track Start 区块，走线段级对账未执行"
@@ -3328,6 +3421,12 @@ def check_production(
             not_covered.append(
                 f"源工程有 {pour_notes['source_pour_uncovered_count']} "
                 "条浇铜记录 path 不可判（多环/曲线/未闭合），未对账"
+            )
+        if pour_notes.get("source_arc_segment_count"):
+            not_covered.append(
+                f"源工程浇铜轮廓含 {pour_notes['source_arc_segment_count']} "
+                "条 ARC/CARC 弧段（起点+有符号扫掠角+端点），"
+                "宿主浇铜未做面积对账、弧段已计数披露"
             )
         if pour_notes.get("unmapped_region_count"):
             not_covered.append(
