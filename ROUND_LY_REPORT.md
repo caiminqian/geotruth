@@ -1,7 +1,6 @@
 # Round LY Report
 
 - Baseline: 4332103
-- Code commit: 48bd5be
 
 ## Pinned values
 
@@ -13,10 +12,9 @@
 
 Coordinator independently verified the LY diff is exactly the
 3 lines proposed in ROUND_LX_REPORT.md and reran
-tests/test_kicad.py: 11 passed. Synced to GitHub
-(ok=1 fail=0). Note: the LY tail process exited after the code
-commit without a wrapper rc line; only the unfinished
-report step was dispatched here.
+tests/test_kicad.py: 11 passed. Note: the LY process exited
+after the edit without a wrapper rc line; only the unfinished
+commit and report steps were dispatched here.
 
 ## LZ proposal (copy verbatim, do not apply)
 
