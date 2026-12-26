@@ -549,6 +549,9 @@ def test_step_repeat_is_counted_not_expanded():
     # 已修复静默性（Round NC，NA §4.2）：%SR% 步进重复块被显式计数
     # 披露；重复实例仍不展开（2x2 只记 1 个 pad 端点），阵列式导出
     # 仍会假报 GERBER_PAD_MISSING——但报告会明说本包含 SR 块。
+    # Round NO 扩展：参数解析披露——I/J 无小数点时按 FS 小数位
+    # 解码（HEADER 为 5 位，100000 -> 1.0mm），实例数 X*Y=4 与
+    # pitch 范围只披露、不展开几何。
     layer = _layer(
         "%SRX2Y2I100000J100000*%\n"
         "G04 Pad Start*\nG54D10*\nG01X0Y0D03*\nG04 Pad End*\n"
@@ -556,9 +559,127 @@ def test_step_repeat_is_counted_not_expanded():
     )
     assert layer.pad_endpoints == [(0.0, 0.0)]
     assert layer.step_repeat_block_count == 1
-    assert _top_layer_summary(layer)["unreconciled_counts"] == {
+    assert layer.step_repeat_instance_count == 4
+    assert layer.step_repeat_malformed_block_count == 0
+    assert layer.step_repeat_pitches_mm == ((1.0, 1.0),)
+    summary = _top_layer_summary(layer)
+    assert summary["unreconciled_counts"] == {
         "step_repeat_blocks": 1,
+        "step_repeat_instances": 4,
     }
+    assert summary["step_repeat_pitch_mm"] == {
+        "min_i": 1.0, "max_i": 1.0, "min_j": 1.0, "max_j": 1.0,
+    }
+
+
+def test_step_repeat_multi_block_instances_and_pitch():
+    # Round NO：多个格式良好块实例数求和、pitch 取 min/max；
+    # 单重复轴步距可为 0（不校验），带小数点的 I/J 按当前单位
+    # 十进制读，inch 单位换算 mm。端到端注入真实包：findings
+    # 不变，coverage/not_covered 同步动态披露实例与 pitch。
+    layer = _layer(
+        "%SRX3Y1I200000J0*%\n%SR*%\n"
+        "%SRX1Y4I0J50000*%\n%SR*%\nM02*\n"
+    )
+    assert layer.step_repeat_block_count == 2
+    assert layer.step_repeat_instance_count == 7
+    assert layer.step_repeat_pitches_mm == ((2.0, 0.0), (0.0, 0.5))
+    assert _top_layer_summary(layer)["step_repeat_pitch_mm"] == {
+        "min_i": 0.0, "max_i": 2.0, "min_j": 0.0, "max_j": 0.5,
+    }
+    inch = parse_gerber(
+        "%FSLAX24Y24*%\n%MOIN*%\n"
+        "%SRX2Y3I1.0J0.5*%\n%SR*%\nM02*\n",
+        "probe.gtl",
+    )
+    assert inch.step_repeat_instance_count == 6
+    assert inch.step_repeat_pitches_mm == ((25.4, 12.7),)
+    result = _mutated_result(
+        lambda t: t.replace(
+            "G04 Pad Start*",
+            "%SRX2Y3I100000J200000*%\nG04 Pad Start*",
+        ).replace("G04 Pad End*", "G04 Pad End*\n%SR*%")
+    )
+    assert result["summary"]["total_findings"] == 0
+    assert result["top_layer"]["unreconciled_counts"] == {
+        "step_repeat_blocks": 1,
+        "step_repeat_instances": 6,
+    }
+    assert result["top_layer"]["step_repeat_pitch_mm"] == {
+        "min_i": 1.0, "max_i": 1.0, "min_j": 2.0, "max_j": 2.0,
+    }
+    assert any(
+        "共 6 个实例" in line and "pitch I 1..1 mm" in line
+        for line in result["not_covered"]
+    )
+    assert "6 instance(s) total" in result["coverage"][
+        "gerber_unreconciled_primitives"
+    ]
+
+
+def test_step_repeat_malformed_blocks_counted_only():
+    # Round NO 降级不猜：缺字段、X/Y<1、重复轴步距非正、EOF
+    # 未闭合、嵌套（内外层一并）、孤立 %SR*% 只计 malformed，
+    # 不披露实例/pitch；既有 step_repeat_blocks 计数口径不变
+    # （每个带参数开启行计 1，孤立结束标记不计块数）。
+    layer = _layer(
+        "%SRX2Y2*%\n%SR*%\n"
+        "%SRX0Y2I100000J100000*%\n%SR*%\n"
+        "%SRX2Y2I0J100000*%\n%SR*%\n"
+        "%SRX2Y2I100000J-100000*%\n%SR*%\n"
+        "M02*\n"
+    )
+    assert layer.step_repeat_block_count == 4
+    assert layer.step_repeat_instance_count == 0
+    assert layer.step_repeat_malformed_block_count == 4
+    assert layer.step_repeat_pitches_mm == ()
+    assert _top_layer_summary(layer)["unreconciled_counts"] == {
+        "step_repeat_blocks": 4,
+        "step_repeat_malformed_blocks": 4,
+    }
+    assert "step_repeat_pitch_mm" not in _top_layer_summary(layer)
+    unclosed = _layer("%SRX2Y2I100000J100000*%\nM02*\n")
+    assert unclosed.step_repeat_block_count == 1
+    assert unclosed.step_repeat_instance_count == 0
+    assert unclosed.step_repeat_malformed_block_count == 1
+    nested = _layer(
+        "%SRX2Y2I100000J100000*%\n"
+        "%SRX3Y3I100000J100000*%\n%SR*%\n%SR*%\nM02*\n"
+    )
+    assert nested.step_repeat_block_count == 2
+    assert nested.step_repeat_instance_count == 0
+    assert nested.step_repeat_malformed_block_count == 2
+    stray = _layer("%SR*%\nM02*\n")
+    assert stray.step_repeat_block_count == 0
+    assert stray.step_repeat_malformed_block_count == 1
+    assert stray.unreconciled_counts == {
+        "step_repeat_malformed_blocks": 1,
+    }
+    # 混合：格式良好块照常披露，畸形块另计，两者互不污染。
+    mixed = _layer(
+        "%SRX2Y2I100000J100000*%\n%SR*%\n"
+        "%SRX2Y2*%\n%SR*%\nM02*\n"
+    )
+    assert mixed.unreconciled_counts == {
+        "step_repeat_blocks": 2,
+        "step_repeat_instances": 4,
+        "step_repeat_malformed_blocks": 1,
+    }
+
+
+def test_step_repeat_zero_case_schema_unchanged():
+    # Round NO 零差：无 SR 块时不加任何动态键/文案（全量 JSON
+    # sha256 与 NN 基线一致，见 ROUND_NO_REPORT）。
+    layer = _layer("G04 Pad Start*\nG54D10*\nG01X0Y0D03*\nM02*\n")
+    assert layer.step_repeat_block_count == 0
+    assert layer.step_repeat_instance_count == 0
+    assert layer.step_repeat_malformed_block_count == 0
+    assert layer.unreconciled_counts == {}
+    assert "step_repeat_pitch_mm" not in _top_layer_summary(layer)
+    result = check_production(PRODUCTION, PCB)
+    assert "unreconciled_counts" not in result["top_layer"]
+    assert "step_repeat_pitch_mm" not in result["top_layer"]
+    assert not any("step-repeat" in line for line in result["not_covered"])
 
 
 def test_aperture_macro_definition_ignored_but_name_kept():
