@@ -68,7 +68,7 @@ AI/Agent 画出的板子，网表可以自洽、DRC 可以全过，但几何层�
 
 以下数字是当前 checkout 的实际实测，不是目标值；对应细节见 `docs/ACCEPTANCE.md` 与 `ENVELOPE_REPORT.md`。
 
-- **几何扫描**：真实板语料 15 块（2L×6 / 4L×5 / 6L×4）逐块复跑，51,776 个几何元素、40,225 条 finding；LINE 走线按铜包络判定（中心线距扣 `LINE.width / 2`）。`raw HARD = dispositioned HARD = 23,349`（Round MY 去重后的 2026-12-26 全量复跑，见 `ROUND_MY_REPORT.md`；`reports/corpus15-20261219-copper-envelope.json` 是去重前 41,292 / 24,100 的历史快照。Round MY dedup 去掉 751 条重复 HARD，其中 gd32e230 记录四倍重复、bk7258 记录双倍重复；2026-12-19 的旧中心线口径为 10,811，保留为对照，两者是不同几何模型，不做缺陷率差值）。
+- **几何扫描**：真实板语料 15 块（2L×6 / 4L×5 / 6L×4）逐块复跑，51,776 个几何元素（Round MY 复跑口径；Round OA 元素级精确去重后 live 元素数低于此数，语料不在仓内、未重测，不作 live 元素数引用）、40,225 条 finding；LINE 走线按铜包络判定（中心线距扣 `LINE.width / 2`）。`raw HARD = dispositioned HARD = 23,349`（Round MY 去重后的 2026-12-26 全量复跑，见 `ROUND_MY_REPORT.md`；`reports/corpus15-20261219-copper-envelope.json` 是去重前 41,292 / 24,100 的历史快照。Round MY dedup 去掉 751 条重复 HARD，其中 gd32e230 记录四倍重复、bk7258 记录双倍重复；2026-12-19 的旧中心线口径为 10,811，保留为对照，两者是不同几何模型，不做缺陷率差值）。
 - **异网间距与分带**：`foreign_net_hard` 2,333。按 clearance 分布：**<4 mil 224 条；4–6 mil 设计规则带 2,109 条**（其中 2,013 条落在 4.0–<6.0，另有 96 条存 3 位小数恰为 6.0；按设计规则带计入）。分带只是报告层；判定阈值仍为默认 **6.0 mil**，本轮未按分布调高或调低。
 - **短路口径（必须带限定词）**：异网类 `foreign_net_hard` 内 `FOREIGN_NET_SHORT = 0`（最小 clearance 0.001 mil）；这不是「几何上没有铜包络接触」的全局断言。全 finding 的 `FOREIGN_NET_SHORT` 合计 25,046 条，其中 HARD 级 **8,170 条**、WARN 级 16,876 条；这 8,170 条 HARD 全部来自多标签岛/POUR 未解析类，不属于 `foreign_net_hard`。「异网 0」与「全类 8,170」是两件事，不可互相替代。
 - **HARD 分类**：`foreign_net_hard` 2,333（10.0%）+ `multi_label_island_review` 19,149 + `multi_label_island__pour_outline_review` 1,867 = 23,349；另有 16,876 条 `pour-clearance-assumed` WARN，不计入 HARD 分母。四类账本互斥且可复算；已裁决确认短路仍为 **0**。
