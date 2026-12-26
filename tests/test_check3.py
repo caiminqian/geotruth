@@ -1266,6 +1266,108 @@ def test_spacing_violation_detail_exact_kind_and_fields():
     assert [f.to_dict() for f in findings] == [expected_serialized], findings
 
 
+_DELETE = object()
+
+
+def _mutate_components(lines, **changes):
+    """改写全部 PCB COMPONENT 记录的变换字段（值为 _DELETE 时删键）。"""
+    hits = 0
+    out = []
+    for line in lines:
+        head, body = _split(line)
+        if head.get("type") == "COMPONENT":
+            body = dict(body)
+            for key, value in changes.items():
+                if value is _DELETE:
+                    body.pop(key, None)
+                else:
+                    body[key] = value
+            line = _join(head, body)
+            hits += 1
+        out.append(line)
+    assert hits == 2, f"fixture 中 COMPONENT 数应为 2，实际 {hits}"
+    return out
+
+
+def _geometry_signature(path, stats=None):
+    return [repr(e) for e in load_elements(path, stats)]
+
+
+def _fresh_stats():
+    return {"malformed_rotation_inputs": 0, "malformed_mirror_inputs": 0}
+
+
+def test_malformed_transform_inputs_counted_not_guessed():
+    # Round NW：与 NT/NU/NV 同口径。字符串角 "90" 与字符串镜像
+    # "false" 此前被 _float/bool 静默接受（90° / 误翻转），现计数
+    # 披露并回退既有默认（角 0、非镜像），几何与基线逐元素一致。
+    baseline = _geometry_signature(FIXTURE)
+    lines = _mutate_components(_read_lines(), angle="90", isMirror="false")
+    stats = _fresh_stats()
+    assert _geometry_signature(_write_tmp(lines), stats) == baseline
+    assert stats == {"malformed_rotation_inputs": 2,
+                     "malformed_mirror_inputs": 2}, stats
+    # 对照：合法 90° / 合法镜像确实改变几何，证明变换被实际取用。
+    rotated = _mutate_components(_read_lines(), angle=90)
+    assert _geometry_signature(_write_tmp(rotated)) != baseline
+    mirrored = _mutate_components(_read_lines(), isMirror=True)
+    assert _geometry_signature(_write_tmp(mirrored)) != baseline
+
+
+def test_transform_fallback_chain_counts_only_used_value():
+    baseline = _geometry_signature(FIXTURE)
+    # angle 在场时 rotation 不读：畸形 rotation 不计数。
+    stats = _fresh_stats()
+    lines = _mutate_components(_read_lines(), angle=0, rotation="90")
+    assert _geometry_signature(_write_tmp(lines), stats) == baseline
+    assert stats["malformed_rotation_inputs"] == 0, stats
+    # angle 缺失时实际取用 rotation：畸形计数、回退 0。
+    stats = _fresh_stats()
+    lines = _mutate_components(_read_lines(), angle=_DELETE, rotation="90")
+    assert _geometry_signature(_write_tmp(lines), stats) == baseline
+    assert stats["malformed_rotation_inputs"] == 2, stats
+    # angle=None 视为未设不计数，且回退链在此停住（rotation 不读）。
+    stats = _fresh_stats()
+    lines = _mutate_components(_read_lines(), angle=None, rotation=90)
+    assert _geometry_signature(_write_tmp(lines), stats) == baseline
+    assert stats["malformed_rotation_inputs"] == 0, stats
+    # isMirror 在场时 mirror 不读；缺失时实际取用的 mirror=1 畸形计数。
+    stats = _fresh_stats()
+    lines = _mutate_components(_read_lines(), isMirror=False, mirror="true")
+    assert _geometry_signature(_write_tmp(lines), stats) == baseline
+    assert stats["malformed_mirror_inputs"] == 0, stats
+    stats = _fresh_stats()
+    lines = _mutate_components(_read_lines(), isMirror=_DELETE, mirror=1)
+    assert _geometry_signature(_write_tmp(lines), stats) == baseline
+    assert stats["malformed_mirror_inputs"] == 2, stats
+
+
+def test_bool_and_nonfinite_angle_are_malformed():
+    baseline = _geometry_signature(FIXTURE)
+    for bad in (True, float("nan"), float("inf")):
+        stats = _fresh_stats()
+        lines = _mutate_components(_read_lines(), angle=bad)
+        assert _geometry_signature(_write_tmp(lines), stats) == baseline
+        assert stats["malformed_rotation_inputs"] == 2, (bad, stats)
+
+
+def test_cli_check3_dynamic_malformed_keys_nonzero_only():
+    from geotruth import cli
+    clean = cli.check3(str(FIXTURE))
+    assert "malformed_rotation_inputs" not in clean, clean
+    assert "malformed_mirror_inputs" not in clean, clean
+    lines = _mutate_components(_read_lines(), angle="90", isMirror="false")
+    out = cli.check3(str(_write_tmp(lines)))
+    # cli 对同一文件加载两次，计数只应一份（不双计）。
+    assert out["malformed_rotation_inputs"] == 2, out
+    assert out["malformed_mirror_inputs"] == 2, out
+    # check_spacing 的 stats out-param 与旧签名兼容。
+    stats = _fresh_stats()
+    check_spacing(_write_tmp(lines), stats=stats)
+    assert stats == {"malformed_rotation_inputs": 2,
+                     "malformed_mirror_inputs": 2}, stats
+
+
 if __name__ == "__main__":
     test_clean_fixture_has_no_foreign_net_short()
     test_clean_fixture_models_expected_elements()
@@ -1284,4 +1386,8 @@ if __name__ == "__main__":
     test_cli_check3_accepts_pour_clearance_option()
     test_foreign_net_short_detail_exact_kind_and_fields()
     test_spacing_violation_detail_exact_kind_and_fields()
-    print("17 check3 tests passed")
+    test_malformed_transform_inputs_counted_not_guessed()
+    test_transform_fallback_chain_counts_only_used_value()
+    test_bool_and_nonfinite_angle_are_malformed()
+    test_cli_check3_dynamic_malformed_keys_nonzero_only()
+    print("21 check3 tests passed")
