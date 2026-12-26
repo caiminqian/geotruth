@@ -37,21 +37,35 @@ from .parse import inventory
 from .report_html import build_report, count_levels
 
 
+def _add_malformed_transform_keys(result: dict,
+                                  stats: dict[str, int]) -> dict:
+    # 畸形变换输入只计数披露、不猜几何：非零才带动态键，
+    # 零畸形输出与严格化前逐字节一致。
+    for key in ("malformed_rotation_inputs", "malformed_mirror_inputs"):
+        if stats[key]:
+            result[key] = stats[key]
+    return result
+
+
 def scan(path: str) -> dict:
     p = Path(path)
-    return {
+    stats = {"malformed_rotation_inputs": 0, "malformed_mirror_inputs": 0}
+    result = {
         "file": str(p),
         "inventory": inventory(p),
-        "placements": [vars(x) for x in placements(p)],
+        "placements": [vars(x) for x in placements(p, stats)],
     }
+    return _add_malformed_transform_keys(result, stats)
 
 
 def check1(path: str) -> dict:
     p = Path(path)
-    return {
+    stats = {"malformed_rotation_inputs": 0, "malformed_mirror_inputs": 0}
+    result = {
         "file": str(p),
-        "findings": [f.to_dict() for f in check_connectivity(p)],
+        "findings": [f.to_dict() for f in check_connectivity(p, stats)],
     }
+    return _add_malformed_transform_keys(result, stats)
 
 
 def check2(schematic_path: str, pcb_path: str) -> dict:
