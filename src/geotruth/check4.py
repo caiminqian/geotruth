@@ -272,6 +272,12 @@ class GerberLayer:
     clear_region_count: int = 0
     clear_primitive_count: int = 0
     step_repeat_block_count: int = 0
+    # step-repeat 参数披露（Round NO）：仅闭合且格式良好的块计入
+    # 实例总数 sum(X*Y) 与 pitch (I, J) mm 列表；畸形/嵌套/未闭合
+    # 块只计 malformed。实例不展开进几何对账。
+    step_repeat_instance_count: int = 0
+    step_repeat_malformed_block_count: int = 0
+    step_repeat_pitches_mm: tuple[tuple[float, float], ...] = ()
     # G02/G03 弧线中间采样点（Round NE）：只并入 bbox 计算，
     # 不进 pad 端点候选、counts 或 findings。
     arc_bbox_points: tuple[Point, ...] = ()
@@ -302,9 +308,33 @@ class GerberLayer:
             "regions": self.region_count,
             "clear_primitives": self.clear_primitive_count,
             "step_repeat_blocks": self.step_repeat_block_count,
+            "step_repeat_instances": self.step_repeat_instance_count,
+            "step_repeat_malformed_blocks": (
+                self.step_repeat_malformed_block_count
+            ),
             "outline_strokes": self.outline_stroke_count,
         }
         return {key: value for key, value in counts.items() if value}
+
+    @property
+    def step_repeat_pitch_summary_mm(self) -> dict[str, float] | None:
+        """格式良好 step-repeat 块的 pitch 范围；无此类块时 None。"""
+        if not self.step_repeat_pitches_mm:
+            return None
+        return {
+            "min_i": round(
+                min(pitch[0] for pitch in self.step_repeat_pitches_mm), 6
+            ),
+            "max_i": round(
+                max(pitch[0] for pitch in self.step_repeat_pitches_mm), 6
+            ),
+            "min_j": round(
+                min(pitch[1] for pitch in self.step_repeat_pitches_mm), 6
+            ),
+            "max_j": round(
+                max(pitch[1] for pitch in self.step_repeat_pitches_mm), 6
+            ),
+        }
 
     @property
     def pad_endpoints(self) -> list[Point]:
@@ -1114,6 +1144,43 @@ def _decode_axis(raw: str, decimals: int) -> float:
     return -value if negative else value
 
 
+_STEP_REPEAT_RE = re.compile(
+    r"%SRX(\d+)Y(\d+)"
+    r"I([+-]?(?:\d+(?:\.\d*)?|\.\d+))"
+    r"J([+-]?(?:\d+(?:\.\d*)?|\.\d+))\*%$"
+)
+
+
+def _parse_step_repeat_params(
+    line: str, decimals: int, units: str
+) -> tuple[int, float, float] | None:
+    """解析 %SRX..Y..I..J..*% 参数；格式良好时返回 (实例数, I_mm, J_mm)。
+
+    I/J 编码与坐标同口径（Round NO 钉住）：无小数点时按当前 FS
+    小数位解码（语料 %SRX2Y2I100000J100000*% 在 5 位小数下为
+    1.0mm），带小数点时按当前单位的十进制数读；inch 换算 mm。
+    缺字段、X/Y<1、重复数>1 的轴步距非正、非有限值一律返回
+    None（畸形降级、只计数不猜）。单重复轴的步距不校验正负。
+    """
+    match = _STEP_REPEAT_RE.match(line)
+    if match is None:
+        return None
+    repeats_x = int(match.group(1))
+    repeats_y = int(match.group(2))
+    if repeats_x < 1 or repeats_y < 1:
+        return None
+    scale = 25.4 if units == "inch" else 1.0
+    step_i = _decode_axis(match.group(3), decimals) * scale
+    step_j = _decode_axis(match.group(4), decimals) * scale
+    if not (math.isfinite(step_i) and math.isfinite(step_j)):
+        return None
+    if repeats_x > 1 and step_i <= 0:
+        return None
+    if repeats_y > 1 and step_j <= 0:
+        return None
+    return repeats_x * repeats_y, step_i, step_j
+
+
 def _arc_bbox_sample_points(
     start: Point,
     end: Point,
@@ -1212,6 +1279,14 @@ def parse_gerber(text: str, path: str) -> GerberLayer:
     ] = []
     clear_primitive_count = 0
     step_repeat_block_count = 0
+    step_repeat_instance_count = 0
+    step_repeat_malformed_block_count = 0
+    step_repeat_pitches_mm: list[tuple[float, float]] = []
+    # 已开启未闭合的 step-repeat 块栈（Round NO）：条目为
+    # (参数解析结果或 None, 是否被嵌套污染)。实例/pitch 只在
+    # %SR*% 正常闭合时入账；嵌套使内外层一并降级，EOF 未闭合
+    # 与孤立 %SR*% 计 malformed。
+    step_repeat_open: list[tuple[tuple[int, float, float] | None, bool]] = []
     polarity_clear = False
     in_region = False
     arc_bbox_points: list[Point] = []
@@ -1257,10 +1332,35 @@ def parse_gerber(text: str, path: str) -> GerberLayer:
                 previous = None
                 drawn_previous = None
                 polarity_clear = line[3] == "C"
-            elif line.startswith("%SR") and line != "%SR*%":
-                # 带参数的 %SRX..Y..I..J..*% 开启一个 step-repeat 块；
-                # 裸 %SR*% 是块结束。重复实例不展开，只计数披露。
+            elif line == "%SR*%":
+                # 裸 %SR*% 是块结束：格式良好且未被嵌套污染的块在此
+                # 入账实例数与 pitch；其余计 malformed。孤立的结束
+                # 标记同样计 malformed（不猜它对应哪个块）。
+                if step_repeat_open:
+                    params, tainted = step_repeat_open.pop()
+                    if params is not None and not tainted:
+                        step_repeat_instance_count += params[0]
+                        step_repeat_pitches_mm.append((params[1], params[2]))
+                    else:
+                        step_repeat_malformed_block_count += 1
+                else:
+                    step_repeat_malformed_block_count += 1
+            elif line.startswith("%SR"):
+                # 带参数的 %SRX..Y..I..J..*% 开启一个 step-repeat 块。
+                # 重复实例不展开，只计数披露（Round NO 起含参数披露）。
+                # 嵌套开启（栈非空）使内外层一并降级 malformed。
                 step_repeat_block_count += 1
+                nested = bool(step_repeat_open)
+                if nested:
+                    step_repeat_open = [
+                        (params, True) for params, _ in step_repeat_open
+                    ]
+                step_repeat_open.append(
+                    (
+                        _parse_step_repeat_params(line, decimals, units),
+                        nested,
+                    )
+                )
             else:
                 m = re.match(r"%ADD(\d+)([A-Za-z]+)\s*,\s*(.+?)\*%$", line)
                 if m:
@@ -1564,6 +1664,8 @@ def parse_gerber(text: str, path: str) -> GerberLayer:
         )
         clear_region_rings = None
         clear_region_arc_edges = []
+    # EOF 仍未闭合的 step-repeat 块：计 malformed，不披露参数。
+    step_repeat_malformed_block_count += len(step_repeat_open)
     flush_stroke()
     return GerberLayer(
         path=path,
@@ -1585,6 +1687,11 @@ def parse_gerber(text: str, path: str) -> GerberLayer:
         clear_region_count=clear_region_count,
         clear_primitive_count=clear_primitive_count,
         step_repeat_block_count=step_repeat_block_count,
+        step_repeat_instance_count=step_repeat_instance_count,
+        step_repeat_malformed_block_count=(
+            step_repeat_malformed_block_count
+        ),
+        step_repeat_pitches_mm=tuple(step_repeat_pitches_mm),
         arc_bbox_points=tuple(arc_bbox_points),
     )
 # ---------------------------------------------------------------------------
@@ -1944,6 +2051,10 @@ def _top_layer_summary(layer: GerberLayer | None) -> dict[str, object]:
         # 仅在包内确有 region/clear/step-repeat/outline stroke 时出现，避免无此类
         # 图元的包报告 schema 无谓变化；出现即表示已计数、未对账。
         summary["unreconciled_counts"] = layer.unreconciled_counts
+    pitch_summary = layer.step_repeat_pitch_summary_mm
+    if pitch_summary is not None:
+        # 格式良好 step-repeat 块的 pitch 范围（Round NO），仅披露。
+        summary["step_repeat_pitch_mm"] = pitch_summary
     return summary
 
 
@@ -3608,8 +3719,8 @@ def _source_summary(model: PcbModel) -> dict[str, object]:
     }
 
 
-def _unreconciled_totals(package: dict) -> dict[str, int]:
-    """铜皮层（及未被铜皮层清单收录的顶层）未对账图元计数合计。"""
+def _unreconciled_layers(package: dict) -> list[GerberLayer]:
+    """铜皮层（及未被铜皮层清单收录的顶层）清单。"""
     layers = [entry["layer"] for entry in package.get("copper_layers", [])]
     top = package.get("top")
     top_source = package.get("top_source") or ""
@@ -3617,11 +3728,35 @@ def _unreconciled_totals(package: dict) -> dict[str, int]:
         entry["file"] == top_source for entry in package.get("copper_layers", [])
     ):
         layers.append(top)
+    return layers
+
+
+def _unreconciled_totals(package: dict) -> dict[str, int]:
+    """铜皮层（及未被铜皮层清单收录的顶层）未对账图元计数合计。"""
     totals: dict[str, int] = {}
-    for layer in layers:
+    for layer in _unreconciled_layers(package):
         for key, value in layer.unreconciled_counts.items():
             totals[key] = totals.get(key, 0) + value
     return totals
+
+
+def _step_repeat_pitch_range_mm(
+    package: dict,
+) -> tuple[float, float, float, float] | None:
+    """全包格式良好 step-repeat 块的 (min_i, max_i, min_j, max_j) mm。"""
+    pitches = [
+        pitch
+        for layer in _unreconciled_layers(package)
+        for pitch in layer.step_repeat_pitches_mm
+    ]
+    if not pitches:
+        return None
+    return (
+        round(min(pitch[0] for pitch in pitches), 6),
+        round(max(pitch[0] for pitch in pitches), 6),
+        round(min(pitch[1] for pitch in pitches), 6),
+        round(max(pitch[1] for pitch in pitches), 6),
+    )
 
 
 def _coverage(package: dict, bom_info: dict | None,
@@ -3690,8 +3825,25 @@ def _coverage(package: dict, bom_info: dict | None,
                 f"{totals['clear_primitives']} clear-polarity primitive(s)"
             )
         if totals.get("step_repeat_blocks"):
+            part = f"{totals['step_repeat_blocks']} step-repeat block(s)"
+            if totals.get("step_repeat_instances"):
+                part += (
+                    f" ({totals['step_repeat_instances']} instance(s) "
+                    "total"
+                )
+                pitch_range = _step_repeat_pitch_range_mm(package)
+                if pitch_range is not None:
+                    part += (
+                        f", pitch I {pitch_range[0]:g}.."
+                        f"{pitch_range[1]:g} mm, J {pitch_range[2]:g}.."
+                        f"{pitch_range[3]:g} mm"
+                    )
+                part += ")"
+            parts.append(part)
+        if totals.get("step_repeat_malformed_blocks"):
             parts.append(
-                f"{totals['step_repeat_blocks']} step-repeat block(s)"
+                f"{totals['step_repeat_malformed_blocks']} malformed "
+                "step-repeat block(s) counted only"
             )
         if totals.get("outline_strokes"):
             parts.append(
@@ -3939,6 +4091,10 @@ def check_production(
         }
         if layer.unreconciled_counts:
             layer_info["unreconciled_counts"] = layer.unreconciled_counts
+        if "step_repeat_pitch_mm" in layer_summary:
+            layer_info["step_repeat_pitch_mm"] = layer_summary[
+                "step_repeat_pitch_mm"
+            ]
         if layer_id is None:
             unmapped_via_point_count += len(_dedupe_points(layer.via_points))
             unmapped_track_segment_count += sum(
@@ -4241,9 +4397,23 @@ def check_production(
             "（%LPC%），已排除出 pad 候选、未做几何对账"
         )
     if totals.get("step_repeat_blocks"):
-        not_covered.append(
+        line = (
             f"本包铜皮层包含 {totals['step_repeat_blocks']} 个 step-repeat 块"
             "（%SR%），已计数、重复实例未展开对账"
+        )
+        if totals.get("step_repeat_instances"):
+            line += f"；格式良好块共 {totals['step_repeat_instances']} 个实例"
+            pitch_range = _step_repeat_pitch_range_mm(package)
+            if pitch_range is not None:
+                line += (
+                    f"，pitch I {pitch_range[0]:g}..{pitch_range[1]:g} mm、"
+                    f"J {pitch_range[2]:g}..{pitch_range[3]:g} mm"
+                )
+        not_covered.append(line)
+    if totals.get("step_repeat_malformed_blocks"):
+        not_covered.append(
+            f"本包铜皮层包含 {totals['step_repeat_malformed_blocks']} 个畸形 "
+            "step-repeat 块（缺字段/退化/嵌套/未闭合），只计数、参数未披露"
         )
     if totals.get("outline_strokes"):
         not_covered.append(
