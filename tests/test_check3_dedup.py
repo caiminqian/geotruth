@@ -15,6 +15,7 @@ full geometry) collapse before scan, so element counts and island_size
 count physical primitives; coincident distinct-id primitives, unnamed
 elements, and same-id elements with different geometry are retained.
 """
+import copy
 import json
 import sys
 import tempfile
@@ -23,7 +24,8 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
 from geotruth.check3 import (Circle, Segment, _dedup_exact_elements,
-                             check_spacing, load_elements, scan_elements)
+                             check_spacing, foreign_lt4_cluster_ledger,
+                             load_elements, scan_elements)
 
 
 def _line(net, primitive_id, y, width=2.0):
@@ -233,6 +235,42 @@ def test_exact_key_guards():
     assert _dedup_exact_elements([solid, solid]) == [solid]
 
 
+def test_coincident_id_island_and_lt4_ledger_resolution():
+    # Touching coincident pair a1/a2 (same net/geometry, distinct ids)
+    # plus foreign b: one short, but island_size counts all 3 retained
+    # primitives, not the 2 geometric positions.
+    touching = [_line("A", "a1", 0.0), _line("A", "a2", 0.0),
+                _line("B", "b", 1.0)]
+    findings = scan_elements(touching, min_spacing=6.0)
+    assert len(findings) == 1, findings
+    assert findings[0].kind == "FOREIGN_NET_SHORT", findings
+    assert findings[0].detail["island_size"] == 3, findings
+    assert findings[0].detail["island_n_labels"] == 2, findings
+    # Live lt4 spacing case: emission dedup emits the geometric pair
+    # once (representative a1), so the findings-only ledger sees
+    # 2 distinct elements / 1 geometry and no duplicate excess; the
+    # suppressed a2 is an element, not a finding-side identity.
+    spacing = [_line("A", "a1", 0.0), _line("A", "a2", 0.0),
+               _line("B", "b", 5.0)]
+    live = scan_elements(spacing, min_spacing=6.0)
+    assert len(live) == 1, live
+    row, = foreign_lt4_cluster_ledger(live)
+    assert (row["findings"], row["distinct_elements"],
+            row["distinct_geometry"], row["hub_verdict"]) == \
+        (1, 2, 1, "ISOLATED_PAIR"), row
+    assert "duplicate_excess" not in row, row
+    # Saved-style (pre-MY) pair of findings differing only by the
+    # coincident id: ledger resolution keeps a1/a2 distinct elements
+    # (3, not 2) while geometry stays 1, disclosed as coincident_id.
+    saved = copy.deepcopy(live[0])
+    saved.detail["primitive_id_a"] = "a2"
+    row, = foreign_lt4_cluster_ledger([live[0], saved])
+    assert (row["findings"], row["distinct_elements"],
+            row["distinct_geometry"], row["hub_verdict"],
+            row["duplicate_excess"], row["duplicate_sources"]) == \
+        (2, 3, 1, "DUPLICATE_GEOMETRY", 1, {"coincident_id": 1}), row
+
+
 if __name__ == "__main__":
     test_duplicate_element_record_emits_once()
     test_distinct_element_pair_emits_once_no_symmetric_double_count()
@@ -244,4 +282,5 @@ if __name__ == "__main__":
     test_exact_duplicate_pour_rows_preserve_warn()
     test_exact_duplicate_pad_net_links_collapse()
     test_exact_key_guards()
-    print("10 check3 dedup tests passed")
+    test_coincident_id_island_and_lt4_ledger_resolution()
+    print("11 check3 dedup tests passed")
