@@ -1400,11 +1400,13 @@ def test_foreign_lt4_clusters_group_by_shared_element_hub():
          "hub_verdict": "SINGLE_HUB_FANOUT",
          "kind_pairs": {"PAD-POUR": 2, "POUR-VIA": 1},
          "nets": ["3V3", "GND", "GPIO1", "GPIO2"],
-         "clearance_min": 1.0, "clearance_max": 3.0},
+         "clearance_min": 1.0, "clearance_max": 3.0,
+         "findings_rank": 1, "distinct_geometry_rank": 1},
         {"findings": 1, "distinct_elements": 2, "distinct_geometry": 1,
          "hub_verdict": "ISOLATED_PAIR",
          "kind_pairs": {"LINE-PAD": 1}, "nets": ["A", "B"],
-         "clearance_min": 0.5, "clearance_max": 0.5},
+         "clearance_min": 0.5, "clearance_max": 0.5,
+         "findings_rank": 2, "distinct_geometry_rank": 2},
     ], ledger
     # Input order must not change the ranked ledger.
     assert foreign_lt4_cluster_ledger(findings[::-1]) == ledger
