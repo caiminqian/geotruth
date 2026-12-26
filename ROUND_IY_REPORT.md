@@ -1,25 +1,23 @@
 # Round IY Report
 
 - Baseline: `28607b6`
-- Code commit: `69bd842fbbed206afb8a374ac23c91d135b8dfe5`
+- Code commit: `69bd842` — test(kicad): pin Pad position, inner copper layer kind and Via diameter exactly
 
 ## Pinned values
 
-- Pad: id `89` at `Point(-36.5, 28.5)`
-- KiCadLayer: `122` `In85.Cu` kind `signal`
-- Via: center `Point(33.0, 38.0)` diameter_mm `4.35`
+- `kicad.Pad(id="89", ...)` at `kicad.Point(-36.5, 28.5)`
+- `kicad.KiCadLayer(122, "In85.Cu", "signal")` kind `signal`
+- `kicad.Via(center=kicad.Point(33.0, 38.0), ...)` `diameter_mm == 4.35`
 
 ## Verification
 
-Command:
-
-```bash
+```
 mkdir -p /dev/shm/geotruth-tmp && TMPDIR=/dev/shm/geotruth-tmp ~/workspace/.venvs/srs-server/bin/python -m pytest tests/test_kicad.py -q
 ```
 
-Result: `11 passed`
+Result: 11 passed.
 
-Note: the first session died after edit+test, and the tail session died after the code commit; therefore this report-only session only wrote and committed this report.
+Note: the first session died after the edit and test run; this tail session only verified, committed, and reported. The 3 assert lines were already inserted in `tests/test_kicad.py` and were not re-inserted.
 
 ## IZ proposal (copy verbatim, do not apply)
 
