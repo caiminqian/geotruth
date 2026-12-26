@@ -798,7 +798,14 @@ def foreign_lt4_cluster_ledger(findings: Sequence) -> list[dict]:
     Descriptive only: no finding, level, or verdict changes.  Rows rank by
     finding count descending, then clearance minimum, kind-pair counts,
     net list, and smallest element key, so ordering is deterministic and
-    independent of input order.
+    independent of input order.  Each row also carries two 1-based ranks
+    so duplicate-inflated clusters cannot silently outrank genuinely
+    larger ones: ``findings_rank`` is the row's position in that order,
+    and ``distinct_geometry_rank`` is its position under distinct
+    geometry descending (finding count descending, then the same
+    clearance / kind-pair / net / element-key tiebreaks).  A cluster
+    whose ``distinct_geometry_rank`` is worse than its ``findings_rank``
+    owes its place to duplicate geometry, not to more distinct pairs.
     """
     selected = []
     for finding in findings:
@@ -880,6 +887,15 @@ def foreign_lt4_cluster_ledger(findings: Sequence) -> list[dict]:
     rows.sort(key=lambda row: (-row["findings"], row["clearance_min"],
                                tuple(row["kind_pairs"].items()),
                                tuple(row["nets"]), row["_tiebreak"]))
+    for rank, row in enumerate(rows, 1):
+        row["findings_rank"] = rank
+    by_geometry = sorted(
+        rows, key=lambda row: (-row["distinct_geometry"], -row["findings"],
+                               row["clearance_min"],
+                               tuple(row["kind_pairs"].items()),
+                               tuple(row["nets"]), row["_tiebreak"]))
+    for rank, row in enumerate(by_geometry, 1):
+        row["distinct_geometry_rank"] = rank
     for row in rows:
         del row["_tiebreak"]
     return rows
