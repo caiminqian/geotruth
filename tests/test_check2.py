@@ -16,13 +16,15 @@
 """
 
 import json
+import math
 import sys
 import tempfile
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
-from geotruth.check2 import _load_schematic, check_pin_mapping
+from geotruth.check2 import (_load_pcb_components, _load_schematic,
+                             check_pin_mapping)
 from geotruth import cli
 
 
@@ -77,6 +79,21 @@ def _write_tmp(lines: list[str], suffix: str) -> Path:
     f.write("\n".join(lines))
     f.close()
     return Path(f.name)
+
+
+def _mutate_components(lines: list[str], **fields) -> tuple[list[str], int]:
+    """把全部 COMPONENT 记录的指定字段改写为给定值，返回 (行, 命中数)。"""
+    hits = 0
+    out = []
+    for line in lines:
+        head, body = _split_line(line)
+        if head.get("type") == "COMPONENT":
+            body = dict(body, **fields)
+            line = _join(head, body)
+            hits += 1
+        out.append(line)
+    assert hits >= 1, "COMPONENT 变异应至少命中一次"
+    return out, hits
 
 
 def _replace_pad_num(lines: list[str], pad_id: str, new_number: str) -> list[str]:
@@ -1614,6 +1631,61 @@ def test_pin_refs_string_booleans_do_not_enable_symmetric_or_polarity():
     assert result["findings"] == [], result["findings"]
 
 
+def test_malformed_transform_inputs_counted_not_guessed():
+    # Round NT：isMirror="false" 不得误翻转，rotation 字符串/NaN/inf/
+    # bool 不得静默进几何；只计数披露并回退默认（角 0、非镜像）。
+    baseline = check_pin_mapping(SCHEMATIC, PCB, references=[])
+    assert "malformed_rotation_inputs" not in baseline["coverage"]
+    assert "malformed_mirror_inputs" not in baseline["coverage"]
+
+    lines = SCHEMATIC.read_text(encoding="utf-8").splitlines()
+    mutated, _ = _mutate_components(
+        lines, isMirror="false", rotation="180")
+    tmp = _write_tmp(mutated, ".esch2")
+    hits = len(_load_schematic(tmp))
+    result = check_pin_mapping(tmp, PCB, references=[])
+    assert result["coverage"]["malformed_mirror_inputs"] == hits, result["coverage"]
+    assert result["coverage"]["malformed_rotation_inputs"] == hits, result["coverage"]
+    for component in _load_schematic(tmp):
+        assert component.mirror is False, component
+        assert component.rotation == 0.0, component
+
+    for bad_angle in (float("nan"), float("inf"), True):
+        mutated, _ = _mutate_components(lines, rotation=bad_angle)
+        tmp = _write_tmp(mutated, ".esch2")
+        hits = len(_load_schematic(tmp))
+        result = check_pin_mapping(tmp, PCB, references=[])
+        assert result["coverage"]["malformed_rotation_inputs"] == hits, (
+            bad_angle, result["coverage"])
+        for component in _load_schematic(tmp):
+            assert math.isfinite(component.rotation), component
+            assert component.rotation == 0.0, component
+
+    # None 视为未设，不计数（语料 ATTR rotation 有 null 形态）。
+    mutated, _ = _mutate_components(lines, rotation=None, isMirror=None)
+    tmp = _write_tmp(mutated, ".esch2")
+    result = check_pin_mapping(tmp, PCB, references=[])
+    assert "malformed_rotation_inputs" not in result["coverage"]
+    assert "malformed_mirror_inputs" not in result["coverage"]
+
+
+def test_malformed_pcb_transform_inputs_counted_not_guessed():
+    # PCB 侧 angle/isMirror 同口径：字符串角与 "false" 镜像只计数。
+    lines = PCB.read_text(encoding="utf-8").splitlines()
+    mutated, _ = _mutate_components(lines, angle="90", isMirror="false")
+    tmp = _write_tmp(mutated, ".epcb2")
+    hits = len(_load_pcb_components(tmp))
+    result = check_pin_mapping(SCHEMATIC, tmp, references=[])
+    assert result["coverage"]["malformed_rotation_inputs"] == hits, result["coverage"]
+    assert result["coverage"]["malformed_mirror_inputs"] == hits, result["coverage"]
+    # 合法布尔 true 仍启用镜像且不计数（约定分支，非语料实测）。
+    mutated, _ = _mutate_components(lines, isMirror=True)
+    tmp = _write_tmp(mutated, ".epcb2")
+    result = check_pin_mapping(SCHEMATIC, tmp, references=[])
+    assert "malformed_mirror_inputs" not in result["coverage"]
+    assert "malformed_rotation_inputs" not in result["coverage"]
+
+
 if __name__ == "__main__":
     test_baseline_is_handoff_clean()
     test_duplicate_designator_is_reported_not_silently_skipped()
@@ -1637,4 +1709,6 @@ if __name__ == "__main__":
     test_pin_refs_disjoint_and_partial_pin_forms_are_counted_not_guessed()
     test_pin_refs_malformed_rows_are_counted_not_silently_dropped()
     test_pin_refs_string_booleans_do_not_enable_symmetric_or_polarity()
-    print("22 check2 tests passed")
+    test_malformed_transform_inputs_counted_not_guessed()
+    test_malformed_pcb_transform_inputs_counted_not_guessed()
+    print("24 check2 tests passed")
