@@ -1657,3 +1657,171 @@ def test_multi_ring_arc_region_ambiguous_downgraded():
     assert notes["arc_or_unclosed_region_count"] == 1
     assert "multi_ring_arc_region_count" not in notes
     assert "gerber_multi_ring_arc_region_area_perimeter" not in notes
+
+
+# ---------------------------------------------------------------------------
+# clear 极性弧边 region 精确面积/质心披露（Round NN：只披露）
+# ---------------------------------------------------------------------------
+
+def test_clear_arc_region_single_ring_exact_disclosure_only():
+    # Round NN：%LPC% clear 弧边 region 环集与 dark 分开保留，单环
+    # 精确面积/周长/质心只在 pour_comparison 动态披露，不进匹配、
+    # 不计 unmatched、不报 finding；既有 clear_region_count 不变。
+    layer = _layer(
+        "G75*\n%LPC*%\nG36*\nG01X100000Y0D02*\n"
+        "G03X100000Y0I-100000J0D01*\nG37*\n%LPD*%\nM02*\n")
+    assert layer.regions == ()
+    assert layer.clear_region_count == 1
+    assert layer.clear_primitive_count == 1
+    assert len(layer.clear_regions) == 1
+    region = layer.clear_regions[0]
+    assert region.arc is True and region.unclosed is False
+    assert len(region.rings) == 1
+    assert len(region.arc_edges) == 1
+    area, perimeter, arcs, centroid, _e = _gerber_arc_region_metrics(
+        region, 0.01)
+    assert arcs == 1
+    assert abs(area - math.pi) < 1e-12
+    assert abs(perimeter - 2 * math.pi) < 1e-12
+    assert abs(centroid[0]) < 1e-12 and abs(centroid[1]) < 1e-12
+    empty = PcbModel(path="probe", components={}, pads=[], holes=[])
+    notes = _match_pour_regions(
+        empty, [(layer, "1", "TOP:Top Layer")], 0.01)
+    assert notes["clear_region_count"] == 1
+    assert notes["clear_arc_region_count"] == 1
+    assert "clear_multi_ring_arc_region_count" not in notes
+    assert notes["matched_count"] == 0
+    assert notes["gerber_region_count"] == 0
+    assert "unmatched_gerber_region_count" not in notes
+    assert "unmatched_source_pour_count" not in notes
+    assert "arc_pour_matching" not in notes
+    assert "gerber_arc_region_area_perimeter" not in notes
+    probes = notes["gerber_clear_arc_region_area_perimeter"]
+    assert len(probes) == 1
+    assert abs(probes[0]["area_mm2"] - math.pi) < 1e-6
+    assert abs(probes[0]["perimeter_mm"] - 2 * math.pi) < 1e-6
+    assert probes[0]["arc_segment_count"] == 1
+    assert abs(probes[0]["centroid_x_mm"]) < 1e-6
+    assert abs(probes[0]["centroid_y_mm"]) < 1e-6
+    assert "not included in pour matching" in notes["clear_arc_region_note"]
+
+
+def test_clear_arc_region_multi_ring_net_disclosure_only():
+    # Round NN：clear 极性多环弧边 region 复用 NM 安全子集（嵌套
+    # 深度 + 环向一致），净面积/质心只披露，不进匹配/不计数 unmatched。
+    layer = _layer(
+        "G75*\n%LPC*%\nG36*\n" + _circle_ring(0, 2, "G03")
+        + _circle_ring(0.5, 1, "G02") + "G37*\n%LPD*%\nM02*\n")
+    assert layer.regions == ()
+    assert layer.clear_region_count == 1
+    assert len(layer.clear_regions) == 1
+    region = layer.clear_regions[0]
+    assert len(region.rings) == 2 and region.arc is True
+    area, perimeter, arcs, centroid, rings = (
+        _gerber_multi_ring_arc_region_metrics(region, 0.01))
+    assert (arcs, rings) == (2, 2)
+    assert abs(area - 3 * math.pi) < 1e-12
+    assert abs(perimeter - 6 * math.pi) < 1e-12
+    assert abs(centroid[0] + 1 / 6) < 1e-12
+    empty = PcbModel(path="probe", components={}, pads=[], holes=[])
+    notes = _match_pour_regions(
+        empty, [(layer, "1", "TOP:Top Layer")], 0.01)
+    assert notes["clear_region_count"] == 1
+    assert notes["clear_arc_region_count"] == 1
+    assert notes["clear_multi_ring_arc_region_count"] == 1
+    assert notes["matched_count"] == 0
+    assert notes["gerber_region_count"] == 0
+    assert "unmatched_gerber_region_count" not in notes
+    assert "unmatched_source_pour_count" not in notes
+    assert "arc_pour_matching" not in notes
+    assert "multi_ring_arc_region_count" not in notes
+    assert "gerber_multi_ring_arc_region_area_perimeter" not in notes
+    assert "clear_region_count" in notes
+    probes = notes["gerber_clear_multi_ring_arc_region_area_perimeter"]
+    assert len(probes) == 1
+    assert abs(probes[0]["area_mm2"] - 3 * math.pi) < 1e-6
+    assert abs(probes[0]["centroid_x_mm"] + 1 / 6) < 1e-6
+    assert probes[0]["ring_count"] == 2
+
+
+def test_clear_arc_region_ambiguous_and_unmapped_stay_downgraded():
+    # Round NN：clear 弧边不可判/退化（缺 I/J、端点不在圆上、
+    # G74 整圆环、未闭合、嵌套/环向不可判、未映射层）一律保留
+    # clear_region_count 降级，不披露、不猜。
+    bodies = [
+        # 缺 I/J
+        "G36*\nG01X100000Y0D02*\nG03X100000Y0D01*\nG37*\n",
+        # 端点不在圆上
+        "G36*\nG01X100000Y0D02*\n"
+        "G03X200000Y0I-100000J0D01*\nG37*\n",
+        # G74 整圆环
+        "G74*\nG36*\nG01X100000Y0D02*\n"
+        "G03X100000Y0I-100000J0D01*\nG75*\nG37*\n",
+        # 多环嵌套同向（环向与深度不一致）
+        "G36*\n" + _circle_ring(0, 2, "G03")
+        + _circle_ring(0, 1, "G03") + "G37*\n",
+        # 多环孤岛反向
+        "G36*\n" + _circle_ring(0, 1, "G03")
+        + _circle_ring(4, 1, "G02") + "G37*\n",
+    ]
+    empty = PcbModel(path="probe", components={}, pads=[], holes=[])
+    for body in bodies:
+        layer = _layer("%LPC*%\n" + body + "%LPD*%\nM02*\n")
+        assert layer.regions == () and layer.clear_region_count == 1, body
+        assert len(layer.clear_regions) == 1, body
+        notes = _match_pour_regions(
+            empty, [(layer, "1", "TOP:Top Layer")], 0.01)
+        assert notes["clear_region_count"] == 1, body
+        assert "clear_arc_region_count" not in notes, body
+        assert "clear_multi_ring_arc_region_count" not in notes, body
+        assert "gerber_clear_arc_region_area_perimeter" not in notes, body
+        assert (
+            "gerber_clear_multi_ring_arc_region_area_perimeter"
+            not in notes), body
+        assert "clear_arc_region_note" not in notes, body
+        assert notes["matched_count"] == 0, body
+        assert "arc_pour_matching" not in notes, body
+    # 未闭合 clear region（G36 无 G37）：解析保留但 marked unclosed，
+    # 降级不披露。
+    layer = _layer(
+        "%LPC*%\nG36*\nG01X100000Y0D02*\n"
+        "G03X100000Y0I-100000J0D01*\nM02*\n")
+    assert layer.clear_region_count == 1
+    assert len(layer.clear_regions) == 1
+    assert layer.clear_regions[0].unclosed is True
+    notes = _match_pour_regions(
+        empty, [(layer, "1", "TOP:Top Layer")], 0.01)
+    assert notes["clear_region_count"] == 1
+    assert "clear_arc_region_count" not in notes
+    # 未映射层 clear region：只保留既有 unmapped_clear 降级计数。
+    notes = _match_pour_regions(
+        empty, [], 0.01,
+        unmapped_clear_region_count=layer.clear_region_count)
+    assert notes["clear_region_count"] == 1
+    assert "clear_arc_region_count" not in notes
+
+
+def test_clear_arc_disclosure_keeps_dark_matching_and_counts_unchanged():
+    # Round NN：dark region 仍只进 layer.regions；clear 弧边另存
+    # 只披露，不改变 dark 匹配/计数/unmatched 口径。
+    layer = _region_layer(
+        "G36*\nG01X0Y0D02*\nG01X0Y500000D01*\n"
+        "G01X500000Y500000D01*\nG01X500000Y0D01*\n"
+        "G01X0Y0D01*\nG37*\n"
+        "%LPC*%\nG75*\nG36*\nG01X100000Y0D02*\n"
+        "G03X100000Y0I-100000J0D01*\nG37*\n%LPD*%\n")
+    assert len(layer.regions) == 1
+    assert len(layer.clear_regions) == 1
+    assert layer.region_count == 2
+    assert layer.clear_region_count == 1
+    notes = _match_pour_regions(
+        _pour_model(), [(layer, "1", "TOP:Top Layer")], 0.01)
+    assert notes["source_pour_count"] == 1
+    assert notes["gerber_region_count"] == 1
+    assert notes["matched_count"] == 1
+    assert notes["clear_region_count"] == 1
+    assert notes["clear_arc_region_count"] == 1
+    assert "area_perimeter_mismatch_count" not in notes
+    assert "unmatched_source_pour_count" not in notes
+    assert "unmatched_gerber_region_count" not in notes
+    assert "arc_pour_matching" not in notes
