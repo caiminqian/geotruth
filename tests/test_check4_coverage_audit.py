@@ -11,6 +11,7 @@ G02/G03 圆弧不按曲线重建、FILL/POUR 不折长条、异形 pad 不按 ou
 """
 
 import json
+import math
 import shutil
 import sys
 import tempfile
@@ -28,7 +29,9 @@ from geotruth.check4 import (
     check_production,
     load_pcb,
     parse_gerber,
+    _gerber_arc_region_metrics,
     _match_pour_regions,
+    _parse_source_arc_pour_probe,
     _match_track_segments,
     _match_via_points,
     _top_layer_summary,
@@ -1031,6 +1034,17 @@ def test_source_arc_path_segment_disclosed_uncovered():
     notes = _match_pour_regions(model, [], 0.01)
     assert notes["source_arc_segment_count"] == 1
     assert notes["source_pour_uncovered_count"] == 1
+    # Round NK 扩展：宿主计数不变，另披露精确面积/周长——
+    # 轮廓为四分之一圆盘（r=25.4mm，圆心在左上角，两直边
+    # 为半径），面积 = πr²/4，周长 = 弧长 + 两半径。
+    probe = notes["source_arc_pour_area_perimeter"]
+    assert len(probe) == 1
+    assert probe[0]["arc_segment_count"] == 1
+    assert abs(probe[0]["area_mm2"]
+               - math.pi * 25.4 ** 2 / 4) < 1e-6
+    assert abs(probe[0]["perimeter_mm"]
+               - (math.pi * 25.4 / 2 + 2 * 25.4)) < 1e-6
+    assert "centroid" in notes["arc_area_perimeter_note"]
 
 
 def test_standalone_arc_record_disclosed_not_parsed():
@@ -1099,6 +1113,13 @@ def test_source_arc_end_to_end_disclosure():
     unreconciled = result["coverage"]["gerber_unreconciled_primitives"]
     assert "source ARC/CARC path segment" in unreconciled
     assert "source ARC record" in unreconciled
+    # Round NK 扩展：精确面积/周长披露进 pour_comparison，
+    # coverage/not_covered 同步动态文案（质心未定、未匹配）。
+    assert result["pour_comparison"][
+        "source_arc_pour_area_perimeter"]
+    assert "exact area/perimeter disclosed" in unreconciled
+    assert any("质心口径未定" in line
+               for line in result["not_covered"])
 
 
 def test_not_covered_declares_arc_pour_irregular():
@@ -1109,3 +1130,121 @@ def test_not_covered_declares_arc_pour_irregular():
     assert "G02/G03" in joined
     assert "FILL/POUR" in joined
     assert "异形" in joined
+
+
+# ---------------------------------------------------------------------------
+# 弧边浇铜精确面积/周长探针（Round NK：只披露、不匹配）
+# ---------------------------------------------------------------------------
+
+def test_source_arc_pour_exact_area_perimeter():
+    # Round NK：单环源弧边轮廓精确面积/周长（r=1000mil=25.4mm）。
+    # 半圆 CCW 与 CW 面积/周长相同（符号只定隆起侧）；四分之一
+    # 圆盘；整圆以两段半圆给出。解析值逐项对账。
+    r = 25.4
+    for sweep in (180, -180):
+        area, perimeter, arcs = _parse_source_arc_pour_probe(
+            [[-1000, 0, "ARC", sweep, 1000, 0, "L", -1000, 0]])
+        assert arcs == 1
+        assert abs(area - math.pi * r * r / 2) < 1e-9
+        assert abs(perimeter - (math.pi * r + 2 * r)) < 1e-9
+    area, perimeter, arcs = _parse_source_arc_pour_probe(
+        [[1000, 0, "ARC", 90, 0, 1000, "L", 0, 0, 1000, 0]])
+    assert abs(area - math.pi * r * r / 4) < 1e-9
+    assert abs(perimeter - (math.pi * r / 2 + 2 * r)) < 1e-9
+    area, perimeter, arcs = _parse_source_arc_pour_probe(
+        [[1000, 0, "ARC", 180, -1000, 0, "ARC", 180, 1000, 0]])
+    assert arcs == 2
+    assert abs(area - math.pi * r * r) < 1e-9
+    assert abs(perimeter - 2 * math.pi * r) < 1e-9
+
+
+def test_source_arc_pour_degenerate_downgraded():
+    # Round NK 降级口径：单段 360°、零弦、零扫掠、多环、未闭合、
+    # 其他曲线一律不判（保留既有计数披露，不猜）。
+    assert _parse_source_arc_pour_probe(
+        [[0, 0, "ARC", 360, 0, 0]]) is None
+    assert _parse_source_arc_pour_probe(
+        [[0, 0, "ARC", 90, 0, 0, "L", 0, 0]]) is None
+    assert _parse_source_arc_pour_probe(
+        [[0, 0, "ARC", 0, 1000, 0, "L", 0, 0]]) is None
+    assert _parse_source_arc_pour_probe(
+        [[-1000, 0, "ARC", 180, 1000, 0, "L", -1000, 0],
+         [0, 0, "L", 100, 0, 100, 100, 0, 0]]) is None
+    assert _parse_source_arc_pour_probe(
+        [[-1000, 0, "ARC", 180, 1000, 0]]) is None
+    assert _parse_source_arc_pour_probe(
+        [[0, 0, "C", 100, 100, 1000, 0, "L", 0, 0]]) is None
+
+
+def test_gerber_arc_region_exact_area_perimeter():
+    # Round NK：单环弧边 Gerber region 精确面积/周长（r=1mm）。
+    # G03/G02 半圆、四分之一圆盘、起点=终点整圆，解析值对账。
+    for code in ("G03", "G02"):
+        layer = _layer(
+            "G36*\nG01X-100000Y0D02*\n"
+            f"{code}X100000Y0I100000J0D01*\n"
+            "G01X-100000Y0D01*\nG37*\nM02*\n")
+        area, perimeter, arcs = _gerber_arc_region_metrics(
+            layer.regions[0], 0.01)
+        assert arcs == 1
+        assert abs(area - math.pi / 2) < 1e-12
+        assert abs(perimeter - (math.pi + 2)) < 1e-12
+    layer = _layer(
+        "G36*\nG01X100000Y0D02*\n"
+        "G03X0Y100000I-100000J0D01*\n"
+        "G01X0Y0D01*\nX100000Y0D01*\nG37*\nM02*\n")
+    area, perimeter, _arcs = _gerber_arc_region_metrics(
+        layer.regions[0], 0.01)
+    assert abs(area - math.pi / 4) < 1e-12
+    assert abs(perimeter - (math.pi / 2 + 2)) < 1e-12
+    layer = _layer(
+        "G36*\nG01X100000Y0D02*\n"
+        "G03X100000Y0I-100000J0D01*\nG37*\nM02*\n")
+    area, perimeter, _arcs = _gerber_arc_region_metrics(
+        layer.regions[0], 0.01)
+    assert abs(area - math.pi) < 1e-12
+    assert abs(perimeter - 2 * math.pi) < 1e-12
+
+
+def test_gerber_arc_region_degenerate_downgraded():
+    # Round NK 降级口径：缺 I/J、端点不在圆上、G36 无 G37
+    # 收尾一律不判，保留 arc_or_unclosed 计数。
+    layer = _layer(
+        "G36*\nG01X-100000Y0D02*\nG03X100000Y0D01*\n"
+        "G01X-100000Y0D01*\nG37*\nM02*\n")
+    assert layer.regions[0].arc_edges[0][2] is None
+    assert _gerber_arc_region_metrics(layer.regions[0], 0.01) is None
+    layer = _layer(
+        "G36*\nG01X-100000Y0D02*\nG03X200000Y0I100000J0D01*\n"
+        "G01X-100000Y0D01*\nG37*\nM02*\n")
+    assert _gerber_arc_region_metrics(layer.regions[0], 0.01) is None
+    layer = _layer(
+        "G36*\nG01X-100000Y0D02*\nG03X100000Y0I100000J0D01*\n"
+        "G01X-100000Y0D01*\nM02*\n")
+    assert layer.regions[0].unclosed is True
+    assert _gerber_arc_region_metrics(layer.regions[0], 0.01) is None
+
+
+def test_arc_pour_disclosure_only_no_matching_change():
+    # Round NK：源弧边浇铜 + Gerber 弧边 region 同层时只披露
+    # 精确面积/周长，既有计数不变、matched=0、不产生匹配判定；
+    # 无弧边时 notes 为 None（零差 schema 不加键的前提）。
+    with tempfile.TemporaryDirectory() as tmpdir:
+        model = load_pcb(_arc_probe_pcb(tmpdir))
+    layer = _layer(
+        "G36*\nG01X-100000Y0D02*\nG03X100000Y0I100000J0D01*\n"
+        "G01X-100000Y0D01*\nG37*\nM02*\n")
+    notes = _match_pour_regions(
+        model, [(layer, "1", "TOP:Top Layer")], 0.01)
+    assert notes["matched_count"] == 0
+    assert notes["arc_or_unclosed_region_count"] == 1
+    assert notes["source_pour_uncovered_count"] == 1
+    assert notes["source_arc_segment_count"] == 1
+    gerber_probe = notes["gerber_arc_region_area_perimeter"]
+    assert len(gerber_probe) == 1
+    assert abs(gerber_probe[0]["area_mm2"] - math.pi / 2) < 1e-6
+    assert abs(gerber_probe[0]["perimeter_mm"]
+               - (math.pi + 2)) < 1e-6
+    assert notes["source_arc_pour_area_perimeter"]
+    empty = PcbModel(path="probe", components={}, pads=[], holes=[])
+    assert _match_pour_regions(empty, [], 0.01) is None
