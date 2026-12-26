@@ -22,10 +22,12 @@ from geotruth.check4 import (
     DrawnTrackSegment,
     GerberLayer,
     PcbModel,
+    PourSource,
     TrackSource,
     check_production,
     load_pcb,
     parse_gerber,
+    _match_pour_regions,
     _match_track_segments,
     _match_via_points,
     _top_layer_summary,
@@ -183,10 +185,11 @@ def test_arc_bbox_edge_cases():
 # ---------------------------------------------------------------------------
 
 def test_standalone_pour_region_is_counted_not_silently_dropped():
-    # 已修复静默性（Round NC，NA §4.2）：无区段注释的 G36/G37 浇铜
-    # 多边形 (0,0)-(5,5) 仍不做几何对账（counts 全 0、bbox 为 None），
-    # 但 region 被显式计数并进 summary 与报告动态文案，不再无痕迹。
-    # 浇铜缺失/多余/移位本身仍不可检（几何对账未做）。
+    # 已修复静默性（Round NC，NA §4.2）+ Round NI 面积对账：
+    # 无区段注释的 G36/G37 浇铜多边形 (0,0)-(5,5) counts 全 0、
+    # bbox 为 None（口径不变），region 显式计数、环集捕获；源工程
+    # 无浇铜时端到端动态披露未匹配 region，不报 finding（源 POUR
+    # 为意图外框、Gerber region 为最终铜皮，面积差不可证明错误）。
     layer = _layer(
         "G36*\n"
         "G01X0Y0D02*\nG01X500000Y0D01*\nG01X500000Y500000D01*\n"
@@ -201,7 +204,11 @@ def test_standalone_pour_region_is_counted_not_silently_dropped():
     assert summary["bbox_mm"] is None
     assert layer.region_count == 1
     assert summary["unreconciled_counts"] == {"regions": 1}
-    # 端到端：注入浇铜后 findings 仍为 0，但报告动态披露本包含 region。
+    assert layer.regions[0].rings == (
+        ((0.0, 0.0), (5.0, 0.0), (5.0, 5.0), (0.0, 5.0), (0.0, 0.0)),
+    )
+    # 端到端：注入浇铜后 findings 仍为 0，但报告动态披露本包含
+    # region 且 pour_comparison 记 1 条未匹配 Gerber region。
     result = _mutated_result(
         lambda t: t.replace(
             "M02*",
@@ -211,15 +218,17 @@ def test_standalone_pour_region_is_counted_not_silently_dropped():
     )
     assert result["summary"]["total_findings"] == 0
     assert result["top_layer"]["unreconciled_counts"] == {"regions": 1}
+    assert result["pour_comparison"]["unmatched_gerber_region_count"] == 1
+    assert result["pour_comparison"]["source_pour_count"] == 0
     assert any("1 个 pour region" in line for line in result["not_covered"])
     assert "1 pour region(s)" in result["coverage"][
         "gerber_unreconciled_primitives"
     ]
 
 
-def test_polygon_model_pour_is_silently_dropped():
-    # 缺口（同上）：EasyEDA 风格的 Polygon Model 区段被识别为 polygon
-    # 区段后整段丢弃，行为与无注释 region 一致——干净跳过、无计数。
+def test_polygon_model_pour_is_counted_and_captured():
+    # Round NI 翻转：EasyEDA 风格的 Polygon Model 区段 region 被
+    # 计数并捕获环集（section="polygon"），counts/bbox 口径不变。
     layer = _layer(
         "G04 Polygon Model Start*\nG36*\n"
         "G01X0Y0D02*\nG01X500000Y0D01*\nG01X500000Y500000D01*\n"
@@ -230,6 +239,9 @@ def test_polygon_model_pour_is_silently_dropped():
     assert summary["counts"]["track_segments"] == 0
     assert summary["counts"]["pad_strokes"] == 0
     assert summary["bbox_mm"] is None
+    assert layer.region_count == 1
+    assert layer.regions[0].section == "polygon"
+    assert layer.regions[0].rings[0][1] == (5.0, 0.0)
 
 
 def test_region_inside_track_section_is_misread_as_tracks():
@@ -247,11 +259,19 @@ def test_region_inside_track_section_is_misread_as_tracks():
         ((5.0, 0.0), (5.0, 5.0)),
         ((5.0, 5.0), (0.0, 0.0)),
     )
+    # Round NI：环集同时捕获（section="track"），面积对账可判；
+    # legacy track_segments 误读口径保留不变（改它须改精确基线）。
+    assert layer.regions[0].section == "track"
+    assert layer.regions[0].rings == (
+        ((0.0, 0.0), (5.0, 0.0), (5.0, 5.0), (0.0, 0.0)),
+    )
 
 
-def test_injected_pour_region_produces_no_finding():
-    # 缺口（端到端）：往真实生产包注入 90x90mm 浇铜 region，
-    # counts/bbox/findings 与基线逐项相同——浇铜完全不可见。
+def test_injected_pour_region_disclosed_unmatched_no_finding():
+    # Round NI 翻转（端到端）：往真实生产包注入 90x90mm 浇铜
+    # region，counts/bbox/findings 与基线逐项相同（不报 finding：
+    # 面积差不可证明错误），但 pour_comparison 动态披露 1 条
+    # 未匹配 Gerber region 并给 reason，不再不可见。
     result = _mutated_result(
         lambda t: t.replace(
             "M02*",
@@ -265,6 +285,94 @@ def test_injected_pour_region_produces_no_finding():
         "via_points": 1, "track_segments": 9,
     }
     assert result["top_layer"]["bbox_mm"] == [0.254, -6.604, 6.35, -4.699]
+    assert result["pour_comparison"]["unmatched_gerber_region_count"] == 1
+    assert "final copper" in result["pour_comparison"]["reason"]
+
+
+def _pour_model(ring=((0.0, 0.0), (5.0, 0.0), (5.0, 5.0), (0.0, 5.0))):
+    return PcbModel(
+        path="probe.epcb2", components={}, pads=[], holes=[],
+        pours=[PourSource("1", "GND", "POUR", ring)],
+    )
+
+
+def _region_layer(body: str):
+    return _layer(body + "M02*\n")
+
+
+def test_pour_region_exact_match_no_disclosure():
+    # Round NI：源浇铜 5x5 与 Gerber region 逐点精确对应（环序
+    # 方向相反亦可，面积/周长/质心口径）→ 匹配静默、无披露键。
+    layer = _region_layer(
+        "G36*\nG01X0Y0D02*\nG01X0Y500000D01*\nG01X500000Y500000D01*\n"
+        "G01X500000Y0D01*\nG01X0Y0D01*\nG37*\n"
+    )
+    notes = _match_pour_regions(
+        _pour_model(), [(layer, "1", "TOP:Top Layer")], 0.01
+    )
+    assert notes is None
+    # 基线 fixture 源侧无浇铜（PCB 文档无 POUR，FILL/POLY 只在
+    # FOOTPRINT/SYMBOL 文档），钉住零差 schema 不变的前提。
+    model = load_pcb(PCB)
+    assert model.pours == []
+    assert model.pour_uncovered_count == 0
+
+
+def test_pour_region_area_change_disclosed_not_finding():
+    # Round NI：同质心面积 25→30mm²（宽 5→6）超边界带容差 →
+    # area_perimeter_mismatch 计数披露并给 reason，不报 finding
+    # （避让挖空 legitimately 改变最终铜皮面积）。
+    layer = _region_layer(
+        "G36*\nG01X-50000Y0D02*\nG01X550000Y0D01*\n"
+        "G01X550000Y500000D01*\nG01X-50000Y500000D01*\n"
+        "G01X-50000Y0D01*\nG37*\n"
+    )
+    notes = _match_pour_regions(
+        _pour_model(), [(layer, "1", "TOP:Top Layer")], 0.01
+    )
+    assert notes["area_perimeter_mismatch_count"] == 1
+    assert notes["matched_count"] == 0
+    assert "not findings" in notes["reason"]
+
+
+def test_clear_polarity_region_not_counted_as_pour():
+    # Round NI：%LPC% clear region 是挖空不是浇铜——不入环集、
+    # gerber_region_count 为 0，单独计数披露；源浇铜因此未匹配。
+    layer = _region_layer(
+        "%LPC*%\nG36*\nG01X0Y0D02*\nG01X500000Y0D01*\n"
+        "G01X500000Y500000D01*\nG01X0Y500000D01*\nG01X0Y0D01*\n"
+        "G37*\n%LPD*%\n"
+    )
+    assert layer.regions == ()
+    assert layer.clear_region_count == 1
+    assert layer.region_count == 1
+    notes = _match_pour_regions(
+        _pour_model(), [(layer, "1", "TOP:Top Layer")], 0.01
+    )
+    assert notes["gerber_region_count"] == 0
+    assert notes["clear_region_count"] == 1
+    assert notes["unmatched_source_pour_count"] == 1
+
+
+def test_multi_ring_region_downgraded_uncovered():
+    # Round NI：一个 G36 内两环（外框+挖空）语义不可判，不按
+    # 净面积猜——multi_ring 计数降级，源浇铜未匹配披露。
+    layer = _region_layer(
+        "G36*\n"
+        "G01X0Y0D02*\nG01X500000Y0D01*\nG01X500000Y500000D01*\n"
+        "G01X0Y500000D01*\nG01X0Y0D01*\n"
+        "G01X100000Y100000D02*\nG01X400000Y100000D01*\n"
+        "G01X400000Y400000D01*\nG01X100000Y400000D01*\n"
+        "G01X100000Y100000D01*\n"
+        "G37*\n"
+    )
+    assert len(layer.regions[0].rings) == 2
+    notes = _match_pour_regions(
+        _pour_model(), [(layer, "1", "TOP:Top Layer")], 0.01
+    )
+    assert notes["multi_ring_region_count"] == 1
+    assert notes["matched_count"] == 0
+    assert notes["unmatched_source_pour_count"] == 1
 
 
 # ---------------------------------------------------------------------------
