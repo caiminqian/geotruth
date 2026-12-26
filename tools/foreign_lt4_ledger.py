@@ -1,6 +1,14 @@
 #!/usr/bin/env python3
 """Round B: foreign-net lt4 mil findings clustering ledger (15-board corpus).
 
+Historical generator for the saved pre-dedup 250-finding ledger: do not
+rerun it to regenerate that evidence.  Live selection is now 224 distinct
+geometric pairs (Round MY emission dedup) and live element counts are
+lower after Round OA element-level exact dedup, while the headings below
+still hardcode the saved 250; a rerun would overwrite
+``docs/FOREIGN_LT4_LEDGER.md`` / ``reports/foreign-lt4-20261220.json``
+with mismatched labels.
+
 Read-only with respect to the corpus.  Recomputes the 15 boards with check3's
 default thresholds (min_spacing=6.0, pour_clearance=6.0 -- no tuning), selects
 the HARD findings with disposition ``foreign_net_hard`` and clearance < 4 mil,
