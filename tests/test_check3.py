@@ -1396,11 +1396,13 @@ def test_foreign_lt4_clusters_group_by_shared_element_hub():
     ]
     ledger = foreign_lt4_cluster_ledger(findings)
     assert ledger == [
-        {"findings": 3, "distinct_elements": 4,
+        {"findings": 3, "distinct_elements": 4, "distinct_geometry": 3,
+         "hub_verdict": "SINGLE_HUB_FANOUT",
          "kind_pairs": {"PAD-POUR": 2, "POUR-VIA": 1},
          "nets": ["3V3", "GND", "GPIO1", "GPIO2"],
          "clearance_min": 1.0, "clearance_max": 3.0},
-        {"findings": 1, "distinct_elements": 2,
+        {"findings": 1, "distinct_elements": 2, "distinct_geometry": 1,
+         "hub_verdict": "ISOLATED_PAIR",
          "kind_pairs": {"LINE-PAD": 1}, "nets": ["A", "B"],
          "clearance_min": 0.5, "clearance_max": 0.5},
     ], ledger
@@ -1408,6 +1410,30 @@ def test_foreign_lt4_clusters_group_by_shared_element_hub():
     assert foreign_lt4_cluster_ledger(findings[::-1]) == ledger
     result = disclose_foreign_lt4_clusters({}, findings)
     assert result == {"foreign_lt4_clusters": ledger}, result
+
+
+def test_foreign_lt4_hub_verdict_duplicate_outranks_single_hub():
+    hub = ("POUR", "pour1", "3V3", [0.0, 0.0])
+    duplicate = [
+        # Same geometry, different primitive_id: one hub, but the pair
+        # collapses to one distinct geometry, so DUPLICATE_GEOMETRY wins.
+        _lt4_finding(*hub, "PAD", "p1", "GPIO1", [5.0, 0.0], 2.0),
+        _lt4_finding(*hub, "PAD", "p2", "GPIO1", [5.0, 0.0], 2.0),
+    ]
+    row, = foreign_lt4_cluster_ledger(duplicate)
+    assert (row["findings"], row["distinct_geometry"],
+            row["hub_verdict"]) == (2, 1, "DUPLICATE_GEOMETRY"), row
+    chain = [
+        _lt4_finding("LINE", "l1", "A", [0.0, 0.0],
+                     "PAD", "p1", "B", [1.0, 0.0], 1.0),
+        _lt4_finding("PAD", "p1", "B", [1.0, 0.0],
+                     "VIA", "v1", "C", [2.0, 0.0], 2.0),
+        _lt4_finding("VIA", "v1", "C", [2.0, 0.0],
+                     "PAD", "p2", "D", [3.0, 0.0], 3.0),
+    ]
+    row, = foreign_lt4_cluster_ledger(chain)
+    assert (row["findings"], row["distinct_geometry"],
+            row["hub_verdict"]) == (3, 3, "MULTI_HUB_CLUSTER"), row
 
 
 def test_foreign_lt4_clusters_zero_case_leaves_result_untouched():
@@ -1445,6 +1471,22 @@ def test_foreign_lt4_clusters_reproduce_saved_corpus_ledger():
     assert sum(row["distinct_elements"] for row in rows) == \
         summary["distinct_elements"] == 355
     assert max(row["findings"] for row in rows) == 18
+    # Hub verdict + distinct geometry reproduce the saved clusters exactly
+    # (multiset over rows, since per-board ranking differs from saved ids).
+    def tally(items, key):
+        counts = {}
+        for item in items:
+            counts[key(item)] = counts.get(key(item), 0) + 1
+        return counts
+    assert tally(rows, lambda r: r["hub_verdict"]) == {
+        "ISOLATED_PAIR": 69, "SINGLE_HUB_FANOUT": 38,
+        "DUPLICATE_GEOMETRY": 11, "MULTI_HUB_CLUSTER": 7}
+    assert sum(row["distinct_geometry"] for row in rows) == \
+        summary["distinct_geom_pairs"] == 224
+    assert tally(rows, lambda r: (r["findings"], r["distinct_geometry"],
+                                  r["hub_verdict"])) == tally(
+        report["clusters"],
+        lambda c: (c["findings"], c["unique_geom_pairs"], c["verdict"]))
 
 
 if __name__ == "__main__":
@@ -1470,6 +1512,7 @@ if __name__ == "__main__":
     test_bool_and_nonfinite_angle_are_malformed()
     test_cli_check3_dynamic_malformed_keys_nonzero_only()
     test_foreign_lt4_clusters_group_by_shared_element_hub()
+    test_foreign_lt4_hub_verdict_duplicate_outranks_single_hub()
     test_foreign_lt4_clusters_zero_case_leaves_result_untouched()
     test_foreign_lt4_clusters_reproduce_saved_corpus_ledger()
-    print("24 check3 tests passed")
+    print("25 check3 tests passed")
