@@ -1410,6 +1410,46 @@ def test_malformed_pad_angle_counted_not_guessed():
     assert out["malformed_pad_angle_inputs"] == 4, out
 
 
+def test_malformed_position_counted_not_guessed():
+    # Round OF（NT/NW caveat 最后一项）：COMPONENT x/y 此前走 _float
+    # 静默回退，"1000" 被当 1000、True 被当 1、垃圾值静默变 0，均无
+    # 披露。现与变换角同口径严格判定，计数键独立、按坐标逐个计；
+    # 合法值几何不变。回退几何参照为合法 x=0/y=0（基线位置非零）。
+    baseline = _geometry_signature(FIXTURE)
+    zero = _geometry_signature(
+        _write_tmp(_mutate_components(_read_lines(), x=0, y=0)))
+    assert zero != baseline
+    for bad in ("1000", True, "junk", float("nan")):
+        stats = _fresh_stats()
+        lines = _mutate_components(_read_lines(), x=bad, y=bad)
+        assert _geometry_signature(_write_tmp(lines), stats) == zero
+        # 2 个 COMPONENT × x/y 两坐标 = 4。
+        assert stats["malformed_position_inputs"] == 4, (bad, stats)
+        assert stats["malformed_rotation_inputs"] == 0, (bad, stats)
+    # 只畸形一个坐标时按坐标计：x 畸形、y 合法原值 → 2。
+    stats = _fresh_stats()
+    lines = _mutate_components(_read_lines(), x="junk")
+    _geometry_signature(_write_tmp(lines), stats)
+    assert stats["malformed_position_inputs"] == 2, stats
+    # None 视为未设：不计数、不新增键，几何同合法零位。
+    stats = _fresh_stats()
+    lines = _mutate_components(_read_lines(), x=None, y=None)
+    assert _geometry_signature(_write_tmp(lines), stats) == zero
+    assert "malformed_position_inputs" not in stats, stats
+    # 对照：合法数值位置确实改变几何且不计数，证明 x/y 被实际取用。
+    stats = _fresh_stats()
+    lines = _mutate_components(_read_lines(), x=1000, y=-1000)
+    moved = _geometry_signature(_write_tmp(lines), stats)
+    assert moved != baseline and moved != zero
+    assert "malformed_position_inputs" not in stats, stats
+    # cli 动态键非零才出现且不双计；干净输入无此键。
+    from geotruth import cli
+    assert "malformed_position_inputs" not in cli.check3(str(FIXTURE))
+    lines = _mutate_components(_read_lines(), x="1000", y="-1000")
+    out = cli.check3(str(_write_tmp(lines)))
+    assert out["malformed_position_inputs"] == 4, out
+
+
 def _lt4_finding(kind_a, prim_a, net_a, center_a, kind_b, prim_b, net_b,
                  center_b, clearance, disposition="foreign_net_hard"):
     return types.SimpleNamespace(detail={
@@ -1667,10 +1707,11 @@ if __name__ == "__main__":
     test_bool_and_nonfinite_angle_are_malformed()
     test_cli_check3_dynamic_malformed_keys_nonzero_only()
     test_malformed_pad_angle_counted_not_guessed()
+    test_malformed_position_counted_not_guessed()
     test_foreign_lt4_clusters_group_by_shared_element_hub()
     test_foreign_lt4_hub_verdict_duplicate_outranks_single_hub()
     test_foreign_lt4_duplicate_excess_sources_split_without_dedup()
     test_foreign_lt4_clusters_zero_case_leaves_result_untouched()
     test_foreign_lt4_clusters_reproduce_saved_corpus_ledger()
     test_foreign_lt4_saved_corpus_rank_divergence_pin()
-    print("28 check3 tests passed")
+    print("29 check3 tests passed")
