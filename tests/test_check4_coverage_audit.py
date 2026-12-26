@@ -691,6 +691,9 @@ def test_step_repeat_zero_case_schema_unchanged():
     assert layer.step_repeat_expanded_via_point_count == 0
     assert layer.step_repeat_expanded_track_segment_count == 0
     assert layer.step_repeat_track_suppression_required is False
+    assert layer.step_repeat_expanded_region_count == 0
+    assert layer.step_repeat_unexpanded_region_count == 0
+    assert layer.step_repeat_unexpanded_clear_primitive_count == 0
     assert layer.unreconciled_counts == {}
     assert "step_repeat_pitch_mm" not in _top_layer_summary(layer)
     result = check_production(PRODUCTION, PCB)
@@ -993,6 +996,254 @@ def test_step_repeat_unexpanded_blocks_keep_track_suppression():
     )
     assert malformed_via.via_points == ((0.0, 0.0),)
     assert malformed_via.step_repeat_expanded_via_point_count == 0
+
+
+_SR_RING = (
+    "G36*\nG01X0Y0D02*\nG01X500000Y0D01*\nG01X500000Y500000D01*\n"
+    "G01X0Y500000D01*\nG01X0Y0D01*\nG37*\n"
+)
+_SR_2X2_PITCH10 = "%SRX2Y2I1000000J1000000*%\n"
+
+
+def test_step_repeat_region_expansion_matches_grid():
+    # Round NR 特征化翻转：展开前块内 dark region 只有原点
+    # 1 个，2x2 网格源浇铜 matched 1、unmatched_source 3
+    # （实例浇铜假报未匹配），源只有原点时实例 region 不
+    # 可见。环点平移面积/周长不变、质心精确平移，弧边 I/J
+    # 为相对圆心不变，故展开安全：展开后网格源浇铜全命中
+    # 静默，源只有原点时 3 个实例 region 照常披露未匹配。
+    layer = _layer(_SR_2X2_PITCH10 + _SR_RING + "%SR*%\nM02*\n")
+    assert len(layer.regions) == 4
+    assert layer.region_count == 4
+    assert layer.step_repeat_expanded_region_count == 3
+    assert layer.step_repeat_unexpanded_region_count == 0
+    assert layer.unreconciled_counts == {
+        "regions": 4,
+        "step_repeat_blocks": 1,
+        "step_repeat_instances": 4,
+        "step_repeat_expanded_regions": 3,
+    }
+    # region 不进 counts/bbox 口径不变（展开实例同样不进）。
+    summary = _top_layer_summary(layer)
+    assert summary["counts"]["track_segments"] == 0
+    assert summary["bbox_mm"] is None
+    grid = PcbModel(
+        path="probe.epcb2", components={}, pads=[], holes=[],
+        pours=[
+            PourSource(
+                "1", "GND", "POUR",
+                tuple(
+                    (x + dx, y + dy)
+                    for x, y in ((0, 0), (5, 0), (5, 5), (0, 5))
+                ),
+            )
+            for dx, dy in ((0, 0), (10, 0), (0, 10), (10, 10))
+        ],
+    )
+    assert _match_pour_regions(
+        grid, [(layer, "1", "TOP:Top Layer")], 0.01
+    ) is None
+    notes = _match_pour_regions(
+        _pour_model(), [(layer, "1", "TOP:Top Layer")], 0.01
+    )
+    assert notes["gerber_region_count"] == 4
+    assert notes["matched_count"] == 1
+    assert notes["unmatched_gerber_region_count"] == 3
+    # 弧边 region 复制后精确面积不变、质心按网格平移披露。
+    arc = _layer(
+        _SR_2X2_PITCH10
+        + "G36*\nG01X0Y0D02*\nG01X500000Y0D01*\n"
+        "G03X0Y0I-250000J0D01*\nG37*\n"
+        "%SR*%\nM02*\n"
+    )
+    assert len(arc.regions) == 4
+    assert all(region.arc for region in arc.regions)
+    notes = _match_pour_regions(
+        PcbModel(path="probe.epcb2", components={}, pads=[], holes=[]),
+        [(arc, "1", "TOP:Top Layer")], 0.01,
+    )
+    probes = notes["gerber_arc_region_area_perimeter"]
+    assert len(probes) == 4
+    assert {probe["area_mm2"] for probe in probes} == {9.817477}
+    assert {
+        (probe["centroid_x_mm"], probe["centroid_y_mm"])
+        for probe in probes
+    } == {
+        (2.5, 1.061033), (12.5, 1.061033),
+        (2.5, 11.061033), (12.5, 11.061033),
+    }
+    # 多环 region 复制后仍按多环降级计数（每实例 1 个）。
+    multi = _layer(
+        _SR_2X2_PITCH10
+        + "G36*\nG01X0Y0D02*\nG01X500000Y0D01*\n"
+        "G01X500000Y500000D01*\nG01X0Y500000D01*\nG01X0Y0D01*\n"
+        "G01X100000Y100000D02*\nG01X400000Y100000D01*\n"
+        "G01X400000Y400000D01*\nG01X100000Y400000D01*\n"
+        "G01X100000Y100000D01*\nG37*\n"
+        "%SR*%\nM02*\n"
+    )
+    notes = _match_pour_regions(
+        _pour_model(), [(multi, "1", "TOP:Top Layer")], 0.01
+    )
+    assert notes["multi_ring_region_count"] == 4
+    # 端到端：注入 SR 包裹的 region，findings 仍 0，pour
+    # 披露 4 个实例 region，coverage/not_covered 同步动态文案。
+    result = _mutated_result(
+        lambda t: t.replace(
+            "M02*",
+            _SR_2X2_PITCH10 + _SR_RING + "%SR*%\nM02*",
+        )
+    )
+    assert result["summary"]["total_findings"] == 0
+    assert result["pour_comparison"]["gerber_region_count"] == 4
+    assert result["pour_comparison"]["unmatched_gerber_region_count"] == 4
+    assert result["top_layer"]["unreconciled_counts"][
+        "step_repeat_expanded_regions"
+    ] == 3
+    assert any(
+        "region 环集 3 个" in line for line in result["not_covered"]
+    )
+    assert "3 expanded pour region(s) reconciled" in result["coverage"][
+        "gerber_unreconciled_primitives"
+    ]
+
+
+def test_step_repeat_clear_primitives_disclosure_only():
+    # Round NR clear 评估：非 region clear 图元几何未保留、
+    # 无对账目标（只计数），clear region 只做面积/质心披露
+    # 不进匹配；部分展开（只复制 clear 环集）会使 clear
+    # 计数口径自相矛盾，故 clear 一律不展开，已展开块内
+    # 未展开数动态披露，基础计数与 pour 披露口径不变。
+    layer = _layer(
+        _SR_2X2_PITCH10
+        + "%LPC*%\n" + _SR_RING
+        + "G54D10*\nG01X0Y0D03*\nG01X100000Y0D01*\n%LPD*%\n"
+        "%SR*%\nM02*\n"
+    )
+    assert layer.regions == ()
+    assert len(layer.clear_regions) == 1
+    assert layer.clear_region_count == 1
+    assert layer.clear_primitive_count == 3
+    assert layer.step_repeat_expanded_region_count == 0
+    assert layer.step_repeat_unexpanded_clear_primitive_count == 3
+    assert layer.unreconciled_counts == {
+        "regions": 1,
+        "clear_primitives": 3,
+        "step_repeat_blocks": 1,
+        "step_repeat_instances": 4,
+        "step_repeat_unexpanded_clear_primitives": 3,
+    }
+    notes = _match_pour_regions(
+        _pour_model(), [(layer, "1", "TOP:Top Layer")], 0.01
+    )
+    assert notes["clear_region_count"] == 1
+    assert notes["gerber_region_count"] == 0
+    # clear 弧边 region 披露仍只有基础 1 个探针（不复制）。
+    arc = _layer(
+        _SR_2X2_PITCH10
+        + "%LPC*%\nG36*\nG01X0Y0D02*\nG01X500000Y0D01*\n"
+        "G03X0Y0I-250000J0D01*\nG37*\n%LPD*%\n%SR*%\nM02*\n"
+    )
+    notes = _match_pour_regions(
+        PcbModel(path="probe.epcb2", components={}, pads=[], holes=[]),
+        [(arc, "1", "TOP:Top Layer")], 0.01,
+    )
+    assert notes["clear_arc_region_count"] == 1
+    assert len(notes["gerber_clear_arc_region_area_perimeter"]) == 1
+    assert arc.step_repeat_unexpanded_clear_primitive_count == 1
+    # 跨边界 clear region（G36 在块外）同样计未展开。
+    crossing = _layer(
+        "%LPC*%\nG36*\nG01X0Y0D02*\n" + _SR_2X2_PITCH10
+        + "G01X500000Y0D01*\nG01X0Y0D01*\nG37*\n%LPD*%\n%SR*%\nM02*\n"
+    )
+    assert crossing.clear_primitive_count == 1
+    assert crossing.step_repeat_unexpanded_clear_primitive_count == 1
+    # 畸形块与单实例块不加未展开披露（块级计数/基础集即全集）。
+    malformed = _layer(
+        "%SRX2Y2*%\n%LPC*%\nG54D10*\nG01X0Y0D03*\n%LPD*%\n"
+        "%SR*%\nM02*\n"
+    )
+    assert malformed.step_repeat_unexpanded_clear_primitive_count == 0
+    single = _layer(
+        "%SRX1Y1I0J0*%\n%LPC*%\nG54D10*\nG01X0Y0D03*\n%LPD*%\n"
+        "%SR*%\nM02*\n"
+    )
+    assert single.step_repeat_unexpanded_clear_primitive_count == 0
+
+
+def test_step_repeat_region_boundary_and_unexpanded_blocks():
+    # Round NR 安全边界：跨 SR 边界 region（G36/G37 分居
+    # 块内外）环集含块外点/未收尾，不展开、动态计数；
+    # 畸形/嵌套/未闭合块 region 不展开且不重复计未展开
+    # （块级 malformed 披露）；region 环集计入展开上限
+    # 基础图元数，超限整块降级、走线抑制不弱化。
+    crossing_out = _layer(
+        _SR_2X2_PITCH10
+        + "G36*\nG01X0Y0D02*\nG01X500000Y0D01*\n%SR*%\n"
+        "G01X500000Y500000D01*\nG01X0Y0D01*\nG37*\nM02*\n"
+    )
+    assert len(crossing_out.regions) == 1
+    assert crossing_out.step_repeat_expanded_region_count == 0
+    assert crossing_out.step_repeat_unexpanded_region_count == 1
+    crossing_in = _layer(
+        "G36*\nG01X0Y0D02*\n" + _SR_2X2_PITCH10
+        + "G01X500000Y0D01*\nG01X500000Y500000D01*\n"
+        "G01X0Y0D01*\nG37*\n%SR*%\nM02*\n"
+    )
+    assert len(crossing_in.regions) == 1
+    assert crossing_in.step_repeat_expanded_region_count == 0
+    assert crossing_in.step_repeat_unexpanded_region_count == 1
+    # 跨边界与完全在块内 region 并存：只展开后者。
+    mixed = _layer(
+        "G36*\nG01X0Y0D02*\n" + _SR_2X2_PITCH10
+        + "G01X500000Y0D01*\nG01X0Y0D01*\nG37*\n"
+        + _SR_RING + "%SR*%\nM02*\n"
+    )
+    assert len(mixed.regions) == 5
+    assert mixed.step_repeat_expanded_region_count == 3
+    assert mixed.step_repeat_unexpanded_region_count == 1
+    bodies = [
+        "%SRX2Y2*%\n" + _SR_RING + "%SR*%\nM02*\n",
+        _SR_2X2_PITCH10 + _SR_RING
+        + "%SRX3Y3I100000J100000*%\n%SR*%\n%SR*%\nM02*\n",
+        _SR_2X2_PITCH10 + _SR_RING + "M02*\n",
+    ]
+    for body in bodies:
+        layer = _layer(body)
+        assert len(layer.regions) == 1
+        assert layer.region_count == 1
+        assert layer.step_repeat_expanded_region_count == 0
+        assert layer.step_repeat_unexpanded_region_count == 0
+        assert layer.step_repeat_track_suppression_required is True
+    # region-only 块超实例上限：环集计入基础数后整块降级
+    # （展开前基础数为 0、不降级），走线抑制保留。
+    over_cap = _layer(
+        "%SRX17Y16I100000J100000*%\n" + _SR_RING + "%SR*%\nM02*\n"
+    )
+    assert len(over_cap.regions) == 1
+    assert over_cap.step_repeat_expansion_downgraded_block_count == 1
+    assert over_cap.step_repeat_track_suppression_required is True
+    # 上限边界：31 flash + 1 环集 = 32 基础图元 x 256 实例
+    # = 8192 展开；32 flash + 1 环集超限整块降级。
+    def block(flashes):
+        lines = "".join(
+            f"G54D{10 if index % 2 == 0 else 13}*\n"
+            f"G01X{index * 100000}Y0D03*\n"
+            for index in range(flashes)
+        )
+        return _layer(
+            "%SRX16Y16I100000J100000*%\n"
+            f"G04 Pad Start*\n{lines}G04 Pad End*\n"
+            + _SR_RING + "%SR*%\nM02*\n"
+        )
+
+    at_cap = block(31)
+    assert at_cap.step_repeat_expanded_region_count == 255
+    assert at_cap.step_repeat_expansion_downgraded_block_count == 0
+    over = block(32)
+    assert over.step_repeat_expanded_region_count == 0
+    assert len(over.regions) == 1
+    assert over.step_repeat_expansion_downgraded_block_count == 1
 
 
 def test_aperture_macro_definition_ignored_but_name_kept():
