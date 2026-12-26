@@ -2510,3 +2510,89 @@ def test_clear_arc_disclosure_keeps_dark_matching_and_counts_unchanged():
     assert "unmatched_source_pour_count" not in notes
     assert "unmatched_gerber_region_count" not in notes
     assert "arc_pour_matching" not in notes
+
+
+# ---------------------------------------------------------------------------
+# 畸形变换输入（Round NV：严格 angle/mirror + coverage 动态键）
+# ---------------------------------------------------------------------------
+
+def _transform_probe_pcb(tmpdir: str) -> Path:
+    """合成源工程：PCB COMPONENT 变换输入各形态。
+
+    c1 angle/isMirror 畸形；c2 angle/isMirror 为 None（未设，
+    回退字段不读）；c3 只给 rotation/mirror 回退字段且畸形；
+    c4 合法 90/true；c5 bool 角；c6 合法主字段遮蔽畸形
+    回退字段（不读、不计数）。
+    """
+    def record(kind, body, head=None):
+        the_head = {"type": kind, "ticket": 1}
+        if head:
+            the_head.update(head)
+        return (json.dumps(the_head) + "||"
+                + json.dumps(body) + "|")
+
+    def component(cid, designator, **fields):
+        body = {"x": 1000, "y": 2000}
+        body.update(fields)
+        return [
+            record("COMPONENT", body, {"id": cid}),
+            record("ATTR", {"key": "Designator",
+                            "parentId": cid, "value": designator}),
+        ]
+
+    lines = [record("DOCHEAD", {"docType": "PCB"})]
+    lines += component("c1", "U1", angle="90", isMirror="false")
+    lines += component("c2", "U2", angle=None, rotation="180",
+                       isMirror=None, mirror="true")
+    lines += component("c3", "U3", rotation=float("nan"), mirror=1)
+    lines += component("c4", "U4", angle=90, isMirror=True)
+    lines += component("c5", "U5", angle=True)
+    lines += component("c6", "U6", angle=45.5, rotation="junk",
+                       isMirror=False, mirror="junk")
+    path = Path(tmpdir) / "transform-probe.epcb2"
+    path.write_text("\n".join(lines), encoding="utf-8")
+    return path
+
+
+def test_malformed_transform_inputs_counted_not_guessed():
+    # Round NV：与 check1/check2/extract 同口径——角只认有限
+    # JSON 数字（非 bool），镜像只认 JSON true；None 未设计数
+    # 0；畸形计数并回退既有默认（0.0/非镜像），不猜几何。
+    # 回退链只对实际取用的值计数：c2 的 rotation/mirror 与
+    # c6 被遮蔽的回退字段均不读、不双计。
+    baseline = load_pcb(PCB)
+    assert baseline.malformed_rotation_inputs == 0
+    assert baseline.malformed_mirror_inputs == 0
+    with tempfile.TemporaryDirectory() as tmpdir:
+        model = load_pcb(_transform_probe_pcb(tmpdir))
+    # rotation 畸形：c1 "90"、c3 NaN、c5 True，共 3。
+    assert model.malformed_rotation_inputs == 3
+    # mirror 畸形：c1 "false"、c3 1，共 2。
+    assert model.malformed_mirror_inputs == 2
+    by_designator = {c.designator: c
+                     for c in model.components.values()}
+    assert by_designator["U1"].rotation == 0.0
+    assert by_designator["U1"].mirror is False
+    assert by_designator["U2"].rotation == 0.0
+    assert by_designator["U2"].mirror is False
+    assert by_designator["U3"].rotation == 0.0
+    assert by_designator["U3"].mirror is False
+    assert by_designator["U4"].rotation == 90.0
+    assert by_designator["U4"].mirror is True
+    assert by_designator["U5"].rotation == 0.0
+    assert by_designator["U6"].rotation == 45.5
+    assert by_designator["U6"].mirror is False
+
+
+def test_malformed_transform_inputs_coverage_dynamic_keys():
+    # Round NV：计数进 coverage 同名动态键（与 check1/check2/
+    # extract 一致），非零才出现；零畸形基线 coverage 无此
+    # 两键、schema 不变（23 精确基线未改全过另证）。
+    baseline = check_production(PRODUCTION, PCB)
+    assert "malformed_rotation_inputs" not in baseline["coverage"]
+    assert "malformed_mirror_inputs" not in baseline["coverage"]
+    with tempfile.TemporaryDirectory() as tmpdir:
+        result = check_production(
+            PRODUCTION, _transform_probe_pcb(tmpdir))
+    assert result["coverage"]["malformed_rotation_inputs"] == 3
+    assert result["coverage"]["malformed_mirror_inputs"] == 2
