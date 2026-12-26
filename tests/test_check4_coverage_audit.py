@@ -105,11 +105,11 @@ def test_injected_arc_track_produces_no_finding():
 # pour / region（G36/G37、Polygon Model）
 # ---------------------------------------------------------------------------
 
-def test_standalone_pour_region_is_silently_dropped():
-    # 缺口（已声明未覆盖，且静默）：无区段注释的 G36/G37 浇铜多边形
-    # (0,0)-(5,5) 被整段丢弃——counts 全 0、bbox 为 None，报告里除
-    # not_covered 的静态文案外没有任何「本包含浇铜」的痕迹，
-    # 浇铜缺失/多余/移位都不可检。
+def test_standalone_pour_region_is_counted_not_silently_dropped():
+    # 已修复静默性（Round NC，NA §4.2）：无区段注释的 G36/G37 浇铜
+    # 多边形 (0,0)-(5,5) 仍不做几何对账（counts 全 0、bbox 为 None），
+    # 但 region 被显式计数并进 summary 与报告动态文案，不再无痕迹。
+    # 浇铜缺失/多余/移位本身仍不可检（几何对账未做）。
     layer = _layer(
         "G36*\n"
         "G01X0Y0D02*\nG01X500000Y0D01*\nG01X500000Y500000D01*\n"
@@ -122,6 +122,22 @@ def test_standalone_pour_region_is_silently_dropped():
         "via_points": 0, "track_segments": 0,
     }
     assert summary["bbox_mm"] is None
+    assert layer.region_count == 1
+    assert summary["unreconciled_counts"] == {"regions": 1}
+    # 端到端：注入浇铜后 findings 仍为 0，但报告动态披露本包含 region。
+    result = _mutated_result(
+        lambda t: t.replace(
+            "M02*",
+            "G36*\nG01X0Y0D02*\nG01X9000000Y0D01*\n"
+            "G01X9000000Y9000000D01*\nG01X0Y0D01*\nG37*\nM02*",
+        )
+    )
+    assert result["summary"]["total_findings"] == 0
+    assert result["top_layer"]["unreconciled_counts"] == {"regions": 1}
+    assert any("1 个 pour region" in line for line in result["not_covered"])
+    assert "1 pour region(s)" in result["coverage"][
+        "gerber_unreconciled_primitives"
+    ]
 
 
 def test_polygon_model_pour_is_silently_dropped():
@@ -255,26 +271,53 @@ def test_modal_coordinate_lines_inherit_unchanged_axis():
     assert pad_layer.pad_endpoints == [(0.0, 0.0), (2.0, 1.0)]
 
 
-def test_clear_polarity_pad_is_counted_as_copper():
-    # 缺口（误读）：%LPC*% 清除极性（浇铜挖空/keepout 常用）被忽略，
-    # clear 的 flash 仍记为 pad 端点候选，会产生假 GERBER_PAD_EXTRA。
+def test_clear_polarity_pad_is_excluded_and_counted():
+    # 已修复（Round NC，NA S1-4）：%LPC*% 清除极性（浇铜挖空/keepout
+    # 常用）的 flash 不再记为 pad 端点候选，消除假 GERBER_PAD_EXTRA；
+    # clear 图元被显式计数披露。修复前本用例断言的正是误读行为。
     layer = _layer(
         "G04 Pad Start*\n%LPC*%\nG54D10*\n"
         "G01X300000Y300000D03*\n%LPD*%\n"
         "G04 Pad End*\nM02*\n"
     )
-    assert layer.pad_endpoints == [(3.0, 3.0)]
+    assert layer.pad_endpoints == []
+    assert layer.clear_primitive_count == 1
+    assert _top_layer_summary(layer)["unreconciled_counts"] == {
+        "clear_primitives": 1,
+    }
+    # 端到端：往真实生产包 Pad 区段注入远离板区的 clear flash，
+    # 不产生假 EXTRA，报告动态披露 clear 图元数。
+    result = _mutated_result(
+        lambda t: t.replace(
+            "G04 Pad End*",
+            "%LPC*%\nG54D10*\nG01X9000000Y9000000D03*\n%LPD*%\n"
+            "G04 Pad End*",
+        )
+    )
+    assert result["summary"]["total_findings"] == 0
+    assert result["summary"]["gerber_pad_extra"] == 0
+    assert result["top_layer"]["unreconciled_counts"] == {
+        "clear_primitives": 1,
+    }
+    assert any(
+        "1 个 clear 极性图元" in line for line in result["not_covered"]
+    )
 
 
-def test_step_repeat_is_not_expanded():
-    # 缺口（静默）：%SR% 步进重复 2x2 只记 1 个 pad 端点，
-    # 其余 3 个重复实例不展开——阵列式导出会假报 GERBER_PAD_MISSING。
+def test_step_repeat_is_counted_not_expanded():
+    # 已修复静默性（Round NC，NA §4.2）：%SR% 步进重复块被显式计数
+    # 披露；重复实例仍不展开（2x2 只记 1 个 pad 端点），阵列式导出
+    # 仍会假报 GERBER_PAD_MISSING——但报告会明说本包含 SR 块。
     layer = _layer(
         "%SRX2Y2I100000J100000*%\n"
         "G04 Pad Start*\nG54D10*\nG01X0Y0D03*\nG04 Pad End*\n"
         "%SR*%\nM02*\n"
     )
     assert layer.pad_endpoints == [(0.0, 0.0)]
+    assert layer.step_repeat_block_count == 1
+    assert _top_layer_summary(layer)["unreconciled_counts"] == {
+        "step_repeat_blocks": 1,
+    }
 
 
 def test_aperture_macro_definition_ignored_but_name_kept():
