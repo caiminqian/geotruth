@@ -1371,6 +1371,45 @@ def test_cli_check3_dynamic_malformed_keys_nonzero_only():
                      "malformed_mirror_inputs": 2}, stats
 
 
+def test_malformed_pad_angle_counted_not_guessed():
+    # Round OE（NW caveat）：PAD padAngle 此前走 _float 静默回退，
+    # "90" 被当 90°、True 被当 1°、垃圾值静默变 0°，均无披露。
+    # 现与变换角同口径严格判定，计数键独立；合法值几何不变。
+    def mutate_pads(value):
+        hits = 0
+        out = []
+        for line in _read_lines():
+            head, body = _split(line)
+            if head.get("type") == "PAD":
+                body = dict(body)
+                body["padAngle"] = value
+                line = _join(head, body)
+                hits += 1
+            out.append(line)
+        assert hits == 4, f"fixture 中 PAD 数应为 4，实际 {hits}"
+        return out
+
+    baseline = _geometry_signature(FIXTURE)
+    for bad in ("90", True, "junk", float("nan")):
+        stats = _fresh_stats()
+        lines = mutate_pads(bad)
+        assert _geometry_signature(_write_tmp(lines), stats) == baseline
+        assert stats["malformed_pad_angle_inputs"] == 4, (bad, stats)
+        assert stats["malformed_rotation_inputs"] == 0, (bad, stats)
+    # None 视为未设：不计数、不新增键，几何同基线。
+    stats = _fresh_stats()
+    assert _geometry_signature(_write_tmp(mutate_pads(None)),
+                               stats) == baseline
+    assert "malformed_pad_angle_inputs" not in stats, stats
+    # 对照：合法 90° 确实改变几何，证明 padAngle 被实际取用。
+    assert _geometry_signature(_write_tmp(mutate_pads(90))) != baseline
+    # cli 动态键非零才出现且不双计；干净输入无此键。
+    from geotruth import cli
+    assert "malformed_pad_angle_inputs" not in cli.check3(str(FIXTURE))
+    out = cli.check3(str(_write_tmp(mutate_pads("90"))))
+    assert out["malformed_pad_angle_inputs"] == 4, out
+
+
 def _lt4_finding(kind_a, prim_a, net_a, center_a, kind_b, prim_b, net_b,
                  center_b, clearance, disposition="foreign_net_hard"):
     return types.SimpleNamespace(detail={
@@ -1627,10 +1666,11 @@ if __name__ == "__main__":
     test_transform_fallback_chain_counts_only_used_value()
     test_bool_and_nonfinite_angle_are_malformed()
     test_cli_check3_dynamic_malformed_keys_nonzero_only()
+    test_malformed_pad_angle_counted_not_guessed()
     test_foreign_lt4_clusters_group_by_shared_element_hub()
     test_foreign_lt4_hub_verdict_duplicate_outranks_single_hub()
     test_foreign_lt4_duplicate_excess_sources_split_without_dedup()
     test_foreign_lt4_clusters_zero_case_leaves_result_untouched()
     test_foreign_lt4_clusters_reproduce_saved_corpus_ledger()
     test_foreign_lt4_saved_corpus_rank_divergence_pin()
-    print("27 check3 tests passed")
+    print("28 check3 tests passed")
