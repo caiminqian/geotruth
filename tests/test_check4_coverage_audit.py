@@ -226,11 +226,11 @@ def test_irregular_closed_pad_causes_false_missing():
 # 相邻几何缺口（审计中顺带实证）
 # ---------------------------------------------------------------------------
 
-def test_modal_coordinate_lines_are_dropped():
-    # 缺口（解析）：Gerber 允许省略未变轴（modal 坐标）。只带 X 或只带 Y
-    # 的行被整行丢弃，(0,0)->(1,0)->(1,1)->(2,1) 的折线被记成
-    # 一条 (0,0)->(2,1) 斜线——几何被静默改写，其他导出器的
-    # arc/track/pour 只要用 modal 写法就会中招。
+def test_modal_coordinate_lines_inherit_unchanged_axis():
+    # 已修复（Round NB，NA §4.1）：Gerber 允许省略未变轴（modal 坐标）。
+    # 只带 X 或只带 Y 的行用另一轴的上一值补全，
+    # (0,0)->(1,0)->(1,1)->(2,1) 折线完整保留，不再塌缩为
+    # 一条 (0,0)->(2,1) 斜线。修复前本用例断言的正是塌缩行为。
     layer = _layer(
         "G04 Track Start*\nG54D13*\n"
         "G01X0Y0D02*\n"
@@ -239,7 +239,20 @@ def test_modal_coordinate_lines_are_dropped():
         "G01X200000Y100000D01*\n"
         "G04 Track End*\nM02*\n"
     )
-    assert layer.track_segments == (((0.0, 0.0), (2.0, 1.0)),)
+    assert layer.track_segments == (
+        ((0.0, 0.0), (1.0, 0.0)),
+        ((1.0, 0.0), (1.0, 1.0)),
+        ((1.0, 1.0), (2.0, 1.0)),
+    )
+    # Pad 区段同理：单轴行补全后 stroke 端点不丢。
+    pad_layer = _layer(
+        "G04 Pad Start*\nG54D10*\n"
+        "G01X0Y0D02*\n"
+        "G01X200000D01*\n"
+        "G01Y100000D01*\n"
+        "G04 Pad End*\nM02*\n"
+    )
+    assert pad_layer.pad_endpoints == [(0.0, 0.0), (2.0, 1.0)]
 
 
 def test_clear_polarity_pad_is_counted_as_copper():
