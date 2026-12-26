@@ -104,10 +104,24 @@
   不报。零差且零披露时报告 schema 与引入本检查前逐字一致
   （summary/track_comparison/coverage/not_covered 均不加键）。
   源 ``ARC`` 记录形态未钉（fixture 无），不解析；弧走线只计数披露。
-- 弧线（G02/G03）、多环铜渗、FILL/POUR、异形焊盘、丝印/钢网/过孔 mask 不进入
+- 浇铜 region 面积对账（Round NI）：源 ``POUR`` 是铺铜**意图**外框
+  （check3 语料钉住：body 含 netName/layerId/path，path 为多边形列表
+  嵌套格式、单环闭合 ``L`` 多边形，单位 mil；无 POURED 结果层），
+  Gerber G36/G37 region 是导出后的**最终**铜皮（避让挖空、热焊盘、
+  孤岛删除都会 legitimately 改变面积/环数）。因此面积/周长差
+  **不报 finding**，只做同层单环精确匹配（质心容差 + 面积/周长
+  边界带容差）与动态披露：面积/周长超差、单侧未匹配、多环
+  （挖空/孤岛不可判）、弧边 region、clear 极性 region（挖空，
+  不算浇铜）、未映射层 region、源浇铜所在层无已映射 Gerber、
+  源 path 多环/曲线/未闭合不可解析，一律计数披露并给 reason。
+  基线 fixture 的 PCB 文档无 POUR（FILL/POLY 只在 FOOTPRINT/
+  SYMBOL 文档）、Gerber 无 region；源 ``FILL``/``POLY`` 仅在 PCB
+  文档且落在已知铜层（或层未知）时作浇铜候选。零差且零披露时
+  报告 schema 与引入本检查前逐字一致（不加 ``pour_comparison``）。
+- 弧线（G02/G03）、多环铜渗、异形焊盘、丝印/钢网/过孔 mask 不进入
   v1 的 pad-level 几何比对。Gerber 不含网络名，因此不做同网/异网判定。
   Region（G36/G37）、clear 极性图元（``%LPC%``）与 step-repeat 块（``%SR%``）
-  虽不做几何对账，但解析时显式计数并在报告中动态披露，不静默丢弃；clear
+  解析时显式计数并在报告中动态披露，不静默丢弃；clear
   图元不进入 pad 端点候选集。
 - 钻孔只与源工程实际存在的孔（通孔 + 带孔焊盘）比较；不把无钻孔文件误报成
   ``DRILL_HOLE_MISSING``。
@@ -168,6 +182,20 @@ class DrawnTrackSegment:
     region: bool = False
 
 
+@dataclass(frozen=True)
+class GerberRegion:
+    """一条 dark 极性 G36/G37 region（Round NI）：环集原样保留。
+
+    单环才参与面积/周长对账；多环（挖空/孤岛/切入不可判）与弧边
+    region 只计数披露。clear 极性 region 不入列（挖空非浇铜，
+    另计 ``clear_region_count``）。
+    """
+
+    rings: tuple[tuple[Point, ...], ...]
+    section: str | None = None
+    arc: bool = False
+
+
 @dataclass
 class GerberLayer:
     path: str
@@ -186,6 +214,10 @@ class GerberLayer:
     # 未做几何对账、但显式计数的图元（Round NC）：region 数、clear 极性
     # 图元数（按 D01/D03 操作计，clear region 按 1 个计）、step-repeat 块数。
     region_count: int = 0
+    # dark region 环集（Round NI）与 clear region 数；region_count
+    # 仍是全部 G36 计数（含 clear），口径不变。
+    regions: tuple[GerberRegion, ...] = ()
+    clear_region_count: int = 0
     clear_primitive_count: int = 0
     step_repeat_block_count: int = 0
     # G02/G03 弧线中间采样点（Round NE）：只并入 bbox 计算，
@@ -270,6 +302,20 @@ class TrackSource:
     width_mm: float
 
 
+@dataclass(frozen=True)
+class PourSource:
+    """源浇铜候选（Round NI）：POUR 意图外框或铜层 FILL/POLY。
+
+    只收单环闭合 ``L`` 多边形（mm）；多环/曲线/未闭合 path 不猜、
+    计入 ``PcbModel.pour_uncovered_count``。ring 不含重复闭合点。
+    """
+
+    layer_id: str
+    net: str
+    kind: str
+    ring_mm: tuple[Point, ...]
+
+
 @dataclass
 class PcbModel:
     path: str
@@ -282,6 +328,9 @@ class PcbModel:
     vias: list[tuple[Point, float]] = field(default_factory=list)
     # 源 LINE 走线段（mm），Round NH 走线对账用。
     lines: list[TrackSource] = field(default_factory=list)
+    # 源浇铜候选与不可解析浇铜记录数，Round NI region 对账用。
+    pours: list[PourSource] = field(default_factory=list)
+    pour_uncovered_count: int = 0
 
 
 @dataclass
@@ -484,6 +533,48 @@ def _absolute_for_pad(
     )
 
 
+def _parse_source_pour_ring(raw: object) -> tuple[Point, ...] | None:
+    """源 POUR/FILL/POLY path → 单环闭合多边形（mm），不可判返回 None。
+
+    钉住形态（check3 语料 + 本 fixture FOOTPRINT FILL）：path 为
+    多边形列表嵌套格式 ``[[x, y, "L", x, y, ..., x, y]]``（POLY
+    为扁平同构），单位 mil，首尾闭合。只认恰好一环、仅 ``L``
+    指令、数值坐标、显式闭合；多环、``CIRCLE``/``ARC``/``C`` 等
+    曲线、未闭合一律 None（调用方计数披露，不猜测）。
+    """
+    if not isinstance(raw, list) or not raw:
+        return None
+    rings = raw if isinstance(raw[0], list) else [raw]
+    if len(rings) != 1 or not isinstance(rings[0], list):
+        return None
+    tokens = rings[0]
+    points: list[Point] = []
+    index = 0
+    while index < len(tokens):
+        token = tokens[index]
+        if isinstance(token, str):
+            if token != "L" or not points:
+                return None
+            index += 1
+            continue
+        if (
+            not isinstance(token, (int, float))
+            or isinstance(token, bool)
+            or index + 1 >= len(tokens)
+            or not isinstance(tokens[index + 1], (int, float))
+            or isinstance(tokens[index + 1], bool)
+        ):
+            return None
+        points.append(
+            (float(token) * 0.0254, float(tokens[index + 1]) * 0.0254)
+        )
+        index += 2
+    if len(points) < 4 or points[0] != points[-1]:
+        return None
+    ring = tuple(points[:-1])
+    return ring if len(set(ring)) >= 3 else None
+
+
 def load_pcb(path: str | Path) -> PcbModel:
     """读取 ``.epcb2`` 的元件绝对位置、焊盘中心和孔。"""
     components_raw: dict[str, tuple[float, float, float, bool]] = {}
@@ -491,6 +582,7 @@ def load_pcb(path: str | Path) -> PcbModel:
     pad_nets: dict[str, tuple[str, str, str]] = {}
     vias: list[tuple[Point, float]] = []
     lines: list[TrackSource] = []
+    pour_candidates: list[tuple[str, str, str, object]] = []
     designator_attrs: dict[str, str] = {}
     layers: dict[str, dict[str, str]] = {}
     doc_type = ""
@@ -595,6 +687,41 @@ def load_pcb(path: str | Path) -> PcbModel:
                     width_mm=_float(body.get("width")) * 0.0254,
                 )
             )
+            continue
+        if kind in ("POUR", "FILL", "POLY") and doc_type == "PCB":
+            # 浇铜候选（Round NI）：只收 PCB 文档（FOOTPRINT/SYMBOL
+            # 文档的 FILL/POLY 是封装/符号描画，不是板级浇铜）。
+            # 铜层归属在全部 LAYER 记录读完后判定，见下方解析。
+            if body.get("layerId") is None or "path" not in body:
+                pour_candidates.append((kind, "", "", None))
+            else:
+                pour_candidates.append(
+                    (
+                        kind,
+                        str(body.get("layerId")),
+                        str(body.get("netName") or ""),
+                        body.get("path"),
+                    )
+                )
+            continue
+
+    pours: list[PourSource] = []
+    pour_uncovered_count = 0
+    for kind, layer_id, net, raw_path in pour_candidates:
+        info = layers.get(layer_id)
+        if kind in ("FILL", "POLY") and info is not None and not (
+            info.get("layerType", "").casefold() in ("top", "bottom", "signal")
+            or info.get("layerType", "").casefold().startswith("inner")
+        ):
+            # 已知非铜层的 FILL/POLY 导出到丝印等层，不是浇铜候选。
+            continue
+        ring = _parse_source_pour_ring(raw_path)
+        if not layer_id or ring is None:
+            pour_uncovered_count += 1
+            continue
+        pours.append(
+            PourSource(layer_id=layer_id, net=net, kind=kind, ring_mm=ring)
+        )
 
     components: dict[str, ComponentSource] = {}
     for component_id, (x, y, angle, mirror) in components_raw.items():
@@ -660,6 +787,8 @@ def load_pcb(path: str | Path) -> PcbModel:
             for center, diameter in vias
         ],
         lines=lines,
+        pours=pours,
+        pour_uncovered_count=pour_uncovered_count,
     )
 # ---------------------------------------------------------------------------
 # Gerber
@@ -771,6 +900,12 @@ def parse_gerber(text: str, path: str) -> GerberLayer:
     has_via_section = False
     layer_name = ""
     region_count = 0
+    regions: list[GerberRegion] = []
+    clear_region_count = 0
+    # 当前 dark region 的环集（Round NI）：D02 起新环，D01/modal 续点。
+    region_rings: list[list[Point]] | None = None
+    region_section: str | None = None
+    region_arc = False
     clear_primitive_count = 0
     step_repeat_block_count = 0
     polarity_clear = False
@@ -847,14 +982,32 @@ def parse_gerber(text: str, path: str) -> GerberLayer:
             continue
 
         if re.search(r"\bG0?36\b", line):
-            # Region 只计数披露，不做浇铜几何对账；clear region 本身
-            # 按 1 个 clear 图元计，其边界 D01 不再逐段重复计数。
+            # Region 计数并捕获环集做面积对账（Round NI）；clear
+            # region 本身按 1 个 clear 图元计，其边界 D01 不再逐段
+            # 重复计数，且不入浇铜环集（挖空非浇铜）。
             region_count += 1
             in_region = True
             if polarity_clear:
                 clear_primitive_count += 1
+                clear_region_count += 1
+                region_rings = None
+            else:
+                region_rings = []
+                region_section = current_section
+                region_arc = False
         elif re.search(r"\bG0?37\b", line):
             in_region = False
+            if region_rings is not None:
+                regions.append(
+                    GerberRegion(
+                        rings=tuple(
+                            tuple(ring) for ring in region_rings if ring
+                        ),
+                        section=region_section,
+                        arc=region_arc,
+                    )
+                )
+                region_rings = None
         elif (
             polarity_clear
             and not in_region
@@ -900,7 +1053,7 @@ def parse_gerber(text: str, path: str) -> GerberLayer:
         coordinate_y: float | None = None
 
         def record_point(point: Point) -> None:
-            nonlocal previous, drawn_previous
+            nonlocal previous, drawn_previous, region_arc
             recorded_points.append(point)
             if polarity_clear:
                 # clear 图元是挖空而非铜：不进 pad 候选/via/track，
@@ -909,6 +1062,15 @@ def parse_gerber(text: str, path: str) -> GerberLayer:
                 previous = None
                 drawn_previous = None
                 return
+            if in_region and region_rings is not None:
+                # region 环集捕获（Round NI）：D02 起新环，D01/modal
+                # 续点，D03 不成环边；弧插补标记整 region 不可判。
+                if interpolation in (2, 3) and operation in (None, 1):
+                    region_arc = True
+                if operation == 2 or not region_rings:
+                    region_rings.append([point])
+                elif operation in (None, 1):
+                    region_rings[-1].append(point)
             if previous is not None and current_section == "track":
                 track_segments.append((previous, point))
             if current_section == "track":
@@ -984,6 +1146,16 @@ def parse_gerber(text: str, path: str) -> GerberLayer:
         has_pad_section = True
     if current_section == "via":
         has_via_section = True
+    if region_rings is not None:
+        # G36 无 G37 收尾（文件截断）：环集保留但标记不可判。
+        regions.append(
+            GerberRegion(
+                rings=tuple(tuple(ring) for ring in region_rings if ring),
+                section=region_section,
+                arc=True,
+            )
+        )
+        region_rings = None
     flush_stroke()
     return GerberLayer(
         path=path,
@@ -1000,6 +1172,8 @@ def parse_gerber(text: str, path: str) -> GerberLayer:
         drawn_track_segments=tuple(drawn_track_segments),
         layer_name=layer_name,
         region_count=region_count,
+        regions=tuple(regions),
+        clear_region_count=clear_region_count,
         clear_primitive_count=clear_primitive_count,
         step_repeat_block_count=step_repeat_block_count,
         arc_bbox_points=tuple(arc_bbox_points),
@@ -2132,6 +2306,241 @@ def _match_track_segments(
     return findings, notes
 
 
+def _ring_metrics(
+    ring: Sequence[Point],
+) -> tuple[float, float, Point] | None:
+    """单环 (面积 mm², 周长 mm, 质心 mm)；退化/未闭合返回 None。
+
+    环序/方向无关（面积取绝对值）；重复闭合点先剥掉。Gerber 环
+    须显式闭合（首尾重合，容差外不猜补边），源环解析时已保证。
+    """
+    points = list(ring)
+    if len(points) >= 2 and points[0] == points[-1]:
+        points.pop()
+    if len(set(points)) < 3:
+        return None
+    twice_area = 0.0
+    perimeter = 0.0
+    centroid_x = 0.0
+    centroid_y = 0.0
+    for (x1, y1), (x2, y2) in zip(points, points[1:] + points[:1]):
+        cross = x1 * y2 - x2 * y1
+        twice_area += cross
+        perimeter += math.hypot(x2 - x1, y2 - y1)
+        centroid_x += (x1 + x2) * cross
+        centroid_y += (y1 + y2) * cross
+    if twice_area == 0 or perimeter == 0:
+        return None
+    factor = 1.0 / (3.0 * twice_area)
+    return (
+        abs(twice_area) / 2.0,
+        perimeter,
+        (centroid_x * factor, centroid_y * factor),
+    )
+
+
+def _match_pour_regions(
+    model: PcbModel,
+    layers: Sequence[tuple[GerberLayer, str, str]],
+    tolerance_mm: float,
+    *,
+    unmapped_region_count: int = 0,
+    unmapped_clear_region_count: int = 0,
+) -> dict[str, object] | None:
+    """Gerber dark region 与源浇铜逐层面积/周长对账（Round NI）。
+
+    只披露、不报 finding：源 POUR 是意图外框，Gerber region 是
+    最终铜皮，避让挖空/孤岛删除 legitimately 改变面积与环数，
+    面积差不可证明生产包错误。单环精确匹配（质心容差内且面积/
+    周长在边界带容差内）静默；其余一律动态计数并给 reason。
+    零差且零披露时返回 None，报告 schema 不加键。
+    """
+    counts = {
+        "source_pour_count": 0,
+        "gerber_region_count": 0,
+        "matched_count": 0,
+        "area_perimeter_mismatch_count": 0,
+        "unmatched_source_pour_count": 0,
+        "unmatched_gerber_region_count": 0,
+        "multi_ring_region_count": 0,
+        "arc_or_unclosed_region_count": 0,
+        "degenerate_region_count": 0,
+        "clear_region_count": unmapped_clear_region_count,
+        "source_pour_uncovered_count": model.pour_uncovered_count,
+        "source_pours_without_mapped_layer_count": 0,
+        "unmapped_region_count": unmapped_region_count,
+    }
+    mapped_layer_ids = {layer_id for _layer, layer_id, _label in layers}
+    counts["source_pours_without_mapped_layer_count"] = sum(
+        1 for pour in model.pours if pour.layer_id not in mapped_layer_ids
+    )
+
+    for layer, layer_id, _label in layers:
+        counts["clear_region_count"] += layer.clear_region_count
+        source = [pour for pour in model.pours if pour.layer_id == layer_id]
+        source_metrics = [_ring_metrics(pour.ring_mm) for pour in source]
+        gerber_metrics: list[tuple[float, float, Point] | None] = []
+        for region in layer.regions:
+            counts["gerber_region_count"] += 1
+            if region.arc:
+                counts["arc_or_unclosed_region_count"] += 1
+                gerber_metrics.append(None)
+            elif len(region.rings) != 1:
+                # 多环：挖空/孤岛/切入语义不可判，不按净面积猜。
+                counts["multi_ring_region_count"] += 1
+                gerber_metrics.append(None)
+            elif (
+                len(region.rings[0]) < 2
+                or math.hypot(
+                    region.rings[0][0][0] - region.rings[0][-1][0],
+                    region.rings[0][0][1] - region.rings[0][-1][1],
+                )
+                > tolerance_mm
+            ):
+                counts["arc_or_unclosed_region_count"] += 1
+                gerber_metrics.append(None)
+            else:
+                metrics = _ring_metrics(region.rings[0])
+                if metrics is None or metrics[0] <= tolerance_mm ** 2:
+                    counts["degenerate_region_count"] += 1
+                gerber_metrics.append(metrics)
+        counts["source_pour_count"] += len(source)
+        decidable_source = [
+            index
+            for index, metrics in enumerate(source_metrics)
+            if metrics is not None
+        ]
+        counts["degenerate_region_count"] += len(source) - len(
+            decidable_source
+        )
+        decidable_gerber = [
+            index
+            for index, metrics in enumerate(gerber_metrics)
+            if metrics is not None and metrics[0] > tolerance_mm ** 2
+        ]
+
+        def close_centroid(
+            source_index: int, gerber_index: int
+        ) -> bool:
+            source_centroid = source_metrics[source_index][2]  # type: ignore[index]
+            gerber_centroid = gerber_metrics[gerber_index][2]  # type: ignore[index]
+            return (
+                math.hypot(
+                    source_centroid[0] - gerber_centroid[0],
+                    source_centroid[1] - gerber_centroid[1],
+                )
+                <= tolerance_mm
+            )
+
+        def exact_match(source_index: int, gerber_index: int) -> bool:
+            source_area, source_perimeter, _ = source_metrics[  # type: ignore[misc]
+                source_index
+            ]
+            gerber_area, gerber_perimeter, _ = gerber_metrics[  # type: ignore[misc]
+                gerber_index
+            ]
+            # 边界带容差：每条边法向偏移容差时面积变化上界约
+            # 周长×容差；周长变化上界约 2×顶点数×容差。
+            area_tolerance = tolerance_mm * max(
+                source_perimeter, gerber_perimeter
+            )
+            perimeter_tolerance = 2.0 * tolerance_mm * max(
+                len(source[source_index].ring_mm),
+                len(layer.regions[gerber_index].rings[0]),
+            )
+            return (
+                close_centroid(source_index, gerber_index)
+                and abs(source_area - gerber_area) <= area_tolerance
+                and abs(source_perimeter - gerber_perimeter)
+                <= perimeter_tolerance
+            )
+
+        # 最大二分匹配（与走线对账同口径），避免贪心顺序误报残余。
+        candidates = {
+            source_index: [
+                gerber_index
+                for gerber_index in decidable_gerber
+                if exact_match(source_index, gerber_index)
+            ]
+            for source_index in decidable_source
+        }
+        matched_gerber_for_source: dict[int, int] = {}
+        matched_source_for_gerber: dict[int, int] = {}
+
+        def augment(source_index: int, seen: set[int]) -> bool:
+            for gerber_index in candidates[source_index]:
+                if gerber_index in seen:
+                    continue
+                seen.add(gerber_index)
+                owner = matched_source_for_gerber.get(gerber_index)
+                if owner is None or augment(owner, seen):
+                    matched_gerber_for_source[source_index] = gerber_index
+                    matched_source_for_gerber[gerber_index] = source_index
+                    return True
+            return False
+
+        for source_index in decidable_source:
+            augment(source_index, set())
+        counts["matched_count"] += len(matched_gerber_for_source)
+
+        # 残余同质心配对 = 同一块浇铜面积/周长超差（避让挖空等
+        # legitimately 改变面积）；配不上才是单侧未匹配。两者都
+        # 只计数披露，不报 finding。
+        residual_source = [
+            index
+            for index in decidable_source
+            if index not in matched_gerber_for_source
+        ]
+        residual_gerber = [
+            index
+            for index in decidable_gerber
+            if index not in matched_source_for_gerber
+        ]
+        paired_gerber: set[int] = set()
+        for source_index in residual_source:
+            partner = next(
+                (
+                    gerber_index
+                    for gerber_index in residual_gerber
+                    if gerber_index not in paired_gerber
+                    and close_centroid(source_index, gerber_index)
+                ),
+                None,
+            )
+            if partner is None:
+                counts["unmatched_source_pour_count"] += 1
+            else:
+                paired_gerber.add(partner)
+                counts["area_perimeter_mismatch_count"] += 1
+        counts["unmatched_gerber_region_count"] += len(residual_gerber) - len(
+            paired_gerber
+        )
+
+    disclosure_keys = [
+        key
+        for key in counts
+        if key
+        not in ("source_pour_count", "gerber_region_count", "matched_count")
+        and counts[key]
+    ]
+    if not disclosure_keys:
+        return None
+    notes: dict[str, object] = {
+        "method": "pour-region-area-perimeter-per-layer",
+        "status": "disclosed",
+        "reason": (
+            "source POUR is pour intent, Gerber region is final copper; "
+            "area/perimeter differences are disclosed, not findings"
+        ),
+        "source_pour_count": counts["source_pour_count"],
+        "gerber_region_count": counts["gerber_region_count"],
+        "matched_count": counts["matched_count"],
+    }
+    for key in disclosure_keys:
+        notes[key] = counts[key]
+    return notes
+
+
 # ---------------------------------------------------------------------------
 # 检查入口 + 报告结构
 # ---------------------------------------------------------------------------
@@ -2182,7 +2591,8 @@ def _coverage(package: dict, bom_info: dict | None,
             pnp_info: dict | None, tolerance_mm: float,
             pad_size_uncovered: int = 0,
             via_notes: dict | None = None,
-            track_notes: dict | None = None) -> dict[str, object]:
+            track_notes: dict | None = None,
+            pour_notes: dict | None = None) -> dict[str, object]:
     coverage: dict[str, object] = {
         "bom": "by Designator set" if bom_info is not None else "not present",
         "pick_and_place": "by Designator set + Mid X/Mid Y" if pnp_info is not None else "not present",
@@ -2227,7 +2637,13 @@ def _coverage(package: dict, bom_info: dict | None,
         or track_notes.get("source_lines_without_mapped_layer_count")
         or track_notes.get("status") in ("unavailable", "unmapped")
     )
-    if totals or pad_size_uncovered or via_unreconciled or track_unreconciled:
+    if (
+        totals
+        or pad_size_uncovered
+        or via_unreconciled
+        or track_unreconciled
+        or pour_notes
+    ):
         parts = []
         if totals.get("regions"):
             parts.append(f"{totals['regions']} pour region(s)")
@@ -2341,6 +2757,54 @@ def _coverage(package: dict, bom_info: dict | None,
                     "track reconciliation unavailable (no Track Start "
                     "region in mapped copper Gerber)"
                 )
+        if pour_notes:
+            pour_parts = []
+            if pour_notes.get("area_perimeter_mismatch_count"):
+                pour_parts.append(
+                    f"{pour_notes['area_perimeter_mismatch_count']} pour "
+                    "region(s) with area/perimeter beyond tolerance "
+                    "(source intent vs final copper, disclosed not a finding)"
+                )
+            unmatched_total = int(
+                pour_notes.get("unmatched_source_pour_count", 0)
+            ) + int(pour_notes.get("unmatched_gerber_region_count", 0))
+            if unmatched_total:
+                pour_parts.append(
+                    f"{unmatched_total} unmatched pour region(s)/source "
+                    "pour(s) by area/perimeter/centroid"
+                )
+            if pour_notes.get("multi_ring_region_count"):
+                pour_parts.append(
+                    f"{pour_notes['multi_ring_region_count']} multi-ring "
+                    "region(s) (hole/island semantics undecidable)"
+                )
+            if pour_notes.get("arc_or_unclosed_region_count"):
+                pour_parts.append(
+                    f"{pour_notes['arc_or_unclosed_region_count']} arc or "
+                    "unclosed region(s)"
+                )
+            if pour_notes.get("clear_region_count"):
+                pour_parts.append(
+                    f"{pour_notes['clear_region_count']} clear-polarity "
+                    "region(s), excluded from pour area"
+                )
+            if pour_notes.get("source_pour_uncovered_count"):
+                pour_parts.append(
+                    f"{pour_notes['source_pour_uncovered_count']} source "
+                    "pour record(s) with undecidable path "
+                    "(multi-ring/curve/unclosed)"
+                )
+            if pour_notes.get("unmapped_region_count"):
+                pour_parts.append(
+                    f"{pour_notes['unmapped_region_count']} region(s) on "
+                    "unmapped copper layer(s)"
+                )
+            if pour_notes.get("source_pours_without_mapped_layer_count"):
+                pour_parts.append(
+                    f"{pour_notes['source_pours_without_mapped_layer_count']} "
+                    "source pour(s) on layer(s) without mapped copper Gerber"
+                )
+            parts.extend(pour_parts)
         coverage["gerber_unreconciled_primitives"] = (
             "package contains " + ", ".join(parts) + ", counted but not reconciled"
         )
@@ -2376,6 +2840,8 @@ def check_production(
     unmapped_via_point_count = 0
     mapped_track_layers: list[tuple[GerberLayer, str, str]] = []
     unmapped_track_segment_count = 0
+    unmapped_region_count = 0
+    unmapped_clear_region_count = 0
     for entry in package.get("copper_layers", []):
         layer: GerberLayer = entry["layer"]
         layer_id, source_info, evidence, reason = _map_copper_layer(model, layer)
@@ -2403,6 +2869,8 @@ def check_production(
             unmapped_track_segment_count += sum(
                 1 for seg in layer.drawn_track_segments if not seg.region
             )
+            unmapped_region_count += len(layer.regions)
+            unmapped_clear_region_count += layer.clear_region_count
             layer_info["pad_comparison"] = {
                 "status": "unmapped",
                 "reason": reason,
@@ -2576,6 +3044,18 @@ def check_production(
     )
     findings.extend(track_findings)
 
+    if top is not None and not top_handled:
+        # 顶层回退路径无源层归属：region 按未映射计（同走线口径）。
+        unmapped_region_count += len(top.regions)
+        unmapped_clear_region_count += top.clear_region_count
+    pour_notes = _match_pour_regions(
+        model,
+        mapped_track_layers,
+        tolerance,
+        unmapped_region_count=unmapped_region_count,
+        unmapped_clear_region_count=unmapped_clear_region_count,
+    )
+
     drill_points = package.get("drill_points", [])
     if drill_points or package.get("drill_files"):
         drill_centers = [(point.x, point.y) for point in drill_points]
@@ -2676,7 +3156,9 @@ def check_production(
     if totals.get("regions"):
         not_covered.append(
             f"本包铜皮层包含 {totals['regions']} 个 pour region"
-            "（G36/G37），已计数、未做几何对账"
+            "（G36/G37），已计数并做面积/周长对账，未匹配/不可判"
+            "部分动态披露、不报 finding（源 POUR 为意图外框、"
+            "Gerber region 为最终铜皮）"
         )
     if totals.get("clear_primitives"):
         not_covered.append(
@@ -2806,6 +3288,59 @@ def check_production(
             not_covered.append(
                 "已映射铜皮 Gerber 无 Track Start 区块，走线段级对账未执行"
             )
+    if pour_notes:
+        if pour_notes.get("area_perimeter_mismatch_count"):
+            not_covered.append(
+                f"本包有 {pour_notes['area_perimeter_mismatch_count']} "
+                "块浇铜的 Gerber region 面积/周长与源浇铜超差"
+                "（避让挖空等 legitimately 改变面积），已计数披露、"
+                "未报 finding"
+            )
+        unmatched_total = int(
+            pour_notes.get("unmatched_source_pour_count", 0)
+        ) + int(pour_notes.get("unmatched_gerber_region_count", 0))
+        if unmatched_total:
+            not_covered.append(
+                f"本包有 {unmatched_total} 块浇铜/region 未按质心+"
+                "面积/周长匹配（源未匹配 "
+                f"{pour_notes.get('unmatched_source_pour_count', 0)}、"
+                "Gerber 未匹配 "
+                f"{pour_notes.get('unmatched_gerber_region_count', 0)}），"
+                "已计数披露、未报 finding"
+            )
+        if pour_notes.get("multi_ring_region_count"):
+            not_covered.append(
+                f"本包铜皮层有 {pour_notes['multi_ring_region_count']} "
+                "个多环 region（挖空/孤岛语义不可判），未做净面积对账"
+            )
+        if pour_notes.get("arc_or_unclosed_region_count"):
+            not_covered.append(
+                f"本包铜皮层有 "
+                f"{pour_notes['arc_or_unclosed_region_count']} 个弧边或"
+                "未闭合 region，未做面积对账"
+            )
+        if pour_notes.get("clear_region_count"):
+            not_covered.append(
+                f"本包铜皮层有 {pour_notes['clear_region_count']} 个 "
+                "clear 极性 region（挖空），不计入浇铜面积"
+            )
+        if pour_notes.get("source_pour_uncovered_count"):
+            not_covered.append(
+                f"源工程有 {pour_notes['source_pour_uncovered_count']} "
+                "条浇铜记录 path 不可判（多环/曲线/未闭合），未对账"
+            )
+        if pour_notes.get("unmapped_region_count"):
+            not_covered.append(
+                f"本包未映射铜皮层有 "
+                f"{pour_notes['unmapped_region_count']} 个 region "
+                "未参与浇铜对账"
+            )
+        if pour_notes.get("source_pours_without_mapped_layer_count"):
+            not_covered.append(
+                f"源工程有 "
+                f"{pour_notes['source_pours_without_mapped_layer_count']} "
+                "块浇铜所在层无已映射铜皮 Gerber，未做浇铜对账"
+            )
     if top is None:
         not_covered.append("没有找到顶层铜皮 Gerber，焊盘级对账未执行")
     unmapped_layers = [
@@ -2857,11 +3392,15 @@ def check_production(
         # track_comparison 仅在有超差/披露计数时出现，零差时
         # schema 与引入 Round NH 前逐字一致。
         **({"track_comparison": track_notes} if track_notes else {}),
+        # pour_comparison 仅在有超差/披露计数时出现，零差时
+        # schema 与引入 Round NI 前逐字一致。
+        **({"pour_comparison": pour_notes} if pour_notes else {}),
         "coverage": _coverage(
             package, bom_info, pnp_info, tolerance,
             pad_size_uncovered=pad_size_uncovered_total,
             via_notes=via_notes,
             track_notes=track_notes,
+            pour_notes=pour_notes,
         ),
         "not_covered": not_covered,
         "summary": summary,
