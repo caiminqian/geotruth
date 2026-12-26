@@ -62,6 +62,9 @@
   圆/矩形遮罩反算面积。
 - 弧线（G02/G03）、多环铜渗、FILL/POUR、异形焊盘、丝印/钢网/过孔 mask 不进入
   v1 的 pad-level 几何比对。Gerber 不含网络名，因此不做同网/异网判定。
+  Region（G36/G37）、clear 极性图元（``%LPC%``）与 step-repeat 块（``%SR%``）
+  虽不做几何对账，但解析时显式计数并在报告中动态披露，不静默丢弃；clear
+  图元不进入 pad 端点候选集。
 - 钻孔只与源工程实际存在的孔（通孔 + 带孔焊盘）比较；不把无钻孔文件误报成
   ``DRILL_HOLE_MISSING``。
 - BOM 的库存、价格、供应商、LCSC 编号等不参与一致性判定，只取位号集合/数量。
@@ -113,6 +116,21 @@ class GerberLayer:
     via_points: tuple[Point, ...] = ()
     track_segments: tuple[tuple[Point, Point], ...] = ()
     layer_name: str = ""
+    # 未做几何对账、但显式计数的图元（Round NC）：region 数、clear 极性
+    # 图元数（按 D01/D03 操作计，clear region 按 1 个计）、step-repeat 块数。
+    region_count: int = 0
+    clear_primitive_count: int = 0
+    step_repeat_block_count: int = 0
+
+    @property
+    def unreconciled_counts(self) -> dict[str, int]:
+        """非零的未对账图元计数；全零时为空 dict（报告不加动态文案）。"""
+        counts = {
+            "regions": self.region_count,
+            "clear_primitives": self.clear_primitive_count,
+            "step_repeat_blocks": self.step_repeat_block_count,
+        }
+        return {key: value for key, value in counts.items() if value}
 
     @property
     def pad_endpoints(self) -> list[Point]:
@@ -560,6 +578,11 @@ def parse_gerber(text: str, path: str) -> GerberLayer:
     last_y: float | None = None
     has_pad_section = False
     layer_name = ""
+    region_count = 0
+    clear_primitive_count = 0
+    step_repeat_block_count = 0
+    polarity_clear = False
+    in_region = False
 
     def flush_stroke() -> None:
         nonlocal current_points, current_aperture
@@ -590,6 +613,16 @@ def parse_gerber(text: str, path: str) -> GerberLayer:
                 units = "mm"
             elif line == "%MOIN*%":
                 units = "inch"
+            elif re.match(r"%LP[CD]\*%$", line):
+                # 极性切换是图元边界：先收尾当前 stroke，clear 图元
+                # 不与前后 dark 图元合并成同一 stroke。
+                flush_stroke()
+                previous = None
+                polarity_clear = line[3] == "C"
+            elif line.startswith("%SR") and line != "%SR*%":
+                # 带参数的 %SRX..Y..I..J..*% 开启一个 step-repeat 块；
+                # 裸 %SR*% 是块结束。重复实例不展开，只计数披露。
+                step_repeat_block_count += 1
             else:
                 m = re.match(r"%ADD(\d+)([A-Za-z]+)\s*,\s*(.+?)\*%$", line)
                 if m:
@@ -613,6 +646,25 @@ def parse_gerber(text: str, path: str) -> GerberLayer:
                 previous = None
             continue
 
+        if re.search(r"\bG0?36\b", line):
+            # Region 只计数披露，不做浇铜几何对账；clear region 本身
+            # 按 1 个 clear 图元计，其边界 D01 不再逐段重复计数。
+            region_count += 1
+            in_region = True
+            if polarity_clear:
+                clear_primitive_count += 1
+        elif re.search(r"\bG0?37\b", line):
+            in_region = False
+        elif (
+            polarity_clear
+            and not in_region
+            and re.search(r"[XY][+-]?[\d.]", line)
+            and not re.search(r"\bD02\b", line, re.IGNORECASE)
+        ):
+            # clear 图元按带坐标的 D01/D03 操作行计（D02 移动不算图元，
+            # 省略 D 码的 modal 操作行同样计）。
+            clear_primitive_count += 1
+
         if re.search(r"\bD02\b", line, re.IGNORECASE):
             previous = None
 
@@ -629,6 +681,12 @@ def parse_gerber(text: str, path: str) -> GerberLayer:
 
         def record_point(point: Point) -> None:
             nonlocal previous
+            if polarity_clear:
+                # clear 图元是挖空而非铜：不进 pad 候选/via/track，
+                # 也不与后续 dark 点连段；坐标状态（last_x/last_y）
+                # 仍由调用方更新，modal 继承不受影响。
+                previous = None
+                return
             if previous is not None and current_section == "track":
                 track_segments.append((previous, point))
             previous = point
@@ -668,6 +726,9 @@ def parse_gerber(text: str, path: str) -> GerberLayer:
         via_points=tuple(via_points),
         track_segments=tuple(track_segments),
         layer_name=layer_name,
+        region_count=region_count,
+        clear_primitive_count=clear_primitive_count,
+        step_repeat_block_count=step_repeat_block_count,
     )
 # ---------------------------------------------------------------------------
 # Gerber 输出包选择 / 钻孔
@@ -1003,7 +1064,7 @@ def _top_layer_summary(layer: GerberLayer | None) -> dict[str, object]:
     points: list[Point] = list(layer.pad_endpoints) + list(layer.via_points)
     for first, second in layer.track_segments:
         points.extend((first, second))
-    return {
+    summary: dict[str, object] = {
         "available": True,
         "file": layer.display_name,
         "units": layer.units,
@@ -1020,6 +1081,11 @@ def _top_layer_summary(layer: GerberLayer | None) -> dict[str, object]:
         },
         "bbox_mm": _bbox(points),
     }
+    if layer.unreconciled_counts:
+        # 仅在包内确有 region/clear/step-repeat 时出现，避免无此类
+        # 图元的包报告 schema 无谓变化；出现即表示已计数、未对账。
+        summary["unreconciled_counts"] = layer.unreconciled_counts
+    return summary
 
 
 def _append_finding(
@@ -1184,9 +1250,25 @@ def _source_summary(model: PcbModel) -> dict[str, object]:
     }
 
 
+def _unreconciled_totals(package: dict) -> dict[str, int]:
+    """铜皮层（及未被铜皮层清单收录的顶层）未对账图元计数合计。"""
+    layers = [entry["layer"] for entry in package.get("copper_layers", [])]
+    top = package.get("top")
+    top_source = package.get("top_source") or ""
+    if top is not None and not any(
+        entry["file"] == top_source for entry in package.get("copper_layers", [])
+    ):
+        layers.append(top)
+    totals: dict[str, int] = {}
+    for layer in layers:
+        for key, value in layer.unreconciled_counts.items():
+            totals[key] = totals.get(key, 0) + value
+    return totals
+
+
 def _coverage(package: dict, bom_info: dict | None,
             pnp_info: dict | None, tolerance_mm: float) -> dict[str, object]:
-    return {
+    coverage: dict[str, object] = {
         "bom": "by Designator set" if bom_info is not None else "not present",
         "pick_and_place": "by Designator set + Mid X/Mid Y" if pnp_info is not None else "not present",
         "gerber_top_copper": "line primitives" if package.get("top") is not None else "unavailable",
@@ -1207,6 +1289,23 @@ def _coverage(package: dict, bom_info: dict | None,
         ),
         "tolerance_mm": tolerance_mm,
     }
+    totals = _unreconciled_totals(package)
+    if totals:
+        parts = []
+        if totals.get("regions"):
+            parts.append(f"{totals['regions']} pour region(s)")
+        if totals.get("clear_primitives"):
+            parts.append(
+                f"{totals['clear_primitives']} clear-polarity primitive(s)"
+            )
+        if totals.get("step_repeat_blocks"):
+            parts.append(
+                f"{totals['step_repeat_blocks']} step-repeat block(s)"
+            )
+        coverage["gerber_unreconciled_primitives"] = (
+            "package contains " + ", ".join(parts) + ", counted but not reconciled"
+        )
+    return coverage
 
 
 def check_production(
@@ -1254,6 +1353,8 @@ def check_production(
             "counts": summary_counts,
             "bbox_mm": layer_summary.get("bbox_mm"),
         }
+        if layer.unreconciled_counts:
+            layer_info["unreconciled_counts"] = layer.unreconciled_counts
         if layer_id is None:
             layer_info["pad_comparison"] = {
                 "status": "unmapped",
@@ -1461,6 +1562,22 @@ def check_production(
         "坐标文件只用 Mid X/Mid Y；Ref/Pad/分飞机位字段不参与位置校核",
         "钻孔只按坐标匹配，不把某一孔强行映射到具体器件/焊盘",
     ]
+    totals = _unreconciled_totals(package)
+    if totals.get("regions"):
+        not_covered.append(
+            f"本包铜皮层包含 {totals['regions']} 个 pour region"
+            "（G36/G37），已计数、未做几何对账"
+        )
+    if totals.get("clear_primitives"):
+        not_covered.append(
+            f"本包铜皮层包含 {totals['clear_primitives']} 个 clear 极性图元"
+            "（%LPC%），已排除出 pad 候选、未做几何对账"
+        )
+    if totals.get("step_repeat_blocks"):
+        not_covered.append(
+            f"本包铜皮层包含 {totals['step_repeat_blocks']} 个 step-repeat 块"
+            "（%SR%），已计数、重复实例未展开对账"
+        )
     if top is None:
         not_covered.append("没有找到顶层铜皮 Gerber，焊盘级对账未执行")
     unmapped_layers = [
