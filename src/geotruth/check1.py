@@ -105,6 +105,42 @@ def _transform(tx: float, ty: float, rotation: float, mirror: bool,
     return (cx + tx * cosr - ty * sinr, cy + tx * sinr + ty * cosr)
 
 
+def _transform_angle(value: object,
+                     stats: dict[str, int] | None = None) -> float:
+    """变换角只认有限 JSON 数字（int/float，非 bool），与 check2 同口径。
+
+    ``None`` 视为未设，不计数；字符串数字、bool、NaN/inf 等畸形值
+    不猜角度：计数披露并回退既有默认 0.0。此前无 try 的 ``float()``
+    对 ``"abc"``/``None`` 直接抛错，对 ``"90"``/``True`` 静默接受，
+    NaN/inf 直接进几何产生 NaN 坐标。
+    """
+    if value is None:
+        return 0.0
+    if (isinstance(value, bool) or not isinstance(value, (int, float))
+            or not math.isfinite(value)):
+        if stats is not None:
+            stats["malformed_rotation_inputs"] += 1
+        return 0.0
+    return float(value)
+
+
+def _transform_mirror(value: object,
+                      stats: dict[str, int] | None = None) -> bool:
+    """镜像只认 JSON 布尔 ``true``，与 check2 同口径。
+
+    ``None`` 视为未设，不计数；``"false"``/``"true"``/1/0 等畸形值
+    不猜镜像：计数披露并按非镜像处理。此前 ``bool("false")`` 为
+    True，会把非镜像器件误翻转。
+    """
+    if value is True:
+        return True
+    if value is False or value is None:
+        return False
+    if stats is not None:
+        stats["malformed_mirror_inputs"] += 1
+    return False
+
+
 # ---------- 语义模型 ----------
 
 @dataclass
@@ -126,8 +162,10 @@ class _Segment:
     b: Point
 
 
-def _load(path: str | Path) -> tuple[list[_Instance], list[_Segment],
-                                     dict[str, list[Point]]]:
+def _load(path: str | Path,
+          stats: dict[str, int] | None = None
+          ) -> tuple[list[_Instance], list[_Segment],
+                     dict[str, list[Point]]]:
     attrs: dict[str, dict[str, object]] = {}
     pin_templates: dict[str, list[Point]] = {}
     raw_components: list[tuple[str, dict]] = []
@@ -159,8 +197,8 @@ def _load(path: str | Path) -> tuple[list[_Instance], list[_Segment],
             inst_id=inst_id,
             part_id=str(b["partId"]),
             x=float(b["x"]), y=float(b["y"]),
-            rotation=float(b.get("rotation", 0)),
-            mirror=bool(b.get("isMirror", False)),
+            rotation=_transform_angle(b.get("rotation", 0.0), stats),
+            mirror=_transform_mirror(b.get("isMirror", False), stats),
             designator=(str(a["Designator"])
                         if a.get("Designator") else None),
             net_name=(str(a["Global Net Name"])
@@ -187,8 +225,10 @@ class _DSU:
 
 # ---------- 检查主体 ----------
 
-def check_connectivity(path: str | Path) -> list[Finding]:
-    instances, segments, pin_templates = _load(path)
+def check_connectivity(path: str | Path,
+                       stats: dict[str, int] | None = None
+                       ) -> list[Finding]:
+    instances, segments, pin_templates = _load(path, stats)
     findings: list[Finding] = []
 
     # 导线连通分量（线段两两接触即同分量）
