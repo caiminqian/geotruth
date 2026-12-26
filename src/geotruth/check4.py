@@ -519,6 +519,11 @@ class PcbModel:
     # PCB 文档独立 ARC/CARC 记录数（形态未钉、不解析几何）。
     source_arc_segment_count: int = 0
     arc_record_uncovered_count: int = 0
+    # 畸形变换输入计数（Round NV，与 check1/check2/extract 同
+    # 口径）：PCB COMPONENT 实际取用的 angle/rotation 与
+    # isMirror/mirror 值畸形时计数披露、回退既有默认。
+    malformed_rotation_inputs: int = 0
+    malformed_mirror_inputs: int = 0
     # 单环弧边源浇铜精确面积/周长/质心（Round NK/NL，只披露）。
     arc_pour_probes: list[ArcPourProbe] = field(default_factory=list)
 
@@ -701,6 +706,42 @@ def _float(value: object, default: float = 0.0) -> float:
     if not math.isfinite(result):
         return default
     return result
+
+
+def _transform_angle(value: object,
+                     stats: dict[str, int] | None = None) -> float:
+    """变换角只认有限 JSON 数字（int/float，非 bool）。
+
+    ``None`` 视为未设（语料 ATTR rotation 有 null 形态），不计数；
+    字符串数字、bool、NaN/inf 等畸形值不猜角度：计数披露并回退
+    既有默认 0.0。此前 ``_float()`` 会静默接受 ``"90"`` 与
+    ``True``（当 1°）。
+    """
+    if value is None:
+        return 0.0
+    if (isinstance(value, bool) or not isinstance(value, (int, float))
+            or not math.isfinite(value)):
+        if stats is not None:
+            stats["malformed_rotation_inputs"] += 1
+        return 0.0
+    return float(value)
+
+
+def _transform_mirror(value: object,
+                      stats: dict[str, int] | None = None) -> bool:
+    """镜像只认 JSON 布尔 ``true``（与参照表严格 bool 同口径）。
+
+    ``None`` 视为未设，不计数；``"false"``/``"true"``/1/0 等畸形值
+    不猜镜像：计数披露并按非镜像处理。此前 ``bool("false")`` 为
+    True，会把非镜像器件误翻转。
+    """
+    if value is True:
+        return True
+    if value is False or value is None:
+        return False
+    if stats is not None:
+        stats["malformed_mirror_inputs"] += 1
+    return False
 
 
 def _absolute_for_pad(
@@ -946,6 +987,10 @@ def load_pcb(path: str | Path) -> PcbModel:
     lines: list[TrackSource] = []
     pour_candidates: list[tuple[str, str, str, object]] = []
     arc_record_uncovered_count = 0
+    transform_stats = {
+        "malformed_rotation_inputs": 0,
+        "malformed_mirror_inputs": 0,
+    }
     designator_attrs: dict[str, str] = {}
     layers: dict[str, dict[str, str]] = {}
     doc_type = ""
@@ -981,8 +1026,15 @@ def load_pcb(path: str | Path) -> PcbModel:
                 continue
             x = _float(body.get("x"))
             y = _float(body.get("y"))
-            angle = _float(body.get("angle", body.get("rotation", 0)))
-            mirror = bool(body.get("isMirror", body.get("mirror", False)))
+            # 只对回退链实际取用的值严格判定并计数，不双计：
+            # angle 在场时 rotation 不读，isMirror 在场时
+            # mirror 不读（既有链语义不变）。
+            angle = _transform_angle(
+                body.get("angle", body.get("rotation", 0)),
+                transform_stats)
+            mirror = _transform_mirror(
+                body.get("isMirror", body.get("mirror", False)),
+                transform_stats)
             components_raw[component_id] = (x, y, angle, mirror)
             continue
         if kind == "PAD":
@@ -1184,6 +1236,10 @@ def load_pcb(path: str | Path) -> PcbModel:
         pour_uncovered_count=pour_uncovered_count,
         source_arc_segment_count=source_arc_segment_count,
         arc_record_uncovered_count=arc_record_uncovered_count,
+        malformed_rotation_inputs=(
+            transform_stats["malformed_rotation_inputs"]),
+        malformed_mirror_inputs=(
+            transform_stats["malformed_mirror_inputs"]),
         arc_pour_probes=arc_pour_probes,
     )
 # ---------------------------------------------------------------------------
@@ -4126,7 +4182,9 @@ def _coverage(package: dict, bom_info: dict | None,
             pad_size_uncovered: int = 0,
             via_notes: dict | None = None,
             track_notes: dict | None = None,
-            pour_notes: dict | None = None) -> dict[str, object]:
+            pour_notes: dict | None = None,
+            malformed_rotation_inputs: int = 0,
+            malformed_mirror_inputs: int = 0) -> dict[str, object]:
     coverage: dict[str, object] = {
         "bom": "by Designator set" if bom_info is not None else "not present",
         "pick_and_place": "by Designator set + Mid X/Mid Y" if pnp_info is not None else "not present",
@@ -4434,6 +4492,14 @@ def _coverage(package: dict, bom_info: dict | None,
         coverage["gerber_unreconciled_primitives"] = (
             "package contains " + ", ".join(parts) + ", counted but not reconciled"
         )
+    # 畸形变换输入（Round NV）：源工程侧输入问题、非 Gerber
+    # 图元，不并入 gerber_unreconciled_primitives 文案；与
+    # check1/check2/extract 同名动态键，非零才出现，零畸形时
+    # coverage schema 逐字节不变。
+    if malformed_rotation_inputs:
+        coverage["malformed_rotation_inputs"] = malformed_rotation_inputs
+    if malformed_mirror_inputs:
+        coverage["malformed_mirror_inputs"] = malformed_mirror_inputs
     return coverage
 
 
@@ -5140,6 +5206,8 @@ def check_production(
             via_notes=via_notes,
             track_notes=track_notes,
             pour_notes=pour_notes,
+            malformed_rotation_inputs=model.malformed_rotation_inputs,
+            malformed_mirror_inputs=model.malformed_mirror_inputs,
         ),
         "not_covered": not_covered,
         "summary": summary,
