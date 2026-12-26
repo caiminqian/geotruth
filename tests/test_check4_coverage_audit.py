@@ -21,6 +21,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
 from geotruth.check4 import (
+    ArcPourProbe,
     DrawnTrackSegment,
     GerberLayer,
     PcbModel,
@@ -1018,25 +1019,28 @@ def _arc_probe_pcb(tmpdir: str) -> Path:
 
 
 def test_source_arc_path_segment_disclosed_uncovered():
-    # Round NJ：源 POUR path 内 ARC 段（起点+有符号扫掠角+端点，
-    # mil）使宿主浇铜不可判——pour_uncovered 记宿主 1 条，
+    # Round NJ/NK/NL：源 POUR path 内 ARC 段（起点+有符号扫掠
+    # 角+端点，mil）单环可判——不再计 pour_uncovered，
     # source_arc_segment_count 另记弧段 1 条并进 pour_comparison
-    # 动态披露，不采样猜面积。基线 fixture 两计数均为 0，零差
-    # schema 不变的前提钉住。
+    # 动态披露；无已映射层时降级计 without_mapped、不进匹配。
+    # 基线 fixture 两计数均为 0，零差 schema 不变的前提钉住。
     baseline = load_pcb(PCB)
     assert baseline.source_arc_segment_count == 0
     assert baseline.arc_record_uncovered_count == 0
     with tempfile.TemporaryDirectory() as tmpdir:
         model = load_pcb(_arc_probe_pcb(tmpdir))
     assert model.pours == []
-    assert model.pour_uncovered_count == 1
+    assert model.pour_uncovered_count == 0
     assert model.source_arc_segment_count == 1
     notes = _match_pour_regions(model, [], 0.01)
     assert notes["source_arc_segment_count"] == 1
-    assert notes["source_pour_uncovered_count"] == 1
-    # Round NK 扩展：宿主计数不变，另披露精确面积/周长——
-    # 轮廓为四分之一圆盘（r=25.4mm，圆心在左上角，两直边
-    # 为半径），面积 = πr²/4，周长 = 弧长 + 两半径。
+    assert "source_pour_uncovered_count" not in notes
+    assert notes["source_pours_without_mapped_layer_count"] == 1
+    assert "arc_pour_matching" not in notes
+    # Round NK/NL 扩展：披露精确面积/周长/质心——轮廓为四分
+    # 之一圆盘（r=25.4mm，圆心 (0, 25.4)，两直边为半径），
+    # 面积 = πr²/4，周长 = 弧长 + 两半径，质心相对圆心
+    # (4r/(3π), −4r/(3π))。
     probe = notes["source_arc_pour_area_perimeter"]
     assert len(probe) == 1
     assert probe[0]["arc_segment_count"] == 1
@@ -1044,7 +1048,11 @@ def test_source_arc_path_segment_disclosed_uncovered():
                - math.pi * 25.4 ** 2 / 4) < 1e-6
     assert abs(probe[0]["perimeter_mm"]
                - (math.pi * 25.4 / 2 + 2 * 25.4)) < 1e-6
+    offset = 4 * 25.4 / (3 * math.pi)
+    assert abs(probe[0]["centroid_x_mm"] - offset) < 1e-6
+    assert abs(probe[0]["centroid_y_mm"] - (25.4 - offset)) < 1e-6
     assert "centroid" in notes["arc_area_perimeter_note"]
+    assert "matching" in notes["arc_area_perimeter_note"]
 
 
 def test_standalone_arc_record_disclosed_not_parsed():
@@ -1113,12 +1121,18 @@ def test_source_arc_end_to_end_disclosure():
     unreconciled = result["coverage"]["gerber_unreconciled_primitives"]
     assert "source ARC/CARC path segment" in unreconciled
     assert "source ARC record" in unreconciled
-    # Round NK 扩展：精确面积/周长披露进 pour_comparison，
-    # coverage/not_covered 同步动态文案（质心未定、未匹配）。
-    assert result["pour_comparison"][
-        "source_arc_pour_area_perimeter"]
-    assert "exact area/perimeter disclosed" in unreconciled
-    assert any("质心口径未定" in line
+    # Round NK/NL 扩展：精确面积/周长/质心披露进
+    # pour_comparison；源弧边浇铜在已映射顶层进披露匹配，
+    # 真实包无 region 故 unmatched 1 条，coverage/not_covered
+    # 同步动态文案（参与披露匹配、不报 finding）。
+    pour_notes = result["pour_comparison"]
+    assert pour_notes["source_arc_pour_area_perimeter"]
+    assert pour_notes["matched_count"] == 0
+    assert pour_notes["unmatched_source_pour_count"] == 1
+    assert pour_notes["arc_pour_matching"][
+        "unmatched_source_arc_pour_count"] == 1
+    assert "exact area/perimeter/centroid disclosed" in unreconciled
+    assert any("参与披露匹配" in line
                for line in result["not_covered"])
 
 
@@ -1133,7 +1147,7 @@ def test_not_covered_declares_arc_pour_irregular():
 
 
 # ---------------------------------------------------------------------------
-# 弧边浇铜精确面积/周长探针（Round NK：只披露、不匹配）
+# 弧边浇铜精确面积/周长/质心与披露匹配（Round NK/NL：只披露）
 # ---------------------------------------------------------------------------
 
 def test_source_arc_pour_exact_area_perimeter():
@@ -1142,16 +1156,16 @@ def test_source_arc_pour_exact_area_perimeter():
     # 圆盘；整圆以两段半圆给出。解析值逐项对账。
     r = 25.4
     for sweep in (180, -180):
-        area, perimeter, arcs = _parse_source_arc_pour_probe(
+        area, perimeter, arcs, _centroid, _edges = _parse_source_arc_pour_probe(
             [[-1000, 0, "ARC", sweep, 1000, 0, "L", -1000, 0]])
         assert arcs == 1
         assert abs(area - math.pi * r * r / 2) < 1e-9
         assert abs(perimeter - (math.pi * r + 2 * r)) < 1e-9
-    area, perimeter, arcs = _parse_source_arc_pour_probe(
+    area, perimeter, arcs, _centroid, _edges = _parse_source_arc_pour_probe(
         [[1000, 0, "ARC", 90, 0, 1000, "L", 0, 0, 1000, 0]])
     assert abs(area - math.pi * r * r / 4) < 1e-9
     assert abs(perimeter - (math.pi * r / 2 + 2 * r)) < 1e-9
-    area, perimeter, arcs = _parse_source_arc_pour_probe(
+    area, perimeter, arcs, _centroid, _edges = _parse_source_arc_pour_probe(
         [[1000, 0, "ARC", 180, -1000, 0, "ARC", 180, 1000, 0]])
     assert arcs == 2
     assert abs(area - math.pi * r * r) < 1e-9
@@ -1184,7 +1198,7 @@ def test_gerber_arc_region_exact_area_perimeter():
             "G36*\nG01X-100000Y0D02*\n"
             f"{code}X100000Y0I100000J0D01*\n"
             "G01X-100000Y0D01*\nG37*\nM02*\n")
-        area, perimeter, arcs = _gerber_arc_region_metrics(
+        area, perimeter, arcs, _centroid, _edges = _gerber_arc_region_metrics(
             layer.regions[0], 0.01)
         assert arcs == 1
         assert abs(area - math.pi / 2) < 1e-12
@@ -1193,14 +1207,14 @@ def test_gerber_arc_region_exact_area_perimeter():
         "G36*\nG01X100000Y0D02*\n"
         "G03X0Y100000I-100000J0D01*\n"
         "G01X0Y0D01*\nX100000Y0D01*\nG37*\nM02*\n")
-    area, perimeter, _arcs = _gerber_arc_region_metrics(
+    area, perimeter, _arcs, _centroid, _edges = _gerber_arc_region_metrics(
         layer.regions[0], 0.01)
     assert abs(area - math.pi / 4) < 1e-12
     assert abs(perimeter - (math.pi / 2 + 2)) < 1e-12
     layer = _layer(
         "G36*\nG01X100000Y0D02*\n"
         "G03X100000Y0I-100000J0D01*\nG37*\nM02*\n")
-    area, perimeter, _arcs = _gerber_arc_region_metrics(
+    area, perimeter, _arcs, _centroid, _edges = _gerber_arc_region_metrics(
         layer.regions[0], 0.01)
     assert abs(area - math.pi) < 1e-12
     assert abs(perimeter - 2 * math.pi) < 1e-12
@@ -1214,6 +1228,14 @@ def test_gerber_arc_region_degenerate_downgraded():
         "G01X-100000Y0D01*\nG37*\nM02*\n")
     assert layer.regions[0].arc_edges[0][2] is None
     assert _gerber_arc_region_metrics(layer.regions[0], 0.01) is None
+    # 多环弧边 region：净面积/质心语义不猜，降级不判。
+    layer = _layer(
+        "G36*\nG01X-100000Y0D02*\n"
+        "G03X100000Y0I100000J0D01*\nG01X-100000Y0D01*\n"
+        "G01X0Y200000D02*\nX100000Y200000D01*\n"
+        "X100000Y300000D01*\nX0Y200000D01*\nG37*\nM02*\n")
+    assert len(layer.regions[0].rings) == 2
+    assert _gerber_arc_region_metrics(layer.regions[0], 0.01) is None
     layer = _layer(
         "G36*\nG01X-100000Y0D02*\nG03X200000Y0I100000J0D01*\n"
         "G01X-100000Y0D01*\nG37*\nM02*\n")
@@ -1226,9 +1248,11 @@ def test_gerber_arc_region_degenerate_downgraded():
 
 
 def test_arc_pour_disclosure_only_no_matching_change():
-    # Round NK：源弧边浇铜 + Gerber 弧边 region 同层时只披露
-    # 精确面积/周长，既有计数不变、matched=0、不产生匹配判定；
-    # 无弧边时 notes 为 None（零差 schema 不加键的前提）。
+    # Round NL（翻 NK）：源弧边浇铜 + Gerber 弧边 region 同层
+    # 均可判时进披露匹配——质心不同故双侧 unmatched，不再计
+    # arc_or_unclosed/source_pour_uncovered 降级计数；只披露、
+    # 不报 finding。无弧边时 notes 为 None（零差 schema 不加
+    # 键的前提）。
     with tempfile.TemporaryDirectory() as tmpdir:
         model = load_pcb(_arc_probe_pcb(tmpdir))
     layer = _layer(
@@ -1236,15 +1260,162 @@ def test_arc_pour_disclosure_only_no_matching_change():
         "G01X-100000Y0D01*\nG37*\nM02*\n")
     notes = _match_pour_regions(
         model, [(layer, "1", "TOP:Top Layer")], 0.01)
+    assert notes["source_pour_count"] == 1
+    assert notes["gerber_region_count"] == 1
     assert notes["matched_count"] == 0
-    assert notes["arc_or_unclosed_region_count"] == 1
-    assert notes["source_pour_uncovered_count"] == 1
+    assert notes["unmatched_source_pour_count"] == 1
+    assert notes["unmatched_gerber_region_count"] == 1
+    assert "arc_or_unclosed_region_count" not in notes
+    assert "source_pour_uncovered_count" not in notes
     assert notes["source_arc_segment_count"] == 1
+    arc_matching = notes["arc_pour_matching"]
+    assert arc_matching["matched_count"] == 0
+    assert arc_matching["unmatched_source_arc_pour_count"] == 1
+    assert arc_matching["unmatched_gerber_arc_region_count"] == 1
+    assert arc_matching["mismatch_deltas"] == []
     gerber_probe = notes["gerber_arc_region_area_perimeter"]
     assert len(gerber_probe) == 1
     assert abs(gerber_probe[0]["area_mm2"] - math.pi / 2) < 1e-6
     assert abs(gerber_probe[0]["perimeter_mm"]
                - (math.pi + 2)) < 1e-6
+    assert abs(gerber_probe[0]["centroid_y_mm"]
+               + 4 / (3 * math.pi)) < 1e-6
     assert notes["source_arc_pour_area_perimeter"]
     empty = PcbModel(path="probe", components={}, pads=[], holes=[])
     assert _match_pour_regions(empty, [], 0.01) is None
+
+
+def test_source_arc_pour_exact_centroid():
+    # Round NL：单环源弧边轮廓精确质心（r=1000mil=25.4mm）。
+    # 半圆 CCW 隆起在下、CW 在上，质心 y 符号随之翻转、面积
+    # 不变；四分之一圆盘质心 (4r/(3π), 4r/(3π))；双半圆整圆
+    # 质心即圆心；直边+弧边混合（方块+右侧半圆帽）按两部分
+    # 一阶矩合成对账。
+    r = 25.4
+    offset = 4 * r / (3 * math.pi)
+    _a, _p, _n, centroid, _e = _parse_source_arc_pour_probe(
+        [[-1000, 0, "ARC", 180, 1000, 0, "L", -1000, 0]])
+    assert abs(centroid[0]) < 1e-9
+    assert abs(centroid[1] + offset) < 1e-9
+    _a, _p, _n, centroid, _e = _parse_source_arc_pour_probe(
+        [[-1000, 0, "ARC", -180, 1000, 0, "L", -1000, 0]])
+    assert abs(centroid[0]) < 1e-9
+    assert abs(centroid[1] - offset) < 1e-9
+    _a, _p, _n, centroid, _e = _parse_source_arc_pour_probe(
+        [[1000, 0, "ARC", 90, 0, 1000, "L", 0, 0, 1000, 0]])
+    assert abs(centroid[0] - offset) < 1e-9
+    assert abs(centroid[1] - offset) < 1e-9
+    _a, _p, _n, centroid, _e = _parse_source_arc_pour_probe(
+        [[1000, 0, "ARC", 180, -1000, 0, "ARC", 180, 1000, 0]])
+    assert abs(centroid[0]) < 1e-9
+    assert abs(centroid[1]) < 1e-9
+    area, _p, _n, centroid, _e = _parse_source_arc_pour_probe(
+        [[0, 0, 1000, 0, "ARC", 180, 1000, 1000,
+          "L", 0, 1000, 0, 0]])
+    cap_r = r / 2
+    cap_area = math.pi * cap_r ** 2 / 2
+    assert abs(area - (r * r + cap_area)) < 1e-9
+    expect_x = (
+        r * r * (r / 2)
+        + cap_area * (r + 4 * cap_r / (3 * math.pi))
+    ) / area
+    assert abs(centroid[0] - expect_x) < 1e-9
+    assert abs(centroid[1] - r / 2) < 1e-9
+
+
+def test_gerber_arc_region_exact_centroid():
+    # Round NL：单环弧边 Gerber region 精确质心（r=1mm）。
+    # G03 半圆隆起在下、G02 在上，质心 y 符号翻转；四分之一
+    # 圆盘；起点=终点整圆质心即 I/J 圆心（偏移圆心案例）；
+    # 直边+弧边混合（方块+右侧半圆帽）一阶矩合成对账。
+    offset = 4 / (3 * math.pi)
+    for code, sign in (("G03", -1), ("G02", 1)):
+        layer = _layer(
+            "G36*\nG01X-100000Y0D02*\n"
+            f"{code}X100000Y0I100000J0D01*\n"
+            "G01X-100000Y0D01*\nG37*\nM02*\n")
+        _a, _p, _n, centroid, _e = _gerber_arc_region_metrics(
+            layer.regions[0], 0.01)
+        assert abs(centroid[0]) < 1e-12
+        assert abs(centroid[1] - sign * offset) < 1e-12
+    layer = _layer(
+        "G36*\nG01X100000Y0D02*\n"
+        "G03X0Y100000I-100000J0D01*\n"
+        "G01X0Y0D01*\nX100000Y0D01*\nG37*\nM02*\n")
+    _a, _p, _n, centroid, _e = _gerber_arc_region_metrics(
+        layer.regions[0], 0.01)
+    assert abs(centroid[0] - offset) < 1e-12
+    assert abs(centroid[1] - offset) < 1e-12
+    layer = _layer(
+        "G36*\nG01X200000Y100000D02*\n"
+        "G03X200000Y100000I-100000J0D01*\nG37*\nM02*\n")
+    _a, _p, _n, centroid, _e = _gerber_arc_region_metrics(
+        layer.regions[0], 0.01)
+    assert abs(centroid[0] - 1.0) < 1e-12
+    assert abs(centroid[1] - 1.0) < 1e-12
+    layer = _layer(
+        "G36*\nG01X0Y0D02*\nX100000Y0D01*\n"
+        "G03X100000Y100000I0J50000D01*\n"
+        "G01X0Y100000D01*\nX0Y0D01*\nG37*\nM02*\n")
+    area, _p, _n, centroid, _e = _gerber_arc_region_metrics(
+        layer.regions[0], 0.01)
+    cap_area = math.pi * 0.5 ** 2 / 2
+    assert abs(area - (1.0 + cap_area)) < 1e-12
+    expect_x = (
+        0.5 + cap_area * (1.0 + 4 * 0.5 / (3 * math.pi))
+    ) / area
+    assert abs(centroid[0] - expect_x) < 1e-12
+    assert abs(centroid[1] - 0.5) < 1e-12
+
+
+def test_arc_pour_matching_exact_and_mismatch_deltas():
+    # Round NL：同层同几何弧边源浇铜与弧边 Gerber region 精确
+    # 匹配（matched 披露、无 unmatched/mismatch 键）；同质心
+    # 面积/周长超差配对为 mismatch 并披露差值（Gerber−源）；
+    # 全程只披露、不产生 finding（_match_pour_regions 无
+    # findings 返回）。
+    with tempfile.TemporaryDirectory() as tmpdir:
+        model = load_pcb(_arc_probe_pcb(tmpdir))
+    # 与源四分之一圆盘同几何：圆心 (0, 25.4)，G03 弧
+    # (0,0)→(25.4,25.4)，直边回 (0,25.4)→(0,0)。
+    layer = _layer(
+        "G36*\nG01X0Y0D02*\n"
+        "G03X2540000Y2540000I0J2540000D01*\n"
+        "G01X0Y2540000D01*\nX0Y0D01*\nG37*\nM02*\n")
+    notes = _match_pour_regions(
+        model, [(layer, "1", "TOP:Top Layer")], 0.01)
+    assert notes["matched_count"] == 1
+    assert "unmatched_source_pour_count" not in notes
+    assert "unmatched_gerber_region_count" not in notes
+    assert "area_perimeter_mismatch_count" not in notes
+    assert notes["arc_pour_matching"]["matched_count"] == 1
+    assert notes["arc_pour_matching"]["mismatch_deltas"] == []
+    # 同质心超差：源弧边探针面积/周长人为放大，质心与 Gerber
+    # 半圆（r=1，质心 (0, −4/(3π))）重合。
+    model = PcbModel(path="probe", components={}, pads=[], holes=[])
+    model.arc_pour_probes = [ArcPourProbe(
+        layer_id="1", kind="POUR", area_mm2=2.0,
+        perimeter_mm=6.0, arc_segment_count=1,
+        centroid_mm=(0.0, -4 / (3 * math.pi)), edge_count=2,
+    )]
+    layer = _layer(
+        "G36*\nG01X-100000Y0D02*\n"
+        "G03X100000Y0I100000J0D01*\n"
+        "G01X-100000Y0D01*\nG37*\nM02*\n")
+    notes = _match_pour_regions(
+        model, [(layer, "1", "TOP:Top Layer")], 0.01)
+    assert notes["matched_count"] == 0
+    assert notes["area_perimeter_mismatch_count"] == 1
+    arc_matching = notes["arc_pour_matching"]
+    assert arc_matching["area_perimeter_mismatch_count"] == 1
+    assert arc_matching["unmatched_source_arc_pour_count"] == 0
+    assert arc_matching["unmatched_gerber_arc_region_count"] == 0
+    deltas = arc_matching["mismatch_deltas"]
+    assert len(deltas) == 1
+    assert abs(deltas[0]["area_delta_mm2"]
+               - (math.pi / 2 - 2.0)) < 1e-6
+    assert abs(deltas[0]["perimeter_delta_mm"]
+               - (math.pi + 2 - 6.0)) < 1e-6
+    assert deltas[0]["centroid_delta_mm"] == 0.0
+    assert deltas[0]["source_arc"] is True
+    assert deltas[0]["gerber_arc"] is True
