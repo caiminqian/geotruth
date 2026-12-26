@@ -1217,6 +1217,18 @@ def _pad_angle(value: object,
     return _transform_angle(value, stats, "malformed_pad_angle_inputs")
 
 
+def _component_position(value: object,
+                        stats: dict[str, int] | None = None) -> float:
+    """COMPONENT 位置 x/y 与变换角同口径严格判定（Round OF）。
+
+    此前走 ``_float`` 静默回退：``"1000"`` 被当 1000、``True`` 被当
+    1、垃圾值静默变 0，均无披露（NT/NW caveat 最后一项）。计数键
+    独立（``malformed_position_inputs``，按坐标逐个计），避免与
+    旋转/镜像/padAngle 混口径；回退值仍为既有默认 0.0。
+    """
+    return _transform_angle(value, stats, "malformed_position_inputs")
+
+
 def _transform_mirror(value: object,
                       stats: dict[str, int] | None = None) -> bool:
     """镜像只认 JSON 布尔 ``true``（与参照表严格 bool 同口径）。
@@ -1575,7 +1587,8 @@ def _load_elements(path: str | Path,
             component_id = str(rec.head.get("id", body.get("id", "")))
             try:
                 components[component_id] = _Component(
-                    x=_float(body.get("x")), y=_float(body.get("y")),
+                    x=_component_position(body.get("x"), stats),
+                    y=_component_position(body.get("y"), stats),
                     # 只对回退链实际取用的值严格判定并计数，不双计：
                     # angle 在场时 rotation 不读，isMirror 在场时
                     # mirror 不读（既有链语义不变）。
