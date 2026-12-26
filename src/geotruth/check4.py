@@ -152,7 +152,13 @@
   v1 的 pad-level 几何比对。Gerber 不含网络名，因此不做同网/异网判定。
   Region（G36/G37）、clear 极性图元（``%LPC%``）与 step-repeat 块（``%SR%``）
   解析时显式计数并在报告中动态披露，不静默丢弃；clear
-  图元不进入 pad 端点候选集。
+  图元不进入 pad 端点候选集。step-repeat 仅闭合、格式良好、
+  非嵌套块把块内 pad 端点按 X/Y/I/J 网格展开进 pad 对账
+  （Round NP，单块实例数 >256 或展开端点 >8192 整块降级
+  只披露）；畸形/嵌套/未闭合块只计数、块内 flash 保持基础
+  端点。``GERBER_PAD_MISSING`` 从不因 SR 抑制（展开只让真
+  实例命中）；走线 ``suppress_missing`` 仍按任一 SR 块抑制，
+  口径不变。
 - 钻孔只与源工程实际存在的孔（通孔 + 带孔焊盘）比较；不把无钻孔文件误报成
   ``DRILL_HOLE_MISSING``。
 - BOM 的库存、价格、供应商、LCSC 编号等不参与一致性判定，只取位号集合/数量。
@@ -181,6 +187,11 @@ DEFAULT_TOLERANCE_MM = 0.01
 # 不重建弧几何、不参与对账；另补扫掠范围内的基数方向点，
 # 使 bbox 极值不依赖步长对齐。
 _ARC_BBOX_STEP_RAD = math.radians(5.0)
+# step-repeat pad 端点展开上限（Round NP）：单块实例数或展开后
+# 端点候选总数（块内基础端点数 x 实例数）超限时整块降级为
+# 只披露、不展开，计 step_repeat_expansion_downgraded_blocks。
+_STEP_REPEAT_EXPANSION_MAX_INSTANCES = 256
+_STEP_REPEAT_EXPANSION_MAX_ENDPOINTS = 8192
 
 
 @dataclass
@@ -274,10 +285,17 @@ class GerberLayer:
     step_repeat_block_count: int = 0
     # step-repeat 参数披露（Round NO）：仅闭合且格式良好的块计入
     # 实例总数 sum(X*Y) 与 pitch (I, J) mm 列表；畸形/嵌套/未闭合
-    # 块只计 malformed。实例不展开进几何对账。
+    # 块只计 malformed。
     step_repeat_instance_count: int = 0
     step_repeat_malformed_block_count: int = 0
     step_repeat_pitches_mm: tuple[tuple[float, float], ...] = ()
+    # step-repeat pad 端点展开（Round NP）：仅闭合、格式良好、
+    # 非嵌套且未超展开上限的块，把块内 pad flash/stroke 端点按
+    # X/Y/I/J 网格展开；此处只存非原点实例端点（原点实例即基础
+    # 端点本身），并入 pad_endpoints 参与 pad 对账。超限块计
+    # downgraded、只披露不展开；畸形块内 flash 保持基础端点。
+    step_repeat_expanded_endpoints: tuple[Point, ...] = ()
+    step_repeat_expansion_downgraded_block_count: int = 0
     # G02/G03 弧线中间采样点（Round NE）：只并入 bbox 计算，
     # 不进 pad 端点候选、counts 或 findings。
     arc_bbox_points: tuple[Point, ...] = ()
@@ -312,6 +330,12 @@ class GerberLayer:
             "step_repeat_malformed_blocks": (
                 self.step_repeat_malformed_block_count
             ),
+            "step_repeat_expanded_endpoints": len(
+                self.step_repeat_expanded_endpoints
+            ),
+            "step_repeat_expansion_downgraded_blocks": (
+                self.step_repeat_expansion_downgraded_block_count
+            ),
             "outline_strokes": self.outline_stroke_count,
         }
         return {key: value for key, value in counts.items() if value}
@@ -336,11 +360,11 @@ class GerberLayer:
             ),
         }
 
-    @property
-    def pad_endpoints(self) -> list[Point]:
+    @staticmethod
+    def _stroke_endpoints(strokes: Sequence[_Stroke]) -> list[Point]:
         out: list[Point] = []
-        for stroke in self.pad_strokes:
-            if stroke.n == 0 or self._is_outline_stroke(stroke):
+        for stroke in strokes:
+            if stroke.n == 0 or GerberLayer._is_outline_stroke(stroke):
                 # outline stroke 端点不作焊盘中心候选，改计入
                 # outline_strokes_uncovered 并在报告动态披露。
                 continue
@@ -348,6 +372,14 @@ class GerberLayer:
             if stroke.n > 1:
                 out.append(stroke.point(stroke.n - 1))
         return out
+
+    @property
+    def pad_endpoints(self) -> list[Point]:
+        # 基础端点 + step-repeat 非原点实例展开端点（Round NP）；
+        # 无展开时与引入展开前逐字一致。
+        return self._stroke_endpoints(self.pad_strokes) + list(
+            self.step_repeat_expanded_endpoints
+        )
 
 
 @dataclass
@@ -1153,8 +1185,8 @@ _STEP_REPEAT_RE = re.compile(
 
 def _parse_step_repeat_params(
     line: str, decimals: int, units: str
-) -> tuple[int, float, float] | None:
-    """解析 %SRX..Y..I..J..*% 参数；格式良好时返回 (实例数, I_mm, J_mm)。
+) -> tuple[int, int, float, float] | None:
+    """解析 %SRX..Y..I..J..*% 参数；格式良好时返回 (X, Y, I_mm, J_mm)。
 
     I/J 编码与坐标同口径（Round NO 钉住）：无小数点时按当前 FS
     小数位解码（语料 %SRX2Y2I100000J100000*% 在 5 位小数下为
@@ -1178,7 +1210,7 @@ def _parse_step_repeat_params(
         return None
     if repeats_y > 1 and step_j <= 0:
         return None
-    return repeats_x * repeats_y, step_i, step_j
+    return repeats_x, repeats_y, step_i, step_j
 
 
 def _arc_bbox_sample_points(
@@ -1282,11 +1314,15 @@ def parse_gerber(text: str, path: str) -> GerberLayer:
     step_repeat_instance_count = 0
     step_repeat_malformed_block_count = 0
     step_repeat_pitches_mm: list[tuple[float, float]] = []
-    # 已开启未闭合的 step-repeat 块栈（Round NO）：条目为
-    # (参数解析结果或 None, 是否被嵌套污染)。实例/pitch 只在
-    # %SR*% 正常闭合时入账；嵌套使内外层一并降级，EOF 未闭合
-    # 与孤立 %SR*% 计 malformed。
-    step_repeat_open: list[tuple[tuple[int, float, float] | None, bool]] = []
+    step_repeat_expanded_endpoints: list[Point] = []
+    step_repeat_expansion_downgraded_block_count = 0
+    # 已开启未闭合的 step-repeat 块栈（Round NO/NP）：条目为
+    # (参数解析结果或 None, 是否被嵌套污染, 开块时 pad_strokes
+    # 起始下标)。实例/pitch/展开只在 %SR*% 正常闭合时入账；
+    # 嵌套使内外层一并降级，EOF 未闭合与孤立 %SR*% 计 malformed。
+    step_repeat_open: list[
+        tuple[tuple[int, int, float, float] | None, bool, int]
+    ] = []
     polarity_clear = False
     in_region = False
     arc_bbox_points: list[Point] = []
@@ -1311,6 +1347,17 @@ def parse_gerber(text: str, path: str) -> GerberLayer:
         current_points = []
         current_aperture = None
 
+    def flush_at_step_repeat_boundary() -> None:
+        # SR 开/闭是图元边界（Round NP）：先收尾当前 stroke，使
+        # 块内 pad stroke 可按下标范围干净切分；光圈是 modal 状态，
+        # 跨 SR 边界保留，不因 flush 清空。
+        nonlocal current_aperture, previous, drawn_previous
+        saved_aperture = current_aperture
+        flush_stroke()
+        current_aperture = saved_aperture
+        previous = None
+        drawn_previous = None
+
     for raw_line in text.splitlines():
         line = raw_line.strip()
         if not line:
@@ -1334,31 +1381,62 @@ def parse_gerber(text: str, path: str) -> GerberLayer:
                 polarity_clear = line[3] == "C"
             elif line == "%SR*%":
                 # 裸 %SR*% 是块结束：格式良好且未被嵌套污染的块在此
-                # 入账实例数与 pitch；其余计 malformed。孤立的结束
-                # 标记同样计 malformed（不猜它对应哪个块）。
+                # 入账实例数与 pitch，并把块内 pad 端点按网格展开
+                # （Round NP，超限整块降级只披露）；其余计 malformed、
+                # 块内 flash 保持基础端点。孤立的结束标记同样计
+                # malformed（不猜它对应哪个块）。
+                flush_at_step_repeat_boundary()
                 if step_repeat_open:
-                    params, tainted = step_repeat_open.pop()
+                    params, tainted, stroke_start = step_repeat_open.pop()
                     if params is not None and not tainted:
-                        step_repeat_instance_count += params[0]
-                        step_repeat_pitches_mm.append((params[1], params[2]))
+                        repeats_x, repeats_y, step_i, step_j = params
+                        instances = repeats_x * repeats_y
+                        step_repeat_instance_count += instances
+                        step_repeat_pitches_mm.append((step_i, step_j))
+                        base_endpoints = GerberLayer._stroke_endpoints(
+                            pad_strokes[stroke_start:]
+                        )
+                        if base_endpoints and (
+                            instances
+                            > _STEP_REPEAT_EXPANSION_MAX_INSTANCES
+                            or len(base_endpoints) * instances
+                            > _STEP_REPEAT_EXPANSION_MAX_ENDPOINTS
+                        ):
+                            step_repeat_expansion_downgraded_block_count += 1
+                        else:
+                            for repeat_x in range(repeats_x):
+                                for repeat_y in range(repeats_y):
+                                    if repeat_x == 0 and repeat_y == 0:
+                                        continue
+                                    offset_x = repeat_x * step_i
+                                    offset_y = repeat_y * step_j
+                                    step_repeat_expanded_endpoints.extend(
+                                        (
+                                            point[0] + offset_x,
+                                            point[1] + offset_y,
+                                        )
+                                        for point in base_endpoints
+                                    )
                     else:
                         step_repeat_malformed_block_count += 1
                 else:
                     step_repeat_malformed_block_count += 1
             elif line.startswith("%SR"):
                 # 带参数的 %SRX..Y..I..J..*% 开启一个 step-repeat 块。
-                # 重复实例不展开，只计数披露（Round NO 起含参数披露）。
                 # 嵌套开启（栈非空）使内外层一并降级 malformed。
+                flush_at_step_repeat_boundary()
                 step_repeat_block_count += 1
                 nested = bool(step_repeat_open)
                 if nested:
                     step_repeat_open = [
-                        (params, True) for params, _ in step_repeat_open
+                        (params, True, stroke_start)
+                        for params, _, stroke_start in step_repeat_open
                     ]
                 step_repeat_open.append(
                     (
                         _parse_step_repeat_params(line, decimals, units),
                         nested,
+                        len(pad_strokes),
                     )
                 )
             else:
@@ -1692,6 +1770,12 @@ def parse_gerber(text: str, path: str) -> GerberLayer:
             step_repeat_malformed_block_count
         ),
         step_repeat_pitches_mm=tuple(step_repeat_pitches_mm),
+        step_repeat_expanded_endpoints=tuple(
+            step_repeat_expanded_endpoints
+        ),
+        step_repeat_expansion_downgraded_block_count=(
+            step_repeat_expansion_downgraded_block_count
+        ),
         arc_bbox_points=tuple(arc_bbox_points),
     )
 # ---------------------------------------------------------------------------
@@ -3839,6 +3923,16 @@ def _coverage(package: dict, bom_info: dict | None,
                         f"{pitch_range[3]:g} mm"
                     )
                 part += ")"
+            if totals.get("step_repeat_expanded_endpoints"):
+                part += (
+                    f", {totals['step_repeat_expanded_endpoints']} "
+                    "expanded pad endpoint(s) reconciled"
+                )
+            if totals.get("step_repeat_expansion_downgraded_blocks"):
+                part += (
+                    f", {totals['step_repeat_expansion_downgraded_blocks']} "
+                    "block(s) over expansion cap counted only"
+                )
             parts.append(part)
         if totals.get("step_repeat_malformed_blocks"):
             parts.append(
@@ -4399,8 +4493,21 @@ def check_production(
     if totals.get("step_repeat_blocks"):
         line = (
             f"本包铜皮层包含 {totals['step_repeat_blocks']} 个 step-repeat 块"
-            "（%SR%），已计数、重复实例未展开对账"
+            "（%SR%），已计数"
         )
+        if totals.get("step_repeat_expanded_endpoints"):
+            line += (
+                f"；块内 pad 端点已展开 "
+                f"{totals['step_repeat_expanded_endpoints']} 个实例端点"
+                "参与 pad 对账（其余图元未展开）"
+            )
+        else:
+            line += "、重复实例未展开对账"
+        if totals.get("step_repeat_expansion_downgraded_blocks"):
+            line += (
+                f"；{totals['step_repeat_expansion_downgraded_blocks']} "
+                "个块超展开上限、降级为只披露未展开"
+            )
         if totals.get("step_repeat_instances"):
             line += f"；格式良好块共 {totals['step_repeat_instances']} 个实例"
             pitch_range = _step_repeat_pitch_range_mm(package)
