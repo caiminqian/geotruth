@@ -42,8 +42,9 @@ def _add_malformed_transform_keys(result: dict,
                                   stats: dict[str, int]) -> dict:
     # 畸形变换输入只计数披露、不猜几何：非零才带动态键，
     # 零畸形输出与严格化前逐字节一致。
-    for key in ("malformed_rotation_inputs", "malformed_mirror_inputs"):
-        if stats[key]:
+    for key in ("malformed_rotation_inputs", "malformed_mirror_inputs",
+                "malformed_pad_angle_inputs"):
+        if stats.get(key):
             result[key] = stats[key]
     return result
 
@@ -76,7 +77,8 @@ def check2(schematic_path: str, pcb_path: str) -> dict:
 def check3(path: str, min_spacing: float = DEFAULT_MIN_SPACING,
            pour_clearance: float = DEFAULT_POUR_CLEARANCE) -> dict:
     p = Path(path)
-    stats = {"malformed_rotation_inputs": 0, "malformed_mirror_inputs": 0}
+    stats = {"malformed_rotation_inputs": 0, "malformed_mirror_inputs": 0,
+             "malformed_pad_angle_inputs": 0}
     elements = load_elements(p)
     # stats 只传 check_spacing 一处：本函数对同一文件加载两次，
     # 两处都传会把同一畸形值双计。
