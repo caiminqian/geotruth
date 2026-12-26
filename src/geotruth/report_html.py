@@ -51,6 +51,7 @@ from .check3 import (
     Segment,
     _parse_polyline,
     check_spacing,
+    disclose_foreign_lt4_clusters,
     load_elements,
     summarize_dispositions,
     summarize_elements,
@@ -660,6 +661,7 @@ def build_report(board_path: str | Path,
         "spacing_bands": summarize_spacing_bands(findings),
         "findings": [f.to_dict() for f in findings],
     }
+    disclose_foreign_lt4_clusters(result, findings)
     board = collect_board(path, elements=elements)
     return result, render_html(result, board)
 
