@@ -19,6 +19,7 @@ import copy
 import json
 import sys
 import tempfile
+import types
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
@@ -271,6 +272,43 @@ def test_coincident_id_island_and_lt4_ledger_resolution():
         (2, 3, 1, "DUPLICATE_GEOMETRY", 1, {"coincident_id": 1}), row
 
 
+def test_lt4_ledger_distinct_geometry_rank_not_duplicate_inflated():
+    # Round OC: row order stays findings-desc, but explicit ranks expose
+    # duplicate inflation.  Inflated cluster: hub vs two partners, each
+    # partner duplicated under a coincident id -> 4 findings, only 2
+    # distinct geometries.  Genuine cluster: hub vs three distinct
+    # partners -> 3 findings, 3 distinct geometries.
+    def finding(hub, prim, net, center):
+        return types.SimpleNamespace(detail={
+            "kind_a": "POUR", "primitive_id_a": hub, "net_a": "3V3",
+            "center_a": [0.0, 0.0], "kind_b": "PAD",
+            "primitive_id_b": prim, "net_b": net, "center_b": center,
+            "clearance": 2.0, "disposition": "foreign_net_hard"})
+
+    inflated = [finding("h1", "p1", "G1", [5.0, 0.0]),
+                finding("h1", "p1b", "G1", [5.0, 0.0]),
+                finding("h1", "p2", "G2", [6.0, 0.0]),
+                finding("h1", "p2b", "G2", [6.0, 0.0])]
+    genuine = [finding("h2", "q1", "G3", [15.0, 0.0]),
+               finding("h2", "q2", "G4", [16.0, 0.0]),
+               finding("h2", "q3", "G5", [17.0, 0.0])]
+    # Note: hubs h1/h2 share kind/net/center but differ by primitive_id,
+    # so the clusters stay separate element components.
+    ledger = foreign_lt4_cluster_ledger(inflated + genuine)
+    assert len(ledger) == 2, ledger
+    first, second = ledger
+    # Findings order unchanged: inflated (4) still listed first.
+    assert (first["findings"], first["distinct_geometry"],
+            first["findings_rank"],
+            first["distinct_geometry_rank"]) == (4, 2, 1, 2), first
+    assert (second["findings"], second["distinct_geometry"],
+            second["findings_rank"],
+            second["distinct_geometry_rank"]) == (3, 3, 2, 1), second
+    # Under distinct-geometry ranking the genuine cluster outranks the
+    # duplicate-inflated one, and ranks are input-order independent.
+    assert foreign_lt4_cluster_ledger(genuine + inflated) == ledger
+
+
 if __name__ == "__main__":
     test_duplicate_element_record_emits_once()
     test_distinct_element_pair_emits_once_no_symmetric_double_count()
@@ -283,4 +321,5 @@ if __name__ == "__main__":
     test_exact_duplicate_pad_net_links_collapse()
     test_exact_key_guards()
     test_coincident_id_island_and_lt4_ledger_resolution()
-    print("11 check3 dedup tests passed")
+    test_lt4_ledger_distinct_geometry_rank_not_duplicate_inflated()
+    print("12 check3 dedup tests passed")
