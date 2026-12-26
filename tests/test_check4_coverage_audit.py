@@ -19,10 +19,14 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
 from geotruth.check4 import (
+    DrawnTrackSegment,
     GerberLayer,
     PcbModel,
+    TrackSource,
     check_production,
+    load_pcb,
     parse_gerber,
+    _match_track_segments,
     _match_via_points,
     _top_layer_summary,
 )
@@ -539,14 +543,170 @@ def test_circle_aperture_diameter_vs_square_pad():
     assert rect["summary"]["total_findings"] == 2
 
 
-def test_deleted_tracks_produce_no_finding():
-    # 缺口（端到端，走线一半保留原口径）：删光全部走线 findings
-    # 仍为 0——track 只计数进 counts/bbox，从不与源工程对账。
+def test_deleted_track_section_unavailable_disclosed():
+    # 已修复（Round NH，翻转原 test_deleted_tracks_produce_no_
+    # finding）：删光整个 Track 区块后走线对账不可执行——与过孔
+    # 无 Via 区块同口径，不报 MISSING（区块缺失不可证明逐段
+    # 缺失），但 track_comparison/not_covered 动态披露，不再无痕。
     no_tracks = _mutated_result(
         lambda t: t.split("G04 Track Start*")[0] + "M02*\n"
     )
     assert no_tracks["summary"]["total_findings"] == 0
     assert no_tracks["top_layer"]["counts"]["track_segments"] == 0
+    assert no_tracks["track_comparison"]["status"] == "unavailable"
+    assert no_tracks["track_comparison"][
+        "unavailable_source_line_count"
+    ] == 7
+    assert any(
+        "无 Track Start 区块" in line for line in no_tracks["not_covered"]
+    )
+
+
+def test_track_exact_match_no_finding_no_new_keys():
+    # Round NH 钉住映射：源 7 条 LINE（顶层、宽 0.254mm）与
+    # Gerber 7 条 D01 绘制段逐条端点精确对应、光圈 D13 C0.254
+    # 与线宽一致；legacy track_segments 计数 9 另含 2 条 D02
+    # 跳转幻影段，不参与对账。零 finding 且不加 track 键
+    # （零差 schema 与基线逐字一致，另有快照核对）。
+    model = load_pcb(PCB)
+    assert len(model.lines) == 7
+    assert {line.layer_id for line in model.lines} == {"1"}
+    assert {round(line.width_mm, 6) for line in model.lines} == {0.254}
+    with zipfile.ZipFile(PRODUCTION / "Gerber_cli-demo.zip") as archive:
+        top = parse_gerber(
+            archive.read("Gerber_TopLayer.GTL").decode("latin-1"),
+            "Gerber_TopLayer.GTL",
+        )
+    assert len(top.track_segments) == 9
+    assert len(top.drawn_track_segments) == 7
+    assert {seg.aperture for seg in top.drawn_track_segments} == {13}
+    assert top.apertures[13] == {"shape": "C", "raw": "0.254"}
+    result = check_production(PRODUCTION, PCB)
+    assert result["summary"]["total_findings"] == 0
+    assert "gerber_track_missing" not in result["summary"]
+    assert "gerber_track_extra" not in result["summary"]
+    assert "track_comparison" not in result
+
+
+def test_deleted_track_segment_produces_missing():
+    # Round NH：删掉最后一条绘制段（GND 竖段，Track 区块保留）
+    # 报 1 条 GERBER_TRACK_MISSING，不报 EXTRA。
+    result = _mutated_result(
+        lambda t: t.replace("G01X449834Y-660400D01*\n", "")
+    )
+    assert result["summary"]["total_findings"] == 1
+    assert result["summary"]["gerber_track_missing"] == 1
+    assert "gerber_track_extra" not in result["summary"]
+    assert [f["kind"] for f in result["findings"]] == [
+        "GERBER_TRACK_MISSING",
+    ]
+    detail = result["findings"][0]["detail"]
+    assert detail["net"] == "GND"
+    assert detail["layer"] == "TOP:Top Layer"
+    assert detail["source_start_mm"] == [4.49834, -5.8293]
+    assert detail["source_end_mm"] == [4.49834, -6.604]
+    assert detail["match_mode"] == "track-segment-per-layer"
+    assert result["track_comparison"]["missing_count"] == 1
+    assert result["track_comparison"]["matched_count"] == 6
+
+
+def test_moved_track_endpoint_produces_missing_and_extra():
+    # Round NH：GND 段终点横移 4mm 后源段无对应、绘制段无
+    # 对应，各报 1 条 MISSING/EXTRA（斜段不被共线覆盖降级）。
+    result = _mutated_result(
+        lambda t: t.replace(
+            "G01X449834Y-660400D01*", "G01X849834Y-660400D01*"
+        )
+    )
+    assert result["summary"]["total_findings"] == 2
+    assert result["summary"]["gerber_track_missing"] == 1
+    assert result["summary"]["gerber_track_extra"] == 1
+    assert {f["kind"] for f in result["findings"]} == {
+        "GERBER_TRACK_MISSING",
+        "GERBER_TRACK_EXTRA",
+    }
+    extra = next(
+        f for f in result["findings"]
+        if f["kind"] == "GERBER_TRACK_EXTRA"
+    )
+    assert extra["detail"]["end_mm"] == [8.49834, -6.604]
+    assert extra["detail"]["aperture"] == 13
+    assert result["track_comparison"]["missing_count"] == 1
+    assert result["track_comparison"]["extra_count"] == 1
+
+
+def test_split_track_segment_covered_disclosed_no_finding():
+    # Round NH 拆分降级：GND 段被导出器拆成两条共线子段时
+    # 段级不匹配，但源段被绘制并集覆盖、子段被源段覆盖，
+    # 零 finding、split/merge 计数动态披露、不猜身份。
+    result = _mutated_result(
+        lambda t: t.replace(
+            "G01X449834Y-660400D01*",
+            "G01X449834Y-620400D01*\nG01X449834Y-660400D01*",
+        )
+    )
+    assert result["summary"]["total_findings"] == 0
+    assert "gerber_track_missing" not in result["summary"]
+    assert "gerber_track_extra" not in result["summary"]
+    notes = result["track_comparison"]
+    assert notes["split_merge_covered_source_count"] == 1
+    assert notes["split_merge_covered_gerber_count"] == 2
+    assert any("共线段" in line for line in result["not_covered"])
+
+
+def test_track_width_mismatch_disclosed_no_finding():
+    # Round NH 线宽：绘制光圈 D13 由 C0.254 改 C0.508 后 7 条
+    # 已匹配段线宽全超差——计数披露、不另报 finding（段几何
+    # 本身仍精确对应）。
+    result = _mutated_result(
+        lambda t: t.replace("%ADD13C,0.254*%", "%ADD13C,0.508*%")
+    )
+    assert result["summary"]["total_findings"] == 0
+    assert result["track_comparison"]["width_mismatch_count"] == 7
+    assert result["track_comparison"]["matched_count"] == 7
+    assert any("光圈直径与源线宽超差" in line
+               for line in result["not_covered"])
+
+
+def test_track_arc_and_unmapped_suppression_unit():
+    # Round NH 单元钉住（fixture 构造不出弧段抑制/未映射抑制
+    # 的组合）：层内有弧段或未映射层有绘制段时 MISSING 被抑制
+    # 并计数；EXTRA 仍可判定、照常报。
+    def layer(drawn):
+        return GerberLayer(
+            path="probe.gtl", display_name="probe.gtl", units="mm",
+            decimal_places=5, apertures={13: {"shape": "C", "raw": "0.254"}},
+            pad_strokes=(), pad_section_present=False,
+            track_section_present=True,
+            drawn_track_segments=tuple(drawn),
+        )
+
+    model = PcbModel(
+        path="probe.epcb2", components={}, pads=[], holes=[],
+        lines=[TrackSource("1", "N1", (0.0, 0.0), (2.0, 0.0), 0.254)],
+    )
+    arc_layer = layer([
+        DrawnTrackSegment((0.0, 0.0), (2.0, 0.0), 13, arc=True),
+        DrawnTrackSegment((9.0, 9.0), (11.0, 9.0), 13),
+    ])
+    findings, notes = _match_track_segments(
+        model, [(arc_layer, "1", "TOP:Top Layer")], 0.01
+    )
+    assert [f.kind for f in findings] == ["GERBER_TRACK_EXTRA"]
+    assert notes["missing_count"] == 0
+    assert notes["missing_suppressed_count"] == 1
+    assert notes["arc_track_segment_count"] == 1
+
+    findings, notes = _match_track_segments(
+        model,
+        [(layer([]), "1", "TOP:Top Layer")],
+        0.01,
+        unmapped_track_segment_count=3,
+    )
+    assert findings == []
+    assert notes["missing_count"] == 0
+    assert notes["missing_suppressed_count"] == 1
+    assert notes["unmapped_track_segment_count"] == 3
 
 
 def test_moved_via_produces_finding():
