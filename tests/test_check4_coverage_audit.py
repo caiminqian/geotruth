@@ -443,17 +443,93 @@ def test_aperture_macro_definition_ignored_but_name_kept():
     assert layer.pad_endpoints == [(0.0, 0.0)]
 
 
-def test_aperture_size_change_produces_no_finding():
-    # 缺口（端到端）：D10 光圈 0.8x0.8 改成 8x8（10 倍），findings 仍 0。
-    # 源焊盘 width_mm/height_mm 已加载但从不与光圈尺寸比较，
-    # 焊盘尺寸错误不可检。
+def test_aperture_size_change_produces_finding():
+    # 已修复（Round NF，翻转原 test_aperture_size_change_produces_
+    # no_finding）：D10 光圈 0.8x0.8 改成 8x8（10 倍），D1 两焊盘
+    # 各报一条 GERBER_PAD_SIZE_MISMATCH；光圈原始记录不变。
     result = _mutated_result(
         lambda t: t.replace("%ADD10R,0.8X0.8*%", "%ADD10R,8X8*%")
     )
-    assert result["summary"]["total_findings"] == 0
+    assert result["summary"]["total_findings"] == 2
+    assert result["summary"]["gerber_pad_size_mismatch"] == 2
+    assert [f["kind"] for f in result["findings"]] == [
+        "GERBER_PAD_SIZE_MISMATCH", "GERBER_PAD_SIZE_MISMATCH",
+    ]
+    assert result["pad_comparison"]["pad_size_mismatch_count"] == 2
+    assert result["pad_comparison"]["status"] == "degraded"
     assert result["top_layer"]["apertures"]["10"] == {
         "shape": "R", "raw": "8X8",
     }
+    detail = result["findings"][0]["detail"]
+    assert detail["designator"] == "D1"
+    assert detail["aperture"] == 10
+    assert detail["aperture_size_mm"] == [8.0, 8.0]
+    assert detail["source_size_mm"] == [0.799998, 0.799998]
+    assert detail["match_mode"] == "pad-aperture-size"
+
+
+def test_aperture_size_within_tolerance_and_axis_swap_no_finding():
+    # Round NF 边界：容差内（0.805x0.795 对 0.8x0.8，偏差 0.005
+    # <= 0.01）不报；非方焊盘 R1 的光圈宽高互换（旋转/镜像轴向）
+    # 按排序对比较不报。零超差时 summary/pad_comparison 不加键。
+    within = _mutated_result(
+        lambda t: t.replace("%ADD10R,0.8X0.8*%", "%ADD10R,0.805X0.795*%")
+    )
+    assert within["summary"]["total_findings"] == 0
+    assert "gerber_pad_size_mismatch" not in within["summary"]
+    assert "pad_size_mismatch_count" not in within["pad_comparison"]
+    assert "pad_size_uncovered_count" not in within["pad_comparison"]
+    swapped = _mutated_result(
+        lambda t: t.replace(
+            "%ADD11R,0.80648X0.86401*%", "%ADD11R,0.86401X0.80648*%"
+        )
+    )
+    assert swapped["summary"]["total_findings"] == 0
+    assert "gerber_pad_size_mismatch" not in swapped["summary"]
+
+
+def test_macro_and_unknown_aperture_size_uncovered_counted():
+    # Round NF 降级：宏光圈（%AM%）与未知形状（O obround）不猜测
+    # 尺寸，D1 两端点计入 pad_size_uncovered_count 并在
+    # not_covered/coverage 动态披露，findings 仍为 0。
+    for replacement in (
+        "%AMRoundRect*0,1,1,1,0,0,0*%\n%ADD10RoundRect,0.8X0.8*%",
+        "%ADD10O,0.8X0.8*%",
+    ):
+        result = _mutated_result(
+            lambda t, r=replacement: t.replace("%ADD10R,0.8X0.8*%", r)
+        )
+        assert result["summary"]["total_findings"] == 0, replacement
+        assert result["pad_comparison"]["pad_size_uncovered_count"] == 2
+        assert result["pad_comparison"]["pad_size_uncovered_reasons"] == {
+            "unknown_aperture_shape": 2,
+        }
+        assert any(
+            "2 个已匹配焊盘端点的光圈尺寸未对账" in line
+            for line in result["not_covered"]
+        )
+        assert "2 matched pad endpoint(s)" in result["coverage"][
+            "gerber_unreconciled_primitives"
+        ]
+
+
+def test_circle_aperture_diameter_vs_square_pad():
+    # Round NF：C 光圈直径按 (直径, 直径) 与源宽高排序对比较。
+    # D1 方焊盘 0.8x0.8 对 C,0.8 不报、C,1.6 报 2 条；R1 非方
+    # 焊盘 0.806x0.864 对 C,0.86401 因短边差 0.058 超差报 2 条。
+    matched = _mutated_result(
+        lambda t: t.replace("%ADD10R,0.8X0.8*%", "%ADD10C,0.8*%")
+    )
+    assert matched["summary"]["total_findings"] == 0
+    oversized = _mutated_result(
+        lambda t: t.replace("%ADD10R,0.8X0.8*%", "%ADD10C,1.6*%")
+    )
+    assert oversized["summary"]["gerber_pad_size_mismatch"] == 2
+    rect = _mutated_result(
+        lambda t: t.replace("%ADD11R,0.80648X0.86401*%", "%ADD11C,0.86401*%")
+    )
+    assert rect["summary"]["gerber_pad_size_mismatch"] == 2
+    assert rect["summary"]["total_findings"] == 2
 
 
 def test_deleted_tracks_and_moved_via_produce_no_finding():
