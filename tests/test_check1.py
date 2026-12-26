@@ -15,7 +15,9 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
+from geotruth import cli
 from geotruth.check1 import check_connectivity
+from geotruth.extract import placements
 from geotruth.report_html import normalize_level
 
 FIXTURE = Path(__file__).parent / "fixtures" / "demo" / "P1.esch2"
@@ -368,6 +370,72 @@ def test_net_flag_unattached_detail_exact_kind_and_fields():
     }
 
 
+def _mutate_components(**changes) -> Path:
+    lines = []
+    for ln in _read_lines():
+        head, body = _split(ln)
+        if head.get("type") == "COMPONENT":
+            body = dict(body, **changes)
+            lines.append(_join(head, body))
+        else:
+            lines.append(ln)
+    return _write_tmp(lines)
+
+
+def test_malformed_transform_inputs_counted_not_guessed():
+    # Round NU：与 check2 同口径。isMirror="false" 不得误翻转；
+    # rotation 字符串/bool/NaN/inf 不得静默进几何，"abc" 不得抛错；
+    # 只计数披露并回退默认（角 0、非镜像）。None 未设不计数。
+    n = len(placements(FIXTURE))
+    assert n > 0
+    for bad_angle in ("180", "abc", True, float("nan"), float("inf")):
+        tmp = _mutate_components(rotation=bad_angle, isMirror="false")
+        stats = {"malformed_rotation_inputs": 0,
+                 "malformed_mirror_inputs": 0}
+        check_connectivity(tmp, stats)  # 此前 "abc" 在此抛 ValueError
+        assert stats == {"malformed_rotation_inputs": n,
+                         "malformed_mirror_inputs": n}, (bad_angle, stats)
+        stats2 = {"malformed_rotation_inputs": 0,
+                  "malformed_mirror_inputs": 0}
+        got = placements(tmp, stats2)
+        assert stats2 == stats, (bad_angle, stats2)
+        assert all(p.rotation == 0.0 and p.mirror is False
+                   for p in got), got
+    # None 视为未设：不计数、不抛错（此前 float(None) 抛 TypeError）。
+    tmp = _mutate_components(rotation=None, isMirror=None)
+    stats = {"malformed_rotation_inputs": 0, "malformed_mirror_inputs": 0}
+    check_connectivity(tmp, stats)
+    assert stats == {"malformed_rotation_inputs": 0,
+                     "malformed_mirror_inputs": 0}, stats
+    assert all(p.rotation == 0.0 and p.mirror is False
+               for p in placements(tmp))
+    # 合法布尔 true 是真镜像，不计数。
+    tmp = _mutate_components(isMirror=True)
+    stats = {"malformed_rotation_inputs": 0, "malformed_mirror_inputs": 0}
+    got = placements(tmp, stats)
+    assert stats["malformed_mirror_inputs"] == 0, stats
+    assert all(p.mirror is True for p in got), got
+
+
+def test_cli_malformed_transform_dynamic_keys_only_when_nonzero():
+    # 零畸形基线 schema 不变（无动态键）；非零才出现计数键。
+    baseline1 = cli.check1(str(FIXTURE))
+    assert set(baseline1) == {"file", "findings"}, baseline1.keys()
+    baseline_scan = cli.scan(str(FIXTURE))
+    assert set(baseline_scan) == {"file", "inventory", "placements"}, \
+        baseline_scan.keys()
+    n = len(placements(FIXTURE))
+    tmp = _mutate_components(rotation="180", isMirror="false")
+    result1 = cli.check1(str(tmp))
+    assert result1["malformed_rotation_inputs"] == n, result1.keys()
+    assert result1["malformed_mirror_inputs"] == n, result1.keys()
+    result_scan = cli.scan(str(tmp))
+    assert result_scan["malformed_rotation_inputs"] == n
+    assert result_scan["malformed_mirror_inputs"] == n
+    assert all(p["rotation"] == 0.0 and p["mirror"] is False
+               for p in result_scan["placements"])
+
+
 if __name__ == "__main__":
     test_good_fixture_zero_findings()
     test_missing_vcc_stub_flag_unattached()
@@ -379,4 +447,6 @@ if __name__ == "__main__":
     test_floating_wire_detected()
     test_floating_wire_detail_exact_kind_and_fields()
     test_net_flag_unattached_detail_exact_kind_and_fields()
-    print("10 check1 tests passed")
+    test_malformed_transform_inputs_counted_not_guessed()
+    test_cli_malformed_transform_dynamic_keys_only_when_nonzero()
+    print("12 check1 tests passed")
