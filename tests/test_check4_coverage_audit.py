@@ -10,6 +10,7 @@ G02/G03 圆弧不按曲线重建、FILL/POUR 不折长条、异形 pad 不按 ou
 运行：python -m pytest tests/test_check4_coverage_audit.py -q
 """
 
+import json
 import shutil
 import sys
 import tempfile
@@ -120,6 +121,12 @@ def test_injected_arc_track_produces_no_finding():
     assert result["summary"]["total_findings"] == 0
     assert result["top_layer"]["counts"]["track_segments"] == 10
     assert result["top_layer"]["bbox_mm"] == [0.254, -7.604, 90.0, 90.0]
+    # Round NJ 翻转披露断言：弧段不报 EXTRA，但 track_comparison
+    # 与 not_covered 动态计数披露，不再无痕（源弧走线形态未钉，
+    # 不猜对应关系）。
+    assert result["track_comparison"]["arc_track_segment_count"] == 1
+    assert result["track_comparison"]["extra_count"] == 0
+    assert any("1 条弧走线段" in line for line in result["not_covered"])
 
 
 def test_arc_bbox_edge_cases():
@@ -967,6 +974,131 @@ def test_via_ambiguous_and_unmapped_suppression_unit():
     assert notes["missing_count"] == 0
     assert notes["missing_suppressed_count"] == 2
     assert notes["unmapped_via_point_count"] == 2
+
+
+
+# ---------------------------------------------------------------------------
+# source ARC（Round NJ：形态探查 + 动态披露）
+# ---------------------------------------------------------------------------
+
+def _arc_probe_pcb(tmpdir: str) -> Path:
+    """合成源工程：含 ARC 段的 POUR + 独立 ARC/CARC 记录。
+
+    记录格式与 fixture 相同（head||body|）；POUR path 为 check3
+    语料钉住的嵌套格式，ARC 段为「起点 ARC 扫掠角 端点」。
+    """
+    def record(kind, body, head=None):
+        the_head = {"type": kind, "ticket": 1}
+        if head:
+            the_head.update(head)
+        return (json.dumps(the_head) + "||"
+                + json.dumps(body) + "|")
+
+    lines = [
+        record("DOCHEAD", {"docType": "PCB"}),
+        record("LAYER", {"layerType": "TOP", "layerName": "Top Layer"},
+               {"id": '["LAYER",1]'}),
+        record("LAYER",
+               {"layerType": "BOTTOM", "layerName": "Bottom Layer"},
+               {"id": '["LAYER",2]'}),
+        record("POUR", {
+            "netName": "GND", "layerId": 1,
+            "path": [[0, 0, "ARC", 90, 1000, 1000,
+                      "L", 0, 1000, 0, 0]],
+        }),
+        record("ARC", {"layerId": 1, "netName": "N1"}),
+        record("CARC", {"layerId": 1, "netName": "N2"}),
+    ]
+    path = Path(tmpdir) / "arc-probe.epcb2"
+    path.write_text("\n".join(lines), encoding="utf-8")
+    return path
+
+
+def test_source_arc_path_segment_disclosed_uncovered():
+    # Round NJ：源 POUR path 内 ARC 段（起点+有符号扫掠角+端点，
+    # mil）使宿主浇铜不可判——pour_uncovered 记宿主 1 条，
+    # source_arc_segment_count 另记弧段 1 条并进 pour_comparison
+    # 动态披露，不采样猜面积。基线 fixture 两计数均为 0，零差
+    # schema 不变的前提钉住。
+    baseline = load_pcb(PCB)
+    assert baseline.source_arc_segment_count == 0
+    assert baseline.arc_record_uncovered_count == 0
+    with tempfile.TemporaryDirectory() as tmpdir:
+        model = load_pcb(_arc_probe_pcb(tmpdir))
+    assert model.pours == []
+    assert model.pour_uncovered_count == 1
+    assert model.source_arc_segment_count == 1
+    notes = _match_pour_regions(model, [], 0.01)
+    assert notes["source_arc_segment_count"] == 1
+    assert notes["source_pour_uncovered_count"] == 1
+
+
+def test_standalone_arc_record_disclosed_not_parsed():
+    # Round NJ：独立 ARC/CARC 记录 fixture/corpus 均无、形态
+    # 未钉——load_pcb 只计数不解析几何；直走线精确匹配时仍
+    # 动态披露 arc_record_uncovered_count（零 finding），无已
+    # 映射层时同样披露，不静默丢弃。
+    with tempfile.TemporaryDirectory() as tmpdir:
+        model = load_pcb(_arc_probe_pcb(tmpdir))
+    assert model.arc_record_uncovered_count == 2
+    model.lines = [TrackSource("1", "N1", (0.0, 0.0), (2.0, 0.0), 0.254)]
+    layer = GerberLayer(
+        path="probe.gtl", display_name="probe.gtl", units="mm",
+        decimal_places=5, apertures={13: {"shape": "C", "raw": "0.254"}},
+        pad_strokes=(), pad_section_present=False,
+        track_section_present=True,
+        drawn_track_segments=(
+            DrawnTrackSegment((0.0, 0.0), (2.0, 0.0), 13),
+        ),
+    )
+    findings, notes = _match_track_segments(
+        model, [(layer, "1", "TOP:Top Layer")], 0.01
+    )
+    assert findings == []
+    assert notes["matched_count"] == 1
+    assert notes["arc_record_uncovered_count"] == 2
+    findings, notes = _match_track_segments(model, [], 0.01)
+    assert findings == []
+    assert notes["arc_record_uncovered_count"] == 2
+
+
+def test_gerber_arc_center_and_direction_pinned():
+    # Round NJ：Gerber 弧段钉住方向与 I/J 圆心偏移（G03 逆时针
+    # clockwise=False、G02 顺时针 True，圆心=起点+偏移）；弧行
+    # 缺 I/J 时 center_offset=None 不按 0 猜，方向仍钉住。弧段
+    # 本身仍不参与段匹配（见注入弧走线用例）。
+    layer = _layer(
+        "G04 Track Start*\nG54D13*\n"
+        "G01X0Y0D02*\n"
+        "G03X200000Y0I100000J0D01*\n"
+        "G02X400000Y0I100000J0D01*\n"
+        "G03X600000Y0D01*\n"
+        "G04 Track End*\nM02*\n"
+    )
+    segs = layer.drawn_track_segments
+    assert [(seg.arc, seg.clockwise, seg.center_offset)
+            for seg in segs] == [
+        (True, False, (1.0, 0.0)),
+        (True, True, (1.0, 0.0)),
+        (True, False, None),
+    ]
+
+
+def test_source_arc_end_to_end_disclosure():
+    # Round NJ 端到端：源含 ARC 段浇铜 + 独立 ARC/CARC 记录时，
+    # pour_comparison/track_comparison/not_covered/coverage 四处
+    # 动态披露计数；弧本身不产生 finding（其余 finding 来自
+    # 合成源无焊盘/走线与真实包的既有对账，不在此断言）。
+    with tempfile.TemporaryDirectory() as tmpdir:
+        result = check_production(PRODUCTION, _arc_probe_pcb(tmpdir))
+    assert result["pour_comparison"]["source_arc_segment_count"] == 1
+    assert result["track_comparison"]["arc_record_uncovered_count"] == 2
+    assert any("ARC/CARC 弧段" in line for line in result["not_covered"])
+    assert any("独立 ARC/CARC 记录" in line
+               for line in result["not_covered"])
+    unreconciled = result["coverage"]["gerber_unreconciled_primitives"]
+    assert "source ARC/CARC path segment" in unreconciled
+    assert "source ARC record" in unreconciled
 
 
 def test_not_covered_declares_arc_pour_irregular():
