@@ -128,16 +128,18 @@
   SYMBOL 文档）、Gerber 无 region；源 ``FILL``/``POLY`` 仅在 PCB
   文档且落在已知铜层（或层未知）时作浇铜候选。零差且零披露时
   报告 schema 与引入本检查前逐字一致（不加 ``pour_comparison``）。
-- 弧边浇铜精确面积/周长探针（Round NK，只披露）：单环源浇铜
-  轮廓含 ``ARC``/``CARC`` 段（弦+有符号扫掠角导出半径，圆弧段
-  面积修正 ``(r²/2)(θ−sinθ)``）或单环 Gerber region 含 G02/G03
-  弧边（I/J 圆心）时，精确面积/周长动态披露进
-  ``pour_comparison``；宿主仍计入既有 uncovered/arc 计数，
-  不产生 finding、不参与匹配（弧边环质心口径未定）。零弦、
-  ``|扫掠|>=360°``、缺 I/J、端点不在圆上、多环、未闭合一律
-  降级为既有计数，不猜。Gerber 弧边起点=终点按整圆计（与
-  bbox 采样同口径，G74/G75 未解析）。零弧边时不加键，零差
-  schema 逐字一致。
+- 弧边浇铜精确面积/周长/质心（Round NK/NL，只披露）：单环源
+  浇铜轮廓含 ``ARC``/``CARC`` 段（弦+有符号扫掠角导出半径与
+  圆心）或单环 Gerber region 含 G02/G03 弧边（I/J 圆心）时，
+  弦多边形 shoelace/一阶矩加圆弧段修正（面积
+  ``(r²/2)(θ−sinθ)``，一阶矩扇形减圆心三角形）得精确面积/
+  周长/质心，动态披露进 ``pour_comparison``，并在层已映射时
+  同口径参与逐层披露匹配（弧参与的 matched/unmatched 与
+  mismatch 差值另记 ``arc_pour_matching``），不产生 finding。
+  零弦、``|扫掠|>=360°``、缺 I/J、端点不在圆上、多环、未闭
+  合、未映射层一律降级为既有计数，不猜。Gerber 弧边起点=终
+  点按整圆计（与 bbox 采样同口径，G74/G75 未解析）。零弧边
+  时不加键，零差 schema 逐字一致。
 - 弧线（G02/G03）、多环铜渗、异形焊盘、丝印/钢网/过孔 mask 不进入
   v1 的 pad-level 几何比对。Gerber 不含网络名，因此不做同网/异网判定。
   Region（G36/G37）、clear 极性图元（``%LPC%``）与 step-repeat 块（``%SR%``）
@@ -212,8 +214,9 @@ class DrawnTrackSegment:
 class GerberRegion:
     """一条 dark 极性 G36/G37 region（Round NI）：环集原样保留。
 
-    单环才参与面积/周长对账；多环（挖空/孤岛/切入不可判）与弧边
-    region 只计数披露。clear 极性 region 不入列（挖空非浇铜，
+    单环（含可判单环弧边，Round NL）才参与面积/周长对账；多环
+    （挖空/孤岛/切入不可判）与不可判弧边只计数披露。clear 极性
+    region 不入列（挖空非浇铜，
     另计 ``clear_region_count``）。
     """
 
@@ -221,8 +224,8 @@ class GerberRegion:
     section: str | None = None
     arc: bool = False
     # 弧边钉住（Round NK）：(环序号, 边序号, I/J 圆心偏移或 None,
-    # 是否顺时针)；边序号为环内相邻点对序号。只供精确面积/周长
-    # 披露探针，不参与匹配。unclosed 为 G36 无 G37 收尾标记
+    # 是否顺时针)；边序号为环内相邻点对序号。供精确面积/周长/
+    # 质心披露匹配（Round NL）。unclosed 为 G36 无 G37 收尾标记
     # （此前借 arc=True 降级，口径保留、另加显式标记区分真弧边）。
     arc_edges: tuple[tuple[int, int, Point | None, bool], ...] = ()
     unclosed: bool = False
@@ -350,11 +353,12 @@ class PourSource:
 
 @dataclass(frozen=True)
 class ArcPourProbe:
-    """单环弧边源浇铜的精确面积/周长探针（Round NK，只披露）。
+    """单环弧边源浇铜的精确面积/周长/质心（Round NK/NL）。
 
-    宿主记录仍计入 ``pour_uncovered_count`` 与
-    ``source_arc_segment_count``、不进 ``pours`` 匹配（质心口径
-    未定）；此探针只把圆弧段修正后的面积/周长动态披露。
+    宿主记录仍计入 ``source_arc_segment_count``；可精确计算者
+    不再计入 ``pour_uncovered_count``，在层已映射时进逐层浇铜
+    披露匹配（只披露、不报 finding），层未映射时计入
+    ``source_pours_without_mapped_layer_count`` 降级披露。
     """
 
     layer_id: str
@@ -362,6 +366,8 @@ class ArcPourProbe:
     area_mm2: float
     perimeter_mm: float
     arc_segment_count: int
+    centroid_mm: Point = (0.0, 0.0)
+    edge_count: int = 0
 
 
 @dataclass
@@ -384,7 +390,7 @@ class PcbModel:
     # PCB 文档独立 ARC/CARC 记录数（形态未钉、不解析几何）。
     source_arc_segment_count: int = 0
     arc_record_uncovered_count: int = 0
-    # 单环弧边源浇铜精确面积/周长探针（Round NK，只披露）。
+    # 单环弧边源浇铜精确面积/周长/质心（Round NK/NL，只披露）。
     arc_pour_probes: list[ArcPourProbe] = field(default_factory=list)
 
 
@@ -657,19 +663,54 @@ def _is_number(token: object) -> bool:
     )
 
 
+def _arc_segment_correction(
+    start: Point,
+    end: Point,
+    center: Point,
+    radius: float,
+    sweep: float,
+) -> tuple[float, float, float]:
+    """弧边相对弦边的 (2×有符号面积修正, 一阶矩修正 Mx, My)。
+
+    圆弧段（弧 + 弦回边围成）有符号面积 ``(r²/2)(θ−sinθ)``，
+    θ 为有符号扫掠（逆时针为正）。一阶矩 = 扇形矩减圆心三角
+    形矩：扇形相对圆心矩 ``(r²/3)(dy, −dx)``（dx/dy 为弦向
+    量），三角形有符号面积 ``(r²/2)sinθ``、相对圆心质心
+    ``(u0+u1)/3``（u 为端点相对圆心向量），再加圆弧段面积乘
+    圆心平移项。符号随 θ 与环向一致：CW 环面积/矩同翻号，
+    质心不变。整圆（弦为零、θ=±2π）矩修正退化为面积乘圆心。
+    """
+    segment_area = radius * radius / 2.0 * (sweep - math.sin(sweep))
+    moment_x = radius * radius * (
+        (end[1] - start[1]) / 3.0
+        - math.sin(sweep)
+        * ((start[0] - center[0]) + (end[0] - center[0]))
+        / 6.0
+    ) + segment_area * center[0]
+    moment_y = radius * radius * (
+        -(end[0] - start[0]) / 3.0
+        - math.sin(sweep)
+        * ((start[1] - center[1]) + (end[1] - center[1]))
+        / 6.0
+    ) + segment_area * center[1]
+    return 2.0 * segment_area, moment_x, moment_y
+
+
 def _parse_source_arc_pour_probe(
     raw: object,
-) -> tuple[float, float, int] | None:
-    """单环弧边源浇铜轮廓 → (精确面积 mm², 周长 mm, 弧段数)。
+) -> tuple[float, float, int, Point, int] | None:
+    """单环弧边源浇铜轮廓 → (面积 mm², 周长 mm, 弧段数, 质心, 边数)。
 
     只认恰好一环、显式闭合、边仅为直线点对/``L`` 点对与
     ``ARC``/``CARC 有符号扫掠角(度, 逆时针为正) endX endY``
-    （前一点为起点，mil）。面积 = 弦多边形 shoelace 加每弧段
-    圆弧段修正 ``(r²/2)(θ−sinθ)``（θ 有符号弧度，r 由弦长与
-    扫掠角导出 ``chord/(2 sin(|θ|/2))``）；周长弧边取 ``r|θ|``
-    而非弦长。零弦、扫掠为 0 或 ``|扫掠|>=360°``、多环、其他
-    曲线、未闭合、退化面积一律 None（调用方保留既有计数披露，
-    不猜）。整圆须以两段半圆等形式给出，单段 360° 不判。
+    （前一点为起点，mil）。面积/质心 = 弦多边形 shoelace/一阶
+    矩加每弧段圆弧段修正（见 ``_arc_segment_correction``；r 由
+    弦长与扫掠角导出 ``chord/(2 sin(|θ|/2))``，圆心在弦中垂线
+    上、距弦中点 ``(chord/2)cot(θ/2)`` 沿弦左法向）；周长弧边
+    取 ``r|θ|`` 而非弦长。零弦、扫掠为 0 或 ``|扫掠|>=360°``、
+    多环、其他曲线、未闭合、退化面积一律 None（调用方保留既
+    有计数披露，不猜）。整圆须以两段半圆等形式给出，单段
+    360° 不判。
     """
     if not isinstance(raw, list) or not raw:
         return None
@@ -731,8 +772,13 @@ def _parse_source_arc_pour_probe(
         return None
     twice_area = 0.0
     perimeter = 0.0
+    moment_x = 0.0
+    moment_y = 0.0
     for start, end, sweep in edges:
-        twice_area += start[0] * end[1] - end[0] * start[1]
+        cross = start[0] * end[1] - end[0] * start[1]
+        twice_area += cross
+        moment_x += (start[0] + end[0]) * cross / 6.0
+        moment_y += (start[1] + end[1]) * cross / 6.0
         chord = math.hypot(end[0] - start[0], end[1] - start[1])
         if sweep is None:
             perimeter += chord
@@ -740,12 +786,26 @@ def _parse_source_arc_pour_probe(
         if chord == 0:
             return None
         radius = chord / (2.0 * math.sin(abs(sweep) / 2.0))
-        twice_area += radius * radius * (sweep - math.sin(sweep))
+        # 圆心：弦中点沿弦左法向偏移 (chord/2)cot(θ/2)，θ 有
+        # 符号时 CW/优弧自动落到正确一侧（见 docstring）。
+        offset = 0.5 / math.tan(sweep / 2.0)
+        center = (
+            (start[0] + end[0]) / 2.0 - offset * (end[1] - start[1]),
+            (start[1] + end[1]) / 2.0 + offset * (end[0] - start[0]),
+        )
+        twice_corr, corr_x, corr_y = _arc_segment_correction(
+            start, end, center, radius, sweep
+        )
+        twice_area += twice_corr
+        moment_x += corr_x
+        moment_y += corr_y
         perimeter += radius * abs(sweep)
     area = abs(twice_area) / 2.0
     if area == 0 or perimeter == 0:
         return None
-    return area, perimeter, arc_count
+    signed_area = twice_area / 2.0
+    centroid = (moment_x / signed_area, moment_y / signed_area)
+    return area, perimeter, arc_count, centroid, len(edges)
 
 
 def load_pcb(path: str | Path) -> PcbModel:
@@ -900,15 +960,17 @@ def load_pcb(path: str | Path) -> PcbModel:
         source_arc_segment_count += _count_source_arc_segments(raw_path)
         ring = _parse_source_pour_ring(raw_path)
         if not layer_id or ring is None:
-            pour_uncovered_count += 1
-            # 弧边探针（Round NK）：宿主计数口径不变，只另记可
-            # 精确计算的单环弧边轮廓面积/周长供披露，不进匹配。
+            # 单环弧边轮廓（Round NK/NL）：精确面积/周长/质心
+            # 可算者不再计 uncovered，层已映射时进披露匹配；
+            # 不可算（多环/退化/其他曲线/无层）保留计数降级。
             probe = (
                 _parse_source_arc_pour_probe(raw_path)
                 if layer_id
                 else None
             )
-            if probe is not None:
+            if probe is None:
+                pour_uncovered_count += 1
+            else:
                 arc_pour_probes.append(
                     ArcPourProbe(
                         layer_id=layer_id,
@@ -916,6 +978,8 @@ def load_pcb(path: str | Path) -> PcbModel:
                         area_mm2=probe[0],
                         perimeter_mm=probe[1],
                         arc_segment_count=probe[2],
+                        centroid_mm=probe[3],
+                        edge_count=probe[4],
                     )
                 )
             continue
@@ -2588,17 +2652,17 @@ def _ring_metrics(
 
 def _gerber_arc_region_metrics(
     region: GerberRegion, tolerance_mm: float
-) -> tuple[float, float, int] | None:
-    """单环弧边 Gerber region → (精确面积 mm², 周长 mm, 弧边数)。
+) -> tuple[float, float, int, Point, int] | None:
+    """单环弧边 Gerber region → (面积 mm², 周长 mm, 弧边数, 质心, 边数)。
 
-    面积 = 弦多边形 shoelace 加每弧边圆弧段修正
-    ``(r²/2)(θ−sinθ)``（θ 有符号扫掠，G03 逆时针为正、G02
-    顺时针为负，圆心 = 起点 + I/J）；周长弧边取 ``r|θ|``。
-    弧边起点=终点按整圆 ``θ=±2π``（与 bbox 采样同口径，
-    G74/G75 未解析）。多环、未闭合（G36 无 G37 或首尾不精确
-    重合）、缺 I/J、半径为零、端点不在圆上（超容差）、扫掠
-    为零（终点与起点同方向但不重合，0/整圆歧义）、退化面积
-    一律 None，保留既有计数降级，不猜。
+    面积/质心 = 弦多边形 shoelace/一阶矩加每弧边圆弧段修正
+    （见 ``_arc_segment_correction``；θ 有符号扫掠，G03 逆时
+    针为正、G02 顺时针为负，圆心 = 起点 + I/J）；周长弧边取
+    ``r|θ|``。弧边起点=终点按整圆 ``θ=±2π``（质心即圆心，
+    与 bbox 采样同口径，G74/G75 未解析）。多环、未闭合（G36
+    无 G37 或首尾不精确重合）、缺 I/J、半径为零、端点不在圆
+    上（超容差）、扫掠为零（终点与起点同方向但不重合，0/整
+    圆歧义）、退化面积一律 None，保留既有计数降级，不猜。
     """
     if region.unclosed or not region.arc or len(region.rings) != 1:
         return None
@@ -2614,8 +2678,13 @@ def _gerber_arc_region_metrics(
         return None
     twice_area = 0.0
     perimeter = 0.0
+    moment_x = 0.0
+    moment_y = 0.0
     for edge_index, (start, end) in enumerate(zip(ring, ring[1:])):
-        twice_area += start[0] * end[1] - end[0] * start[1]
+        cross = start[0] * end[1] - end[0] * start[1]
+        twice_area += cross
+        moment_x += (start[0] + end[0]) * cross / 6.0
+        moment_y += (start[1] + end[1]) * cross / 6.0
         arc = arc_by_edge.get(edge_index)
         if arc is None:
             perimeter += math.hypot(end[0] - start[0], end[1] - start[1])
@@ -2644,12 +2713,19 @@ def _gerber_arc_region_metrics(
                 sweep = (angle1 - angle0) % (2.0 * math.pi)
             if sweep == 0:
                 return None
-        twice_area += radius * radius * (sweep - math.sin(sweep))
+        twice_corr, corr_x, corr_y = _arc_segment_correction(
+            start, end, center, radius, sweep
+        )
+        twice_area += twice_corr
+        moment_x += corr_x
+        moment_y += corr_y
         perimeter += radius * abs(sweep)
     area = abs(twice_area) / 2.0
     if area == 0 or perimeter == 0:
         return None
-    return area, perimeter, len(arc_by_edge)
+    signed_area = twice_area / 2.0
+    centroid = (moment_x / signed_area, moment_y / signed_area)
+    return area, perimeter, len(arc_by_edge), centroid, len(ring) - 1
 
 
 def _match_pour_regions(
@@ -2666,7 +2742,11 @@ def _match_pour_regions(
     最终铜皮，避让挖空/孤岛删除 legitimately 改变面积与环数，
     面积差不可证明生产包错误。单环精确匹配（质心容差内且面积/
     周长在边界带容差内）静默；其余一律动态计数并给 reason。
-    零差且零披露时返回 None，报告 schema 不加键。
+    单环弧边源浇铜与弧边 Gerber region（Round NL）以精确面积/
+    周长/质心同口径进匹配，弧参与的 matched/unmatched 与
+    mismatch 差值另动态披露；不可判弧边（多环/未闭合/缺 I/J/
+    退化）与未映射层弧边保留降级计数，不猜。零差且零披露时
+    返回 None，报告 schema 不加键。
     """
     counts = {
         "source_pour_count": 0,
@@ -2687,34 +2767,73 @@ def _match_pour_regions(
     mapped_layer_ids = {layer_id for _layer, layer_id, _label in layers}
     counts["source_pours_without_mapped_layer_count"] = sum(
         1 for pour in model.pours if pour.layer_id not in mapped_layer_ids
+    ) + sum(
+        1
+        for probe in model.arc_pour_probes
+        if probe.layer_id not in mapped_layer_ids
     )
-    # 弧边精确面积/周长探针（Round NK，只披露）：不进匹配判定，
-    # 既有 uncovered/arc 计数口径不变；无探针时不加键。
+    # 弧边精确面积/周长/质心（Round NK/NL）：可判单环弧边进
+    # 披露匹配并另记 arc_pour_matching；无弧边参与时不加键。
     gerber_arc_probes: list[dict[str, object]] = []
+    arc_matching = {
+        "matched_count": 0,
+        "area_perimeter_mismatch_count": 0,
+        "unmatched_source_arc_pour_count": 0,
+        "unmatched_gerber_arc_region_count": 0,
+    }
+    arc_mismatch_deltas: list[dict[str, object]] = []
+    arc_participated = False
 
     for layer, layer_id, _label in layers:
         counts["clear_region_count"] += layer.clear_region_count
         source = [pour for pour in model.pours if pour.layer_id == layer_id]
-        source_metrics = [_ring_metrics(pour.ring_mm) for pour in source]
+        source_metrics: list[tuple[float, float, Point] | None] = [
+            _ring_metrics(pour.ring_mm) for pour in source
+        ]
+        source_vertex_counts = [len(pour.ring_mm) for pour in source]
+        source_is_arc = [False] * len(source)
+        for probe in model.arc_pour_probes:
+            if probe.layer_id != layer_id:
+                continue
+            source_metrics.append(
+                (probe.area_mm2, probe.perimeter_mm, probe.centroid_mm)
+            )
+            source_vertex_counts.append(probe.edge_count)
+            source_is_arc.append(True)
         gerber_metrics: list[tuple[float, float, Point] | None] = []
+        gerber_vertex_counts: list[int] = []
+        gerber_is_arc: list[bool] = []
         for region in layer.regions:
             counts["gerber_region_count"] += 1
             if region.arc:
-                counts["arc_or_unclosed_region_count"] += 1
-                gerber_metrics.append(None)
                 probe = _gerber_arc_region_metrics(region, tolerance_mm)
-                if probe is not None:
+                if probe is None:
+                    # 不可判弧边/未闭合：保留降级计数，不猜。
+                    counts["arc_or_unclosed_region_count"] += 1
+                    gerber_metrics.append(None)
+                    gerber_vertex_counts.append(0)
+                    gerber_is_arc.append(False)
+                else:
                     gerber_arc_probes.append(
                         {
                             "area_mm2": round(probe[0], 6),
                             "perimeter_mm": round(probe[1], 6),
                             "arc_segment_count": probe[2],
+                            "centroid_x_mm": round(probe[3][0], 6),
+                            "centroid_y_mm": round(probe[3][1], 6),
                         }
                     )
+                    if probe[0] <= tolerance_mm ** 2:
+                        counts["degenerate_region_count"] += 1
+                    gerber_metrics.append((probe[0], probe[1], probe[3]))
+                    gerber_vertex_counts.append(probe[4])
+                    gerber_is_arc.append(True)
             elif len(region.rings) != 1:
                 # 多环：挖空/孤岛/切入语义不可判，不按净面积猜。
                 counts["multi_ring_region_count"] += 1
                 gerber_metrics.append(None)
+                gerber_vertex_counts.append(0)
+                gerber_is_arc.append(False)
             elif (
                 len(region.rings[0]) < 2
                 or math.hypot(
@@ -2725,18 +2844,22 @@ def _match_pour_regions(
             ):
                 counts["arc_or_unclosed_region_count"] += 1
                 gerber_metrics.append(None)
+                gerber_vertex_counts.append(0)
+                gerber_is_arc.append(False)
             else:
                 metrics = _ring_metrics(region.rings[0])
                 if metrics is None or metrics[0] <= tolerance_mm ** 2:
                     counts["degenerate_region_count"] += 1
                 gerber_metrics.append(metrics)
-        counts["source_pour_count"] += len(source)
+                gerber_vertex_counts.append(len(region.rings[0]))
+                gerber_is_arc.append(False)
+        counts["source_pour_count"] += len(source_metrics)
         decidable_source = [
             index
             for index, metrics in enumerate(source_metrics)
             if metrics is not None
         ]
-        counts["degenerate_region_count"] += len(source) - len(
+        counts["degenerate_region_count"] += len(source_metrics) - len(
             decidable_source
         )
         decidable_gerber = [
@@ -2744,6 +2867,10 @@ def _match_pour_regions(
             for index, metrics in enumerate(gerber_metrics)
             if metrics is not None and metrics[0] > tolerance_mm ** 2
         ]
+        if any(source_is_arc[index] for index in decidable_source) or any(
+            gerber_is_arc[index] for index in decidable_gerber
+        ):
+            arc_participated = True
 
         def close_centroid(
             source_index: int, gerber_index: int
@@ -2771,8 +2898,8 @@ def _match_pour_regions(
                 source_perimeter, gerber_perimeter
             )
             perimeter_tolerance = 2.0 * tolerance_mm * max(
-                len(source[source_index].ring_mm),
-                len(layer.regions[gerber_index].rings[0]),
+                source_vertex_counts[source_index],
+                gerber_vertex_counts[gerber_index],
             )
             return (
                 close_centroid(source_index, gerber_index)
@@ -2808,6 +2935,13 @@ def _match_pour_regions(
         for source_index in decidable_source:
             augment(source_index, set())
         counts["matched_count"] += len(matched_gerber_for_source)
+        arc_matching["matched_count"] += sum(
+            1
+            for source_index, gerber_index in (
+                matched_gerber_for_source.items()
+            )
+            if source_is_arc[source_index] or gerber_is_arc[gerber_index]
+        )
 
         # 残余同质心配对 = 同一块浇铜面积/周长超差（避让挖空等
         # legitimately 改变面积）；配不上才是单侧未匹配。两者都
@@ -2835,11 +2969,52 @@ def _match_pour_regions(
             )
             if partner is None:
                 counts["unmatched_source_pour_count"] += 1
+                if source_is_arc[source_index]:
+                    arc_matching[
+                        "unmatched_source_arc_pour_count"
+                    ] += 1
             else:
                 paired_gerber.add(partner)
                 counts["area_perimeter_mismatch_count"] += 1
+                if source_is_arc[source_index] or gerber_is_arc[partner]:
+                    arc_matching[
+                        "area_perimeter_mismatch_count"
+                    ] += 1
+                    source_area, source_perimeter, source_centroid = (
+                        source_metrics[source_index]  # type: ignore[misc]
+                    )
+                    gerber_area, gerber_perimeter, gerber_centroid = (
+                        gerber_metrics[partner]  # type: ignore[misc]
+                    )
+                    arc_mismatch_deltas.append(
+                        {
+                            "area_delta_mm2": round(
+                                gerber_area - source_area, 6
+                            ),
+                            "perimeter_delta_mm": round(
+                                gerber_perimeter - source_perimeter, 6
+                            ),
+                            "centroid_delta_mm": round(
+                                math.hypot(
+                                    gerber_centroid[0]
+                                    - source_centroid[0],
+                                    gerber_centroid[1]
+                                    - source_centroid[1],
+                                ),
+                                6,
+                            ),
+                            "source_arc": source_is_arc[source_index],
+                            "gerber_arc": gerber_is_arc[partner],
+                        }
+                    )
         counts["unmatched_gerber_region_count"] += len(residual_gerber) - len(
             paired_gerber
+        )
+        arc_matching["unmatched_gerber_arc_region_count"] += sum(
+            1
+            for gerber_index in residual_gerber
+            if gerber_index not in paired_gerber
+            and gerber_is_arc[gerber_index]
         )
 
     disclosure_keys = [
@@ -2849,7 +3024,7 @@ def _match_pour_regions(
         not in ("source_pour_count", "gerber_region_count", "matched_count")
         and counts[key]
     ]
-    if not disclosure_keys:
+    if not disclosure_keys and not arc_participated:
         return None
     notes: dict[str, object] = {
         "method": "pour-region-area-perimeter-per-layer",
@@ -2870,15 +3045,23 @@ def _match_pour_regions(
                 "area_mm2": round(probe.area_mm2, 6),
                 "perimeter_mm": round(probe.perimeter_mm, 6),
                 "arc_segment_count": probe.arc_segment_count,
+                "centroid_x_mm": round(probe.centroid_mm[0], 6),
+                "centroid_y_mm": round(probe.centroid_mm[1], 6),
             }
             for probe in model.arc_pour_probes
         ]
     if gerber_arc_probes:
         notes["gerber_arc_region_area_perimeter"] = gerber_arc_probes
+    if arc_participated:
+        notes["arc_pour_matching"] = {
+            **arc_matching,
+            "mismatch_deltas": arc_mismatch_deltas,
+        }
     if model.arc_pour_probes or gerber_arc_probes:
         notes["arc_area_perimeter_note"] = (
-            "exact arc-edge area/perimeter disclosed only; "
-            "centroid definition unsettled, not used for matching"
+            "exact arc-edge area/perimeter/centroid disclosed; "
+            "single-ring arc-edge outlines on mapped layers are "
+            "included in disclosure matching, not findings"
         )
     return notes
 
@@ -3129,8 +3312,8 @@ def _coverage(package: dict, bom_info: dict | None,
                 )
             if pour_notes.get("arc_or_unclosed_region_count"):
                 pour_parts.append(
-                    f"{pour_notes['arc_or_unclosed_region_count']} arc or "
-                    "unclosed region(s)"
+                    f"{pour_notes['arc_or_unclosed_region_count']} "
+                    "undecidable arc or unclosed region(s)"
                 )
             if pour_notes.get("clear_region_count"):
                 pour_parts.append(
@@ -3151,8 +3334,7 @@ def _coverage(package: dict, bom_info: dict | None,
             if pour_notes.get("source_arc_segment_count"):
                 pour_parts.append(
                     f"{pour_notes['source_arc_segment_count']} source "
-                    "ARC/CARC path segment(s) in pour outline(s), "
-                    "excluded from pour area reconciliation"
+                    "ARC/CARC path segment(s) in pour outline(s)"
                 )
             if pour_notes.get("source_pours_without_mapped_layer_count"):
                 pour_parts.append(
@@ -3167,8 +3349,9 @@ def _coverage(package: dict, bom_info: dict | None,
             if arc_probe_total:
                 pour_parts.append(
                     f"{arc_probe_total} arc-edge pour outline(s)/region(s) "
-                    "with exact area/perimeter disclosed "
-                    "(centroid undefined, not matched)"
+                    "with exact area/perimeter/centroid disclosed "
+                    "(single-ring outlines on mapped layers included "
+                    "in disclosure matching, not findings)"
                 )
             parts.extend(pour_parts)
         coverage["gerber_unreconciled_primitives"] = (
@@ -3688,8 +3871,8 @@ def check_production(
         if pour_notes.get("arc_or_unclosed_region_count"):
             not_covered.append(
                 f"本包铜皮层有 "
-                f"{pour_notes['arc_or_unclosed_region_count']} 个弧边或"
-                "未闭合 region，未做面积对账"
+                f"{pour_notes['arc_or_unclosed_region_count']} 个不可判"
+                "弧边或未闭合 region，未做面积对账"
             )
         if pour_notes.get("clear_region_count"):
             not_covered.append(
@@ -3705,7 +3888,8 @@ def check_production(
             not_covered.append(
                 f"源工程浇铜轮廓含 {pour_notes['source_arc_segment_count']} "
                 "条 ARC/CARC 弧段（起点+有符号扫掠角+端点），"
-                "宿主浇铜未做面积对账、弧段已计数披露"
+                "弧段已计数披露；单环可判轮廓按精确质心参与披露"
+                "匹配，不可判宿主另计 uncovered"
             )
         if pour_notes.get("unmapped_region_count"):
             not_covered.append(
@@ -3725,8 +3909,10 @@ def check_production(
         if arc_probe_total:
             not_covered.append(
                 f"本包有 {arc_probe_total} 个单环弧边浇铜轮廓/region "
-                "已精确计算面积/周长并在 pour_comparison 披露，"
-                "但弧边环质心口径未定、未参与匹配对账"
+                "已精确计算面积/周长/质心并在 pour_comparison 披露；"
+                "已映射层上的单环弧边轮廓参与披露匹配（matched/"
+                "unmatched/mismatch 差值），不报 finding，未映射层"
+                "与不可判者保留降级计数"
             )
     if top is None:
         not_covered.append("没有找到顶层铜皮 Gerber，焊盘级对账未执行")
