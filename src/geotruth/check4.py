@@ -60,6 +60,18 @@
   头匹配源 LAYER 记录，则标为 ``unmapped`` 并列入未覆盖，不做几何猜测。
 - Pad 区块的端点用于焊盘中心对账。没有把任意闭合路径硬当焊盘外形，也没有用
   圆/矩形遮罩反算面积。
+- 光圈尺寸对账（Round NF）：pad stroke/flash 的光圈为标准 R（宽 X 高）或
+  C（直径）且端点在容差内唯一匹配到源焊盘时，按排序后的 (宽, 高) 对与源
+  ``PadSource.width_mm/height_mm`` 逐维比较（旋转/镜像造成的轴向互换不算
+  超差，C 直径按 (直径, 直径) 与方焊盘比较），任一维超差报
+  ``GERBER_PAD_SIZE_MISMATCH``。宏光圈（``%AM%``）、O/P 等其他形状、光圈
+  未定义/参数不可解析、端点匹配歧义（容差内多个源焊盘）、源焊盘宽高未知
+  （<=0，异形焊盘无可靠宽高）一律降级为 ``pad_size_uncovered_count``
+  计数披露，不猜测、不报 finding；无匹配端点已由 ``GERBER_PAD_EXTRA``
+  披露，不重复计数。outline stroke 不参与尺寸比较（已计入
+  ``outline_strokes_uncovered``）。零超差且零未覆盖时报告 schema 与
+  引入本检查前逐字一致（summary/pad_comparison/coverage/not_covered
+  均不加键）。
 - 弧线（G02/G03）、多环铜渗、FILL/POUR、异形焊盘、丝印/钢网/过孔 mask 不进入
   v1 的 pad-level 几何比对。Gerber 不含网络名，因此不做同网/异网判定。
   Region（G36/G37）、clear 极性图元（``%LPC%``）与 step-repeat 块（``%SR%``）
@@ -1246,6 +1258,39 @@ def _designator_component(model: PcbModel) -> dict[str, ComponentSource]:
     return {component.designator: component for component in model.components.values()}
 
 
+def _aperture_size_mm(
+    layer: GerberLayer, code: int | None
+) -> tuple[tuple[float, float] | None, str]:
+    """解析标准光圈尺寸（mm）；不可靠时返回 (None, 降级原因)，不猜测。
+
+    R 取宽 X 高、C 取直径（按 (直径, 直径) 返回），其后孔径参数忽略；
+    宏光圈与 O/P 等其他形状、未定义光圈、参数缺失/非正一律降级。
+    """
+    if code is None:
+        return None, "missing_aperture"
+    aperture = layer.apertures.get(code)
+    if aperture is None:
+        return None, "undefined_aperture"
+    shape = str(aperture.get("shape", ""))
+    if shape not in ("R", "C"):
+        return None, "unknown_aperture_shape"
+    params: list[float] = []
+    for part in re.split(r"[Xx]", str(aperture.get("raw", ""))):
+        try:
+            params.append(float(part))
+        except ValueError:
+            break
+    needed = 2 if shape == "R" else 1
+    if len(params) < needed or any(
+        not math.isfinite(value) or value <= 0 for value in params[:needed]
+    ):
+        return None, "unparsable_aperture_params"
+    scale = 25.4 if layer.units == "inch" else 1.0
+    if shape == "R":
+        return (params[0] * scale, params[1] * scale), ""
+    return (params[0] * scale, params[0] * scale), ""
+
+
 def _match_pad_endpoints(
     model: PcbModel,
     layer: GerberLayer,
@@ -1353,6 +1398,110 @@ def _match_pad_endpoints(
                 "match_mode": "pad-stroke-endpoints",
             },
         )
+    # 光圈尺寸对账（Round NF）：端点唯一匹配到源焊盘且光圈为标准
+    # R/C 时按排序 (宽, 高) 对逐维比较；其余情形计数披露不猜测。
+    # 无匹配端点已由 GERBER_PAD_EXTRA 披露，不在此重复计数。
+    size_mismatch_count = 0
+    size_uncovered_reasons: dict[str, int] = {}
+    seen_size_checks: set[tuple[str, int | None, str]] = set()
+    for stroke in layer.pad_strokes:
+        if stroke.n == 0 or layer._is_outline_stroke(stroke):
+            continue
+        endpoints = [stroke.point(0)]
+        if stroke.n > 1:
+            endpoints.append(stroke.point(stroke.n - 1))
+        for endpoint in endpoints:
+            matched = [
+                pad for pad in pads_list
+                if math.hypot(
+                    endpoint[0] - pad.center_mm[0],
+                    endpoint[1] - pad.center_mm[1],
+                ) <= tolerance_mm
+            ]
+            if not matched:
+                continue
+            if len(matched) > 1:
+                key = (
+                    "ambiguous:" + ",".join(
+                        sorted(pad.pad_id or f"{pad.designator}:{pad.number}"
+                               for pad in matched)
+                    ),
+                    stroke.aperture,
+                    "ambiguous_match",
+                )
+                if key not in seen_size_checks:
+                    seen_size_checks.add(key)
+                    size_uncovered_reasons["ambiguous_match"] = (
+                        size_uncovered_reasons.get("ambiguous_match", 0) + 1
+                    )
+                continue
+            pad = matched[0]
+            size, reason = _aperture_size_mm(layer, stroke.aperture)
+            if size is not None and (pad.width_mm <= 0 or pad.height_mm <= 0):
+                size, reason = None, "unknown_source_size"
+            dedupe_key = (
+                pad.pad_id or f"{pad.designator}:{pad.number}",
+                stroke.aperture,
+                reason or "compared",
+            )
+            if dedupe_key in seen_size_checks:
+                continue
+            seen_size_checks.add(dedupe_key)
+            if size is None:
+                size_uncovered_reasons[reason] = (
+                    size_uncovered_reasons.get(reason, 0) + 1
+                )
+                continue
+            aperture_sorted = sorted(size)
+            source_sorted = sorted((pad.width_mm, pad.height_mm))
+            deltas = [
+                abs(aperture_sorted[index] - source_sorted[index])
+                for index in range(2)
+            ]
+            if max(deltas) <= tolerance_mm:
+                continue
+            size_mismatch_count += 1
+            aperture = layer.apertures.get(stroke.aperture or -1, {})
+            _append_finding(
+                findings,
+                "GERBER_PAD_SIZE_MISMATCH",
+                f"{layer_label} Gerber {pad.designator} {pad.number} 焊盘"
+                f"光圈尺寸与源工程不一致（光圈 D{stroke.aperture} "
+                f"{aperture.get('shape', '')},{aperture.get('raw', '')} "
+                f"≈ {size[0]:.3f}x{size[1]:.3f} mm，源焊盘 "
+                f"{pad.width_mm:.3f}x{pad.height_mm:.3f} mm）",
+                designator=pad.designator,
+                net=pad.net or None,
+                x=pad.center_mm[0],
+                y=pad.center_mm[1],
+                detail={
+                    "designator": pad.designator,
+                    "pad": pad.number,
+                    "net": pad.net,
+                    "layer": layer_key or layer.display_name,
+                    "aperture": stroke.aperture,
+                    "aperture_shape": aperture.get("shape"),
+                    "aperture_raw": aperture.get("raw"),
+                    "aperture_size_mm": [round(size[0], 6), round(size[1], 6)],
+                    "source_size_mm": [
+                        round(pad.width_mm, 6), round(pad.height_mm, 6),
+                    ],
+                    "sorted_delta_mm": [round(delta, 6) for delta in deltas],
+                    "tolerance_mm": tolerance_mm,
+                    "point_mm": [round(endpoint[0], 6), round(endpoint[1], 6)],
+                    "match_mode": "pad-aperture-size",
+                },
+            )
+    if size_mismatch_count:
+        pad_notes["pad_size_mismatch_count"] = size_mismatch_count
+        pad_notes["status"] = "degraded"
+    if size_uncovered_reasons:
+        pad_notes["pad_size_uncovered_count"] = sum(
+            size_uncovered_reasons.values()
+        )
+        pad_notes["pad_size_uncovered_reasons"] = dict(
+            sorted(size_uncovered_reasons.items())
+        )
     return findings, pad_notes
 # ---------------------------------------------------------------------------
 # 检查入口 + 报告结构
@@ -1401,7 +1550,8 @@ def _unreconciled_totals(package: dict) -> dict[str, int]:
 
 
 def _coverage(package: dict, bom_info: dict | None,
-            pnp_info: dict | None, tolerance_mm: float) -> dict[str, object]:
+            pnp_info: dict | None, tolerance_mm: float,
+            pad_size_uncovered: int = 0) -> dict[str, object]:
     coverage: dict[str, object] = {
         "bom": "by Designator set" if bom_info is not None else "not present",
         "pick_and_place": "by Designator set + Mid X/Mid Y" if pnp_info is not None else "not present",
@@ -1424,7 +1574,7 @@ def _coverage(package: dict, bom_info: dict | None,
         "tolerance_mm": tolerance_mm,
     }
     totals = _unreconciled_totals(package)
-    if totals:
+    if totals or pad_size_uncovered:
         parts = []
         if totals.get("regions"):
             parts.append(f"{totals['regions']} pour region(s)")
@@ -1440,6 +1590,12 @@ def _coverage(package: dict, bom_info: dict | None,
             parts.append(
                 f"{totals['outline_strokes']} closed/multi-point "
                 "pad outline stroke(s)"
+            )
+        if pad_size_uncovered:
+            parts.append(
+                f"{pad_size_uncovered} matched pad endpoint(s) with "
+                "pad-size comparison uncovered (unknown/macro aperture, "
+                "ambiguous match, or unknown source size)"
             )
         coverage["gerber_unreconciled_primitives"] = (
             "package contains " + ", ".join(parts) + ", counted but not reconciled"
@@ -1683,6 +1839,7 @@ def check_production(
         "PICKPLACE_POSITION_DEVIATION": 2,
         "GERBER_PAD_MISSING": 3,
         "GERBER_PAD_EXTRA": 3,
+        "GERBER_PAD_SIZE_MISMATCH": 3,
         "DRILL_HOLE_MISSING": 4,
         "DRILL_HOLE_EXTRA": 4,
     }
@@ -1694,7 +1851,20 @@ def check_production(
         "total_findings": len(finding_dicts),
     }
     for kind in sort_order:
-        summary[kind.lower()] = sum(1 for finding in finding_dicts if finding["kind"] == kind)
+        count = sum(1 for finding in finding_dicts if finding["kind"] == kind)
+        # 光圈尺寸键仅在确有超差时出现，零超差时 summary schema
+        # 与引入 Round NF 前逐字一致。
+        if kind == "GERBER_PAD_SIZE_MISMATCH" and not count:
+            continue
+        summary[kind.lower()] = count
+    pad_size_uncovered_total = sum(
+        int(entry["pad_comparison"].get("pad_size_uncovered_count", 0))
+        for entry in copper_layers_report
+    )
+    if top is not None and not top_handled:
+        pad_size_uncovered_total += int(
+            pad_notes.get("pad_size_uncovered_count", 0)
+        )
 
     not_covered = [
         "Gerber 的 G02/G03 圆弧没有按曲线重建",
@@ -1726,6 +1896,12 @@ def check_production(
             f"本包铜皮层包含 {totals['outline_strokes']} 条闭合/多点 "
             "pad outline stroke，已计数、未做几何对账"
             "（端点不作焊盘中心候选）"
+        )
+    if pad_size_uncovered_total:
+        not_covered.append(
+            f"本包有 {pad_size_uncovered_total} 个已匹配焊盘端点的光圈"
+            "尺寸未对账（宏/未知形状光圈、匹配歧义或源焊盘宽高未知），"
+            "已计数披露、未猜测"
         )
     if top is None:
         not_covered.append("没有找到顶层铜皮 Gerber，焊盘级对账未执行")
@@ -1772,7 +1948,10 @@ def check_production(
         "top_layer": top_summary,
         "copper_layers": copper_layers_report,
         "pad_comparison": pad_notes,
-        "coverage": _coverage(package, bom_info, pnp_info, tolerance),
+        "coverage": _coverage(
+            package, bom_info, pnp_info, tolerance,
+            pad_size_uncovered=pad_size_uncovered_total,
+        ),
         "not_covered": not_covered,
         "summary": summary,
         "findings": finding_dicts,
