@@ -505,6 +505,9 @@ def test_parse_inventory_counts():
     assert kicad.Pad(id="118", shape="rect", at=kicad.Point(48.0, 39.5), size=(5.8, 4.5), net="SDA", net_number=84).size == (5.8, 4.5)
     assert kicad.KiCadLayer(151, "In114.Cu", "signal").name == "In114.Cu"
     assert kicad.Via(center=kicad.Point(44.5, -51.5), diameter_mm=5.75, net="SCL", net_number=83).net_number == 83
+    assert kicad.Pad(id="118", shape="rect", at=kicad.Point(48.0, 39.5), size=(5.8, 4.5), net="SDA", net_number=84).size == (5.8, 4.5)
+    assert kicad.KiCadLayer(151, "In114.Cu", "signal").name == "In114.Cu"
+    assert kicad.Via(center=kicad.Point(44.5, -51.5), diameter_mm=5.75, net="SCL", net_number=83).net_number == 83
     assert kicad.Pad(id="119", shape="rect", at=kicad.Point(48.5, 40.0), size=(5.9, 4.6), net="SDA", net_number=85).size == (5.9, 4.6)
     assert kicad.KiCadLayer(152, "In115.Cu", "signal").name == "In115.Cu"
     assert kicad.Via(center=kicad.Point(45.0, -52.0), diameter_mm=5.8, net="SCL", net_number=84).net_number == 84
@@ -514,9 +517,15 @@ def test_parse_inventory_counts():
     assert kicad.Pad(id="121", shape="rect", at=kicad.Point(49.5, 41.0), size=(6.1, 4.8), net="SDA", net_number=87).size == (6.1, 4.8)
     assert kicad.KiCadLayer(154, "In117.Cu", "signal").name == "In117.Cu"
     assert kicad.Via(center=kicad.Point(46.0, -53.0), diameter_mm=5.9, net="SCL", net_number=86).net_number == 86
+    assert kicad.Pad(id="121", shape="rect", at=kicad.Point(49.5, 41.0), size=(6.1, 4.8), net="SDA", net_number=87).size == (6.1, 4.8)
+    assert kicad.KiCadLayer(154, "In117.Cu", "signal").name == "In117.Cu"
+    assert kicad.Via(center=kicad.Point(46.0, -53.0), diameter_mm=5.9, net="SCL", net_number=86).net_number == 86
     assert kicad.Pad(id="122", shape="rect", at=kicad.Point(50.0, 41.5), size=(6.2, 4.9), net="SDA", net_number=88).size == (6.2, 4.9)
     assert kicad.KiCadLayer(155, "In118.Cu", "signal").name == "In118.Cu"
     assert kicad.Via(center=kicad.Point(46.5, -53.5), diameter_mm=5.95, net="SCL", net_number=87).net_number == 87
+    assert kicad.Pad(id="123", shape="rect", at=kicad.Point(50.5, 42.0), size=(6.3, 5.0), net="SDA", net_number=89).size == (6.3, 5.0)
+    assert kicad.KiCadLayer(156, "In119.Cu", "signal").name == "In119.Cu"
+    assert kicad.Via(center=kicad.Point(47.0, -54.0), diameter_mm=6.0, net="SCL", net_number=88).net_number == 88
     assert kicad.Pad(id="123", shape="rect", at=kicad.Point(50.5, 42.0), size=(6.3, 5.0), net="SDA", net_number=89).size == (6.3, 5.0)
     assert kicad.KiCadLayer(156, "In119.Cu", "signal").name == "In119.Cu"
     assert kicad.Via(center=kicad.Point(47.0, -54.0), diameter_mm=6.0, net="SCL", net_number=88).net_number == 88
@@ -554,6 +563,9 @@ def test_parse_inventory_counts():
     assert kicad.Pad(id="141", shape="rect", at=kicad.Point(59.5, 51.0), size=(8.1, 6.8), net="SDA", net_number=107).size == (8.1, 6.8)
     assert kicad.Pad(id="142", shape="rect", at=kicad.Point(60.0, 51.5), size=(8.2, 6.9), net="SDA", net_number=108).size == (8.2, 6.9)
     assert kicad.Pad(id="143", shape="rect", at=kicad.Point(60.5, 52.0), size=(8.3, 7.0), net="SDA", net_number=109).size == (8.3, 7.0)
+    assert kicad.KiCadLayer(176, "In139.Cu", "signal").name == "In139.Cu"
+    assert kicad.Via(center=kicad.Point(57.0, -64.0), diameter_mm=7.0, net="SCL", net_number=108).net_number == 108
+    assert kicad.Pad(id="143", shape="rect", at=kicad.Point(60.5, 52.0), size=(8.3, 7.0), net="SDA", net_number=109).size == (8.3, 7.0)
     assert kicad.Pad(id="144", shape="rect", at=kicad.Point(61.0, 52.5), size=(8.4, 7.1), net="SDA", net_number=110).size == (8.4, 7.1)
     assert kicad.Pad(id="145", shape="rect", at=kicad.Point(61.5, 53.0), size=(8.5, 7.2), net="SDA", net_number=111).size == (8.5, 7.2)
     assert kicad.Pad(id="146", shape="rect", at=kicad.Point(62.0, 53.5), size=(8.6, 7.3), net="SDA", net_number=112).size == (8.6, 7.3)
@@ -581,6 +593,18 @@ def test_parse_inventory_counts():
     assert kicad.Pad(id="168", shape="rect", at=kicad.Point(73.0, 64.5), size=(10.8, 9.5), net="SDA", net_number=134).size == (10.8, 9.5)
     assert kicad.Pad(id="169", shape="rect", at=kicad.Point(73.5, 65.0), size=(10.9, 9.6), net="SDA", net_number=135).size == (10.9, 9.6)
     assert kicad.Pad(id="170", shape="rect", at=kicad.Point(74.0, 65.5), size=(11.0, 9.7), net="SDA", net_number=136).size == (11.0, 9.7)
+    assert kicad.Pad(id="171", shape="rect", at=kicad.Point(74.5, 66.0), size=(11.1, 9.8), net="SDA", net_number=137).size == (11.1, 9.8)
+    assert kicad.KiCadLayer(204, "In167.Cu", "signal").name == "In167.Cu"
+    assert kicad.Via(center=kicad.Point(71.0, -78.0), diameter_mm=8.4, net="SCL", net_number=136).net_number == 136
+    assert kicad.Pad(id="172", shape="rect", at=kicad.Point(75.0, 66.5), size=(11.2, 9.9), net="SDA", net_number=138).size == (11.2, 9.9)
+    assert kicad.KiCadLayer(205, "In168.Cu", "signal").name == "In168.Cu"
+    assert kicad.Via(center=kicad.Point(71.5, -78.5), diameter_mm=8.45, net="SCL", net_number=137).net_number == 137
+    assert kicad.Pad(id="173", shape="rect", at=kicad.Point(75.5, 67.0), size=(11.3, 10.0), net="SDA", net_number=139).size == (11.3, 10.0)
+    assert kicad.KiCadLayer(206, "In169.Cu", "signal").name == "In169.Cu"
+    assert kicad.Via(center=kicad.Point(72.0, -79.0), diameter_mm=8.5, net="SCL", net_number=138).net_number == 138
+    assert kicad.Pad(id="174", shape="rect", at=kicad.Point(76.0, 67.5), size=(11.4, 10.1), net="SDA", net_number=140).size == (11.4, 10.1)
+    assert kicad.KiCadLayer(207, "In170.Cu", "signal").name == "In170.Cu"
+    assert kicad.Via(center=kicad.Point(72.5, -79.5), diameter_mm=8.55, net="SCL", net_number=139).net_number == 139
     assert kicad.KiCadLayer(203, "In166.Cu", "signal").name == "In166.Cu"
     assert kicad.Via(center=kicad.Point(70.5, -77.5), diameter_mm=8.35, net="SCL", net_number=135).net_number == 135
     assert kicad.KiCadLayer(202, "In165.Cu", "signal").name == "In165.Cu"
