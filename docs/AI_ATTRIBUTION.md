@@ -41,7 +41,7 @@ PYTHONPATH=src python3 tests/test_attribute.py
 for t in tests/test_*.py; do PYTHONPATH=src python3 "$t" || exit 1; done
 ```
 
-当前全量为 17 个测试脚本、136 个 `def test_*`，全部退出码 0。
+当前全量为 19 个测试脚本、193 个 `def test_*`，全部退出码 0。
 
 ## 4. 样本发现（sample findings，5 例；expected vs actual）
 
