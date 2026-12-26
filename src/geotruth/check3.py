@@ -698,6 +698,62 @@ def _lt4_geometry_key(detail: dict, clearance: float) -> tuple:
     return tuple(sorted(sides))
 
 
+def _lt4_duplicate_sources(geometry_groups: dict) -> dict[str, int]:
+    """Split duplicate-excess findings by source, per geometry group.
+
+    Within one geometry identity (see :func:`_lt4_geometry_key`) the
+    representative is the most frequent ordered variant -- ordered
+    per-side ``(kind, net, center, layer)`` plus ordered
+    ``primitive_id`` pair, ties broken by ``repr`` -- so the split is
+    input-order independent.  Every finding beyond that one
+    representative is classified against it: ``mirrored`` when the
+    a/b side order is swapped (or the same two ids sit on opposite
+    sides), else ``duplicate_source`` when the ordered primitive-id
+    pair repeats exactly, else ``coincident_id`` when a distinct
+    primitive id carries identical geometry.  Mirrored outranks
+    coincident when both hold.  Counts sum to the duplicate excess;
+    zero categories are omitted.
+    """
+    sources: dict[str, int] = {}
+    for details in geometry_groups.values():
+        if len(details) < 2:
+            continue
+        variants = []
+        for detail in details:
+            ordered_geometry = tuple(
+                (str(detail.get(f"kind_{side}") or ""),
+                 str(detail.get(f"net_{side}") or ""),
+                 tuple(detail[f"center_{side}"])
+                 if isinstance(detail.get(f"center_{side}"),
+                               (list, tuple)) else (),
+                 repr(detail.get(f"layer_{side}")))
+                for side in ("a", "b"))
+            ordered_ids = (str(detail.get("primitive_id_a") or ""),
+                           str(detail.get("primitive_id_b") or ""))
+            variants.append((ordered_geometry, ordered_ids))
+        counts: dict[tuple, int] = {}
+        for variant in variants:
+            counts[variant] = counts.get(variant, 0) + 1
+        representative = min(counts, key=lambda v: (-counts[v], repr(v)))
+        rep_geometry, rep_ids = representative
+        skipped_representative = False
+        for variant in variants:
+            if variant == representative and not skipped_representative:
+                skipped_representative = True
+                continue
+            ordered_geometry, ordered_ids = variant
+            if (ordered_geometry != rep_geometry
+                    or (ordered_ids != rep_ids
+                        and sorted(ordered_ids) == sorted(rep_ids))):
+                source = "mirrored"
+            elif ordered_ids == rep_ids:
+                source = "duplicate_source"
+            else:
+                source = "coincident_id"
+            sources[source] = sources.get(source, 0) + 1
+    return dict(sorted(sources.items()))
+
+
 def foreign_lt4_cluster_ledger(findings: Sequence) -> list[dict]:
     """Rank connected clusters of ``lt_4_mil`` foreign-net findings.
 
@@ -725,6 +781,19 @@ def foreign_lt4_cluster_ledger(findings: Sequence) -> list[dict]:
     ``MULTI_HUB_CLUSTER``.  Applied per board to the saved 250 this
     reproduces their split exactly: 69 / 11 / 38 / 7, with
     ``distinct_geometry`` summing to 224.
+
+    Rows whose findings overstate geometry additionally carry
+    ``duplicate_excess`` (``findings - distinct_geometry``, the saved
+    clusters' field name) and ``duplicate_sources``, the excess split
+    into ``duplicate_source`` / ``coincident_id`` / ``mirrored`` (see
+    :func:`_lt4_duplicate_sources`); both keys are absent when the
+    excess is zero, so non-duplicate rows are unchanged.  On the saved
+    250 the excess is 26 = 15 duplicate-source + 11 coincident-id,
+    mirrored 0.  This is disclosure, not dedup: the geometry identity
+    excludes level, finding kind, and primitive size/shape, and
+    coincident ids are distinct primitives, so collapsing findings on
+    it could drop a HARD or a primitive and would rewrite counts,
+    ranking, and ``hub_verdict``; no finding is removed here.
 
     Descriptive only: no finding, level, or verdict changes.  Rows rank by
     finding count descending, then clearance minimum, kind-pair counts,
@@ -766,12 +835,13 @@ def foreign_lt4_cluster_ledger(findings: Sequence) -> list[dict]:
         nets: set[str] = set()
         elements: set[tuple] = set()
         element_sides: dict[tuple, int] = {}
-        geometries: set[tuple] = set()
+        geometry_groups: dict[tuple, list[dict]] = {}
         clearances = []
         for i in members:
             detail, clearance = selected[i]
             clearances.append(clearance)
-            geometries.add(_lt4_geometry_key(detail, clearance))
+            geometry_groups.setdefault(
+                _lt4_geometry_key(detail, clearance), []).append(detail)
             pair = "-".join(sorted(
                 (str(detail.get("kind_a") or ""),
                  str(detail.get("kind_b") or ""))))
@@ -784,23 +854,29 @@ def foreign_lt4_cluster_ledger(findings: Sequence) -> list[dict]:
         hubs = sum(1 for count in element_sides.values() if count >= 2)
         if len(members) == 1:
             hub_verdict = "ISOLATED_PAIR"
-        elif len(geometries) < len(members):
+        elif len(geometry_groups) < len(members):
             hub_verdict = "DUPLICATE_GEOMETRY"
         elif hubs == 1:
             hub_verdict = "SINGLE_HUB_FANOUT"
         else:
             hub_verdict = "MULTI_HUB_CLUSTER"
-        rows.append({
+        row = {
             "findings": len(members),
             "distinct_elements": len(elements),
-            "distinct_geometry": len(geometries),
+            "distinct_geometry": len(geometry_groups),
             "hub_verdict": hub_verdict,
             "kind_pairs": dict(sorted(kind_pairs.items())),
             "nets": sorted(nets),
             "clearance_min": min(clearances),
             "clearance_max": max(clearances),
-            "_tiebreak": repr(min(elements)),
-        })
+        }
+        duplicate_excess = len(members) - len(geometry_groups)
+        if duplicate_excess:
+            row["duplicate_excess"] = duplicate_excess
+            row["duplicate_sources"] = _lt4_duplicate_sources(
+                geometry_groups)
+        row["_tiebreak"] = repr(min(elements))
+        rows.append(row)
     rows.sort(key=lambda row: (-row["findings"], row["clearance_min"],
                                tuple(row["kind_pairs"].items()),
                                tuple(row["nets"]), row["_tiebreak"]))
