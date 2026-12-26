@@ -65,6 +65,13 @@
   覆盖）、``reference_pins_unmatched``（已配对器件的参照编号不在符号∪焊盘
   编号中）、``symbol_pins_without_reference``（已配对且有参照时符号编号不在
   参照表中）；全零时不带这些键，基线输出逐字节不变。
+- 变换输入形态（Round NT 钉住）：``rotation``/``angle`` 只认有限
+  JSON 数字，``isMirror`` 只认 JSON 布尔 ``true``；``None`` 视为
+  未设。字符串数字/``"false"``、bool 角、NaN/inf 等畸形值不猜
+  几何，只计数披露（``coverage`` 非零才带
+  ``malformed_rotation_inputs`` / ``malformed_mirror_inputs``），
+  并回退既有默认（角 0.0、非镜像）。变换合成顺序为先镜像
+  （只翻转 x）、后旋转、再平移；无缩放/剪切参数，不可表示。
 - 不把焊盘几何图形与引用表联结；引脚功能/极性判断只使用编号、名称与网络名。
 - 两焊脚器件的两个焊盘同接同一网络时单独报 ``PIN_NET_COLLAPSE``（HARD）；
   这是网络落点本身的旁路，不依赖功能名或极性，也不会用于对称电阻
@@ -214,7 +221,45 @@ def _transform(tx: float, ty: float, rotation: float, mirror: bool,
     return (cx + tx * cosr - ty * sinr, cy + tx * sinr + ty * cosr)
 
 
-def _load_schematic(path: str | Path) -> list[_SchematicComponent]:
+def _transform_angle(value: object,
+                     stats: dict[str, int] | None = None) -> float:
+    """变换角只认有限 JSON 数字（int/float，非 bool）。
+
+    ``None`` 视为未设（语料 ATTR rotation 有 null 形态），不计数；
+    字符串数字、bool、NaN/inf 等畸形值不猜角度：计数披露并回退
+    既有默认 0.0。此前 ``float()`` 会静默接受 ``"90"``，且 NaN/inf
+    直接进几何产生 NaN 坐标。
+    """
+    if value is None:
+        return 0.0
+    if (isinstance(value, bool) or not isinstance(value, (int, float))
+            or not math.isfinite(value)):
+        if stats is not None:
+            stats["malformed_rotation_inputs"] += 1
+        return 0.0
+    return float(value)
+
+
+def _transform_mirror(value: object,
+                      stats: dict[str, int] | None = None) -> bool:
+    """镜像只认 JSON 布尔 ``true``（与参照表严格 bool 同口径）。
+
+    ``None`` 视为未设，不计数；``"false"``/``"true"``/1/0 等畸形值
+    不猜镜像：计数披露并按非镜像处理。此前 ``bool("false")`` 为
+    True，会把非镜像器件误翻转。
+    """
+    if value is True:
+        return True
+    if value is False or value is None:
+        return False
+    if stats is not None:
+        stats["malformed_mirror_inputs"] += 1
+    return False
+
+
+def _load_schematic(path: str | Path,
+                    stats: dict[str, int] | None = None
+                    ) -> list[_SchematicComponent]:
     attrs: dict[str, dict[str, object]] = {}
     pin_attrs: dict[tuple[str, str], dict[str, object]] = {}
     symbol_models: dict[str, str] = {}
@@ -271,10 +316,7 @@ def _load_schematic(path: str | Path) -> list[_SchematicComponent]:
         values = pin_attrs.get((part_id, pin_id))
         if values is None:
             values = attrs.get(pin_id, {})
-        try:
-            rotation = float(body.get("rotation", 0.0))
-        except (TypeError, ValueError):
-            rotation = 0.0
+        rotation = _transform_angle(body.get("rotation", 0.0), stats)
         pins.append(_SchematicPin(
             pin_id=pin_id,
             part_id=part_id,
@@ -293,10 +335,7 @@ def _load_schematic(path: str | Path) -> list[_SchematicComponent]:
     for component_id, body in raw_components:
         part_id = str(body.get("partId") or "")
         a = attrs.get(component_id, {})
-        try:
-            rotation = float(body.get("rotation", 0.0))
-        except (TypeError, ValueError):
-            rotation = 0.0
+        rotation = _transform_angle(body.get("rotation", 0.0), stats)
         # 同一符号模板可被多个实例复用。网络是逐实例推导的，不能让各实例
         # 共用同一批可变 pin 对象，否则后一个实例的网络会覆盖前一个实例。
         instance_pins = [replace(pin) for pin in pins_by_part.get(part_id, [])]
@@ -309,7 +348,7 @@ def _load_schematic(path: str | Path) -> list[_SchematicComponent]:
             x=float(body["x"]),
             y=float(body["y"]),
             rotation=rotation,
-            mirror=bool(body.get("isMirror", False)),
+            mirror=_transform_mirror(body.get("isMirror", False), stats),
             pins=instance_pins,
         ))
 
@@ -360,7 +399,9 @@ def _model_from_device_name(value: object) -> str | None:
     return text
 
 
-def _load_pcb_components(path: str | Path) -> list[_PcbComponent]:
+def _load_pcb_components(path: str | Path,
+                         stats: dict[str, int] | None = None
+                         ) -> list[_PcbComponent]:
     attrs: dict[str, dict[str, object]] = {}
     components: dict[str, dict] = {}
     pad_defs: dict[str, dict] = {}
@@ -416,11 +457,10 @@ def _load_pcb_components(path: str | Path) -> list[_PcbComponent]:
         if not isinstance(body_attrs, dict):
             body_attrs = {}
         device_name = body_attrs.get("DeviceName", a.get("DeviceName"))
-        try:
-            angle = float(body.get("angle", body.get("rotation", 0.0)))
-        except (TypeError, ValueError):
-            angle = 0.0
-        mirror = bool(body.get("isMirror", body.get("mirror", False)))
+        angle = _transform_angle(
+            body.get("angle", body.get("rotation", 0.0)), stats)
+        mirror = _transform_mirror(
+            body.get("isMirror", body.get("mirror", False)), stats)
         x = float(body.get("x", 0.0))
         y = float(body.get("y", 0.0))
         rad = math.radians(angle)
@@ -722,8 +762,14 @@ def check_pin_mapping(schematic_path: str | Path, pcb_path: str | Path,
                 source_refs.append(reference)
         reference_file = None
 
-    symbol_components = _load_schematic(schematic_path)
-    pcb_components = _load_pcb_components(pcb_path)
+    # 畸形变换输入（rotation/angle/isMirror）只计数披露、不猜几何：
+    # 非零才进 coverage 动态键，基线逐字节不变。
+    transform_stats = {
+        "malformed_rotation_inputs": 0,
+        "malformed_mirror_inputs": 0,
+    }
+    symbol_components = _load_schematic(schematic_path, transform_stats)
+    pcb_components = _load_pcb_components(pcb_path, transform_stats)
     references_by_model = _reference_map(source_refs)
     reference_stats["duplicate_reference_models"] = (
         len(source_refs) - len(references_by_model))
@@ -851,6 +897,9 @@ def check_pin_mapping(schematic_path: str | Path, pcb_path: str | Path,
                 len(components) - no_reference_count,
             # 动态键：畸形/缺失参照形态计数，非零才出现（基线逐字节不变）。
             **{key: value for key, value in reference_stats.items()
+               if value},
+            # 动态键：畸形变换输入计数，非零才出现（基线逐字节不变）。
+            **{key: value for key, value in transform_stats.items()
                if value},
         },
     }
