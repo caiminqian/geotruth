@@ -1548,6 +1548,63 @@ def test_foreign_lt4_clusters_reproduce_saved_corpus_ledger():
                              "duplicate_source": 15}, source_totals
 
 
+def test_foreign_lt4_saved_corpus_rank_divergence_pin():
+    # Round OD: OC ranks applied to the saved 250 findings per board
+    # (ranks are per-board, as in the ledger contract). Only 2 of the
+    # 125 clusters diverge, an adjacent swap on bk7258-4L.epru: the
+    # duplicate-inflated 2/1 cluster (findings/distinct_geometry) holds
+    # findings_rank 4 but distinct_geometry_rank 5, behind the genuine
+    # 2/2 cluster. Every other board's two rankings coincide exactly,
+    # so duplicate inflation nowhere else changes saved-cluster order.
+    report = json.loads((Path(__file__).resolve().parents[1] / "reports"
+                         / "foreign-lt4-20261220.json").read_text(
+                             encoding="utf-8"))
+    by_board = {}
+    for saved in report["findings"]:
+        by_board.setdefault(saved["board"], []).append(
+            types.SimpleNamespace(detail=saved))
+    ledgers = {board: foreign_lt4_cluster_ledger(by_board[board])
+               for board in sorted(by_board)}
+    assert sum(len(rows) for rows in ledgers.values()) == 125
+    divergent = [(board, row) for board, rows in ledgers.items()
+                 for row in rows
+                 if row["findings_rank"] != row["distinct_geometry_rank"]]
+    assert [(board, row["findings"], row["distinct_geometry"],
+             row["hub_verdict"], row["nets"], row["clearance_min"],
+             row["findings_rank"], row["distinct_geometry_rank"])
+            for board, row in divergent] == [
+        ("bk7258-4L.epru", 2, 1, "DUPLICATE_GEOMETRY",
+         ["GND", "P52"], 0.615, 4, 5),
+        ("bk7258-4L.epru", 2, 2, "SINGLE_HUB_FANOUT",
+         ["$2N1272", "GND"], 0.974, 5, 4),
+    ], divergent
+    assert divergent[0][1]["duplicate_excess"] == 1
+    assert divergent[0][1]["duplicate_sources"] == {"coincident_id": 1}
+    # Top multi-hub cluster: largest distinct_geometry among the 7
+    # MULTI_HUB_CLUSTER rows (unique maximum, 5; saved cluster C006).
+    # Its per-board distinct_geometry_rank is 2, behind that board's
+    # 13/13 single-hub fanout; no multi-hub cluster is rank-divergent.
+    multi_hub = [(board, row) for board, rows in ledgers.items()
+                 for row in rows
+                 if row["hub_verdict"] == "MULTI_HUB_CLUSTER"]
+    assert len(multi_hub) == 7
+    assert all(row["findings_rank"] == row["distinct_geometry_rank"]
+               for _, row in multi_hub)
+    top_board, top = max(multi_hub,
+                         key=lambda item: item[1]["distinct_geometry"])
+    assert sum(row["distinct_geometry"] == top["distinct_geometry"]
+               for _, row in multi_hub) == 1
+    assert top_board == "candis-esp32s31-6L.epru", top_board
+    assert top == {
+        "findings": 5, "distinct_elements": 6, "distinct_geometry": 5,
+        "hub_verdict": "MULTI_HUB_CLUSTER",
+        "kind_pairs": {"LINE-PAD": 2, "PAD-PAD": 3},
+        "nets": ["$14N62", "ESP32S31_VDD_SPI", "FLASH_CLK", "GND",
+                 "GPIO36"],
+        "clearance_min": 1.132, "clearance_max": 3.145,
+        "findings_rank": 2, "distinct_geometry_rank": 2}, top
+
+
 if __name__ == "__main__":
     test_clean_fixture_has_no_foreign_net_short()
     test_clean_fixture_models_expected_elements()
@@ -1575,4 +1632,5 @@ if __name__ == "__main__":
     test_foreign_lt4_duplicate_excess_sources_split_without_dedup()
     test_foreign_lt4_clusters_zero_case_leaves_result_untouched()
     test_foreign_lt4_clusters_reproduce_saved_corpus_ledger()
-    print("26 check3 tests passed")
+    test_foreign_lt4_saved_corpus_rank_divergence_pin()
+    print("27 check3 tests passed")
