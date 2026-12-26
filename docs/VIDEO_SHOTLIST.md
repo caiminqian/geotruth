@@ -6,7 +6,7 @@
 
 | 镜头 / 屏上数字或说法 | 权威证据文件 | 复现命令（仓库根目录） |
 |---|---|---|
-| 15 板、51,776 元素、40,225 findings、raw/dispositioned HARD = 23,349（Round MY 去重后，去重前 41,292 / 24,100；去掉 751 条重复 HARD，gd32e230 记录四倍重复、bk7258 记录双倍重复） | `ROUND_MY_REPORT.md`、`docs/ACCEPTANCE.md`、`ROUND_A_REPORT.md` §2（去重前历史） | `PYTHONPATH=src python3 tools/foreign_lt4_ledger.py`（重算 15 板并打印 census）或查看 `ROUND_MY_REPORT.md` §3 |
+| 15 板、51,776 元素（Round MY 复跑口径；Round OA 元素级精确去重后 live 元素数低于此数，语料不在仓内、未重测，不作 live 元素数引用）、40,225 findings、raw/dispositioned HARD = 23,349（Round MY 去重后，去重前 41,292 / 24,100；去掉 751 条重复 HARD，gd32e230 记录四倍重复、bk7258 记录双倍重复） | `ROUND_MY_REPORT.md`、`docs/ACCEPTANCE.md`、`ROUND_A_REPORT.md` §2（去重前历史） | 查看 `ROUND_MY_REPORT.md` §3；勿重跑 `tools/foreign_lt4_ledger.py` 核对——它是 pre-dedup 历史生成器，重跑会覆盖 saved 250 台账/JSON 且 live 选中已是 224、元素数已因 OA 降低 |
 | HARD 三类账：`foreign_net_hard` 2,333 + `multi_label_island_review` 19,149 + `multi_label_island__pour_outline_review` 1,867 = 23,349 | `ROUND_MY_REPORT.md`、`docs/ACCEPTANCE.md`、`docs/ADJUDICATION.md` | 重跑 census 核对三个键与 `raw_hard` |
 | 另有 WARN 16,876（`pour-clearance-assumed`），不计入 HARD 分母 | `ROUND_MY_REPORT.md`、`docs/ACCEPTANCE.md` | 重跑 census 核对 WARN 计数 |
 | 异网 clearance 分带：`<4 mil` 224、`4–6 mil` 2,109、`>6 mil` 0；阈值仍 6.0 mil | `ROUND_MY_REPORT.md`、`docs/FOREIGN_LT4_LEDGER.md` §1、`docs/ACCEPTANCE.md` | 重跑 census 核对分带 |
