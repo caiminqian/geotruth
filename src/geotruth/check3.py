@@ -1467,6 +1467,62 @@ def _resolve_pad_link(link: _PadLink, components: dict[str, _Component],
     return None
 
 
+def _exact_element_key(element) -> tuple | None:
+    """Exact-identity key for one loaded element, or ``None`` if unnamed.
+
+    Two elements are exact duplicates only when ``primitive_id`` (non-empty),
+    kind, net, layer, covered layers, and the full unrounded geometry
+    signature all match: segment endpoints (order-free) + width, circle
+    center + radius + hole radius, or polygon points canonicalized over
+    rotation/reversal.  Center/layer/size alone would also collapse e.g. a
+    segment rotated about its center, so they are not sufficient.  A
+    distinct ``primitive_id`` at identical geometry (coincident primitive)
+    keeps a distinct key and is never collapsed here; an empty id proves
+    nothing about identity, so unnamed elements are never collapsed.
+    """
+    if not element.primitive_id:
+        return None
+    if isinstance(element, Segment):
+        geometry = (tuple(sorted((element.a, element.b))), element.width)
+    elif isinstance(element, Circle):
+        geometry = (element.center, element.radius, element.hole_radius)
+    elif isinstance(element, Polygon):
+        points = list(element.points)
+        variants = []
+        for seq in (points, list(reversed(points))):
+            variants.extend(tuple(seq[k:] + seq[:k])
+                            for k in range(len(seq)))
+        geometry = min(variants) if variants else ()
+    else:  # pragma: no cover - load only builds the three shapes above
+        return None
+    return (element.primitive_id, element.kind, element.net, element.layer,
+            tuple(sorted(set(element.layers))), geometry)
+
+
+def _dedup_exact_elements(elements: Sequence) -> list:
+    """Collapse exact-duplicate elements, keeping first occurrence order.
+
+    Repeated source rows (LINE/VIA/POLY/POUR/FILL records, or repeated
+    ``PAD_NET`` links expanding the same pad) otherwise enter the element
+    list once per row: findings already dedup at emission (Round MY), but
+    element counts and copper-island ``island_size`` counted rows, not
+    physical primitives.  Exact duplicates share kind/net/layers/geometry,
+    so removing later copies cannot change any pair's clearance, finding
+    kind, HARD/WARN level, or net pair, nor island label sets; coincident
+    distinct-id primitives and unnamed elements are retained untouched.
+    """
+    seen: set[tuple] = set()
+    kept = []
+    for element in elements:
+        key = _exact_element_key(element)
+        if key is not None:
+            if key in seen:
+                continue
+            seen.add(key)
+        kept.append(element)
+    return kept
+
+
 def _load_elements(path: str | Path,
                    stats: dict[str, int] | None = None) -> list:
     path = Path(path)
@@ -1662,7 +1718,9 @@ def _load_elements(path: str | Path,
         poly = _pad_element(link.net, pad, comp, tuple(sorted(copper_ids)), link.pad_id)
         if poly is not None:
             elements.append(poly)
-    return elements
+    # Repeated rows/links are one physical primitive, not several; see
+    # _dedup_exact_elements.  Coincident distinct-id primitives stay.
+    return _dedup_exact_elements(elements)
 
 
 def _element_layer_set(element) -> frozenset[int] | None:
@@ -2022,5 +2080,10 @@ def load_elements(path: str | Path,
     时，PCB COMPONENT 实际取用的 angle/rotation、isMirror/mirror
     畸形值计数写入其中（回退既有默认、不猜几何）；不传时行为与
     严格化前一致（畸形值同样回退默认，只是不披露计数）。
+
+    Exact-duplicate rows/links (same non-empty ``primitive_id``, kind,
+    net, layers, and full geometry) collapse to their first occurrence,
+    so counts are physical primitives, not source rows; coincident
+    distinct-id primitives are retained (Round OA).
     """
     return _load_elements(path, stats)
