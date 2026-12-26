@@ -54,6 +54,17 @@
   镜像分支仍按现有约定参与中心输出，本语料不把该分支的坐标结果当作已验证事实。
 - 参照表不在线抓取 datasheet。``pin_refs.json`` 是仓内策展数据，每条显式写
   来源；没有条目时只给 ``NO_REFERENCE`` 信息级结果，绝不猜测引脚功能。
+  参照表形态（Round NS 钉住）：编号/功能先经 ``_as_text`` 归一（去首尾空白、
+  非字符串标量转文本、bool 视为缺失），功能名比对大小写不敏感；``01`` 与
+  ``1``、``A1`` 与 ``1`` 是不同编号，不做数值/球栅位置猜测。
+  ``symmetric`` / ``polarity_sensitive`` 只认 JSON 布尔 ``true``，字符串
+  ``"false"`` 等畸形值不启用对应判定。畸形/缺失形态只计数披露、不猜：
+  ``coverage`` 在非零时才带 ``reference_rows_rejected``（非 dict 行、无型号、
+  ``pins`` 非 dict 或归一后为空）、``reference_pins_dropped``（编号/功能为空
+  或归一后编号重复被后写覆盖）、``duplicate_reference_models``（同型号后写
+  覆盖）、``reference_pins_unmatched``（已配对器件的参照编号不在符号∪焊盘
+  编号中）、``symbol_pins_without_reference``（已配对且有参照时符号编号不在
+  参照表中）；全零时不带这些键，基线输出逐字节不变。
 - 不把焊盘几何图形与引用表联结；引脚功能/极性判断只使用编号、名称与网络名。
 - 两焊脚器件的两个焊盘同接同一网络时单独报 ``PIN_NET_COLLAPSE``（HARD）；
   这是网络落点本身的旁路，不依赖功能名或极性，也不会用于对称电阻
@@ -448,7 +459,9 @@ def _load_pcb_components(path: str | Path) -> list[_PcbComponent]:
     return result
 
 
-def _reference_from_row(row: Mapping) -> _Reference | None:
+def _reference_from_row(row: Mapping,
+                        stats: dict[str, int] | None = None
+                        ) -> _Reference | None:
     model = _as_text(row.get("model"))
     pins = row.get("pins")
     if not model or not isinstance(pins, dict):
@@ -457,8 +470,14 @@ def _reference_from_row(row: Mapping) -> _Reference | None:
     for number, function in pins.items():
         number_text = _as_text(number)
         function_text = _as_text(function)
-        if number_text and function_text:
-            clean_pins[number_text] = function_text
+        if not number_text or not function_text:
+            if stats is not None:
+                stats["reference_pins_dropped"] += 1
+            continue
+        if number_text in clean_pins and stats is not None:
+            # 归一后编号重复（如 "1" 与 " 1 "）：后写覆盖，但计数披露。
+            stats["reference_pins_dropped"] += 1
+        clean_pins[number_text] = function_text
     if not clean_pins:
         return None
 
@@ -474,15 +493,18 @@ def _reference_from_row(row: Mapping) -> _Reference | None:
     return _Reference(
         model=model,
         pins=clean_pins,
-        symmetric=bool(row.get("symmetric", False)),
-        polarity_sensitive=bool(row.get("polarity_sensitive", False)),
+        # 只认 JSON 布尔 true；"false" 字符串 truthy 曾误启用对称/极性判定。
+        symmetric=row.get("symmetric") is True,
+        polarity_sensitive=row.get("polarity_sensitive") is True,
         polarity_roles=clean_roles,
         lcsc_number=_as_text(row.get("lcsc_number")),
         source=str(row.get("source") or ""),
     )
 
 
-def _load_references(path: str | Path = DEFAULT_REFERENCE_PATH) -> list[_Reference]:
+def _load_references(path: str | Path = DEFAULT_REFERENCE_PATH,
+                     stats: dict[str, int] | None = None
+                     ) -> list[_Reference]:
     raw = json.loads(Path(path).read_text(encoding="utf-8"))
     rows = raw.get("parts") if isinstance(raw, dict) else None
     if not isinstance(rows, list):
@@ -490,9 +512,14 @@ def _load_references(path: str | Path = DEFAULT_REFERENCE_PATH) -> list[_Referen
     references = []
     for row in rows:
         if not isinstance(row, dict):
+            if stats is not None:
+                stats["reference_rows_rejected"] += 1
             continue
-        reference = _reference_from_row(row)
-        if reference is not None:
+        reference = _reference_from_row(row, stats)
+        if reference is None:
+            if stats is not None:
+                stats["reference_rows_rejected"] += 1
+        else:
             references.append(reference)
     return references
 
@@ -671,21 +698,35 @@ def check_pin_mapping(schematic_path: str | Path, pcb_path: str | Path,
     ``references`` 可选。传入显式列表时按该列表比较（测试用例可构造空表），
     否则从 ``reference_path``（默认 ``pin_refs.json``）加载。
     """
+    # 畸形/缺失参照形态只计数披露（非零才进 coverage），不猜引脚功能。
+    reference_stats = {
+        "reference_rows_rejected": 0,
+        "reference_pins_dropped": 0,
+        "duplicate_reference_models": 0,
+        "reference_pins_unmatched": 0,
+        "symbol_pins_without_reference": 0,
+    }
     if references is None:
-        source_refs = _load_references(reference_path)
+        source_refs = _load_references(reference_path, reference_stats)
         reference_file = str(Path(reference_path))
     else:
         source_refs = []
         for row in references:
-            if isinstance(row, dict):
-                reference = _reference_from_row(row)
-                if reference is not None:
-                    source_refs.append(reference)
+            if not isinstance(row, dict):
+                reference_stats["reference_rows_rejected"] += 1
+                continue
+            reference = _reference_from_row(row, reference_stats)
+            if reference is None:
+                reference_stats["reference_rows_rejected"] += 1
+            else:
+                source_refs.append(reference)
         reference_file = None
 
     symbol_components = _load_schematic(schematic_path)
     pcb_components = _load_pcb_components(pcb_path)
     references_by_model = _reference_map(source_refs)
+    reference_stats["duplicate_reference_models"] = (
+        len(source_refs) - len(references_by_model))
 
     symbol_by_designator: dict[str, list[_SchematicComponent]] = {}
     pcb_by_designator: dict[str, list[_PcbComponent]] = {}
@@ -747,6 +788,15 @@ def check_pin_mapping(schematic_path: str | Path, pcb_path: str | Path,
                 },
             ))
 
+        if reference is not None:
+            symbol_numbers = {pin.number for pin in sym.pins if pin.number}
+            pad_numbers = {pad.number for pad in pcb.pads.values()
+                           if pad.number}
+            reference_stats["reference_pins_unmatched"] += len(
+                set(reference.pins) - symbol_numbers - pad_numbers)
+            reference_stats["symbol_pins_without_reference"] += len(
+                symbol_numbers - set(reference.pins))
+
         _detect_errors(sym, pcb, reference, findings)
         components.append(_component_summary(sym, pcb, reference))
 
@@ -799,6 +849,9 @@ def check_pin_mapping(schematic_path: str | Path, pcb_path: str | Path,
             "reference_entries": len(source_refs),
             "matched_components_with_reference":
                 len(components) - no_reference_count,
+            # 动态键：畸形/缺失参照形态计数，非零才出现（基线逐字节不变）。
+            **{key: value for key, value in reference_stats.items()
+               if value},
         },
     }
 
