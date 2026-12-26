@@ -949,6 +949,42 @@ def _float(value: object, default: float = 0.0) -> float:
     return out
 
 
+def _transform_angle(value: object,
+                     stats: dict[str, int] | None = None) -> float:
+    """变换角只认有限 JSON 数字（int/float，非 bool）。
+
+    ``None`` 视为未设（语料 ATTR rotation 有 null 形态），不计数；
+    字符串数字、bool、NaN/inf 等畸形值不猜角度：计数披露并回退
+    既有默认 0.0。此前 ``_float()`` 会静默接受 ``"90"`` 与
+    ``True``（当 1°）。
+    """
+    if value is None:
+        return 0.0
+    if (isinstance(value, bool) or not isinstance(value, (int, float))
+            or not math.isfinite(value)):
+        if stats is not None:
+            stats["malformed_rotation_inputs"] += 1
+        return 0.0
+    return float(value)
+
+
+def _transform_mirror(value: object,
+                      stats: dict[str, int] | None = None) -> bool:
+    """镜像只认 JSON 布尔 ``true``（与参照表严格 bool 同口径）。
+
+    ``None`` 视为未设，不计数；``"false"``/``"true"``/1/0 等畸形值
+    不猜镜像：计数披露并按非镜像处理。此前 ``bool("false")`` 为
+    True，会把非镜像器件误翻转。
+    """
+    if value is True:
+        return True
+    if value is False or value is None:
+        return False
+    if stats is not None:
+        stats["malformed_mirror_inputs"] += 1
+    return False
+
+
 def _pad_polygon(center: Point, width: float, height: float,
                  angle_deg: float) -> tuple[Point, ...]:
     """把焊盘外形近似成以中心点旋转 ``angle_deg`` 的矩形（逆时针为正）。"""
@@ -1210,7 +1246,8 @@ def _resolve_pad_link(link: _PadLink, components: dict[str, _Component],
     return None
 
 
-def _load_elements(path: str | Path) -> list:
+def _load_elements(path: str | Path,
+                   stats: dict[str, int] | None = None) -> list:
     path = Path(path)
     components: dict[str, _Component] = {}
     footprint_pads: dict[str, dict[str, _PadDef]] = {}
@@ -1234,8 +1271,14 @@ def _load_elements(path: str | Path) -> list:
             try:
                 components[component_id] = _Component(
                     x=_float(body.get("x")), y=_float(body.get("y")),
-                    angle=_float(body.get("angle", body.get("rotation", 0))),
-                    mirror=bool(body.get("isMirror", body.get("mirror", False))))
+                    # 只对回退链实际取用的值严格判定并计数，不双计：
+                    # angle 在场时 rotation 不读，isMirror 在场时
+                    # mirror 不读（既有链语义不变）。
+                    angle=_transform_angle(
+                        body.get("angle", body.get("rotation", 0)), stats),
+                    mirror=_transform_mirror(
+                        body.get("isMirror", body.get("mirror", False)),
+                        stats))
             except (TypeError, ValueError):
                 pass
             continue
@@ -1561,7 +1604,8 @@ def _anchor(geom) -> Point:
 def check_spacing(path: str | Path,
                   min_spacing: float = DEFAULT_MIN_SPACING,
                   pour_clearance: float = DEFAULT_POUR_CLEARANCE,
-                  attach_dispositions: bool = True
+                  attach_dispositions: bool = True,
+                  stats: dict[str, int] | None = None
                   ) -> list[Finding]:
     """扫描 ``path`` 的异网元素，返回 Finding 列表（按几何发现顺序）。
 
@@ -1570,8 +1614,10 @@ def check_spacing(path: str | Path,
     的几何判定上附加铜岛与 POUR 外框证据；这个附加层只写 detail 字段，
     不会通过把多标签岛屿或未解析外框改名成 WARN 来放宽阈值。
     ``attach_dispositions=False`` 可严格关闭这层附注（只做几何判定）。
+    ``stats`` 为可选 out-param，语义同 ``load_elements``（畸形变换
+    输入计数披露，旧调用签名兼容）。
     """
-    elements = _load_elements(path)
+    elements = _load_elements(path, stats)
     return scan_elements(elements, min_spacing, pour_clearance,
                          attach_dispositions=attach_dispositions)
 
@@ -1746,6 +1792,14 @@ def summarize_elements(elements: Iterable) -> dict[str, int]:
     return counts
 
 
-def load_elements(path: str | Path) -> list:
-    """公开入口：返回一份 .epcb2 里参与几何计算的元素列表（无同网配对语义）。"""
-    return _load_elements(path)
+def load_elements(path: str | Path,
+                  stats: dict[str, int] | None = None) -> list:
+    """公开入口：返回一份 .epcb2 里参与几何计算的元素列表（无同网配对语义）。
+
+    ``stats`` 为可选 out-param（NU 先例）：传入
+    ``{"malformed_rotation_inputs": 0, "malformed_mirror_inputs": 0}``
+    时，PCB COMPONENT 实际取用的 angle/rotation、isMirror/mirror
+    畸形值计数写入其中（回退既有默认、不猜几何）；不传时行为与
+    严格化前一致（畸形值同样回退默认，只是不披露计数）。
+    """
+    return _load_elements(path, stats)
