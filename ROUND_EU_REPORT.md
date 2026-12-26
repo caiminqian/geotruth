@@ -15,6 +15,23 @@ assert sorted(set(p.net for p in accident.pads)) == ["3V3", "GND", "SCL", "SDA"]
 ```
 
 ## Verification
+Command:
+
+```
+mkdir -p /dev/shm/geotruth-tmp; TMPDIR=/dev/shm/geotruth-tmp ~/workspace/.venvs/srs-server/bin/python -m pytest tests/test_kicad.py -q
+```
+
+Result: `11 passed in 0.33s`.
+
+Code commit: `9903e7d` — `test(kicad): pin inventory layer names, trace ids and pad nets exactly`.
+
+## EV proposal (verbatim, not applied)
+- In `test_accident_board_reports_foreign_net_short` add:
+  `assert [(f.kind, f.level, f.detail["clearance"]) for f in findings] == [("SPACING_VIOLATION", "HARD", 3.937), ("FOREIGN_NET_SHORT", "HARD", -15.748)]`
+- In `test_parse_inventory_counts` add:
+  `assert [(p.footprint, p.id, p.net) for p in fixed.pads] == [("SHT40-MOD-4P-2.54", "1", "3V3"), ("SHT40-MOD-4P-2.54", "2", "GND"), ("SHT40-MOD-4P-2.54", "3", "SDA"), ("SHT40-MOD-4P-2.54", "4", "SCL"), ("J1-4P-TH-2.54", "1", "GND"), ("J1-4P-TH-2.54", "2", "3V3"), ("J1-4P-TH-2.54", "3", "SDA"), ("J1-4P-TH-2.54", "4", "SCL")]`
+
+## Verification
 - Worker: `pytest tests/test_kicad.py -q` → 11 passed.
 - Coordinator independent: `pytest tests/ -q` → 188 passed (2026-12-23).
 - Code commit: `9903e7d`. Diff vs baseline: tests/test_kicad.py +4 lines only.
