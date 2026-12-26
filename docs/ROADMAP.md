@@ -67,8 +67,9 @@
 - 检查② 引脚三方映射：**v1 已落地（2026-12-11）**，`geotruth check2 <file.esch2> <file.epcb2>`。
   语料：沿用真实 Demo 工程 `tests/fixtures/demo/P1.esch2` 与
   `tests/fixtures/pcb_wired/PCB2.epcb2`（前者为原理图、后者为 PCB，均非手工合成），
-  R1/D1 两个器件按位号配对。参照：`src/geotruth/pin_refs.json` 仓内策展 2 条——
-  KT-0603R 亮 LED（1=A、2=K，极性敏感）与 0603WAF1002T5E 10 kΩ 双端对称电阻；
+  R1/D1 两个器件按位号配对。参照：`src/geotruth/pin_refs.json` 仓内策展 4 条
+  （共 6 脚）——KT-0603R 亮 LED（1=A、2=K，极性敏感）、0603WAF1002T5E
+  10 kΩ 双端对称电阻，及 Power-5V / Ground-GND 两个库内网络符号（各 1 脚）；
   v1 不在线抓取 datasheet，每条记录写明取数来源。覆盖：符号编号/名称读 ATTR
   `Pin Number` / `Pin Name`；焊盘编号读 FOOTPRINT `PAD.num`，PCB 网络读 `PAD_NET`。
   判定：编号集合不同为 `PIN_PAD_NUMBER_MISMATCH`；非对称器件的功能名与参照
@@ -79,7 +80,8 @@
   可疑；把 D1 PAD 编号 2 改成 3 时报编号集合不一致；R1 对称电阻的 1/2 互换
   不报错误；空参照表只产生 2 条 NO_REFERENCE。新增 7 项测试，与既有 18 项
   合计 25/25 通过。
-  未覆盖（同样写进 check2.py docstring 与本报告）：只覆盖 2 个策展型号，
+  未覆盖（同样写进 check2.py docstring 与本报告）：只覆盖 2 个策展实体型号
+  （另 2 条为网络符号），
   其余器件不猜引脚功能；无 BGA/异形封装专项分支与语料（只要 `PAD.num` 可读
   就按编号集合对账，不做焊盘形状/面积比对）；多单元符号不按 unit 分组，匹配
   仍以 `Designator`/`partId` 为准；符号侧网络推导只在 PIN 落在线段且该段只有
