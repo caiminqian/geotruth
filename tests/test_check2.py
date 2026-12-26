@@ -165,6 +165,24 @@ def _component(result: dict, designator: str) -> dict:
     return next(c for c in result["components"] if c["designator"] == designator)
 
 
+# Round NS：参照表形态案例的双器件参照（D1 可变、R1 固定正确），
+# 使 NO_REFERENCE 不混入形态断言。
+_R1_REFERENCE = {
+    "model": "0603WAF1002T5E", "symmetric": True,
+    "pins": {"1": "1", "2": "2"},
+}
+
+
+def _d1_reference(**overrides) -> dict:
+    row = {"model": "KT-0603R", "pins": {"1": "A", "2": "K"}}
+    row.update(overrides)
+    return row
+
+
+def _with_d1_reference(row: dict, pcb=PCB) -> dict:
+    return check_pin_mapping(SCHEMATIC, pcb, references=[row, _R1_REFERENCE])
+
+
 _EXPECTED_BASELINE_SUMMARY = {
     "matched": 2,
     "error_findings": 0,
@@ -1474,6 +1492,12 @@ def test_pin_refs_every_entry_matches_fixture_symbol_attr():
     parts = raw["parts"]
     assert len(parts) == 4
     assert len({row["model"] for row in parts}) == len(parts)
+    # Round NS 表征：4 条策展记录共 6 个引脚（2+2+1+1）；语料内无更多可实证
+    # 策展的符号型号，扩充靠形态案例钉住（见下方四个 pin_refs 形态测试），
+    # 不编造 datasheet 条目凑数。
+    assert {row["model"] for row in parts} == {
+        "KT-0603R", "0603WAF1002T5E", "Power-5V", "Ground-GND"}
+    assert sum(len(row["pins"]) for row in parts) == 6
     fixture_pins = {}
     for component in _load_schematic(SCHEMATIC):
         if component.model:
@@ -1495,6 +1519,101 @@ def test_pin_refs_every_entry_matches_fixture_symbol_attr():
     assert lcsc_none_models == {"Power-5V", "Ground-GND"}, lcsc_none_models
 
 
+def test_pin_refs_normalized_pin_forms_are_pinned():
+    # 案例 1-5：功能名大小写不敏感、编号/功能去首尾空白、整数编号键、
+    # 整数功能值、归一后编号重复后写覆盖且计数披露。
+    for pins in ({"1": "a", "2": "k"},
+                 {" 1 ": " A ", "2": "K"},
+                 {1: "A", 2: "K"}):
+        result = _with_d1_reference(_d1_reference(pins=pins))
+        assert result["findings"] == [], (pins, result["findings"])
+        assert "reference_pins_dropped" not in result["coverage"]
+    result = check_pin_mapping(SCHEMATIC, PCB, references=[
+        _d1_reference(),
+        {"model": "0603WAF1002T5E", "symmetric": True,
+         "pins": {1: 1, 2: 2}},
+    ])
+    assert result["findings"] == [], result["findings"]
+    result = _with_d1_reference(
+        _d1_reference(pins={"1": "Z", " 1 ": "A", "2": "K"}))
+    assert result["findings"] == [], result["findings"]
+    assert result["coverage"]["reference_pins_dropped"] == 1
+
+
+def test_pin_refs_disjoint_and_partial_pin_forms_are_counted_not_guessed():
+    # 案例 6-11：字母数字编号（A1/A2）、前导零（01/02）与 1/2 是不同编号，
+    # 不猜球栅/数值等价；多余参照脚、缺失参照脚、bool/空功能只计数披露。
+    for pins in ({"A1": "A", "A2": "K"}, {"01": "A", "02": "K"}):
+        result = _with_d1_reference(_d1_reference(pins=pins))
+        assert result["findings"] == [], (pins, result["findings"])
+        assert result["coverage"]["reference_pins_unmatched"] == 2
+        assert result["coverage"]["symbol_pins_without_reference"] == 2
+    result = _with_d1_reference(
+        _d1_reference(pins={"1": "A", "2": "K", "3": "X"}))
+    assert result["findings"] == [], result["findings"]
+    assert result["coverage"]["reference_pins_unmatched"] == 1
+    assert "symbol_pins_without_reference" not in result["coverage"]
+    result = _with_d1_reference(_d1_reference(pins={"1": "A"}))
+    assert result["findings"] == [], result["findings"]
+    assert result["coverage"]["symbol_pins_without_reference"] == 1
+    assert "reference_pins_unmatched" not in result["coverage"]
+    for pins in ({True: "A", "1": "A", "2": "K"},
+                 {"1": "A", "2": "K", "3": ""}):
+        result = _with_d1_reference(_d1_reference(pins=pins))
+        assert result["findings"] == [], (pins, result["findings"])
+        assert result["coverage"]["reference_pins_dropped"] == 1
+
+
+def test_pin_refs_malformed_rows_are_counted_not_silently_dropped():
+    # 案例 12-16：无型号、非 dict 行、pins 非 dict、空 pins、全空功能行
+    # 均计 reference_rows_rejected；同型号重复后写覆盖且计数。
+    malformed = [
+        {"pins": {"1": "A", "2": "K"}},
+        "not-a-row",
+        _d1_reference(pins=["1", "2"]),
+        _d1_reference(pins={}),
+    ]
+    for row in malformed:
+        result = _with_d1_reference(row)
+        assert _all_kinds(result) == ["NO_REFERENCE"], result["findings"]
+        assert result["coverage"]["reference_rows_rejected"] == 1
+        assert result["coverage"]["reference_entries"] == 1
+    result = _with_d1_reference(_d1_reference(pins={"1": "", "2": True}))
+    assert _all_kinds(result) == ["NO_REFERENCE"], result["findings"]
+    assert result["coverage"]["reference_rows_rejected"] == 1
+    assert result["coverage"]["reference_pins_dropped"] == 2
+    result = check_pin_mapping(SCHEMATIC, PCB, references=[
+        _d1_reference(pins={"1": "Z", "2": "K"}),
+        _d1_reference(),
+        _R1_REFERENCE,
+    ])
+    assert result["findings"] == [], result["findings"]
+    assert result["coverage"]["duplicate_reference_models"] == 1
+    assert result["coverage"]["reference_entries"] == 3
+
+
+def test_pin_refs_string_booleans_do_not_enable_symmetric_or_polarity():
+    # 案例 17-20：symmetric/polarity_sensitive 只认布尔 true，字符串
+    # "false" 不得启用；polarity_roles 角色名大小写不敏感，畸形 roles 不猜。
+    result = _with_d1_reference(_d1_reference(
+        pins={"1": "Z", "2": "K"}, symmetric="false"))
+    assert _error_kinds(result) == ["PIN_FUNCTION_MISMATCH"], result["findings"]
+    lines = PCB.read_text(encoding="utf-8").splitlines()
+    tmp = _write_tmp(_replace_pad_net(lines, D1_PAD_2_ID, "VCC"), ".epcb2")
+    roles = {"A": "anode", "K": "cathode"}
+    result = _with_d1_reference(_d1_reference(
+        polarity_sensitive="false", polarity_roles=roles), pcb=tmp)
+    assert result["findings"] == [], result["findings"]
+    result = _with_d1_reference(_d1_reference(
+        polarity_sensitive=True,
+        polarity_roles={"A": "Anode", "K": "Cathode"}), pcb=tmp)
+    assert _error_kinds(result) == ["POLARITY_NET_SUSPECT"], result["findings"]
+    result = _with_d1_reference(_d1_reference(
+        polarity_sensitive=True, polarity_roles=["anode", "cathode"]),
+        pcb=tmp)
+    assert result["findings"] == [], result["findings"]
+
+
 if __name__ == "__main__":
     test_baseline_is_handoff_clean()
     test_duplicate_designator_is_reported_not_silently_skipped()
@@ -1514,4 +1633,8 @@ if __name__ == "__main__":
     test_no_reference_detail_exact_kind_and_fields()
     test_cli_check2_baseline_and_usage()
     test_pin_refs_every_entry_matches_fixture_symbol_attr()
-    print("18 check2 tests passed")
+    test_pin_refs_normalized_pin_forms_are_pinned()
+    test_pin_refs_disjoint_and_partial_pin_forms_are_counted_not_guessed()
+    test_pin_refs_malformed_rows_are_counted_not_silently_dropped()
+    test_pin_refs_string_booleans_do_not_enable_symmetric_or_polarity()
+    print("22 check2 tests passed")
