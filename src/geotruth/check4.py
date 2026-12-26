@@ -99,8 +99,11 @@
   拆分/合并形态）降级为 split/merge 覆盖计数披露、不报 finding；
   弧段、region 内段、线宽不可判（非 C 光圈/未知光圈/源宽未知）或
   线宽超差、容差内多对一歧义、退化段一律计数动态披露。未映射铜皮
-  层有绘制段、该层有弧段或 step-repeat 时 MISSING 不可证明、抑制
-  并计数；无 Track 区块或源 LINE 所在层无已映射 Gerber 时只披露
+  层有绘制段、该层有弧段、或 step-repeat 块未展开（畸形/嵌套/
+  未闭合/超上限降级/跨 SR 边界续画）时 MISSING 不可证明、抑制
+  并计数（Round NQ 收窄：格式良好块内绘制段已展开实例段，
+  不再抑制；孤立 ``%SR*%`` 从不抑制，口径不变）；无 Track
+  区块或源 LINE 所在层无已映射 Gerber 时只披露
   不报。零差且零披露时报告 schema 与引入本检查前逐字一致
   （summary/track_comparison/coverage/not_covered 均不加键）。
   源弧形态（Round NJ 钉住）：仓库 fixture/corpus 无独立 ``ARC``
@@ -153,12 +156,16 @@
   Region（G36/G37）、clear 极性图元（``%LPC%``）与 step-repeat 块（``%SR%``）
   解析时显式计数并在报告中动态披露，不静默丢弃；clear
   图元不进入 pad 端点候选集。step-repeat 仅闭合、格式良好、
-  非嵌套块把块内 pad 端点按 X/Y/I/J 网格展开进 pad 对账
-  （Round NP，单块实例数 >256 或展开端点 >8192 整块降级
-  只披露）；畸形/嵌套/未闭合块只计数、块内 flash 保持基础
-  端点。``GERBER_PAD_MISSING`` 从不因 SR 抑制（展开只让真
-  实例命中）；走线 ``suppress_missing`` 仍按任一 SR 块抑制，
-  口径不变。
+  非嵌套块把块内 pad 端点（Round NP）、via 点与 track 绘制段
+  （Round NQ，弧/region 段复制后仍按弧/region 降级口径）按
+  X/Y/I/J 网格展开进各自对账（单块实例数 >256、或块内基础
+  图元总数（pad 端点+via 点+绘制段）x 实例数 >8192 时整块
+  降级只披露）；畸形/嵌套/未闭合块不展开、只计数，块内图元
+  保持基础集。``GERBER_PAD_MISSING``/``GERBER_VIA_MISSING``
+  从不因 SR 抑制（展开只让真实例命中，网格外源照常报）；
+  走线 ``suppress_missing`` 收窄为仅未展开块（畸形/嵌套/
+  未闭合/降级/跨边界续画）抑制，格式良好已展开块不再抑制。
+  region 环集与 clear 图元仍不展开、只计基础数。
 - 钻孔只与源工程实际存在的孔（通孔 + 带孔焊盘）比较；不把无钻孔文件误报成
   ``DRILL_HOLE_MISSING``。
 - BOM 的库存、价格、供应商、LCSC 编号等不参与一致性判定，只取位号集合/数量。
@@ -187,9 +194,10 @@ DEFAULT_TOLERANCE_MM = 0.01
 # 不重建弧几何、不参与对账；另补扫掠范围内的基数方向点，
 # 使 bbox 极值不依赖步长对齐。
 _ARC_BBOX_STEP_RAD = math.radians(5.0)
-# step-repeat pad 端点展开上限（Round NP）：单块实例数或展开后
-# 端点候选总数（块内基础端点数 x 实例数）超限时整块降级为
-# 只披露、不展开，计 step_repeat_expansion_downgraded_blocks。
+# step-repeat 展开上限（Round NP/NQ）：单块实例数或展开后
+# 图元总数（块内基础 pad 端点+via 点+track 绘制段之和 x
+# 实例数）超限时整块降级为只披露、不展开，
+# 计 step_repeat_expansion_downgraded_blocks。
 _STEP_REPEAT_EXPANSION_MAX_INSTANCES = 256
 _STEP_REPEAT_EXPANSION_MAX_ENDPOINTS = 8192
 
@@ -296,6 +304,16 @@ class GerberLayer:
     # downgraded、只披露不展开；畸形块内 flash 保持基础端点。
     step_repeat_expanded_endpoints: tuple[Point, ...] = ()
     step_repeat_expansion_downgraded_block_count: int = 0
+    # step-repeat via/track 展开（Round NQ）：非原点实例 via 点
+    # 与 track 绘制段直接并入 via_points / drawn_track_segments
+    # （与 pad 端点同口径参与对账、计数与 bbox），此处只存展开
+    # 数供动态披露。step_repeat_track_suppression_required 为
+    # 走线 MISSING 抑制的收窄判据：存在未展开的已开启块
+    # （畸形/嵌套/未闭合/超上限降级）或跨 SR 边界续画时为
+    # True；格式良好已展开块与孤立 %SR*% 不置位。
+    step_repeat_expanded_via_point_count: int = 0
+    step_repeat_expanded_track_segment_count: int = 0
+    step_repeat_track_suppression_required: bool = False
     # G02/G03 弧线中间采样点（Round NE）：只并入 bbox 计算，
     # 不进 pad 端点候选、counts 或 findings。
     arc_bbox_points: tuple[Point, ...] = ()
@@ -335,6 +353,12 @@ class GerberLayer:
             ),
             "step_repeat_expansion_downgraded_blocks": (
                 self.step_repeat_expansion_downgraded_block_count
+            ),
+            "step_repeat_expanded_via_points": (
+                self.step_repeat_expanded_via_point_count
+            ),
+            "step_repeat_expanded_track_segments": (
+                self.step_repeat_expanded_track_segment_count
             ),
             "outline_strokes": self.outline_stroke_count,
         }
@@ -1316,12 +1340,21 @@ def parse_gerber(text: str, path: str) -> GerberLayer:
     step_repeat_pitches_mm: list[tuple[float, float]] = []
     step_repeat_expanded_endpoints: list[Point] = []
     step_repeat_expansion_downgraded_block_count = 0
-    # 已开启未闭合的 step-repeat 块栈（Round NO/NP）：条目为
-    # (参数解析结果或 None, 是否被嵌套污染, 开块时 pad_strokes
-    # 起始下标)。实例/pitch/展开只在 %SR*% 正常闭合时入账；
-    # 嵌套使内外层一并降级，EOF 未闭合与孤立 %SR*% 计 malformed。
+    step_repeat_expanded_via_point_count = 0
+    step_repeat_expanded_track_segment_count = 0
+    step_repeat_track_suppression_required = False
+    # SR 边界后首个 track 操作的续画监视（Round NQ）：边界重置
+    # drawn_previous，若紧接着的 track 操作是 D01/modal 续画
+    # （无 D02/D03 起点），该腿起点在块外、未被记录，实例腿
+    # 不可证明，走线 MISSING 抑制保留。
+    step_repeat_track_continuation_watch = False
+    # 已开启未闭合的 step-repeat 块栈（Round NO/NP/NQ）：条目为
+    # (参数解析结果或 None, 是否被嵌套污染, 开块时 pad_strokes /
+    # via_points / drawn_track_segments 起始下标)。实例/pitch/
+    # 展开只在 %SR*% 正常闭合时入账；嵌套使内外层一并降级，
+    # EOF 未闭合与孤立 %SR*% 计 malformed。
     step_repeat_open: list[
-        tuple[tuple[int, int, float, float] | None, bool, int]
+        tuple[tuple[int, int, float, float] | None, bool, int, int, int]
     ] = []
     polarity_clear = False
     in_region = False
@@ -1352,11 +1385,13 @@ def parse_gerber(text: str, path: str) -> GerberLayer:
         # 块内 pad stroke 可按下标范围干净切分；光圈是 modal 状态，
         # 跨 SR 边界保留，不因 flush 清空。
         nonlocal current_aperture, previous, drawn_previous
+        nonlocal step_repeat_track_continuation_watch
         saved_aperture = current_aperture
         flush_stroke()
         current_aperture = saved_aperture
         previous = None
         drawn_previous = None
+        step_repeat_track_continuation_watch = True
 
     for raw_line in text.splitlines():
         line = raw_line.strip()
@@ -1381,13 +1416,21 @@ def parse_gerber(text: str, path: str) -> GerberLayer:
                 polarity_clear = line[3] == "C"
             elif line == "%SR*%":
                 # 裸 %SR*% 是块结束：格式良好且未被嵌套污染的块在此
-                # 入账实例数与 pitch，并把块内 pad 端点按网格展开
-                # （Round NP，超限整块降级只披露）；其余计 malformed、
-                # 块内 flash 保持基础端点。孤立的结束标记同样计
-                # malformed（不猜它对应哪个块）。
+                # 入账实例数与 pitch，并把块内 pad 端点/via 点/track
+                # 绘制段按网格展开（Round NP/NQ，超限整块降级只
+                # 披露、走线抑制保留）；其余计 malformed、块内图元
+                # 保持基础集、走线抑制保留。孤立的结束标记同样计
+                # malformed（不猜它对应哪个块），但从不抑制走线
+                # MISSING，口径不变。
                 flush_at_step_repeat_boundary()
                 if step_repeat_open:
-                    params, tainted, stroke_start = step_repeat_open.pop()
+                    (
+                        params,
+                        tainted,
+                        stroke_start,
+                        via_start,
+                        drawn_start,
+                    ) = step_repeat_open.pop()
                     if params is not None and not tainted:
                         repeats_x, repeats_y, step_i, step_j = params
                         instances = repeats_x * repeats_y
@@ -1396,13 +1439,21 @@ def parse_gerber(text: str, path: str) -> GerberLayer:
                         base_endpoints = GerberLayer._stroke_endpoints(
                             pad_strokes[stroke_start:]
                         )
-                        if base_endpoints and (
+                        base_via_points = via_points[via_start:]
+                        base_drawn = drawn_track_segments[drawn_start:]
+                        base_objects = (
+                            len(base_endpoints)
+                            + len(base_via_points)
+                            + len(base_drawn)
+                        )
+                        if base_objects and (
                             instances
                             > _STEP_REPEAT_EXPANSION_MAX_INSTANCES
-                            or len(base_endpoints) * instances
+                            or base_objects * instances
                             > _STEP_REPEAT_EXPANSION_MAX_ENDPOINTS
                         ):
                             step_repeat_expansion_downgraded_block_count += 1
+                            step_repeat_track_suppression_required = True
                         else:
                             for repeat_x in range(repeats_x):
                                 for repeat_y in range(repeats_y):
@@ -1417,8 +1468,49 @@ def parse_gerber(text: str, path: str) -> GerberLayer:
                                         )
                                         for point in base_endpoints
                                     )
+                                    expanded_via = [
+                                        (
+                                            point[0] + offset_x,
+                                            point[1] + offset_y,
+                                        )
+                                        for point in base_via_points
+                                    ]
+                                    via_points.extend(expanded_via)
+                                    step_repeat_expanded_via_point_count += (
+                                        len(expanded_via)
+                                    )
+                                    expanded_drawn = [
+                                        DrawnTrackSegment(
+                                            start=(
+                                                seg.start[0] + offset_x,
+                                                seg.start[1] + offset_y,
+                                            ),
+                                            end=(
+                                                seg.end[0] + offset_x,
+                                                seg.end[1] + offset_y,
+                                            ),
+                                            aperture=seg.aperture,
+                                            arc=seg.arc,
+                                            region=seg.region,
+                                            center_offset=(
+                                                seg.center_offset
+                                            ),
+                                            clockwise=seg.clockwise,
+                                            single_quadrant=(
+                                                seg.single_quadrant
+                                            ),
+                                        )
+                                        for seg in base_drawn
+                                    ]
+                                    drawn_track_segments.extend(
+                                        expanded_drawn
+                                    )
+                                    step_repeat_expanded_track_segment_count += len(
+                                        expanded_drawn
+                                    )
                     else:
                         step_repeat_malformed_block_count += 1
+                        step_repeat_track_suppression_required = True
                 else:
                     step_repeat_malformed_block_count += 1
             elif line.startswith("%SR"):
@@ -1429,14 +1521,22 @@ def parse_gerber(text: str, path: str) -> GerberLayer:
                 nested = bool(step_repeat_open)
                 if nested:
                     step_repeat_open = [
-                        (params, True, stroke_start)
-                        for params, _, stroke_start in step_repeat_open
+                        (params, True, stroke_start, via_start, drawn_start)
+                        for (
+                            params,
+                            _,
+                            stroke_start,
+                            via_start,
+                            drawn_start,
+                        ) in step_repeat_open
                     ]
                 step_repeat_open.append(
                     (
                         _parse_step_repeat_params(line, decimals, units),
                         nested,
                         len(pad_strokes),
+                        len(via_points),
+                        len(drawn_track_segments),
                     )
                 )
             else:
@@ -1629,6 +1729,15 @@ def parse_gerber(text: str, path: str) -> GerberLayer:
                 # 绘制段（Round NH）：只有 D01/modal 操作成段；
                 # D02 跳转与 D03 flash 只更新当前点，不成段——
                 # legacy track_segments 的 D02 幻影段不进对账。
+                nonlocal step_repeat_track_continuation_watch
+                nonlocal step_repeat_track_suppression_required
+                if step_repeat_track_continuation_watch:
+                    # SR 边界后首个 track 操作（Round NQ）：D02/D03
+                    # 给出块内起点，展开可证明；D01/modal 续画的
+                    # 起点在块外、该腿未记录，抑制保留。
+                    if operation not in (2, 3):
+                        step_repeat_track_suppression_required = True
+                    step_repeat_track_continuation_watch = False
                 if operation in (2, 3):
                     drawn_previous = point
                 else:
@@ -1742,8 +1851,11 @@ def parse_gerber(text: str, path: str) -> GerberLayer:
         )
         clear_region_rings = None
         clear_region_arc_edges = []
-    # EOF 仍未闭合的 step-repeat 块：计 malformed，不披露参数。
+    # EOF 仍未闭合的 step-repeat 块：计 malformed，不披露参数，
+    # 块内图元未展开，走线 MISSING 抑制保留（Round NQ）。
     step_repeat_malformed_block_count += len(step_repeat_open)
+    if step_repeat_open:
+        step_repeat_track_suppression_required = True
     flush_stroke()
     return GerberLayer(
         path=path,
@@ -1775,6 +1887,15 @@ def parse_gerber(text: str, path: str) -> GerberLayer:
         ),
         step_repeat_expansion_downgraded_block_count=(
             step_repeat_expansion_downgraded_block_count
+        ),
+        step_repeat_expanded_via_point_count=(
+            step_repeat_expanded_via_point_count
+        ),
+        step_repeat_expanded_track_segment_count=(
+            step_repeat_expanded_track_segment_count
+        ),
+        step_repeat_track_suppression_required=(
+            step_repeat_track_suppression_required
         ),
         arc_bbox_points=tuple(arc_bbox_points),
     )
@@ -2112,6 +2233,11 @@ def _top_layer_summary(layer: GerberLayer | None) -> dict[str, object]:
     points: list[Point] = list(layer.pad_endpoints) + list(layer.via_points)
     for first, second in layer.track_segments:
         points.extend((first, second))
+    # 绘制段端点本就是 legacy 段端点的子集（零差 bbox 不变）；
+    # step-repeat 展开实例段（Round NQ）只在 drawn 集里，
+    # 其端点须进 bbox，legacy 计数口径不变。
+    for segment in layer.drawn_track_segments:
+        points.extend((segment.start, segment.end))
     # 弧线中间采样点只进 bbox（Round NE），counts 不含采样点。
     points.extend(layer.arc_bbox_points)
     summary: dict[str, object] = {
@@ -2656,8 +2782,10 @@ def _match_track_segments(
 
     layers 为 (Gerber 层, 源 layerId, 层标签)。段集双向匹配；
     残余段被对方共线并集覆盖时按拆分/合并降级披露。弧段、region
-    内段不参与段匹配；未映射层有绘制段、该层有弧段或 step-repeat
-    时 MISSING 不可证明、抑制并计数。零差且零披露时 notes=None，
+    内段不参与段匹配；未映射层有绘制段、该层有弧段、或
+    step-repeat 块未展开（畸形/嵌套/未闭合/降级/跨边界续画，
+    Round NQ）时 MISSING 不可证明、抑制并计数；格式良好块内
+    绘制段已展开实例段，不再抑制。零差且零披露时 notes=None，
     报告 schema 不加键。
     """
     if not layers:
@@ -2805,7 +2933,7 @@ def _match_track_segments(
         suppress_missing = bool(
             unmapped_track_segment_count
             or arc_segments
-            or layer.step_repeat_block_count
+            or layer.step_repeat_track_suppression_required
         )
         for source_index, line in enumerate(source):
             if source_index in matched_gerber_for_source:
@@ -3928,6 +4056,16 @@ def _coverage(package: dict, bom_info: dict | None,
                     f", {totals['step_repeat_expanded_endpoints']} "
                     "expanded pad endpoint(s) reconciled"
                 )
+            if totals.get("step_repeat_expanded_via_points"):
+                part += (
+                    f", {totals['step_repeat_expanded_via_points']} "
+                    "expanded via point(s) reconciled"
+                )
+            if totals.get("step_repeat_expanded_track_segments"):
+                part += (
+                    f", {totals['step_repeat_expanded_track_segments']} "
+                    "expanded track segment(s) reconciled"
+                )
             if totals.get("step_repeat_expansion_downgraded_blocks"):
                 part += (
                     f", {totals['step_repeat_expansion_downgraded_blocks']} "
@@ -4495,11 +4633,25 @@ def check_production(
             f"本包铜皮层包含 {totals['step_repeat_blocks']} 个 step-repeat 块"
             "（%SR%），已计数"
         )
+        expanded_parts = []
         if totals.get("step_repeat_expanded_endpoints"):
+            expanded_parts.append(
+                f"pad 端点 {totals['step_repeat_expanded_endpoints']} 个"
+            )
+        if totals.get("step_repeat_expanded_via_points"):
+            expanded_parts.append(
+                f"via 点 {totals['step_repeat_expanded_via_points']} 个"
+            )
+        if totals.get("step_repeat_expanded_track_segments"):
+            expanded_parts.append(
+                "track 绘制段 "
+                f"{totals['step_repeat_expanded_track_segments']} 条"
+            )
+        if expanded_parts:
             line += (
-                f"；块内 pad 端点已展开 "
-                f"{totals['step_repeat_expanded_endpoints']} 个实例端点"
-                "参与 pad 对账（其余图元未展开）"
+                "；块内图元已展开实例参与对账（"
+                + "、".join(expanded_parts)
+                + "；region/clear 图元未展开）"
             )
         else:
             line += "、重复实例未展开对账"
