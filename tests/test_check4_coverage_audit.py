@@ -1,0 +1,319 @@
+"""Round NA：check4 arc / pour / irregular 覆盖审计（特征化测试）。
+
+本文件只固化 check4 的**当前实际行为**，不要求修复。每条用例在注释中标明
+「缺口」（应有行为与实际行为不一致）或「正确覆盖」（实际行为符合声明口径）。
+check4 的声明口径见 src/geotruth/check4.py 模块 docstring 与报告 not_covered：
+G02/G03 圆弧不按曲线重建、FILL/POUR 不折长条、异形 pad 不按 outline 比较。
+审计问题是：这些未覆盖项在解析层到底是「干净地跳过」，还是「被误读成别的
+几何」（误读会污染 counts/bbox，甚至产生假 finding 或掩盖真 finding）。
+
+运行：python -m pytest tests/test_check4_coverage_audit.py -q
+"""
+
+import shutil
+import sys
+import tempfile
+import zipfile
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
+
+from geotruth.check4 import check_production, parse_gerber, _top_layer_summary
+
+
+PRODUCTION = Path(__file__).parent / "fixtures" / "production"
+PCB = Path(__file__).parent / "fixtures" / "pcb_wired" / "PCB2.epcb2"
+
+HEADER = (
+    "G04 Layer: TopLayer*\n"
+    "%FSLAX45Y45*%\n"
+    "%MOMM*%\n"
+    "%ADD10R,0.8X0.8*%\n"
+    "%ADD13C,0.254*%\n"
+)
+
+
+def _layer(body: str):
+    return parse_gerber(HEADER + body, "probe.gtl")
+
+
+def _mutated_result(transform) -> dict:
+    """复制真实生产包、改写顶层 Gerber 后跑完整 check4。"""
+    pack = Path(tempfile.mkdtemp(prefix="geotruth-na-")) / "production"
+    shutil.copytree(PRODUCTION, pack)
+    try:
+        archive_path = pack / "Gerber_cli-demo.zip"
+        with zipfile.ZipFile(archive_path) as source:
+            entries = [(info, source.read(info.filename))
+                       for info in source.infolist()]
+        with zipfile.ZipFile(archive_path, "w", zipfile.ZIP_DEFLATED) as target:
+            for info, data in entries:
+                if info.filename == "Gerber_TopLayer.GTL":
+                    data = transform(data.decode("latin-1")).encode("latin-1")
+                target.writestr(info, data)
+        return check_production(pack, PCB)
+    finally:
+        shutil.rmtree(pack.parent, ignore_errors=True)
+
+
+# ---------------------------------------------------------------------------
+# arc（G02/G03）
+# ---------------------------------------------------------------------------
+
+def test_arc_track_is_chord_approximated_and_bulge_lost():
+    # 缺口（已声明未覆盖，但误读为直线）：半圆弧 (0,0)->(2,0) 圆心 (1,0)，
+    # 弧顶 y=+1。实际只记一条弦段，bbox 的 ymax=0，弧的隆起完全丢失；
+    # 任何只看 counts/bbox 的下游都会把弧当直线。
+    layer = _layer(
+        "G04 Track Start*\nG54D13*\n"
+        "G01X0Y0D02*\n"
+        "G03X200000Y0I100000J0D01*\n"
+        "G04 Track End*\nM02*\n"
+    )
+    assert layer.track_segments == (((0.0, 0.0), (2.0, 0.0)),)
+    assert _top_layer_summary(layer)["bbox_mm"] == [0.0, 0.0, 2.0, 0.0]
+
+
+def test_arc_in_pad_section_endpoints_only():
+    # 缺口（同上）：Pad 区段内的弧只贡献首尾两端点，弧形本身不进入对账；
+    # 端点恰与焊盘中心重合时弧形焊盘会被判 matched，形状差异不可见。
+    layer = _layer(
+        "G04 Pad Start*\nG54D10*\n"
+        "G01X0Y0D02*\n"
+        "G02X200000Y0I100000J0D01*\n"
+        "G04 Pad End*\nM02*\n"
+    )
+    assert layer.pad_endpoints == [(0.0, 0.0), (2.0, 0.0)]
+
+
+def test_injected_arc_track_produces_no_finding():
+    # 缺口（端到端）：往真实生产包顶层注入一条远离板区的弧走线，
+    # track_segments 9->10、bbox 扩到 (90,90)，但 findings 仍为 0——
+    # 走线几何（直线或弧）从不与源工程对账，只计数。
+    result = _mutated_result(
+        lambda t: t.replace(
+            "G04 Track End*",
+            "G03X9000000Y9000000I100000J0D01*\nG04 Track End*",
+        )
+    )
+    assert result["summary"]["total_findings"] == 0
+    assert result["top_layer"]["counts"]["track_segments"] == 10
+    assert result["top_layer"]["bbox_mm"] == [0.254, -6.604, 90.0, 90.0]
+
+
+# ---------------------------------------------------------------------------
+# pour / region（G36/G37、Polygon Model）
+# ---------------------------------------------------------------------------
+
+def test_standalone_pour_region_is_silently_dropped():
+    # 缺口（已声明未覆盖，且静默）：无区段注释的 G36/G37 浇铜多边形
+    # (0,0)-(5,5) 被整段丢弃——counts 全 0、bbox 为 None，报告里除
+    # not_covered 的静态文案外没有任何「本包含浇铜」的痕迹，
+    # 浇铜缺失/多余/移位都不可检。
+    layer = _layer(
+        "G36*\n"
+        "G01X0Y0D02*\nG01X500000Y0D01*\nG01X500000Y500000D01*\n"
+        "G01X0Y500000D01*\nG01X0Y0D01*\n"
+        "G37*\nM02*\n"
+    )
+    summary = _top_layer_summary(layer)
+    assert summary["counts"] == {
+        "pad_strokes": 0, "pad_endpoints": 0,
+        "via_points": 0, "track_segments": 0,
+    }
+    assert summary["bbox_mm"] is None
+
+
+def test_polygon_model_pour_is_silently_dropped():
+    # 缺口（同上）：EasyEDA 风格的 Polygon Model 区段被识别为 polygon
+    # 区段后整段丢弃，行为与无注释 region 一致——干净跳过、无计数。
+    layer = _layer(
+        "G04 Polygon Model Start*\nG36*\n"
+        "G01X0Y0D02*\nG01X500000Y0D01*\nG01X500000Y500000D01*\n"
+        "G01X0Y0D01*\nG37*\n"
+        "G04 Polygon Model End*\nM02*\n"
+    )
+    summary = _top_layer_summary(layer)
+    assert summary["counts"]["track_segments"] == 0
+    assert summary["counts"]["pad_strokes"] == 0
+    assert summary["bbox_mm"] is None
+
+
+def test_region_inside_track_section_is_misread_as_tracks():
+    # 缺口（误读，比静默丢弃更差）：若 region 出现在 Track 区段内
+    # （导出器区段划分不同即可发生），多边形边被记成 3 条 track_segments，
+    # 污染走线计数与 bbox，且与真走线不可区分。
+    layer = _layer(
+        "G04 Track Start*\nG54D13*\nG36*\n"
+        "G01X0Y0D02*\nG01X500000Y0D01*\nG01X500000Y500000D01*\n"
+        "G01X0Y0D01*\nG37*\n"
+        "G04 Track End*\nM02*\n"
+    )
+    assert layer.track_segments == (
+        ((0.0, 0.0), (5.0, 0.0)),
+        ((5.0, 0.0), (5.0, 5.0)),
+        ((5.0, 5.0), (0.0, 0.0)),
+    )
+
+
+def test_injected_pour_region_produces_no_finding():
+    # 缺口（端到端）：往真实生产包注入 90x90mm 浇铜 region，
+    # counts/bbox/findings 与基线逐项相同——浇铜完全不可见。
+    result = _mutated_result(
+        lambda t: t.replace(
+            "M02*",
+            "G36*\nG01X0Y0D02*\nG01X9000000Y0D01*\n"
+            "G01X9000000Y9000000D01*\nG01X0Y0D01*\nG37*\nM02*",
+        )
+    )
+    assert result["summary"]["total_findings"] == 0
+    assert result["top_layer"]["counts"] == {
+        "pad_strokes": 2, "pad_endpoints": 4,
+        "via_points": 1, "track_segments": 9,
+    }
+    assert result["top_layer"]["bbox_mm"] == [0.254, -6.604, 6.35, -4.699]
+
+
+# ---------------------------------------------------------------------------
+# irregular pad / 多点 stroke
+# ---------------------------------------------------------------------------
+
+def test_closed_irregular_pad_outline_collapses_to_one_corner():
+    # 缺口（误读）：闭合五边形异形焊盘轮廓在 Pad 区段内只取首尾点，
+    # 首尾同为 (0,0) 一个角点；bbox 塌缩为单点。匹配时去重后只剩
+    # 1 个候选角点，真正的焊盘中心不在候选集里。
+    layer = _layer(
+        "G04 Pad Start*\nG54D10*\n"
+        "G01X0Y0D02*\nG01X100000Y0D01*\nG01X150000Y80000D01*\n"
+        "G01X50000Y120000D01*\nG01X-50000Y80000D01*\nG01X0Y0D01*\n"
+        "G04 Pad End*\nM02*\n"
+    )
+    assert layer.pad_endpoints == [(0.0, 0.0), (0.0, 0.0)]
+    assert _top_layer_summary(layer)["bbox_mm"] == [0.0, 0.0, 0.0, 0.0]
+
+
+def test_open_pad_stroke_interior_points_ignored():
+    # 缺口（近似）：3 点开放 pad stroke 的中间点 (1, 0.5) 被丢弃，
+    # 只剩两端点参与对账；多焊脚/异形 pad 的中间焊脚不可见。
+    layer = _layer(
+        "G04 Pad Start*\nG54D10*\n"
+        "G01X0Y0D03*\nG01X100000Y50000D03*\nG01X200000Y0D03*\n"
+        "G04 Pad End*\nM02*\n"
+    )
+    assert layer.pad_endpoints == [(0.0, 0.0), (2.0, 0.0)]
+
+
+def test_irregular_closed_pad_causes_false_missing():
+    # 缺口（端到端假阳性）：把 D1 的两焊盘 flash 换成一条闭合三角轮廓
+    # （首顶点恰在 D1 pad2 中心），结果 1 条 GERBER_PAD_MISSING、
+    # 0 条 EXTRA——轮廓式导出的异形焊盘会被误报缺焊盘，
+    # 而非如实报「outline 格式未覆盖」。
+    def irregular(text: str) -> str:
+        return text.replace(
+            "G54D10*\nG01X449956Y-582807D03*\nG01X599968Y-582807D03*",
+            "G54D10*\nG01X449956Y-582807D02*\nG01X499956Y-582807D01*\n"
+            "G01X549956Y-532807D01*\nG01X449956Y-582807D01*",
+        )
+
+    result = _mutated_result(irregular)
+    kinds = [f["kind"] for f in result["findings"]]
+    assert kinds == ["GERBER_PAD_MISSING"]
+    assert result["summary"]["gerber_pad_missing"] == 1
+    assert result["summary"]["gerber_pad_extra"] == 0
+
+
+# ---------------------------------------------------------------------------
+# 相邻几何缺口（审计中顺带实证）
+# ---------------------------------------------------------------------------
+
+def test_modal_coordinate_lines_are_dropped():
+    # 缺口（解析）：Gerber 允许省略未变轴（modal 坐标）。只带 X 或只带 Y
+    # 的行被整行丢弃，(0,0)->(1,0)->(1,1)->(2,1) 的折线被记成
+    # 一条 (0,0)->(2,1) 斜线——几何被静默改写，其他导出器的
+    # arc/track/pour 只要用 modal 写法就会中招。
+    layer = _layer(
+        "G04 Track Start*\nG54D13*\n"
+        "G01X0Y0D02*\n"
+        "G01X100000D01*\n"
+        "G01Y100000D01*\n"
+        "G01X200000Y100000D01*\n"
+        "G04 Track End*\nM02*\n"
+    )
+    assert layer.track_segments == (((0.0, 0.0), (2.0, 1.0)),)
+
+
+def test_clear_polarity_pad_is_counted_as_copper():
+    # 缺口（误读）：%LPC*% 清除极性（浇铜挖空/keepout 常用）被忽略，
+    # clear 的 flash 仍记为 pad 端点候选，会产生假 GERBER_PAD_EXTRA。
+    layer = _layer(
+        "G04 Pad Start*\n%LPC*%\nG54D10*\n"
+        "G01X300000Y300000D03*\n%LPD*%\n"
+        "G04 Pad End*\nM02*\n"
+    )
+    assert layer.pad_endpoints == [(3.0, 3.0)]
+
+
+def test_step_repeat_is_not_expanded():
+    # 缺口（静默）：%SR% 步进重复 2x2 只记 1 个 pad 端点，
+    # 其余 3 个重复实例不展开——阵列式导出会假报 GERBER_PAD_MISSING。
+    layer = _layer(
+        "%SRX2Y2I100000J100000*%\n"
+        "G04 Pad Start*\nG54D10*\nG01X0Y0D03*\nG04 Pad End*\n"
+        "%SR*%\nM02*\n"
+    )
+    assert layer.pad_endpoints == [(0.0, 0.0)]
+
+
+def test_aperture_macro_definition_ignored_but_name_kept():
+    # 部分覆盖：%AM% 宏定义被忽略，宏光圈只记名字与参数串；
+    # 异形焊盘的实际轮廓（宏原语）不进入任何对账。
+    layer = parse_gerber(
+        HEADER
+        + "%AMRoundRect*0,1,1,1,0,0,0*%\n%ADD15RoundRect,1X2*%\n"
+        + "G04 Pad Start*\nG54D15*\nG01X0Y0D03*\nG04 Pad End*\nM02*\n",
+        "probe.gtl",
+    )
+    assert layer.apertures[15] == {"shape": "RoundRect", "raw": "1X2"}
+    assert layer.pad_endpoints == [(0.0, 0.0)]
+
+
+def test_aperture_size_change_produces_no_finding():
+    # 缺口（端到端）：D10 光圈 0.8x0.8 改成 8x8（10 倍），findings 仍 0。
+    # 源焊盘 width_mm/height_mm 已加载但从不与光圈尺寸比较，
+    # 焊盘尺寸错误不可检。
+    result = _mutated_result(
+        lambda t: t.replace("%ADD10R,0.8X0.8*%", "%ADD10R,8X8*%")
+    )
+    assert result["summary"]["total_findings"] == 0
+    assert result["top_layer"]["apertures"]["10"] == {
+        "shape": "R", "raw": "8X8",
+    }
+
+
+def test_deleted_tracks_and_moved_via_produce_no_finding():
+    # 缺口（端到端）：删光全部走线、或把 Gerber 过孔挪 4mm，
+    # findings 均为 0——track/via 只计数进 counts/bbox，
+    # 从不与源工程对账（过孔仅靠钻孔文件间接覆盖）。
+    no_tracks = _mutated_result(
+        lambda t: t.split("G04 Track Start*")[0] + "M02*\n"
+    )
+    assert no_tracks["summary"]["total_findings"] == 0
+    assert no_tracks["top_layer"]["counts"]["track_segments"] == 0
+
+    moved_via = _mutated_result(
+        lambda t: t.replace(
+            "G01X508000Y-469900D03*", "G01X908000Y-469900D03*"
+        )
+    )
+    assert moved_via["summary"]["total_findings"] == 0
+    assert moved_via["top_layer"]["bbox_mm"] == [0.254, -6.604, 9.08, -4.699]
+
+
+def test_not_covered_declares_arc_pour_irregular():
+    # 正确覆盖（声明层）：报告 not_covered 如实声明三类未覆盖，
+    # 使用者不会把「0 findings」误读为弧/浇铜/异形已验证。
+    result = check_production(PRODUCTION, PCB)
+    joined = "\n".join(result["not_covered"])
+    assert "G02/G03" in joined
+    assert "FILL/POUR" in joined
+    assert "异形" in joined
