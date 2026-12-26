@@ -1,12 +1,13 @@
 # FOREIGN_LT4_LEDGER — foreign-net <4 mil findings clustering ledger
 
-Date: 2026-12-20
-Generator: `tools/foreign_lt4_ledger.py`; machine-readable output: `reports/foreign-lt4-20261220.json`.
+Date: 2026-12-20 (headline sync 2026-12-26 after Round MY dedup)
+Generator: `tools/foreign_lt4_ledger.py`; machine-readable output: `reports/foreign-lt4-20261220.json` (pre-dedup snapshot).
 
 ## Scope and method
 
 - Corpus: 15 real boards from `corpus-files/*.epru`; thresholds kept at defaults `min_spacing=6.0 mil`, `pour_clearance=6.0 mil` (no tuning).
 - Finding set: HARD findings with `disposition == foreign_net_hard` and `clearance < 4.0 mil`; band boundaries are reporting-only cut points in `check3.summarize_spacing_bands`.
+- **Post-dedup headline (Round MY, 2026-12-26)**: check3 emission-time dedup (`ea9c803`) reduces the current `<4 mil` foreign finding set to **224 distinct geometric pairs**; **26 duplicate emissions removed** (pre-dedup 250). The cluster summary and full 250-finding ledger below are retained as **pre-dedup** evidence.
 - Element identity (clustering): `(board, kind, primitive_id, net, center)`. Repeated ("hub") element = element appearing in >= 2 of the selected findings; a repeat threshold of 2 is a descriptive clustering rule, not a spacing/verdict threshold.
 - Clusters: connected components of findings under shared element identity. Cluster IDs are ordered by size descending, then board. Isolated pairs are single-finding components.
 - Geometric-pair identity ignores `primitive_id` (keeps board, kinds, nets, centers, layers, clearance) to expose duplicate emissions from repeated source records or coincident pad ids.
@@ -17,20 +18,20 @@ Generator: `tools/foreign_lt4_ledger.py`; machine-readable output: `reports/fore
 |---|---:|
 | Boards | 15 |
 | Elements | 51776 |
-| Findings | 41292 |
-| raw HARD / dispositioned HARD | 24100 / 24100 |
-| `foreign_net_hard` | 2377 |
-| `multi_label_island_review` | 19798 |
-| `multi_label_island__pour_outline_review` | 1925 |
-| WARN (`pour_clearance_assumed_warn`) | 17192 |
-| all-class `FOREIGN_NET_SHORT` (HARD / all) | 8719 / 25911 |
-| foreign bands: `<4` / `4–6` / `>6` | 250 / 2127 / 0 |
+| Findings | 40225 |
+| raw HARD / dispositioned HARD | 23349 / 23349 |
+| `foreign_net_hard` | 2333 |
+| `multi_label_island_review` | 19149 |
+| `multi_label_island__pour_outline_review` | 1867 |
+| WARN (`pour_clearance_assumed_warn`) | 16876 |
+| all-class `FOREIGN_NET_SHORT` (HARD / all) | 8170 / 25046 |
+| foreign bands: `<4` / `4–6` / `>6` | 224 / 2109 / 0 |
 | foreign `FOREIGN_NET_SHORT` | 0 |
-| Selected `<4 mil` foreign findings | 250 |
+| Selected `<4 mil` foreign findings | 224 distinct / 26 duplicates removed |
 
-All selected findings are `SPACING_VIOLATION` with positive clearance (min 0.001 mil, max 3.993 mil); none is a zero-clearance contact and no threshold was changed.
+All selected findings are `SPACING_VIOLATION` with positive clearance (min 0.001 mil); none is a zero-clearance contact and no threshold was changed. Round MY dedup removed 26 duplicate emissions (250 -> 224 distinct).
 
-### Per-board selected `<4 mil` counts
+### Per-board selected `<4 mil` counts (pre-dedup, 250 emissions)
 
 | Board | foreign_net_hard | <4 mil |
 |---|---:|---:|
@@ -50,7 +51,7 @@ All selected findings are `SPACING_VIOLATION` with positive clearance (min 0.001
 | `stm32f103c8t6.epru` | 36 | 6 |
 | `tiankongxing-screen-2L.epru` | 7 | 0 |
 
-## 2. Cluster summary
+## 2. Cluster summary (pre-dedup, 250 emissions)
 
 - Total clusters: **125** (56 multi-finding + 69 isolated pairs).
 - Findings covered by multi-finding clusters: **181**; isolated findings: **69**.
@@ -125,7 +126,7 @@ All selected findings are `SPACING_VIOLATION` with positive clearance (min 0.001
 | C055 | `logicpi-z1-2L.epru` | 2 | 2 | PAD-PAD | 3.856–3.856 | PAD:$1N7410@-1014.766,-2827.218[2/2] | **SINGLE_HUB_FANOUT** — single repeated PAD element $1N7410@(-1014.766,-2827.218) against 2 distinct partners |
 | C056 | `lushanpai-k230-6L.epru` | 2 | 2 | LINE-PAD | 3.415–3.415 | LINE:CAM0_SDA@771.884,952.143[2/2] | **SINGLE_HUB_FANOUT** — single repeated LINE element CAM0_SDA@(771.884,952.143) against 2 distinct partners |
 
-## 3. Duplicate-geometry evidence (excess emissions)
+## 3. Duplicate-geometry evidence (excess emissions, pre-dedup)
 
 | Board | Multiplicity | Geometry pair (kind:net@center) | Clearance mil | primitive_id evidence |
 |---|---:|---|---:|---|
@@ -146,7 +147,7 @@ All selected findings are `SPACING_VIOLATION` with positive clearance (min 0.001
 | `bk7258-4L.epru` | 2x | PAD:P52@508.713,687.81 vs VIA:GND@516.3,715.0 | 0.615 | 2 distinct primitive_id pairs at identical geometry |
 | `bk7258-4L.epru` | 2x | PAD:P54@650.443,687.81 vs VIA:GND@664.0,715.4 | 1.015 | 2 distinct primitive_id pairs at identical geometry |
 
-## 4. Isolated-pair aggregate (69 single-finding pairs)
+## 4. Isolated-pair aggregate (69 single-finding pairs, pre-dedup)
 
 | Board | Kind pair | Count | Clearance mil (min–max) |
 |---|---|---:|---|
@@ -180,7 +181,7 @@ All selected findings are `SPACING_VIOLATION` with positive clearance (min 0.001
 | `stm32f103c8t6.epru` | LINE-PAD | 2 | 2.149–3.032 |
 | `stm32f103c8t6.epru` | LINE-POUR | 1 | 0.132–0.132 |
 
-## 5. Full 250-finding ledger
+## 5. Full 250-finding ledger (pre-dedup)
 
 Sorted by cluster ID then clearance. `clearance` is the copper-envelope distance stored by check3 (3 decimals); all rows are HARD `foreign_net_hard` `SPACING_VIOLATION`.
 
@@ -440,7 +441,7 @@ Sorted by cluster ID then clearance. `clearance` is the copper-envelope distance
 ## 6. Boundaries
 
 - No threshold tuning: `min_spacing=6.0`, `pour_clearance=6.0`, and the `<4 mil` cut are unchanged reporting/selection rules only.
-- All 250 findings are positive-clearance `SPACING_VIOLATION`; `confirmed short` remains 0 and this ledger does not upgrade any finding to confirmed.
+- In the pre-dedup 250-finding ledger all rows are positive-clearance `SPACING_VIOLATION`; post-dedup current emissions are 224 distinct geometric pairs. `confirmed short` remains 0 and this ledger does not upgrade any finding to confirmed.
 - Clustering is board-local (no cross-board element sharing); duplicate geometry is reported as count-inflation evidence, not used to delete or downgrade findings.
-- `FOREIGN_NET_SHORT` remains 0 inside `foreign_net_hard`; all-class SHORT 8,719 HARD comes from other disposition classes (unchanged).
+- `FOREIGN_NET_SHORT` remains 0 inside `foreign_net_hard`; post-dedup all-class SHORT 8,170 HARD comes from other disposition classes (pre-dedup 8,719).
 
