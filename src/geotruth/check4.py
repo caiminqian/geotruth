@@ -122,6 +122,25 @@ class GerberLayer:
     clear_primitive_count: int = 0
     step_repeat_block_count: int = 0
 
+    @staticmethod
+    def _is_outline_stroke(stroke: _Stroke) -> bool:
+        """闭合/多点 pad stroke 是 outline 形态，不是两焊脚开放连线。
+
+        点数 >2（多点/轮廓），或 2 点首尾重合（闭合/退化轮廓）时，
+        端点是轮廓角点而非焊盘中心（Round ND，NA S1-1/S2-10）。
+        单点 flash 与两点开放 stroke 是当前语料的正常形态，不在此列。
+        """
+        return stroke.n > 2 or (
+            stroke.n == 2 and stroke.point(0) == stroke.point(1)
+        )
+
+    @property
+    def outline_stroke_count(self) -> int:
+        """降级为未覆盖计数的闭合/多点 pad stroke 数。"""
+        return sum(
+            1 for stroke in self.pad_strokes if self._is_outline_stroke(stroke)
+        )
+
     @property
     def unreconciled_counts(self) -> dict[str, int]:
         """非零的未对账图元计数；全零时为空 dict（报告不加动态文案）。"""
@@ -129,6 +148,7 @@ class GerberLayer:
             "regions": self.region_count,
             "clear_primitives": self.clear_primitive_count,
             "step_repeat_blocks": self.step_repeat_block_count,
+            "outline_strokes": self.outline_stroke_count,
         }
         return {key: value for key, value in counts.items() if value}
 
@@ -136,7 +156,9 @@ class GerberLayer:
     def pad_endpoints(self) -> list[Point]:
         out: list[Point] = []
         for stroke in self.pad_strokes:
-            if stroke.n == 0:
+            if stroke.n == 0 or self._is_outline_stroke(stroke):
+                # outline stroke 端点不作焊盘中心候选，改计入
+                # outline_strokes_uncovered 并在报告动态披露。
                 continue
             out.append(stroke.point(0))
             if stroke.n > 1:
@@ -1082,7 +1104,7 @@ def _top_layer_summary(layer: GerberLayer | None) -> dict[str, object]:
         "bbox_mm": _bbox(points),
     }
     if layer.unreconciled_counts:
-        # 仅在包内确有 region/clear/step-repeat 时出现，避免无此类
+        # 仅在包内确有 region/clear/step-repeat/outline stroke 时出现，避免无此类
         # 图元的包报告 schema 无谓变化；出现即表示已计数、未对账。
         summary["unreconciled_counts"] = layer.unreconciled_counts
     return summary
@@ -1131,6 +1153,9 @@ def _match_pad_endpoints(
         "pad_endpoint_count": len(layer.pad_endpoints),
         "source_pad_count": len(layer_pads),
     }
+    if layer.outline_stroke_count:
+        # 仅在确有闭合/多点 pad stroke 时出现，零计数时 schema 不变。
+        pad_notes["outline_strokes_uncovered"] = layer.outline_stroke_count
     if not layer.pad_section_present or not layer.pad_strokes:
         if not layer_pads:
             return (
@@ -1302,6 +1327,11 @@ def _coverage(package: dict, bom_info: dict | None,
             parts.append(
                 f"{totals['step_repeat_blocks']} step-repeat block(s)"
             )
+        if totals.get("outline_strokes"):
+            parts.append(
+                f"{totals['outline_strokes']} closed/multi-point "
+                "pad outline stroke(s)"
+            )
         coverage["gerber_unreconciled_primitives"] = (
             "package contains " + ", ".join(parts) + ", counted but not reconciled"
         )
@@ -1361,6 +1391,10 @@ def check_production(
                 "reason": reason,
                 "source_pad_count": 0,
             }
+            if layer.outline_stroke_count:
+                layer_info["pad_comparison"]["outline_strokes_uncovered"] = (
+                    layer.outline_stroke_count
+                )
             if is_top_entry:
                 top_pad_notes = layer_info["pad_comparison"]
                 top_handled = True
@@ -1577,6 +1611,12 @@ def check_production(
         not_covered.append(
             f"本包铜皮层包含 {totals['step_repeat_blocks']} 个 step-repeat 块"
             "（%SR%），已计数、重复实例未展开对账"
+        )
+    if totals.get("outline_strokes"):
+        not_covered.append(
+            f"本包铜皮层包含 {totals['outline_strokes']} 条闭合/多点 "
+            "pad outline stroke，已计数、未做几何对账"
+            "（端点不作焊盘中心候选）"
         )
     if top is None:
         not_covered.append("没有找到顶层铜皮 Gerber，焊盘级对账未执行")
