@@ -556,6 +556,8 @@ def parse_gerber(text: str, path: str) -> GerberLayer:
     current_points: list[Point] = []
     current_aperture: int | None = None
     previous: Point | None = None
+    last_x: float | None = None
+    last_y: float | None = None
     has_pad_section = False
     layer_name = ""
 
@@ -624,22 +626,33 @@ def parse_gerber(text: str, path: str) -> GerberLayer:
 
         coordinate_x: float | None = None
         coordinate_y: float | None = None
+
+        def record_point(point: Point) -> None:
+            nonlocal previous
+            if previous is not None and current_section == "track":
+                track_segments.append((previous, point))
+            previous = point
+            current_points.append(point)
+
         for match in re.finditer(r"([XY])\s*([+-]?(?:\d+(?:\.\d*)?|\.\d+))", line):
             axis = match.group(1)
             value = _decode_axis(match.group(2), decimals)
             if axis == "X":
                 coordinate_x = value
+                last_x = value
             else:
                 coordinate_y = value
+                last_y = value
             if coordinate_x is not None and coordinate_y is not None:
-                point = (coordinate_x, coordinate_y)
-                if previous is not None:
-                    if current_section == "track":
-                        track_segments.append((previous, point))
-                    previous = point
-                else:
-                    previous = point
-                current_points.append(point)
+                record_point((coordinate_x, coordinate_y))
+                coordinate_x = None
+                coordinate_y = None
+        # Modal 坐标：单轴行省略的另一轴继承上一坐标值（Gerber 允许省略
+        # 未变轴）；尚无上一值时无法补全，仍丢弃该行。
+        if coordinate_x is not None and last_y is not None:
+            record_point((coordinate_x, last_y))
+        elif coordinate_y is not None and last_x is not None:
+            record_point((last_x, coordinate_y))
 
     if current_section == "pad":
         has_pad_section = True
