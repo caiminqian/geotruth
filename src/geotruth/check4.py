@@ -89,6 +89,10 @@ from .parse import iter_records
 
 Point = tuple[float, float]
 DEFAULT_TOLERANCE_MM = 0.01
+# 弧线 bbox 采样固定角步长（Round NE）：只为 bbox 补隆起极值，
+# 不重建弧几何、不参与对账；另补扫掠范围内的基数方向点，
+# 使 bbox 极值不依赖步长对齐。
+_ARC_BBOX_STEP_RAD = math.radians(5.0)
 
 
 @dataclass
@@ -121,6 +125,9 @@ class GerberLayer:
     region_count: int = 0
     clear_primitive_count: int = 0
     step_repeat_block_count: int = 0
+    # G02/G03 弧线中间采样点（Round NE）：只并入 bbox 计算，
+    # 不进 pad 端点候选、counts 或 findings。
+    arc_bbox_points: tuple[Point, ...] = ()
 
     @staticmethod
     def _is_outline_stroke(stroke: _Stroke) -> bool:
@@ -585,6 +592,56 @@ def _decode_axis(raw: str, decimals: int) -> float:
     return -value if negative else value
 
 
+def _arc_bbox_sample_points(
+    start: Point, end: Point, offset: Point, clockwise: bool
+) -> list[Point]:
+    """G02/G03 弧线中间采样点，仅供 bbox 使用。
+
+    圆心 = 起点 + (I, J)，半径取圆心到起点的距离（终点不在同一
+    圆上时仍按起点半径采样，终点本身照常进 bbox）；G02 顺时针、
+    G03 逆时针定扫掠方向，起点=终点为整圆。半径为零或扫掠角
+    为零（终点与起点同方向）时返回空，调用方退回弦近似。
+    """
+    center = (start[0] + offset[0], start[1] + offset[1])
+    radius = math.hypot(offset[0], offset[1])
+    if radius == 0:
+        return []
+    angle0 = math.atan2(start[1] - center[1], start[0] - center[0])
+    if start == end:
+        sweep = -2.0 * math.pi if clockwise else 2.0 * math.pi
+    else:
+        angle1 = math.atan2(end[1] - center[1], end[0] - center[0])
+        if clockwise:
+            sweep = -((angle0 - angle1) % (2.0 * math.pi))
+        else:
+            sweep = (angle1 - angle0) % (2.0 * math.pi)
+        if sweep == 0:
+            return []
+    points: list[Point] = []
+    steps = max(1, math.ceil(abs(sweep) / _ARC_BBOX_STEP_RAD))
+    for index in range(1, steps):
+        angle = angle0 + sweep * index / steps
+        points.append(
+            (center[0] + radius * math.cos(angle),
+             center[1] + radius * math.sin(angle))
+        )
+    # 基数方向（0/90/180/270 度）落在扫掠内时补入，保证 bbox
+    # 极值精确，不依赖 5 度步长是否恰好踩中弧顶。
+    for quarter in range(4):
+        angle = quarter * math.pi / 2.0
+        travelled = (
+            (angle0 - angle) % (2.0 * math.pi)
+            if clockwise
+            else (angle - angle0) % (2.0 * math.pi)
+        )
+        if 0 < travelled < abs(sweep):
+            points.append(
+                (center[0] + radius * math.cos(angle),
+                 center[1] + radius * math.sin(angle))
+            )
+    return points
+
+
 def parse_gerber(text: str, path: str) -> GerberLayer:
     units = "mm"
     decimals = 5
@@ -605,6 +662,8 @@ def parse_gerber(text: str, path: str) -> GerberLayer:
     step_repeat_block_count = 0
     polarity_clear = False
     in_region = False
+    arc_bbox_points: list[Point] = []
+    interpolation = 1  # G01 直线 / G02 顺时针弧 / G03 逆时针弧（modal）
 
     def flush_stroke() -> None:
         nonlocal current_points, current_aperture
@@ -698,11 +757,32 @@ def parse_gerber(text: str, path: str) -> GerberLayer:
                 current_aperture = value
                 break
 
+        # 插补模式 modal 更新（G01/G02/G03，含 G1/G2/G3 简写）；
+        # G36/G37/G54/G75 等不影响插补模式。
+        for g_match in re.finditer(r"(?<![A-Z])G0?([123])(?!\d)", line):
+            interpolation = int(g_match.group(1))
+        # 弧线圆心偏移 I/J：两者都显式给出才采样，缺一即退回弦
+        # 近似，不按 0 猜测（Round NE 边界口径）。
+        ij_values: dict[str, float] = {}
+        for ij_match in re.finditer(
+            r"([IJ])\s*([+-]?(?:\d+(?:\.\d*)?|\.\d+))", line
+        ):
+            ij_values[ij_match.group(1)] = _decode_axis(
+                ij_match.group(2), decimals
+            )
+        operation_match = re.search(
+            r"D0?([123])(?!\d)", line, re.IGNORECASE
+        )
+        operation = int(operation_match.group(1)) if operation_match else None
+        arc_start = previous
+        recorded_points: list[Point] = []
+
         coordinate_x: float | None = None
         coordinate_y: float | None = None
 
         def record_point(point: Point) -> None:
             nonlocal previous
+            recorded_points.append(point)
             if polarity_clear:
                 # clear 图元是挖空而非铜：不进 pad 候选/via/track，
                 # 也不与后续 dark 点连段；坐标状态（last_x/last_y）
@@ -734,6 +814,32 @@ def parse_gerber(text: str, path: str) -> GerberLayer:
         elif coordinate_y is not None and last_x is not None:
             record_point((last_x, coordinate_y))
 
+        # 弧线采样只补 bbox 隆起（Round NE）：端点、counts、findings
+        # 口径不变。仅限本就进 bbox 的 Pad/Via/Track 区段的绘制操作
+        # （D01 或省略 D 码的 modal 操作）；clear 极性、region 内、
+        # D02 移动、D03 flash、无起点、缺 I/J 任一、单行多点时
+        # 无法可靠采样，退回弦近似保持现状，不猜测。modal 单轴
+        # 弧行已由上方坐标补全得到终点，可正常采样。
+        if (
+            interpolation in (2, 3)
+            and operation in (None, 1)
+            and not polarity_clear
+            and not in_region
+            and current_section in ("pad", "via", "track")
+            and arc_start is not None
+            and len(recorded_points) == 1
+            and "I" in ij_values
+            and "J" in ij_values
+        ):
+            arc_bbox_points.extend(
+                _arc_bbox_sample_points(
+                    arc_start,
+                    recorded_points[0],
+                    (ij_values["I"], ij_values["J"]),
+                    clockwise=interpolation == 2,
+                )
+            )
+
     if current_section == "pad":
         has_pad_section = True
     flush_stroke()
@@ -751,6 +857,7 @@ def parse_gerber(text: str, path: str) -> GerberLayer:
         region_count=region_count,
         clear_primitive_count=clear_primitive_count,
         step_repeat_block_count=step_repeat_block_count,
+        arc_bbox_points=tuple(arc_bbox_points),
     )
 # ---------------------------------------------------------------------------
 # Gerber 输出包选择 / 钻孔
@@ -1086,6 +1193,8 @@ def _top_layer_summary(layer: GerberLayer | None) -> dict[str, object]:
     points: list[Point] = list(layer.pad_endpoints) + list(layer.via_points)
     for first, second in layer.track_segments:
         points.extend((first, second))
+    # 弧线中间采样点只进 bbox（Round NE），counts 不含采样点。
+    points.extend(layer.arc_bbox_points)
     summary: dict[str, object] = {
         "available": True,
         "file": layer.display_name,
