@@ -677,6 +677,111 @@ def summarize_spacing_bands(findings: Sequence) -> dict[str, int]:
     return summary
 
 
+def _lt4_element_key(detail: dict, side: str) -> tuple:
+    center = detail.get(f"center_{side}")
+    center_key = (tuple(center) if isinstance(center, (list, tuple))
+                  else ())
+    return (str(detail.get(f"kind_{side}") or ""),
+            str(detail.get(f"primitive_id_{side}") or ""),
+            str(detail.get(f"net_{side}") or ""), center_key)
+
+
+def foreign_lt4_cluster_ledger(findings: Sequence) -> list[dict]:
+    """Rank connected clusters of ``lt_4_mil`` foreign-net findings.
+
+    Selection is exactly the ``lt_4_mil`` band of
+    :func:`summarize_spacing_bands`: ``foreign_net_hard`` disposition with
+    ``_TOUCH_EPS < clearance < 4.0`` mil (zero-clearance shorts stay in
+    ``foreign_short`` and never cluster here).  Two selected findings join
+    one cluster when they share an element identity
+    ``(kind, primitive_id, net, center)`` on either side; clusters are the
+    connected components of that sharing graph, so a single hub element
+    fanning out against many partners is one ledger row, not many.  This
+    is the same key the 2026-12-20 corpus ledger
+    (``reports/foreign-lt4-20261220.json``) used: applied per board to its
+    250 saved findings it reproduces 125 clusters / 56 multi-finding /
+    69 isolated / 355 distinct elements exactly.
+
+    Descriptive only: no finding, level, or verdict changes.  Rows rank by
+    finding count descending, then clearance minimum, kind-pair counts,
+    net list, and smallest element key, so ordering is deterministic and
+    independent of input order.
+    """
+    selected = []
+    for finding in findings:
+        detail = finding.detail or {}
+        if detail.get("disposition") != DISPOSITION_FOREIGN_NET_HARD:
+            continue
+        clearance = _float(detail.get("clearance"))
+        if _TOUCH_EPS < clearance < SPACING_BAND_LOW_MIL:
+            selected.append((detail, clearance))
+    parent = list(range(len(selected)))
+
+    def find(i: int) -> int:
+        while parent[i] != i:
+            parent[i] = parent[parent[i]]
+            i = parent[i]
+        return i
+
+    owner: dict[tuple, int] = {}
+    for i, (detail, _clearance) in enumerate(selected):
+        for side in ("a", "b"):
+            key = _lt4_element_key(detail, side)
+            if key in owner:
+                root_i, root_owner = find(i), find(owner[key])
+                if root_i != root_owner:
+                    parent[root_i] = root_owner
+            else:
+                owner[key] = i
+    groups: dict[int, list[int]] = {}
+    for i in range(len(selected)):
+        groups.setdefault(find(i), []).append(i)
+    rows = []
+    for members in groups.values():
+        kind_pairs: dict[str, int] = {}
+        nets: set[str] = set()
+        elements: set[tuple] = set()
+        clearances = []
+        for i in members:
+            detail, clearance = selected[i]
+            clearances.append(clearance)
+            pair = "-".join(sorted(
+                (str(detail.get("kind_a") or ""),
+                 str(detail.get("kind_b") or ""))))
+            kind_pairs[pair] = kind_pairs.get(pair, 0) + 1
+            for side in ("a", "b"):
+                elements.add(_lt4_element_key(detail, side))
+                nets.add(str(detail.get(f"net_{side}") or ""))
+        rows.append({
+            "findings": len(members),
+            "distinct_elements": len(elements),
+            "kind_pairs": dict(sorted(kind_pairs.items())),
+            "nets": sorted(nets),
+            "clearance_min": min(clearances),
+            "clearance_max": max(clearances),
+            "_tiebreak": repr(min(elements)),
+        })
+    rows.sort(key=lambda row: (-row["findings"], row["clearance_min"],
+                               tuple(row["kind_pairs"].items()),
+                               tuple(row["nets"]), row["_tiebreak"]))
+    for row in rows:
+        del row["_tiebreak"]
+    return rows
+
+
+def disclose_foreign_lt4_clusters(result: dict, findings: Sequence) -> dict:
+    """Add ``foreign_lt4_clusters`` to ``result`` only when nonzero.
+
+    Zero ``lt_4_mil`` findings leave the result dict untouched, so the
+    serialized zero-case schema stays byte-identical to before the ledger
+    existed (same dynamic-key pattern as the malformed-transform counts).
+    """
+    ledger = foreign_lt4_cluster_ledger(findings)
+    if ledger:
+        result["foreign_lt4_clusters"] = ledger
+    return result
+
+
 # --------------------------------------------------------------------------
 # 几何原语
 # --------------------------------------------------------------------------
