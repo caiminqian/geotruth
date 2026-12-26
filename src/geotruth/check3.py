@@ -1187,22 +1187,34 @@ def _float(value: object, default: float = 0.0) -> float:
 
 
 def _transform_angle(value: object,
-                     stats: dict[str, int] | None = None) -> float:
+                     stats: dict[str, int] | None = None,
+                     key: str = "malformed_rotation_inputs") -> float:
     """变换角只认有限 JSON 数字（int/float，非 bool）。
 
     ``None`` 视为未设（语料 ATTR rotation 有 null 形态），不计数；
     字符串数字、bool、NaN/inf 等畸形值不猜角度：计数披露并回退
     既有默认 0.0。此前 ``_float()`` 会静默接受 ``"90"`` 与
-    ``True``（当 1°）。
+    ``True``（当 1°）。计数键懒创建：零畸形时 stats 不新增键。
     """
     if value is None:
         return 0.0
     if (isinstance(value, bool) or not isinstance(value, (int, float))
             or not math.isfinite(value)):
         if stats is not None:
-            stats["malformed_rotation_inputs"] += 1
+            stats[key] = stats.get(key, 0) + 1
         return 0.0
     return float(value)
+
+
+def _pad_angle(value: object,
+               stats: dict[str, int] | None = None) -> float:
+    """PAD 自身旋转 ``padAngle`` 与变换角同口径严格判定（Round OE）。
+
+    此前走 ``_float`` 静默回退：``"90"`` 被当 90°、``True`` 被当
+    1°、垃圾值静默变 0°，均无披露（NW caveat）。计数键与器件
+    变换分开（``malformed_pad_angle_inputs``），避免混口径。
+    """
+    return _transform_angle(value, stats, "malformed_pad_angle_inputs")
 
 
 def _transform_mirror(value: object,
@@ -1627,7 +1639,7 @@ def _load_elements(path: str | Path,
                 # relativeAngle null and with 90 share identical width /
                 # height and adjacent geometry; treating it as a rotation
                 # makes them collide. Keep the absolute pad angle only.
-                angle=_float(body.get("padAngle")),
+                angle=_pad_angle(body.get("padAngle"), stats),
                 layer=layer_id,
                 number=str(body.get("num", "")),
                 plated=bool(body.get("plated", True)),
