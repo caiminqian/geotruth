@@ -688,6 +688,9 @@ def test_step_repeat_zero_case_schema_unchanged():
     assert layer.step_repeat_malformed_block_count == 0
     assert layer.step_repeat_expanded_endpoints == ()
     assert layer.step_repeat_expansion_downgraded_block_count == 0
+    assert layer.step_repeat_expanded_via_point_count == 0
+    assert layer.step_repeat_expanded_track_segment_count == 0
+    assert layer.step_repeat_track_suppression_required is False
     assert layer.unreconciled_counts == {}
     assert "step_repeat_pitch_mm" not in _top_layer_summary(layer)
     result = check_production(PRODUCTION, PCB)
@@ -707,8 +710,9 @@ def test_step_repeat_expansion_matches_grid_missing_not_suppressed():
     # Round NP 特征化钉住 suppress_missing 交互：GERBER_PAD_MISSING
     # 从不因 SR 抑制（展开前 2x2 阵列假报 3 条 missing，见 NO
     # 报告口径）；展开后真实例命中、missing 归零，但网格外源
-    # 焊盘仍照常报 missing。走线 suppress_missing 则按任一 SR
-    # 块（含畸形）抑制，口径不因展开改变。
+    # 焊盘仍照常报 missing。走线 suppress_missing 自 Round NQ
+    # 收窄为仅未展开块抑制：此处手工层模拟畸形块
+    # （suppression_required 置位），抑制口径不弱化。
     layer = _layer(
         "%SRX2Y2I100000J100000*%\n"
         "G04 Pad Start*\nG54D10*\nG01X0Y0D03*\nG04 Pad End*\n"
@@ -740,6 +744,7 @@ def test_step_repeat_expansion_matches_grid_missing_not_suppressed():
         ),
         step_repeat_block_count=1,
         step_repeat_malformed_block_count=1,
+        step_repeat_track_suppression_required=True,
     )
     track_model = PcbModel(
         path="probe.epcb2", components={}, pads=[], holes=[],
@@ -812,6 +817,182 @@ def test_step_repeat_expansion_cap_downgrade():
     assert len(endpoints_over.pad_endpoints) == 33
     assert endpoints_over.step_repeat_expanded_endpoints == ()
     assert endpoints_over.step_repeat_expansion_downgraded_block_count == 1
+
+
+def test_step_repeat_via_expansion_matches_grid():
+    # Round NQ 特征化翻转：展开前块内 via 点只有原点 1 个，
+    # 2x2 网格源过孔假报 3 条 GERBER_VIA_MISSING（extra 0）；
+    # 展开后真实例命中、missing/extra 归零。源只有原点时
+    # 3 个实例点照常报 extra；网格外源过孔照常报 missing
+    # （VIA_MISSING 从不因 SR 抑制，与 pad 同口径）。
+    layer = _layer(
+        "%SRX2Y2I100000J100000*%\n"
+        "G04 Via Start*\nG54D13*\nG01X0Y0D03*\nG04 Via End*\n"
+        "%SR*%\nM02*\n"
+    )
+    assert sorted(layer.via_points) == [
+        (0.0, 0.0), (0.0, 1.0), (1.0, 0.0), (1.0, 1.0),
+    ]
+    assert layer.step_repeat_expanded_via_point_count == 3
+    assert layer.unreconciled_counts == {
+        "step_repeat_blocks": 1,
+        "step_repeat_instances": 4,
+        "step_repeat_expanded_via_points": 3,
+    }
+    assert _top_layer_summary(layer)["counts"]["via_points"] == 4
+    grid = [(0.0, 0.0), (1.0, 0.0), (0.0, 1.0), (1.0, 1.0)]
+    model = PcbModel(
+        path="probe.epcb2", components={}, pads=[], holes=[],
+        vias=[(point, 0.3) for point in grid],
+    )
+    findings, notes = _match_via_points(model, [(layer, "TOP")], 0.01)
+    assert findings == []
+    assert notes is None
+    origin = PcbModel(
+        path="probe.epcb2", components={}, pads=[], holes=[],
+        vias=[((0.0, 0.0), 0.3)],
+    )
+    findings, notes = _match_via_points(origin, [(layer, "TOP")], 0.01)
+    assert [f.kind for f in findings] == ["GERBER_VIA_EXTRA"] * 3
+    assert notes["extra_count"] == 3
+    far = PcbModel(
+        path="probe.epcb2", components={}, pads=[], holes=[],
+        vias=[(point, 0.3) for point in grid + [(5.0, 5.0)]],
+    )
+    findings, notes = _match_via_points(far, [(layer, "TOP")], 0.01)
+    assert [f.kind for f in findings] == ["GERBER_VIA_MISSING"]
+    assert notes["missing_count"] == 1
+
+
+def test_step_repeat_track_expansion_narrows_suppression():
+    # Round NQ 特征化翻转：展开前块内绘制段只有原点段，
+    # 实例源段 missing 被任一 SR 块 suppress_missing 抑制
+    # （matched 1、suppressed 1、extra 0）；展开后实例段
+    # 命中、notes 归零。源只有原点段时实例段报 extra；
+    # 网格外源段 missing 不再抑制、照常报（抑制收窄到
+    # 未展开块）。legacy track_segments 计数口径不变，
+    # bbox 含展开实例段端点。
+    layer = _layer(
+        "%SRX2Y1I300000J0*%\n"
+        "G04 Track Start*\nG54D13*\nG01X0Y0D02*\nG01X200000Y0D01*\n"
+        "G04 Track End*\n%SR*%\nM02*\n"
+    )
+    assert [(seg.start, seg.end) for seg in layer.drawn_track_segments] == [
+        ((0.0, 0.0), (2.0, 0.0)),
+        ((3.0, 0.0), (5.0, 0.0)),
+    ]
+    assert layer.step_repeat_expanded_track_segment_count == 1
+    assert layer.step_repeat_track_suppression_required is False
+    assert layer.unreconciled_counts == {
+        "step_repeat_blocks": 1,
+        "step_repeat_instances": 2,
+        "step_repeat_expanded_track_segments": 1,
+    }
+    summary = _top_layer_summary(layer)
+    assert summary["counts"]["track_segments"] == 1
+    assert summary["bbox_mm"] == [0.0, 0.0, 5.0, 0.0]
+    lines = [
+        TrackSource("1", "N1", (0.0, 0.0), (2.0, 0.0), 0.254),
+        TrackSource("1", "N1", (3.0, 0.0), (5.0, 0.0), 0.254),
+    ]
+    model = PcbModel(
+        path="probe.epcb2", components={}, pads=[], holes=[], lines=lines,
+    )
+    findings, notes = _match_track_segments(
+        model, [(layer, "1", "TOP:Top Layer")], 0.01
+    )
+    assert findings == []
+    assert notes is None
+    origin = PcbModel(
+        path="probe.epcb2", components={}, pads=[], holes=[],
+        lines=lines[:1],
+    )
+    findings, notes = _match_track_segments(
+        origin, [(layer, "1", "TOP:Top Layer")], 0.01
+    )
+    assert [f.kind for f in findings] == ["GERBER_TRACK_EXTRA"]
+    assert notes["extra_count"] == 1
+    far = PcbModel(
+        path="probe.epcb2", components={}, pads=[], holes=[],
+        lines=[TrackSource("1", "N1", (9.0, 9.0), (11.0, 9.0), 0.254)],
+    )
+    findings, notes = _match_track_segments(
+        far, [(layer, "1", "TOP:Top Layer")], 0.01
+    )
+    assert [f.kind for f in findings] == [
+        "GERBER_TRACK_MISSING",
+        "GERBER_TRACK_EXTRA",
+        "GERBER_TRACK_EXTRA",
+    ]
+    assert notes["missing_count"] == 1
+    assert "missing_suppressed_count" not in notes
+
+
+def test_step_repeat_unexpanded_blocks_keep_track_suppression():
+    # Round NQ 安全边界：畸形/未闭合/嵌套/超上限降级块不展开
+    # via/track、走线抑制不弱化；孤立 %SR*% 从不抑制（既有
+    # 口径）；跨 SR 边界 D01 续画（起点在块外、该腿未记录）
+    # 保留抑制。弧段展开复制后仍按弧口径抑制。
+    far = PcbModel(
+        path="probe.epcb2", components={}, pads=[], holes=[],
+        lines=[TrackSource("1", "N1", (9.0, 9.0), (11.0, 9.0), 0.254)],
+    )
+    track_body = (
+        "G04 Track Start*\nG54D13*\nG01X0Y0D02*\nG01X200000Y0D01*\n"
+        "G04 Track End*\n"
+    )
+    bodies = [
+        "%SRX2Y2*%\n" + track_body + "%SR*%\nM02*\n",
+        "%SRX2Y1I300000J0*%\n" + track_body + "M02*\n",
+        "%SRX2Y1I300000J0*%\n" + track_body
+        + "%SRX3Y3I100000J100000*%\n%SR*%\n%SR*%\nM02*\n",
+        "%SRX17Y16I100000J100000*%\n" + track_body + "%SR*%\nM02*\n",
+    ]
+    for body in bodies:
+        layer = _layer(body)
+        assert len(layer.drawn_track_segments) == 1
+        assert layer.step_repeat_expanded_track_segment_count == 0
+        assert layer.step_repeat_track_suppression_required is True
+        findings, notes = _match_track_segments(
+            far, [(layer, "1", "TOP:Top Layer")], 0.01
+        )
+        assert "GERBER_TRACK_MISSING" not in [f.kind for f in findings]
+        assert notes["missing_suppressed_count"] == 1
+    downgraded = _layer(bodies[-1])
+    assert downgraded.step_repeat_expansion_downgraded_block_count == 1
+    stray = _layer("%SR*%\n" + track_body + "M02*\n")
+    assert stray.step_repeat_track_suppression_required is False
+    findings, notes = _match_track_segments(
+        far, [(stray, "1", "TOP:Top Layer")], 0.01
+    )
+    assert notes["missing_count"] == 1
+    continuation = _layer(
+        "G04 Track Start*\nG54D13*\nG01X0Y0D02*\n"
+        "%SRX2Y1I300000J0*%\nG01X200000Y0D01*\n"
+        "G04 Track End*\n%SR*%\nM02*\n"
+    )
+    assert continuation.drawn_track_segments == ()
+    assert continuation.step_repeat_track_suppression_required is True
+    arc = _layer(
+        "%SRX2Y1I300000J0*%\n"
+        "G04 Track Start*\nG54D13*\nG01X0Y0D02*\n"
+        "G03X200000Y0I100000J0D01*\n"
+        "G04 Track End*\n%SR*%\nM02*\n"
+    )
+    assert len(arc.drawn_track_segments) == 2
+    assert all(seg.arc for seg in arc.drawn_track_segments)
+    findings, notes = _match_track_segments(
+        far, [(arc, "1", "TOP:Top Layer")], 0.01
+    )
+    assert notes["arc_track_segment_count"] == 2
+    assert notes["missing_suppressed_count"] == 1
+    malformed_via = _layer(
+        "%SRX2Y2*%\n"
+        "G04 Via Start*\nG54D13*\nG01X0Y0D03*\nG04 Via End*\n"
+        "%SR*%\nM02*\n"
+    )
+    assert malformed_via.via_points == ((0.0, 0.0),)
+    assert malformed_via.step_repeat_expanded_via_point_count == 0
 
 
 def test_aperture_macro_definition_ignored_but_name_kept():
