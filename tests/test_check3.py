@@ -1436,6 +1436,43 @@ def test_foreign_lt4_hub_verdict_duplicate_outranks_single_hub():
             row["hub_verdict"]) == (3, 3, "MULTI_HUB_CLUSTER"), row
 
 
+def test_foreign_lt4_duplicate_excess_sources_split_without_dedup():
+    hub = ("POUR", "pour1", "3V3", [0.0, 0.0])
+    pad = ("PAD", "p1", "GPIO1", [5.0, 0.0])
+    # Same ordered primitive-id pair repeated: duplicate_source excess.
+    repeated = [_lt4_finding(*hub, *pad, 2.0) for _ in range(3)]
+    row, = foreign_lt4_cluster_ledger(repeated)
+    assert (row["findings"], row["distinct_geometry"],
+            row["duplicate_excess"], row["duplicate_sources"]) == \
+        (3, 1, 2, {"duplicate_source": 2}), row
+    # Disclosure only: no finding is collapsed or mutated.
+    assert len(repeated) == 3
+    # Distinct primitive id at identical geometry: coincident_id.
+    coincident = [_lt4_finding(*hub, *pad, 2.0),
+                  _lt4_finding(*hub, "PAD", "p2", "GPIO1", [5.0, 0.0], 2.0)]
+    row, = foreign_lt4_cluster_ledger(coincident)
+    assert (row["duplicate_excess"], row["duplicate_sources"]) == \
+        (1, {"coincident_id": 1}), row
+    # Same pair with a/b sides swapped: mirrored, not duplicate_source.
+    mirrored = [_lt4_finding(*hub, *pad, 2.0),
+                _lt4_finding(*pad, *hub, 2.0)]
+    row, = foreign_lt4_cluster_ledger(mirrored)
+    assert (row["findings"], row["distinct_geometry"],
+            row["duplicate_excess"], row["duplicate_sources"]) == \
+        (2, 1, 1, {"mirrored": 1}), row
+    # Mixed group: representative is the majority variant, so one
+    # repeat plus one mirror split the excess; order must not matter.
+    mixed = repeated[:2] + mirrored[1:]
+    row, = foreign_lt4_cluster_ledger(mixed)
+    assert row["duplicate_sources"] == \
+        {"duplicate_source": 1, "mirrored": 1}, row
+    assert foreign_lt4_cluster_ledger(mixed[::-1]) == [row]
+    # Zero excess: both disclosure keys stay absent.
+    row, = foreign_lt4_cluster_ledger(repeated[:1])
+    assert "duplicate_excess" not in row, row
+    assert "duplicate_sources" not in row, row
+
+
 def test_foreign_lt4_clusters_zero_case_leaves_result_untouched():
     band_only = [_lt4_finding("LINE", "l1", "A", [0.0, 0.0],
                               "PAD", "p1", "B", [1.0, 0.0], 5.0)]
@@ -1487,6 +1524,26 @@ def test_foreign_lt4_clusters_reproduce_saved_corpus_ledger():
                                   r["hub_verdict"])) == tally(
         report["clusters"],
         lambda c: (c["findings"], c["unique_geom_pairs"], c["verdict"]))
+    # Duplicate excess is disclosed only where nonzero and reproduces
+    # the saved per-cluster duplicate_excess multiset; its source split
+    # is 15 duplicate-source + 11 coincident-id, mirrored 0.
+    assert tally(rows, lambda r: r.get("duplicate_excess", 0)) == tally(
+        report["clusters"], lambda c: c["duplicate_excess"])
+    assert sum(row.get("duplicate_excess", 0) for row in rows) == \
+        summary["duplicate_excess_findings"] == 26
+    assert all("duplicate_sources" in row
+               for row in rows if row.get("duplicate_excess"))
+    assert all("duplicate_excess" not in row
+               and "duplicate_sources" not in row
+               for row in rows if not row.get("duplicate_excess"))
+    source_totals = {}
+    for row in rows:
+        assert sum(row.get("duplicate_sources", {}).values()) == \
+            row.get("duplicate_excess", 0), row
+        for source, count in row.get("duplicate_sources", {}).items():
+            source_totals[source] = source_totals.get(source, 0) + count
+    assert source_totals == {"coincident_id": 11,
+                             "duplicate_source": 15}, source_totals
 
 
 if __name__ == "__main__":
@@ -1513,6 +1570,7 @@ if __name__ == "__main__":
     test_cli_check3_dynamic_malformed_keys_nonzero_only()
     test_foreign_lt4_clusters_group_by_shared_element_hub()
     test_foreign_lt4_hub_verdict_duplicate_outranks_single_hub()
+    test_foreign_lt4_duplicate_excess_sources_split_without_dedup()
     test_foreign_lt4_clusters_zero_case_leaves_result_untouched()
     test_foreign_lt4_clusters_reproduce_saved_corpus_ledger()
-    print("25 check3 tests passed")
+    print("26 check3 tests passed")
