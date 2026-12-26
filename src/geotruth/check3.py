@@ -686,6 +686,18 @@ def _lt4_element_key(detail: dict, side: str) -> tuple:
             str(detail.get(f"net_{side}") or ""), center_key)
 
 
+def _lt4_geometry_key(detail: dict, clearance: float) -> tuple:
+    sides = []
+    for side in ("a", "b"):
+        center = detail.get(f"center_{side}")
+        center_key = (tuple(center) if isinstance(center, (list, tuple))
+                      else ())
+        sides.append((str(detail.get(f"kind_{side}") or ""),
+                      str(detail.get(f"net_{side}") or ""), center_key,
+                      repr(detail.get(f"layer_{side}")), clearance))
+    return tuple(sorted(sides))
+
+
 def foreign_lt4_cluster_ledger(findings: Sequence) -> list[dict]:
     """Rank connected clusters of ``lt_4_mil`` foreign-net findings.
 
@@ -701,6 +713,18 @@ def foreign_lt4_cluster_ledger(findings: Sequence) -> list[dict]:
     (``reports/foreign-lt4-20261220.json``) used: applied per board to its
     250 saved findings it reproduces 125 clusters / 56 multi-finding /
     69 isolated / 355 distinct elements exactly.
+
+    Each row also carries ``distinct_geometry`` (distinct geometric
+    pairs, ignoring ``primitive_id``: sorted per-side ``(kind, net,
+    center, layer, clearance)``, as in the corpus ledger) and
+    ``hub_verdict``, by this precedence, matching the saved clusters'
+    ``verdict`` names: one finding is ``ISOLATED_PAIR``; else
+    ``distinct_geometry < findings`` is ``DUPLICATE_GEOMETRY`` (duplicate
+    emission outranks hub shape); else exactly one element occurring on
+    at least two finding sides (a hub) is ``SINGLE_HUB_FANOUT``; else
+    ``MULTI_HUB_CLUSTER``.  Applied per board to the saved 250 this
+    reproduces their split exactly: 69 / 11 / 38 / 7, with
+    ``distinct_geometry`` summing to 224.
 
     Descriptive only: no finding, level, or verdict changes.  Rows rank by
     finding count descending, then clearance minimum, kind-pair counts,
@@ -741,20 +765,36 @@ def foreign_lt4_cluster_ledger(findings: Sequence) -> list[dict]:
         kind_pairs: dict[str, int] = {}
         nets: set[str] = set()
         elements: set[tuple] = set()
+        element_sides: dict[tuple, int] = {}
+        geometries: set[tuple] = set()
         clearances = []
         for i in members:
             detail, clearance = selected[i]
             clearances.append(clearance)
+            geometries.add(_lt4_geometry_key(detail, clearance))
             pair = "-".join(sorted(
                 (str(detail.get("kind_a") or ""),
                  str(detail.get("kind_b") or ""))))
             kind_pairs[pair] = kind_pairs.get(pair, 0) + 1
             for side in ("a", "b"):
-                elements.add(_lt4_element_key(detail, side))
+                key = _lt4_element_key(detail, side)
+                elements.add(key)
+                element_sides[key] = element_sides.get(key, 0) + 1
                 nets.add(str(detail.get(f"net_{side}") or ""))
+        hubs = sum(1 for count in element_sides.values() if count >= 2)
+        if len(members) == 1:
+            hub_verdict = "ISOLATED_PAIR"
+        elif len(geometries) < len(members):
+            hub_verdict = "DUPLICATE_GEOMETRY"
+        elif hubs == 1:
+            hub_verdict = "SINGLE_HUB_FANOUT"
+        else:
+            hub_verdict = "MULTI_HUB_CLUSTER"
         rows.append({
             "findings": len(members),
             "distinct_elements": len(elements),
+            "distinct_geometry": len(geometries),
+            "hub_verdict": hub_verdict,
             "kind_pairs": dict(sorted(kind_pairs.items())),
             "nets": sorted(nets),
             "clearance_min": min(clearances),
