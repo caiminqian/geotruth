@@ -60,10 +60,12 @@ def _mutated_result(transform) -> dict:
 # arc（G02/G03）
 # ---------------------------------------------------------------------------
 
-def test_arc_track_is_chord_approximated_and_bulge_lost():
-    # 缺口（已声明未覆盖，但误读为直线）：半圆弧 (0,0)->(2,0) 圆心 (1,0)，
-    # 弧顶 y=+1。实际只记一条弦段，bbox 的 ymax=0，弧的隆起完全丢失；
-    # 任何只看 counts/bbox 的下游都会把弧当直线。
+def test_arc_track_bbox_includes_bulge():
+    # 已修复 bbox 隆起（Round NE，NA §4.4）：半圆弧 (0,0)->(2,0)
+    # 圆心 (1,0)，G03 逆时针自西点经南侧到东点，隆起 y=-1 并入
+    # bbox（ND §4 写 ymax->1 是方向笔误：北侧隆起对应 G02 顺时针，
+    # 见下方 pad 区段 G02 用例 ymax=1）。track_segments 仍只记
+    # 一条弦段，counts/findings 口径不变，弧几何本身仍不对账。
     layer = _layer(
         "G04 Track Start*\nG54D13*\n"
         "G01X0Y0D02*\n"
@@ -71,12 +73,15 @@ def test_arc_track_is_chord_approximated_and_bulge_lost():
         "G04 Track End*\nM02*\n"
     )
     assert layer.track_segments == (((0.0, 0.0), (2.0, 0.0)),)
-    assert _top_layer_summary(layer)["bbox_mm"] == [0.0, 0.0, 2.0, 0.0]
+    assert _top_layer_summary(layer)["bbox_mm"] == [0.0, -1.0, 2.0, 0.0]
+    assert _top_layer_summary(layer)["counts"]["track_segments"] == 1
 
 
 def test_arc_in_pad_section_endpoints_only():
-    # 缺口（同上）：Pad 区段内的弧只贡献首尾两端点，弧形本身不进入对账；
-    # 端点恰与焊盘中心重合时弧形焊盘会被判 matched，形状差异不可见。
+    # Pad 区段内的弧端点行为不变（Round NE）：仍只贡献首尾两端点
+    # 作焊盘中心候选，弧形本身不进入对账，端点恰与焊盘中心重合
+    # 时弧形焊盘仍会被判 matched；仅 bbox 并入隆起——G02 顺时针
+    # 自西点经北侧到东点，ymax=1。
     layer = _layer(
         "G04 Pad Start*\nG54D10*\n"
         "G01X0Y0D02*\n"
@@ -84,12 +89,15 @@ def test_arc_in_pad_section_endpoints_only():
         "G04 Pad End*\nM02*\n"
     )
     assert layer.pad_endpoints == [(0.0, 0.0), (2.0, 0.0)]
+    assert _top_layer_summary(layer)["bbox_mm"] == [0.0, 0.0, 2.0, 1.0]
 
 
 def test_injected_arc_track_produces_no_finding():
     # 缺口（端到端）：往真实生产包顶层注入一条远离板区的弧走线，
     # track_segments 9->10、bbox 扩到 (90,90)，但 findings 仍为 0——
-    # 走线几何（直线或弧）从不与源工程对账，只计数。
+    # 走线几何（直线或弧）从不与源工程对账，只计数。Round NE 后
+    # bbox 另含弧隆起：起点 (4.49834,-6.604)、圆心偏移 (1,0)，
+    # G03 逆时针扫掠经南侧，ymin 由弦口径 -6.604 扩到 -7.604。
     result = _mutated_result(
         lambda t: t.replace(
             "G04 Track End*",
@@ -98,7 +106,65 @@ def test_injected_arc_track_produces_no_finding():
     )
     assert result["summary"]["total_findings"] == 0
     assert result["top_layer"]["counts"]["track_segments"] == 10
-    assert result["top_layer"]["bbox_mm"] == [0.254, -6.604, 90.0, 90.0]
+    assert result["top_layer"]["bbox_mm"] == [0.254, -7.604, 90.0, 90.0]
+
+
+def test_arc_bbox_edge_cases():
+    # Round NE 边界钉住：起点=终点整圆、缺 I/J、modal 单轴弧行、
+    # modal 插补模式延续；无法采样时退回弦近似，不猜测。
+    def track_bbox(body: str):
+        layer = _layer(
+            "G04 Track Start*\nG54D13*\n" + body
+            + "G04 Track End*\nM02*\n"
+        )
+        return layer, _top_layer_summary(layer)["bbox_mm"]
+
+    # 整圆：起点=终点 (0,0)、圆心 (1,0)，G03 整圈扫掠，
+    # bbox 为整圆外接框，弦段计数仍为 1。
+    layer, bbox = track_bbox(
+        "G01X0Y0D02*\nG03X0Y0I100000J0D01*\n"
+    )
+    assert layer.track_segments == (((0.0, 0.0), (0.0, 0.0)),)
+    assert bbox == [0.0, -1.0, 2.0, 1.0]
+    # 缺 I/J（两者都缺、只给 I、I=J=0 半径为零）一律退回弦：
+    # bbox 与修复前逐字相同，不按缺省 0 猜圆心。
+    for arc_line in (
+        "G03X200000Y0D01*\n",
+        "G03X200000Y0I100000D01*\n",
+        "G03X200000Y0J0D01*\n",
+        "G03X200000Y0I0J0D01*\n",
+    ):
+        _, bbox = track_bbox("G01X0Y0D02*\n" + arc_line)
+        assert bbox == [0.0, 0.0, 2.0, 0.0], arc_line
+    # modal 单轴弧行：省略轴继承上一坐标，终点补全后正常采样。
+    # 只给 X：(0,0)->(2,0) G03 半圆隆起 y=-1。
+    _, bbox = track_bbox(
+        "G01X0Y0D02*\nG03X200000I100000J0D01*\n"
+    )
+    assert bbox == [0.0, -1.0, 2.0, 0.0]
+    # 只给 Y：(0,0)->(0,2)、圆心 (0,1)，G03 逆时针经东侧，
+    # 隆起 x=+1。
+    layer, bbox = track_bbox(
+        "G01X0Y0D02*\nG03Y200000I0J100000D01*\n"
+    )
+    assert layer.track_segments == (((0.0, 0.0), (0.0, 2.0)),)
+    assert bbox == [0.0, 0.0, 1.0, 2.0]
+    # modal 插补：G03 后省略 G 码的 D01 行仍是弧（圆心偏移
+    # 逐行给出），G01 后恢复直线不再采样。
+    _, bbox = track_bbox(
+        "G01X0Y0D02*\n"
+        "G03X200000Y0I100000J0D01*\n"
+        "X400000Y0I100000J0D01*\n"
+    )
+    assert bbox == [0.0, -1.0, 4.0, 0.0]
+    # G01 恢复直线后即使带 I/J 也不采样：(2,0)->(2,2) 若误按
+    # G03 采样隆起 x=3，正确口径 xmax=2。
+    _, bbox = track_bbox(
+        "G01X0Y0D02*\n"
+        "G03X200000Y0I100000J0D01*\n"
+        "G01X200000Y200000I0J100000D01*\n"
+    )
+    assert bbox == [0.0, -1.0, 2.0, 2.0]
 
 
 # ---------------------------------------------------------------------------
