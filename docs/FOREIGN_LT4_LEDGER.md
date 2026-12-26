@@ -17,7 +17,7 @@ Generator: `tools/foreign_lt4_ledger.py`; machine-readable output: `reports/fore
 | Metric | Value |
 |---|---:|
 | Boards | 15 |
-| Elements | 51776 |
+| Elements | 51776 (Round MY census, pre-OA element dedup; live count is lower, corpus not in-repo, not re-measured) |
 | Findings | 40225 |
 | raw HARD / dispositioned HARD | 23349 / 23349 |
 | `foreign_net_hard` | 2333 |
