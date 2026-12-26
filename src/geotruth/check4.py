@@ -136,10 +136,18 @@
   周长/质心，动态披露进 ``pour_comparison``，并在层已映射时
   同口径参与逐层披露匹配（弧参与的 matched/unmatched 与
   mismatch 差值另记 ``arc_pour_matching``），不产生 finding。
-  零弦、``|扫掠|>=360°``、缺 I/J、端点不在圆上、多环、未闭
-  合、未映射层一律降级为既有计数，不猜。Gerber 弧边起点=终
-  点按整圆计（与 bbox 采样同口径，G74/G75 未解析）。零弧边
-  时不加键，零差 schema 逐字一致。
+  零弦、``|扫掠|>=360°``、缺 I/J、端点不在圆上、未闭合、
+  未映射层一律降级为既有计数，不猜。象限模式（Round NM）：
+  G74/G75 modal 解析并逐弧边钉住；G75（及未声明时保留的
+  既有口径）弧边起点=终点按整圆计，G74 单象限弧起点=终点
+  不按整圆、扫掠超 90° 亦不可判，一律降级（region 不判、
+  bbox 不采样），不猜零扫掠几何。多环弧边 Gerber region
+  （Round NM，只披露不进浇铜匹配）：各环均可判、环界互不
+  接触/相交、嵌套深度可判且环向与深度奇偶一致（外环同向、
+  挖空反向、孤岛同外环向）时，按外减挖空的带符号合成披露
+  精确净面积/周长（各环周长和）/质心；环向与嵌套不一致、
+  相交/相切、缺 I/J、端点不在圆上、未闭合、未映射层一律
+  保留降级计数。零弧边时不加键，零差 schema 逐字一致。
 - 弧线（G02/G03）、多环铜渗、异形焊盘、丝印/钢网/过孔 mask 不进入
   v1 的 pad-level 几何比对。Gerber 不含网络名，因此不做同网/异网判定。
   Region（G36/G37）、clear 极性图元（``%LPC%``）与 step-repeat 块（``%SR%``）
@@ -208,6 +216,10 @@ class DrawnTrackSegment:
     # 只钉住形态供后续对账，本轮不参与匹配判定。
     center_offset: Point | None = None
     clockwise: bool | None = None
+    # 象限模式钉住（Round NM）：True 为 G74 单象限、False 为
+    # G75 多象限（未声明时按既有 G75 口径）；非弧段为 None。
+    # 只钉住形态，弧段仍不参与段匹配。
+    single_quadrant: bool | None = None
 
 
 @dataclass(frozen=True)
@@ -215,7 +227,8 @@ class GerberRegion:
     """一条 dark 极性 G36/G37 region（Round NI）：环集原样保留。
 
     单环（含可判单环弧边，Round NL）才参与面积/周长对账；多环
-    （挖空/孤岛/切入不可判）与不可判弧边只计数披露。clear 极性
+    弧边在嵌套/环向可判时只披露净面积/质心、不进匹配
+    （Round NM），其余多环与不可判弧边只计数披露。clear 极性
     region 不入列（挖空非浇铜，
     另计 ``clear_region_count``）。
     """
@@ -223,11 +236,12 @@ class GerberRegion:
     rings: tuple[tuple[Point, ...], ...]
     section: str | None = None
     arc: bool = False
-    # 弧边钉住（Round NK）：(环序号, 边序号, I/J 圆心偏移或 None,
-    # 是否顺时针)；边序号为环内相邻点对序号。供精确面积/周长/
-    # 质心披露匹配（Round NL）。unclosed 为 G36 无 G37 收尾标记
-    # （此前借 arc=True 降级，口径保留、另加显式标记区分真弧边）。
-    arc_edges: tuple[tuple[int, int, Point | None, bool], ...] = ()
+    # 弧边钉住（Round NK/NM）：(环序号, 边序号, I/J 圆心偏移或
+    # None, 是否顺时针, 是否 G74 单象限)；边序号为环内相邻点
+    # 对序号。供精确面积/周长/质心披露匹配（Round NL/NM）。
+    # unclosed 为 G36 无 G37 收尾标记（此前借 arc=True 降级，
+    # 口径保留、另加显式标记区分真弧边）。
+    arc_edges: tuple[tuple[int, int, Point | None, bool, bool], ...] = ()
     unclosed: bool = False
 
 
@@ -1098,14 +1112,21 @@ def _decode_axis(raw: str, decimals: int) -> float:
 
 
 def _arc_bbox_sample_points(
-    start: Point, end: Point, offset: Point, clockwise: bool
+    start: Point,
+    end: Point,
+    offset: Point,
+    clockwise: bool,
+    single_quadrant: bool = False,
 ) -> list[Point]:
     """G02/G03 弧线中间采样点，仅供 bbox 使用。
 
     圆心 = 起点 + (I, J)，半径取圆心到起点的距离（终点不在同一
     圆上时仍按起点半径采样，终点本身照常进 bbox）；G02 顺时针、
-    G03 逆时针定扫掠方向，起点=终点为整圆。半径为零或扫掠角
-    为零（终点与起点同方向）时返回空，调用方退回弦近似。
+    G03 逆时针定扫掠方向。G75 多象限（及未声明的既有口径）
+    起点=终点为整圆；G74 单象限（Round NM）起点=终点不按整
+    圆、扫掠超 90° 与单象限语义矛盾，均返回空退回弦近似，
+    不猜零扫掠几何。半径为零或扫掠角为零（终点与起点同方向）
+    时同样返回空。
     """
     center = (start[0] + offset[0], start[1] + offset[1])
     radius = math.hypot(offset[0], offset[1])
@@ -1113,6 +1134,8 @@ def _arc_bbox_sample_points(
         return []
     angle0 = math.atan2(start[1] - center[1], start[0] - center[0])
     if start == end:
+        if single_quadrant:
+            return []
         sweep = -2.0 * math.pi if clockwise else 2.0 * math.pi
     else:
         angle1 = math.atan2(end[1] - center[1], end[0] - center[0])
@@ -1121,6 +1144,8 @@ def _arc_bbox_sample_points(
         else:
             sweep = (angle1 - angle0) % (2.0 * math.pi)
         if sweep == 0:
+            return []
+        if single_quadrant and abs(sweep) > math.pi / 2.0 + 1e-9:
             return []
     points: list[Point] = []
     steps = max(1, math.ceil(abs(sweep) / _ARC_BBOX_STEP_RAD))
@@ -1173,13 +1198,17 @@ def parse_gerber(text: str, path: str) -> GerberLayer:
     region_rings: list[list[Point]] | None = None
     region_section: str | None = None
     region_arc = False
-    region_arc_edges: list[tuple[int, int, Point | None, bool]] = []
+    region_arc_edges: list[tuple[int, int, Point | None, bool, bool]] = []
     clear_primitive_count = 0
     step_repeat_block_count = 0
     polarity_clear = False
     in_region = False
     arc_bbox_points: list[Point] = []
     interpolation = 1  # G01 直线 / G02 顺时针弧 / G03 逆时针弧（modal）
+    # 象限模式（Round NM，modal）：G74 单象限 / G75 多象限。
+    # 未声明时保留既有 G75 口径（起点=终点整圆），零差基线
+    # 不变；显式 G74 后逐弧边钉住单象限语义。
+    single_quadrant = False
 
     def flush_stroke() -> None:
         nonlocal current_points, current_aperture
@@ -1301,9 +1330,13 @@ def parse_gerber(text: str, path: str) -> GerberLayer:
                 break
 
         # 插补模式 modal 更新（G01/G02/G03，含 G1/G2/G3 简写）；
-        # G36/G37/G54/G75 等不影响插补模式。
+        # G36/G37/G54/G74/G75 等不影响插补模式。象限模式 modal
+        # 更新（G74/G75，Round NM）：同行出现时对本行弧边生效，
+        # 一行多码时以最后出现者为准。
         for g_match in re.finditer(r"(?<![A-Z])G0?([123])(?!\d)", line):
             interpolation = int(g_match.group(1))
+        for g_match in re.finditer(r"(?<![A-Z])G0?(74|75)(?!\d)", line):
+            single_quadrant = g_match.group(1) == "74"
         # 弧线圆心偏移 I/J：两者都显式给出才采样，缺一即退回弦
         # 近似，不按 0 猜测（Round NE 边界口径）。
         ij_values: dict[str, float] = {}
@@ -1354,6 +1387,7 @@ def parse_gerber(text: str, path: str) -> GerberLayer:
                                 and "J" in ij_values
                                 else None,
                                 interpolation == 2,
+                                single_quadrant,
                             )
                         )
                     region_rings[-1].append(point)
@@ -1384,6 +1418,9 @@ def parse_gerber(text: str, path: str) -> GerberLayer:
                                 ),
                                 clockwise=(
                                     interpolation == 2 if is_arc else None
+                                ),
+                                single_quadrant=(
+                                    single_quadrant if is_arc else None
                                 ),
                             )
                         )
@@ -1436,6 +1473,7 @@ def parse_gerber(text: str, path: str) -> GerberLayer:
                     recorded_points[0],
                     (ij_values["I"], ij_values["J"]),
                     clockwise=interpolation == 2,
+                    single_quadrant=single_quadrant,
                 )
             )
 
@@ -2650,31 +2688,63 @@ def _ring_metrics(
     )
 
 
-def _gerber_arc_region_metrics(
-    region: GerberRegion, tolerance_mm: float
-) -> tuple[float, float, int, Point, int] | None:
-    """单环弧边 Gerber region → (面积 mm², 周长 mm, 弧边数, 质心, 边数)。
+def _gerber_arc_sweep(
+    start: Point,
+    end: Point,
+    offset: Point,
+    clockwise: bool,
+    single_quadrant: bool,
+    tolerance_mm: float,
+) -> tuple[Point, float, float] | None:
+    """Gerber 弧边 → (圆心, 半径, 有符号扫掠)；不可判返回 None。
 
-    面积/质心 = 弦多边形 shoelace/一阶矩加每弧边圆弧段修正
-    （见 ``_arc_segment_correction``；θ 有符号扫掠，G03 逆时
-    针为正、G02 顺时针为负，圆心 = 起点 + I/J）；周长弧边取
-    ``r|θ|``。弧边起点=终点按整圆 ``θ=±2π``（质心即圆心，
-    与 bbox 采样同口径，G74/G75 未解析）。多环、未闭合（G36
-    无 G37 或首尾不精确重合）、缺 I/J、半径为零、端点不在圆
-    上（超容差）、扫掠为零（终点与起点同方向但不重合，0/整
-    圆歧义）、退化面积一律 None，保留既有计数降级，不猜。
+    圆心 = 起点 + I/J，G03 扫掠为正、G02 为负。半径为零、端点
+    不在圆上（超容差）、扫掠为零（终点与起点同方向但不重合，
+    0/整圆歧义）一律 None。起点=终点：G75 多象限（及未声明的
+    既有口径）按整圆 ``θ=±2π``；G74 单象限（Round NM）不按
+    整圆、扫掠超 90° 与单象限语义矛盾，均 None 降级，不猜。
     """
-    if region.unclosed or not region.arc or len(region.rings) != 1:
+    radius = math.hypot(offset[0], offset[1])
+    if radius == 0:
         return None
-    ring = region.rings[0]
-    if len(ring) < 2 or ring[0] != ring[-1]:
+    center = (start[0] + offset[0], start[1] + offset[1])
+    if (
+        abs(math.hypot(end[0] - center[0], end[1] - center[1]) - radius)
+        > tolerance_mm
+    ):
         return None
-    arc_by_edge: dict[int, tuple[Point, bool]] = {}
-    for ring_index, edge_index, offset, clockwise in region.arc_edges:
-        if ring_index != 0 or offset is None:
+    if start == end:
+        if single_quadrant:
             return None
-        arc_by_edge[edge_index] = (offset, clockwise)
-    if not arc_by_edge:
+        sweep = -2.0 * math.pi if clockwise else 2.0 * math.pi
+    else:
+        angle0 = math.atan2(start[1] - center[1], start[0] - center[0])
+        angle1 = math.atan2(end[1] - center[1], end[0] - center[0])
+        if clockwise:
+            sweep = -((angle0 - angle1) % (2.0 * math.pi))
+        else:
+            sweep = (angle1 - angle0) % (2.0 * math.pi)
+        if sweep == 0:
+            return None
+        if single_quadrant and abs(sweep) > math.pi / 2.0 + 1e-9:
+            return None
+    return center, radius, sweep
+
+
+def _gerber_ring_signed_metrics(
+    ring: Sequence[Point],
+    arc_by_edge: dict[int, tuple[Point, bool, bool]],
+    tolerance_mm: float,
+) -> tuple[float, float, float, float, int, int] | None:
+    """单环 → (带符号面积, 周长, 一阶矩 Mx, My, 弧边数, 边数)。
+
+    面积/一阶矩 = 弦多边形 shoelace/一阶矩加每弧边圆弧段修正
+    （见 ``_arc_segment_correction`` 与 ``_gerber_arc_sweep``）；
+    周长弧边取 ``r|θ|``。环须显式闭合（首尾精确重合）；弧边
+    不可判、退化面积（带符号面积为零）一律 None，不猜。环向
+    决定带符号面积/一阶矩符号，质心 = 一阶矩/带符号面积。
+    """
+    if len(ring) < 2 or ring[0] != ring[-1]:
         return None
     twice_area = 0.0
     perimeter = 0.0
@@ -2689,30 +2759,13 @@ def _gerber_arc_region_metrics(
         if arc is None:
             perimeter += math.hypot(end[0] - start[0], end[1] - start[1])
             continue
-        offset, clockwise = arc
-        radius = math.hypot(offset[0], offset[1])
-        if radius == 0:
+        offset, clockwise, single_quadrant = arc
+        resolved = _gerber_arc_sweep(
+            start, end, offset, clockwise, single_quadrant, tolerance_mm
+        )
+        if resolved is None:
             return None
-        center = (start[0] + offset[0], start[1] + offset[1])
-        if (
-            abs(
-                math.hypot(end[0] - center[0], end[1] - center[1])
-                - radius
-            )
-            > tolerance_mm
-        ):
-            return None
-        if start == end:
-            sweep = -2.0 * math.pi if clockwise else 2.0 * math.pi
-        else:
-            angle0 = math.atan2(start[1] - center[1], start[0] - center[0])
-            angle1 = math.atan2(end[1] - center[1], end[0] - center[0])
-            if clockwise:
-                sweep = -((angle0 - angle1) % (2.0 * math.pi))
-            else:
-                sweep = (angle1 - angle0) % (2.0 * math.pi)
-            if sweep == 0:
-                return None
+        center, radius, sweep = resolved
         twice_corr, corr_x, corr_y = _arc_segment_correction(
             start, end, center, radius, sweep
         )
@@ -2720,12 +2773,306 @@ def _gerber_arc_region_metrics(
         moment_x += corr_x
         moment_y += corr_y
         perimeter += radius * abs(sweep)
-    area = abs(twice_area) / 2.0
-    if area == 0 or perimeter == 0:
-        return None
     signed_area = twice_area / 2.0
+    if signed_area == 0 or perimeter == 0:
+        return None
+    return (
+        signed_area,
+        perimeter,
+        moment_x,
+        moment_y,
+        len(arc_by_edge),
+        len(ring) - 1,
+    )
+
+
+def _region_arc_edges_by_ring(
+    region: GerberRegion,
+) -> list[dict[int, tuple[Point, bool, bool]]] | None:
+    """region 弧边按环分组；缺 I/J、索引越界、重复边一律 None。"""
+    by_ring: list[dict[int, tuple[Point, bool, bool]]] = [
+        {} for _ring in region.rings
+    ]
+    for entry in region.arc_edges:
+        ring_index, edge_index, offset, clockwise = entry[:4]
+        single_quadrant = entry[4] if len(entry) > 4 else False
+        if offset is None:
+            return None
+        if not 0 <= ring_index < len(region.rings):
+            return None
+        if not 0 <= edge_index < len(region.rings[ring_index]) - 1:
+            return None
+        if edge_index in by_ring[ring_index]:
+            return None
+        by_ring[ring_index][edge_index] = (
+            offset,
+            clockwise,
+            single_quadrant,
+        )
+    return by_ring
+
+
+def _gerber_arc_region_metrics(
+    region: GerberRegion, tolerance_mm: float
+) -> tuple[float, float, int, Point, int] | None:
+    """单环弧边 Gerber region → (面积 mm², 周长 mm, 弧边数, 质心, 边数)。
+
+    精确口径见 ``_gerber_ring_signed_metrics``；G74 单象限弧
+    起点=终点或扫掠超 90° 不可判（Round NM），G75 起点=终点
+    按整圆。多环、未闭合（G36 无 G37 或首尾不精确重合）、缺
+    I/J、退化面积一律 None，保留既有计数降级，不猜。
+    """
+    if region.unclosed or not region.arc or len(region.rings) != 1:
+        return None
+    by_ring = _region_arc_edges_by_ring(region)
+    if by_ring is None or not by_ring[0]:
+        return None
+    metrics = _gerber_ring_signed_metrics(
+        region.rings[0], by_ring[0], tolerance_mm
+    )
+    if metrics is None:
+        return None
+    signed_area, perimeter, moment_x, moment_y, arcs, edges = metrics
     centroid = (moment_x / signed_area, moment_y / signed_area)
-    return area, perimeter, len(arc_by_edge), centroid, len(ring) - 1
+    return abs(signed_area), perimeter, arcs, centroid, edges
+
+
+def _point_segment_distance(
+    point: Point, start: Point, end: Point
+) -> float:
+    dx = end[0] - start[0]
+    dy = end[1] - start[1]
+    length_sq = dx * dx + dy * dy
+    if length_sq == 0:
+        return math.hypot(point[0] - start[0], point[1] - start[1])
+    t = (
+        (point[0] - start[0]) * dx + (point[1] - start[1]) * dy
+    ) / length_sq
+    t = max(0.0, min(1.0, t))
+    return math.hypot(
+        point[0] - (start[0] + t * dx), point[1] - (start[1] + t * dy)
+    )
+
+
+def _segments_distance(
+    a1: Point, a2: Point, b1: Point, b2: Point
+) -> float:
+    """两线段最小距离；相交/相切为 0。"""
+
+    def orient(p: Point, q: Point, r: Point) -> float:
+        return (q[0] - p[0]) * (r[1] - p[1]) - (q[1] - p[1]) * (
+            r[0] - p[0]
+        )
+
+    def on_segment(p: Point, q: Point, r: Point) -> bool:
+        return (
+            min(p[0], r[0]) <= q[0] <= max(p[0], r[0])
+            and min(p[1], r[1]) <= q[1] <= max(p[1], r[1])
+        )
+
+    o1, o2 = orient(a1, a2, b1), orient(a1, a2, b2)
+    o3, o4 = orient(b1, b2, a1), orient(b1, b2, a2)
+    if (
+        (o1 > 0) != (o2 > 0)
+        and (o3 > 0) != (o4 > 0)
+        and o1 != 0
+        and o2 != 0
+        and o3 != 0
+        and o4 != 0
+    ):
+        return 0.0
+    if o1 == 0 and on_segment(a1, b1, a2):
+        return 0.0
+    if o2 == 0 and on_segment(a1, b2, a2):
+        return 0.0
+    if o3 == 0 and on_segment(b1, a1, b2):
+        return 0.0
+    if o4 == 0 and on_segment(b1, a2, b2):
+        return 0.0
+    return min(
+        _point_segment_distance(a1, b1, b2),
+        _point_segment_distance(a2, b1, b2),
+        _point_segment_distance(b1, a1, a2),
+        _point_segment_distance(b2, a1, a2),
+    )
+
+
+def _ring_polyline(
+    ring: Sequence[Point],
+    arc_by_edge: dict[int, tuple[Point, bool, bool]],
+    tolerance_mm: float,
+    sagitta_mm: float,
+) -> list[Point] | None:
+    """环界折线近似（不含重复闭合点），仅供嵌套/相交判定。
+
+    弧边按弦高不超过 ``sagitta_mm`` 细分，折线与真弧界距离
+    不超过弦高；调用方以远大于弦高的间隔门判定嵌套与相交，
+    故近似不改变判定。弧边不可判或细分点数超上限返回 None。
+    """
+    points: list[Point] = []
+    for edge_index, (start, end) in enumerate(zip(ring, ring[1:])):
+        points.append(start)
+        arc = arc_by_edge.get(edge_index)
+        if arc is None:
+            continue
+        offset, clockwise, single_quadrant = arc
+        resolved = _gerber_arc_sweep(
+            start, end, offset, clockwise, single_quadrant, tolerance_mm
+        )
+        if resolved is None:
+            return None
+        center, radius, sweep = resolved
+        step = math.sqrt(8.0 * sagitta_mm / radius)
+        steps = max(1, math.ceil(abs(sweep) / step))
+        if steps > 4096:
+            return None
+        angle0 = math.atan2(start[1] - center[1], start[0] - center[0])
+        for index in range(1, steps):
+            angle = angle0 + sweep * index / steps
+            points.append(
+                (
+                    center[0] + radius * math.cos(angle),
+                    center[1] + radius * math.sin(angle),
+                )
+            )
+        if len(points) > 4096:
+            return None
+    return points
+
+
+def _point_in_polyline(point: Point, polyline: Sequence[Point]) -> bool:
+    """射线法点在闭合折线内判定；调用方保证点远离环界。"""
+    inside = False
+    for (x1, y1), (x2, y2) in zip(
+        polyline, list(polyline[1:]) + list(polyline[:1])
+    ):
+        if (y1 > point[1]) != (y2 > point[1]):
+            cross_x = x1 + (point[1] - y1) * (x2 - x1) / (y2 - y1)
+            if point[0] < cross_x:
+                inside = not inside
+    return inside
+
+
+def _gerber_multi_ring_arc_region_metrics(
+    region: GerberRegion, tolerance_mm: float
+) -> tuple[float, float, int, Point, int] | None:
+    """多环弧边 Gerber region → (净面积, 周长和, 弧边数, 质心, 环数)。
+
+    只在可安全判定子集内成立（Round NM，只披露、不进浇铜匹
+    配）：至少两环且含弧边；各环显式闭合且带符号面积/一阶矩
+    可判（缺 I/J、G74 起点=终点或扫掠超 90°、端点不在圆上
+    一律不可判）；环界互不接触/相交（间隔须超容差门）、单环
+    不自交/不回折；嵌套深度由环界折线近似判定（弦高远小于
+    间隔门，判定不受近似影响）；环向须与深度奇偶一致（深度
+    偶数环同向、奇数环反向），使带符号合成与外减挖空一致。
+    净面积 = Σ (-1)^深度 × |环面积|，一阶矩同号合成，质心
+    = 净一阶矩/净面积；周长为各环周长和。任一条件不满足
+    （含环向与嵌套不一致、相交/相切、未闭合）返回 None，
+    保留降级计数，不猜挖空/孤岛语义。
+    """
+    if region.unclosed or not region.arc or len(region.rings) < 2:
+        return None
+    by_ring = _region_arc_edges_by_ring(region)
+    if by_ring is None or not any(by_ring):
+        return None
+    sagitta = min(max(tolerance_mm, 1e-4), 0.01) / 20.0
+    margin = max(tolerance_mm, 10.0 * sagitta)
+    ring_metrics: list[tuple[float, float, float, float, int, int]] = []
+    polylines: list[list[Point]] = []
+    for ring, arc_by_edge in zip(region.rings, by_ring):
+        metrics = _gerber_ring_signed_metrics(
+            ring, arc_by_edge, tolerance_mm
+        )
+        if metrics is None or abs(metrics[0]) <= tolerance_mm ** 2:
+            return None
+        polyline = _ring_polyline(
+            ring, arc_by_edge, tolerance_mm, sagitta
+        )
+        if polyline is None or len(polyline) < 3:
+            return None
+        # 单环不回折：相邻折线段共线反向即尖刺退化，不判。
+        count = len(polyline)
+        for index in range(count):
+            prev = polyline[index - 1]
+            vertex = polyline[index]
+            nxt = polyline[(index + 1) % count]
+            v1 = (vertex[0] - prev[0], vertex[1] - prev[1])
+            v2 = (nxt[0] - vertex[0], nxt[1] - vertex[1])
+            if v1 == (0.0, 0.0) or v2 == (0.0, 0.0):
+                return None
+            cross = v1[0] * v2[1] - v1[1] * v2[0]
+            dot = v1[0] * v2[0] + v1[1] * v2[1]
+            if cross == 0 and dot < 0:
+                return None
+        # 单环不自交/自触：非相邻折线段间隔须超门。
+        for i in range(count):
+            a1, a2 = polyline[i], polyline[(i + 1) % count]
+            for j in range(i + 2, count):
+                if i == 0 and j == count - 1:
+                    continue
+                b1, b2 = polyline[j], polyline[(j + 1) % count]
+                if _segments_distance(a1, a2, b1, b2) <= margin:
+                    return None
+        ring_metrics.append(metrics)
+        polylines.append(polyline)
+    # 环界互不接触/相交，嵌套深度才可判。
+    for i in range(len(polylines)):
+        for j in range(i + 1, len(polylines)):
+            for a_index in range(len(polylines[i])):
+                a1 = polylines[i][a_index]
+                a2 = polylines[i][(a_index + 1) % len(polylines[i])]
+                for b_index in range(len(polylines[j])):
+                    b1 = polylines[j][b_index]
+                    b2 = polylines[j][
+                        (b_index + 1) % len(polylines[j])
+                    ]
+                    if _segments_distance(a1, a2, b1, b2) <= margin:
+                        return None
+    depths: list[int] = []
+    for j, polyline in enumerate(polylines):
+        representative = polyline[0]
+        depth = sum(
+            1
+            for i, other in enumerate(polylines)
+            if i != j and _point_in_polyline(representative, other)
+        )
+        depths.append(depth)
+    outer_sign = 0.0
+    for metrics, depth in zip(ring_metrics, depths):
+        sign = 1.0 if metrics[0] > 0 else -1.0
+        if depth % 2 == 0:
+            if outer_sign == 0:
+                outer_sign = sign
+            elif sign != outer_sign:
+                return None
+        elif outer_sign and sign != -outer_sign:
+            return None
+    # 奇数深度环可能先于偶数深度环出现，环向一致性复核一遍。
+    for metrics, depth in zip(ring_metrics, depths):
+        sign = 1.0 if metrics[0] > 0 else -1.0
+        expected = outer_sign if depth % 2 == 0 else -outer_sign
+        if sign != expected:
+            return None
+    net_area = 0.0
+    net_moment_x = 0.0
+    net_moment_y = 0.0
+    perimeter = 0.0
+    arc_count = 0
+    for metrics, depth in zip(ring_metrics, depths):
+        signed_area, ring_perimeter, moment_x, moment_y, arcs, _e = (
+            metrics
+        )
+        depth_sign = 1.0 if depth % 2 == 0 else -1.0
+        orientation_sign = 1.0 if signed_area > 0 else -1.0
+        net_area += depth_sign * abs(signed_area)
+        net_moment_x += depth_sign * orientation_sign * moment_x
+        net_moment_y += depth_sign * orientation_sign * moment_y
+        perimeter += ring_perimeter
+        arc_count += arcs
+    if net_area <= tolerance_mm ** 2 or perimeter == 0:
+        return None
+    centroid = (net_moment_x / net_area, net_moment_y / net_area)
+    return net_area, perimeter, arc_count, centroid, len(region.rings)
 
 
 def _match_pour_regions(
@@ -2744,9 +3091,10 @@ def _match_pour_regions(
     周长在边界带容差内）静默；其余一律动态计数并给 reason。
     单环弧边源浇铜与弧边 Gerber region（Round NL）以精确面积/
     周长/质心同口径进匹配，弧参与的 matched/unmatched 与
-    mismatch 差值另动态披露；不可判弧边（多环/未闭合/缺 I/J/
-    退化）与未映射层弧边保留降级计数，不猜。零差且零披露时
-    返回 None，报告 schema 不加键。
+    mismatch 差值另动态披露；可判多环弧边 region（Round NM）
+    只披露净面积/周长/质心、不进匹配；不可判弧边（嵌套/环向
+    不一致、未闭合、缺 I/J、退化）与未映射层弧边保留降级
+    计数，不猜。零差且零披露时返回 None，报告 schema 不加键。
     """
     counts = {
         "source_pour_count": 0,
@@ -2756,6 +3104,7 @@ def _match_pour_regions(
         "unmatched_source_pour_count": 0,
         "unmatched_gerber_region_count": 0,
         "multi_ring_region_count": 0,
+        "multi_ring_arc_region_count": 0,
         "arc_or_unclosed_region_count": 0,
         "degenerate_region_count": 0,
         "clear_region_count": unmapped_clear_region_count,
@@ -2775,6 +3124,8 @@ def _match_pour_regions(
     # 弧边精确面积/周长/质心（Round NK/NL）：可判单环弧边进
     # 披露匹配并另记 arc_pour_matching；无弧边参与时不加键。
     gerber_arc_probes: list[dict[str, object]] = []
+    # 可判多环弧边 region 净面积披露（Round NM）：不进匹配。
+    multi_ring_arc_probes: list[dict[str, object]] = []
     arc_matching = {
         "matched_count": 0,
         "area_perimeter_mismatch_count": 0,
@@ -2807,7 +3158,31 @@ def _match_pour_regions(
             counts["gerber_region_count"] += 1
             if region.arc:
                 probe = _gerber_arc_region_metrics(region, tolerance_mm)
-                if probe is None:
+                multi_probe = (
+                    _gerber_multi_ring_arc_region_metrics(
+                        region, tolerance_mm
+                    )
+                    if probe is None and len(region.rings) >= 2
+                    else None
+                )
+                if multi_probe is not None:
+                    # 可判多环弧边（Round NM）：净面积/质心只
+                    # 披露，不进浇铜匹配、不计 unmatched。
+                    counts["multi_ring_arc_region_count"] += 1
+                    multi_ring_arc_probes.append(
+                        {
+                            "area_mm2": round(multi_probe[0], 6),
+                            "perimeter_mm": round(multi_probe[1], 6),
+                            "arc_segment_count": multi_probe[2],
+                            "centroid_x_mm": round(multi_probe[3][0], 6),
+                            "centroid_y_mm": round(multi_probe[3][1], 6),
+                            "ring_count": multi_probe[4],
+                        }
+                    )
+                    gerber_metrics.append(None)
+                    gerber_vertex_counts.append(0)
+                    gerber_is_arc.append(False)
+                elif probe is None:
                     # 不可判弧边/未闭合：保留降级计数，不猜。
                     counts["arc_or_unclosed_region_count"] += 1
                     gerber_metrics.append(None)
@@ -3052,6 +3427,16 @@ def _match_pour_regions(
         ]
     if gerber_arc_probes:
         notes["gerber_arc_region_area_perimeter"] = gerber_arc_probes
+    if multi_ring_arc_probes:
+        notes["gerber_multi_ring_arc_region_area_perimeter"] = (
+            multi_ring_arc_probes
+        )
+        notes["multi_ring_arc_region_note"] = (
+            "exact net area/perimeter/centroid disclosed for "
+            "multi-ring arc-edge region(s) (outer minus holes by "
+            "nesting depth and ring orientation); not included "
+            "in pour matching, not findings"
+        )
     if arc_participated:
         notes["arc_pour_matching"] = {
             **arc_matching,
@@ -3309,6 +3694,13 @@ def _coverage(package: dict, bom_info: dict | None,
                 pour_parts.append(
                     f"{pour_notes['multi_ring_region_count']} multi-ring "
                     "region(s) (hole/island semantics undecidable)"
+                )
+            if pour_notes.get("multi_ring_arc_region_count"):
+                pour_parts.append(
+                    f"{pour_notes['multi_ring_arc_region_count']} "
+                    "multi-ring arc-edge region(s) with exact net "
+                    "area/perimeter/centroid disclosed (outer minus "
+                    "holes, not in pour matching)"
                 )
             if pour_notes.get("arc_or_unclosed_region_count"):
                 pour_parts.append(
@@ -3867,6 +4259,14 @@ def check_production(
             not_covered.append(
                 f"本包铜皮层有 {pour_notes['multi_ring_region_count']} "
                 "个多环 region（挖空/孤岛语义不可判），未做净面积对账"
+            )
+        if pour_notes.get("multi_ring_arc_region_count"):
+            not_covered.append(
+                f"本包铜皮层有 "
+                f"{pour_notes['multi_ring_arc_region_count']} 个多环"
+                "弧边 region 已按嵌套深度与环向精确计算净面积/"
+                "周长/质心并在 pour_comparison 披露（外减挖空）；"
+                "未进浇铜匹配、不报 finding"
             )
         if pour_notes.get("arc_or_unclosed_region_count"):
             not_covered.append(
