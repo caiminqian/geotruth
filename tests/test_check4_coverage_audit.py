@@ -18,7 +18,14 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
-from geotruth.check4 import check_production, parse_gerber, _top_layer_summary
+from geotruth.check4 import (
+    GerberLayer,
+    PcbModel,
+    check_production,
+    parse_gerber,
+    _match_via_points,
+    _top_layer_summary,
+)
 
 
 PRODUCTION = Path(__file__).parent / "fixtures" / "production"
@@ -37,8 +44,8 @@ def _layer(body: str):
     return parse_gerber(HEADER + body, "probe.gtl")
 
 
-def _mutated_result(transform) -> dict:
-    """复制真实生产包、改写顶层 Gerber 后跑完整 check4。"""
+def _mutated_result(transform, members=("Gerber_TopLayer.GTL",)) -> dict:
+    """复制真实生产包、改写指定 Gerber 层（默认顶层）后跑完整 check4。"""
     pack = Path(tempfile.mkdtemp(prefix="geotruth-na-")) / "production"
     shutil.copytree(PRODUCTION, pack)
     try:
@@ -48,7 +55,7 @@ def _mutated_result(transform) -> dict:
                        for info in source.infolist()]
         with zipfile.ZipFile(archive_path, "w", zipfile.ZIP_DEFLATED) as target:
             for info, data in entries:
-                if info.filename == "Gerber_TopLayer.GTL":
+                if info.filename in members:
                     data = transform(data.decode("latin-1")).encode("latin-1")
                 target.writestr(info, data)
         return check_production(pack, PCB)
@@ -532,23 +539,166 @@ def test_circle_aperture_diameter_vs_square_pad():
     assert rect["summary"]["total_findings"] == 2
 
 
-def test_deleted_tracks_and_moved_via_produce_no_finding():
-    # 缺口（端到端）：删光全部走线、或把 Gerber 过孔挪 4mm，
-    # findings 均为 0——track/via 只计数进 counts/bbox，
-    # 从不与源工程对账（过孔仅靠钻孔文件间接覆盖）。
+def test_deleted_tracks_produce_no_finding():
+    # 缺口（端到端，走线一半保留原口径）：删光全部走线 findings
+    # 仍为 0——track 只计数进 counts/bbox，从不与源工程对账。
     no_tracks = _mutated_result(
         lambda t: t.split("G04 Track Start*")[0] + "M02*\n"
     )
     assert no_tracks["summary"]["total_findings"] == 0
     assert no_tracks["top_layer"]["counts"]["track_segments"] == 0
 
+
+def test_moved_via_produces_finding():
+    # 已修复（Round NG，翻转原 test_deleted_tracks_and_moved_via_
+    # produce_no_finding 的 via 一半）：顶层过孔挪 4mm 后，挪走的
+    # 点无源过孔对应、报 1 条 GERBER_VIA_EXTRA；底层同点仍在，
+    # 并集仍命中源过孔、不报 MISSING（源 VIA 无 layerId，不猜
+    # 层归属）。bbox 口径不变。
     moved_via = _mutated_result(
         lambda t: t.replace(
             "G01X508000Y-469900D03*", "G01X908000Y-469900D03*"
         )
     )
-    assert moved_via["summary"]["total_findings"] == 0
+    assert moved_via["summary"]["total_findings"] == 1
+    assert moved_via["summary"]["gerber_via_extra"] == 1
+    assert "gerber_via_missing" not in moved_via["summary"]
+    assert [f["kind"] for f in moved_via["findings"]] == [
+        "GERBER_VIA_EXTRA",
+    ]
+    detail = moved_via["findings"][0]["detail"]
+    assert detail["point_mm"] == [9.08, -4.699]
+    assert detail["layers"] == ["TOP:Top Layer"]
+    assert detail["match_mode"] == "via-point-union"
+    assert moved_via["via_comparison"]["extra_count"] == 1
+    assert moved_via["via_comparison"]["missing_count"] == 0
     assert moved_via["top_layer"]["bbox_mm"] == [0.254, -6.604, 9.08, -4.699]
+
+
+def test_via_exact_match_no_finding_no_new_keys():
+    # Round NG 钉住：基线包过孔精确匹配，零 finding 且 summary/
+    # 报告不加 via 键（零差 schema 与基线逐字一致，另有快照核对）。
+    result = check_production(PRODUCTION, PCB)
+    assert result["summary"]["total_findings"] == 0
+    assert "gerber_via_missing" not in result["summary"]
+    assert "gerber_via_extra" not in result["summary"]
+    assert "via_comparison" not in result
+
+
+def test_via_within_tolerance_no_finding():
+    # Round NG 边界：顶层过孔挪 0.005mm（<= 容差 0.01）不报
+    # finding；但并集两点同在容差内对应同一源过孔，歧义计数
+    # 动态披露、不猜身份。
+    result = _mutated_result(
+        lambda t: t.replace(
+            "G01X508000Y-469900D03*", "G01X508500Y-469900D03*"
+        )
+    )
+    assert result["summary"]["total_findings"] == 0
+    assert "gerber_via_extra" not in result["summary"]
+    assert result["via_comparison"]["ambiguous_source_via_count"] == 1
+    assert result["via_comparison"]["ambiguous_gerber_point_count"] == 0
+    assert any(
+        "过孔容差内多对一/一对多歧义" in line
+        for line in result["not_covered"]
+    )
+
+
+def test_via_missing_and_single_layer_deletion_blind_spot():
+    # Round NG 钉住：顶+底层过孔点全删（Via 区块保留）报 1 条
+    # GERBER_VIA_MISSING；只删顶层时底层同点仍命中并集、不报
+    # ——层归属不可判定的已知盲区，如实钉住不掩盖。
+    both = _mutated_result(
+        lambda t: t.replace("G01X508000Y-469900D03*\n", ""),
+        members=("Gerber_TopLayer.GTL", "Gerber_BottomLayer.GBL"),
+    )
+    assert both["summary"]["total_findings"] == 1
+    assert both["summary"]["gerber_via_missing"] == 1
+    assert [f["kind"] for f in both["findings"]] == ["GERBER_VIA_MISSING"]
+    detail = both["findings"][0]["detail"]
+    assert detail["source_center_mm"] == [5.08, -4.699]
+    assert detail["hole_diameter_mm"] == 0.508
+    assert detail["nearest_gerber_via_mm"] is None
+    assert both["via_comparison"]["missing_count"] == 1
+
+    top_only = _mutated_result(
+        lambda t: t.replace("G01X508000Y-469900D03*\n", "")
+    )
+    assert top_only["summary"]["total_findings"] == 0
+    assert "via_comparison" not in top_only
+
+
+def test_via_extra_point_produces_finding():
+    # Round NG 钉住：Via 区块多一个远离源过孔的点，报 1 条
+    # GERBER_VIA_EXTRA，原过孔仍命中、不报 MISSING。
+    result = _mutated_result(
+        lambda t: t.replace(
+            "G01X508000Y-469900D03*",
+            "G01X508000Y-469900D03*\nG01X908000Y-469900D03*",
+        )
+    )
+    assert result["summary"]["total_findings"] == 1
+    assert result["summary"]["gerber_via_extra"] == 1
+    assert [f["kind"] for f in result["findings"]] == ["GERBER_VIA_EXTRA"]
+    assert result["via_comparison"]["gerber_via_point_count"] == 2
+    assert result["via_comparison"]["source_via_count"] == 1
+
+
+def test_duplicate_via_points_deduped_and_disclosed():
+    # Round NG 钉住：顶层 Via 区块内同点重复 flash，去重后仍
+    # 精确匹配、零 finding，重复计数动态披露（counts 仍记原始
+    # 2 点；跨层同点是通孔正常 flash、不计重复）。
+    result = _mutated_result(
+        lambda t: t.replace(
+            "G01X508000Y-469900D03*",
+            "G01X508000Y-469900D03*\nG01X508000Y-469900D03*",
+        )
+    )
+    assert result["summary"]["total_findings"] == 0
+    assert result["top_layer"]["counts"]["via_points"] == 2
+    assert result["via_comparison"]["duplicate_via_point_count"] == 1
+    assert result["via_comparison"]["gerber_via_point_count"] == 1
+    assert any(
+        "1 个重复 Gerber 过孔点" in line for line in result["not_covered"]
+    )
+    assert "1 duplicate Gerber via point(s)" in result["coverage"][
+        "gerber_unreconciled_primitives"
+    ]
+
+
+def test_via_ambiguous_and_unmapped_suppression_unit():
+    # Round NG 单元钉住（端到端 fixture 只有 1 个源过孔，构造
+    # 不出歧义/未映射）：两源过孔同在容差内对应一点时歧义计数
+    # 披露、零 finding；未映射层有点时 MISSING 被抑制并计数。
+    def layer(points):
+        return GerberLayer(
+            path="probe.gtl", display_name="probe.gtl", units="mm",
+            decimal_places=5, apertures={}, pad_strokes=(),
+            pad_section_present=False, via_points=tuple(points),
+            via_section_present=True,
+        )
+
+    model = PcbModel(
+        path="probe.epcb2", components={}, pads=[], holes=[],
+        vias=[((0.0, 0.0), 0.3), ((0.005, 0.0), 0.3)],
+    )
+    findings, notes = _match_via_points(
+        model, [(layer([(0.0, 0.0)]), "TOP:Top Layer")], 0.01
+    )
+    assert findings == []
+    assert notes["ambiguous_gerber_point_count"] == 1
+    assert notes["ambiguous_source_via_count"] == 0
+
+    findings, notes = _match_via_points(
+        model,
+        [(layer([(9.0, 9.0)]), "TOP:Top Layer")],
+        0.01,
+        unmapped_via_point_count=2,
+    )
+    assert [f.kind for f in findings] == ["GERBER_VIA_EXTRA"]
+    assert notes["missing_count"] == 0
+    assert notes["missing_suppressed_count"] == 2
+    assert notes["unmapped_via_point_count"] == 2
 
 
 def test_not_covered_declares_arc_pour_irregular():
