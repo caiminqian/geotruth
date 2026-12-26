@@ -1576,6 +1576,51 @@ def check_spacing(path: str | Path,
                          attach_dispositions=attach_dispositions)
 
 
+def _round3(value: float) -> float:
+    rounded = round(float(value), 3)
+    return 0.0 if rounded == 0 else rounded
+
+
+def _point_key(point: Point) -> tuple[float, float]:
+    return (_round3(point[0]), _round3(point[1]))
+
+
+def _polygon_key(points: tuple[Point, ...]) -> tuple:
+    """Order-invariant polygon signature (rotation + reversal)."""
+    pts = [_point_key(p) for p in points]
+    if not pts:
+        return ()
+    variants = []
+    for seq in (pts, list(reversed(pts))):
+        variants.extend(tuple(seq[k:] + seq[:k]) for k in range(len(seq)))
+    return min(variants)
+
+
+def _element_identity_key(element) -> tuple:
+    """Geometric identity of an element, ignoring ``primitive_id``.
+
+    Repeated source records and coincident pads under different ids denote
+    the same physical copper; the ledger's distinct-pair identity is
+    geometric, so the dedup key is too.  Kind, net, covered layers and the
+    full geometry signature must all match — elements that merely share an
+    anchor but differ in size/shape keep distinct keys.
+    """
+    layers = tuple(sorted(set(element.layers))) or (
+        (element.layer,) if element.layer is not None else ())
+    if isinstance(element, Segment):
+        geometry = (tuple(sorted((_point_key(element.a),
+                                   _point_key(element.b)))),
+                    _round3(element.width))
+    elif isinstance(element, Circle):
+        geometry = (_point_key(element.center), _round3(element.radius),
+                    _round3(element.hole_radius))
+    elif isinstance(element, Polygon):
+        geometry = _polygon_key(element.points)
+    else:  # pragma: no cover - scan only receives the three shapes above
+        geometry = (repr(element),)
+    return (element.kind, element.net, layers, geometry)
+
+
 def scan_elements(elements: Sequence,
                   min_spacing: float = DEFAULT_MIN_SPACING,
                   pour_clearance: float = DEFAULT_POUR_CLEARANCE,
@@ -1595,6 +1640,8 @@ def scan_elements(elements: Sequence,
     boxes = [_element_bbox(element) for element in elements]
     candidates = _candidate_indices(elements, threshold)
     findings: list[Finding] = []
+    seen_pairs: set[tuple] = set()
+    identity_keys = [_element_identity_key(element) for element in elements]
     for i, a in enumerate(elements):
         for j in sorted(candidates[i]):
             if j <= i:
@@ -1613,6 +1660,16 @@ def scan_elements(elements: Sequence,
                 kind = "SPACING_VIOLATION"
             else:
                 continue
+            # Emission-time dedup: repeated/coincident source records give
+            # the same geometric pair several element indices; emit it once
+            # (first in deterministic (i, j) order).  Identical geometry
+            # yields identical clearance/kind, so no distinct finding is
+            # swallowed.
+            pair_key = tuple(sorted((identity_keys[i], identity_keys[j]),
+                                    key=repr))
+            if pair_key in seen_pairs:
+                continue
+            seen_pairs.add(pair_key)
             pour = a if a.kind == "POUR" else (b if b.kind == "POUR" else None)
             foreign = b if pour is a else a
             margin = None
