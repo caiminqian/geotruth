@@ -157,15 +157,21 @@
   解析时显式计数并在报告中动态披露，不静默丢弃；clear
   图元不进入 pad 端点候选集。step-repeat 仅闭合、格式良好、
   非嵌套块把块内 pad 端点（Round NP）、via 点与 track 绘制段
-  （Round NQ，弧/region 段复制后仍按弧/region 降级口径）按
-  X/Y/I/J 网格展开进各自对账（单块实例数 >256、或块内基础
-  图元总数（pad 端点+via 点+绘制段）x 实例数 >8192 时整块
-  降级只披露）；畸形/嵌套/未闭合块不展开、只计数，块内图元
-  保持基础集。``GERBER_PAD_MISSING``/``GERBER_VIA_MISSING``
-  从不因 SR 抑制（展开只让真实例命中，网格外源照常报）；
-  走线 ``suppress_missing`` 收窄为仅未展开块（畸形/嵌套/
-  未闭合/降级/跨边界续画）抑制，格式良好已展开块不再抑制。
-  region 环集与 clear 图元仍不展开、只计基础数。
+  （Round NQ，弧/region 段复制后仍按弧/region 降级口径）及
+  dark region 环集（Round NR，环点平移、弧边 I/J 相对圆心
+  不变，面积/周长不变、质心精确平移，含弧边/多环环集复制
+  后仍按既有降级口径）按 X/Y/I/J 网格展开进各自对账
+  （单块实例数 >256、或块内基础图元总数（pad 端点+via 点+
+  绘制段+region 环集）x 实例数 >8192 时整块降级只披露）；
+  畸形/嵌套/未闭合块不展开、只计数，块内图元保持基础集。
+  跨 SR 边界的 region（G36/G37 分居块内外）环集含块外点或
+  未收尾，不展开、动态计数披露。``GERBER_PAD_MISSING``/
+  ``GERBER_VIA_MISSING`` 从不因 SR 抑制（展开只让真实例
+  命中，网格外源照常报）；走线 ``suppress_missing`` 收窄为
+  仅未展开块（畸形/嵌套/未闭合/降级/跨边界续画）抑制，
+  格式良好已展开块不再抑制。clear 极性图元仍不展开：非
+  region clear 图元几何未保留、无对账目标，只计基础数，
+  块内未展开数动态披露。
 - 钻孔只与源工程实际存在的孔（通孔 + 带孔焊盘）比较；不把无钻孔文件误报成
   ``DRILL_HOLE_MISSING``。
 - BOM 的库存、价格、供应商、LCSC 编号等不参与一致性判定，只取位号集合/数量。
@@ -194,10 +200,11 @@ DEFAULT_TOLERANCE_MM = 0.01
 # 不重建弧几何、不参与对账；另补扫掠范围内的基数方向点，
 # 使 bbox 极值不依赖步长对齐。
 _ARC_BBOX_STEP_RAD = math.radians(5.0)
-# step-repeat 展开上限（Round NP/NQ）：单块实例数或展开后
-# 图元总数（块内基础 pad 端点+via 点+track 绘制段之和 x
-# 实例数）超限时整块降级为只披露、不展开，
-# 计 step_repeat_expansion_downgraded_blocks。
+# step-repeat 展开上限（Round NP/NQ/NR）：单块实例数或展开后
+# 图元总数（块内基础 pad 端点+via 点+track 绘制段+dark
+# region 环集之和 x 实例数）超限时整块降级为只披露、不展开，
+# 计 step_repeat_expansion_downgraded_blocks。clear 图元不复制、
+# 不计入上限（Round NR，只披露未展开数）。
 _STEP_REPEAT_EXPANSION_MAX_INSTANCES = 256
 _STEP_REPEAT_EXPANSION_MAX_ENDPOINTS = 8192
 
@@ -314,6 +321,16 @@ class GerberLayer:
     step_repeat_expanded_via_point_count: int = 0
     step_repeat_expanded_track_segment_count: int = 0
     step_repeat_track_suppression_required: bool = False
+    # step-repeat region 展开（Round NR）：完全位于格式良好已
+    # 展开块内的 dark region 环集按网格平移复制并入 regions
+    # 参与 pour 对账（region_count 同步含实例数），此处只存
+    # 展开数供动态披露。跨 SR 边界 region 与 clear 极性图元
+    # 不展开：前者环集含块外点/未收尾，后者非 region 几何未
+    # 保留且无对账目标；两者在已展开块（实例数 >1）内的
+    # 未展开数动态披露，畸形/降级块由块级计数披露、不重复计。
+    step_repeat_expanded_region_count: int = 0
+    step_repeat_unexpanded_region_count: int = 0
+    step_repeat_unexpanded_clear_primitive_count: int = 0
     # G02/G03 弧线中间采样点（Round NE）：只并入 bbox 计算，
     # 不进 pad 端点候选、counts 或 findings。
     arc_bbox_points: tuple[Point, ...] = ()
@@ -359,6 +376,15 @@ class GerberLayer:
             ),
             "step_repeat_expanded_track_segments": (
                 self.step_repeat_expanded_track_segment_count
+            ),
+            "step_repeat_expanded_regions": (
+                self.step_repeat_expanded_region_count
+            ),
+            "step_repeat_unexpanded_regions": (
+                self.step_repeat_unexpanded_region_count
+            ),
+            "step_repeat_unexpanded_clear_primitives": (
+                self.step_repeat_unexpanded_clear_primitive_count
             ),
             "outline_strokes": self.outline_stroke_count,
         }
@@ -1343,18 +1369,32 @@ def parse_gerber(text: str, path: str) -> GerberLayer:
     step_repeat_expanded_via_point_count = 0
     step_repeat_expanded_track_segment_count = 0
     step_repeat_track_suppression_required = False
+    step_repeat_expanded_region_count = 0
+    step_repeat_unexpanded_region_count = 0
+    step_repeat_unexpanded_clear_primitive_count = 0
+    # 跨 SR 边界 dark region 标记（Round NR）：SR 开块时已有
+    # 未收尾 region（G36 在块外）置 pending，该 region 收尾
+    # 入列时记其下标为跨边界、不得展开（环集含块外点）；
+    # 块内新 G36 放弃旧环集时 pending 清除。
+    dark_region_crossing_pending = False
+    dark_region_crossing_indices: set[int] = set()
     # SR 边界后首个 track 操作的续画监视（Round NQ）：边界重置
     # drawn_previous，若紧接着的 track 操作是 D01/modal 续画
     # （无 D02/D03 起点），该腿起点在块外、未被记录，实例腿
     # 不可证明，走线 MISSING 抑制保留。
     step_repeat_track_continuation_watch = False
-    # 已开启未闭合的 step-repeat 块栈（Round NO/NP/NQ）：条目为
-    # (参数解析结果或 None, 是否被嵌套污染, 开块时 pad_strokes /
-    # via_points / drawn_track_segments 起始下标)。实例/pitch/
-    # 展开只在 %SR*% 正常闭合时入账；嵌套使内外层一并降级，
-    # EOF 未闭合与孤立 %SR*% 计 malformed。
+    # 已开启未闭合的 step-repeat 块栈（Round NO/NP/NQ/NR）：
+    # 条目为 (参数解析结果或 None, 是否被嵌套污染, 开块时
+    # pad_strokes / via_points / drawn_track_segments / regions
+    # 起始下标, 开块时 clear_primitive_count, 开块时 clear
+    # region 是否未收尾)。实例/pitch/展开只在 %SR*% 正常闭合
+    # 时入账；嵌套使内外层一并降级，EOF 未闭合与孤立 %SR*%
+    # 计 malformed。
     step_repeat_open: list[
-        tuple[tuple[int, int, float, float] | None, bool, int, int, int]
+        tuple[
+            tuple[int, int, float, float] | None,
+            bool, int, int, int, int, int, bool,
+        ]
     ] = []
     polarity_clear = False
     in_region = False
@@ -1417,11 +1457,11 @@ def parse_gerber(text: str, path: str) -> GerberLayer:
             elif line == "%SR*%":
                 # 裸 %SR*% 是块结束：格式良好且未被嵌套污染的块在此
                 # 入账实例数与 pitch，并把块内 pad 端点/via 点/track
-                # 绘制段按网格展开（Round NP/NQ，超限整块降级只
-                # 披露、走线抑制保留）；其余计 malformed、块内图元
-                # 保持基础集、走线抑制保留。孤立的结束标记同样计
-                # malformed（不猜它对应哪个块），但从不抑制走线
-                # MISSING，口径不变。
+                # 绘制段/dark region 环集按网格展开（Round
+                # NP/NQ/NR，超限整块降级只披露、走线抑制保留）；
+                # 其余计 malformed、块内图元保持基础集、走线抑制
+                # 保留。孤立的结束标记同样计 malformed（不猜它
+                # 对应哪个块），但从不抑制走线 MISSING，口径不变。
                 flush_at_step_repeat_boundary()
                 if step_repeat_open:
                     (
@@ -1430,6 +1470,9 @@ def parse_gerber(text: str, path: str) -> GerberLayer:
                         stroke_start,
                         via_start,
                         drawn_start,
+                        region_start,
+                        clear_primitive_start,
+                        clear_open_at_open,
                     ) = step_repeat_open.pop()
                     if params is not None and not tainted:
                         repeats_x, repeats_y, step_i, step_j = params
@@ -1441,10 +1484,28 @@ def parse_gerber(text: str, path: str) -> GerberLayer:
                         )
                         base_via_points = via_points[via_start:]
                         base_drawn = drawn_track_segments[drawn_start:]
+                        # 完全位于块内的 dark region 环集才展开
+                        # （Round NR）：跨边界入列者（G36 在块外）
+                        # 排除并计未展开；闭块时仍未收尾者
+                        # （G37 在块外/缺失）未入列，同样计未展开。
+                        base_regions = [
+                            region
+                            for index, region in enumerate(
+                                regions[region_start:],
+                                start=region_start,
+                            )
+                            if index
+                            not in dark_region_crossing_indices
+                        ]
+                        crossing_regions = (
+                            len(regions) - region_start
+                            - len(base_regions)
+                        )
                         base_objects = (
                             len(base_endpoints)
                             + len(base_via_points)
                             + len(base_drawn)
+                            + len(base_regions)
                         )
                         if base_objects and (
                             instances
@@ -1508,6 +1569,66 @@ def parse_gerber(text: str, path: str) -> GerberLayer:
                                     step_repeat_expanded_track_segment_count += len(
                                         expanded_drawn
                                     )
+                                    # region 环集平移复制（Round
+                                    # NR）：环点加偏移，弧边 I/J
+                                    # 为相对圆心、原样保留，面积/
+                                    # 周长不变、质心精确平移；
+                                    # arc/unclosed 标记保留，复制
+                                    # 后仍按既有降级口径披露。
+                                    expanded_regions = [
+                                        GerberRegion(
+                                            rings=tuple(
+                                                tuple(
+                                                    (
+                                                        point[0]
+                                                        + offset_x,
+                                                        point[1]
+                                                        + offset_y,
+                                                    )
+                                                    for point in ring
+                                                )
+                                                for ring in region.rings
+                                            ),
+                                            section=region.section,
+                                            arc=region.arc,
+                                            arc_edges=(
+                                                region.arc_edges
+                                            ),
+                                            unclosed=region.unclosed,
+                                        )
+                                        for region in base_regions
+                                    ]
+                                    regions.extend(expanded_regions)
+                                    region_count += len(
+                                        expanded_regions
+                                    )
+                                    step_repeat_expanded_region_count += len(
+                                        expanded_regions
+                                    )
+                            if instances > 1:
+                                # 未展开披露（Round NR）：跨边界
+                                # region 与 clear 图元在已展开块
+                                # 内只计基础数，实例缺口动态
+                                # 计数；单实例块基础集即全集、
+                                # 不计。降级/畸形块由块级计数
+                                # 披露，不在此重复计。
+                                step_repeat_unexpanded_region_count += (
+                                    crossing_regions
+                                    + (
+                                        1
+                                        if region_rings is not None
+                                        else 0
+                                    )
+                                )
+                                step_repeat_unexpanded_clear_primitive_count += (
+                                    clear_primitive_count
+                                    - clear_primitive_start
+                                    + (
+                                        1
+                                        if clear_open_at_open
+                                        else 0
+                                    )
+                                )
                     else:
                         step_repeat_malformed_block_count += 1
                         step_repeat_track_suppression_required = True
@@ -1518,16 +1639,27 @@ def parse_gerber(text: str, path: str) -> GerberLayer:
                 # 嵌套开启（栈非空）使内外层一并降级 malformed。
                 flush_at_step_repeat_boundary()
                 step_repeat_block_count += 1
+                if region_rings is not None:
+                    # 开块时 dark region 未收尾（G36 在块外）：
+                    # 该 region 跨边界，入列时标记不得展开。
+                    dark_region_crossing_pending = True
                 nested = bool(step_repeat_open)
                 if nested:
                     step_repeat_open = [
-                        (params, True, stroke_start, via_start, drawn_start)
+                        (
+                            params, True, stroke_start, via_start,
+                            drawn_start, region_start,
+                            clear_primitive_start, clear_open_at_open,
+                        )
                         for (
                             params,
                             _,
                             stroke_start,
                             via_start,
                             drawn_start,
+                            region_start,
+                            clear_primitive_start,
+                            clear_open_at_open,
                         ) in step_repeat_open
                     ]
                 step_repeat_open.append(
@@ -1537,6 +1669,9 @@ def parse_gerber(text: str, path: str) -> GerberLayer:
                         len(pad_strokes),
                         len(via_points),
                         len(drawn_track_segments),
+                        len(regions),
+                        clear_primitive_count,
+                        clear_region_rings is not None,
                     )
                 )
             else:
@@ -1573,6 +1708,9 @@ def parse_gerber(text: str, path: str) -> GerberLayer:
             # 重复计数，且不入浇铜环集（挖空非浇铜）。
             region_count += 1
             in_region = True
+            # 新 G36 放弃此前未收尾环集（既有口径）：跨边界
+            # pending 随之清除，新 region 按自身位置判展开。
+            dark_region_crossing_pending = False
             if polarity_clear:
                 clear_primitive_count += 1
                 clear_region_count += 1
@@ -1600,6 +1738,9 @@ def parse_gerber(text: str, path: str) -> GerberLayer:
                         arc_edges=tuple(region_arc_edges),
                     )
                 )
+                if dark_region_crossing_pending:
+                    dark_region_crossing_indices.add(len(regions) - 1)
+                    dark_region_crossing_pending = False
                 region_rings = None
                 region_arc_edges = []
             if clear_region_rings is not None:
@@ -1896,6 +2037,15 @@ def parse_gerber(text: str, path: str) -> GerberLayer:
         ),
         step_repeat_track_suppression_required=(
             step_repeat_track_suppression_required
+        ),
+        step_repeat_expanded_region_count=(
+            step_repeat_expanded_region_count
+        ),
+        step_repeat_unexpanded_region_count=(
+            step_repeat_unexpanded_region_count
+        ),
+        step_repeat_unexpanded_clear_primitive_count=(
+            step_repeat_unexpanded_clear_primitive_count
         ),
         arc_bbox_points=tuple(arc_bbox_points),
     )
@@ -4066,6 +4216,23 @@ def _coverage(package: dict, bom_info: dict | None,
                     f", {totals['step_repeat_expanded_track_segments']} "
                     "expanded track segment(s) reconciled"
                 )
+            if totals.get("step_repeat_expanded_regions"):
+                part += (
+                    f", {totals['step_repeat_expanded_regions']} "
+                    "expanded pour region(s) reconciled"
+                )
+            if totals.get("step_repeat_unexpanded_regions"):
+                part += (
+                    f", {totals['step_repeat_unexpanded_regions']} "
+                    "boundary-crossing region(s) not expanded"
+                )
+            if totals.get("step_repeat_unexpanded_clear_primitives"):
+                part += (
+                    ", "
+                    f"{totals['step_repeat_unexpanded_clear_primitives']} "
+                    "clear primitive(s) in step-repeat block(s) "
+                    "not expanded"
+                )
             if totals.get("step_repeat_expansion_downgraded_blocks"):
                 part += (
                     f", {totals['step_repeat_expansion_downgraded_blocks']} "
@@ -4647,11 +4814,39 @@ def check_production(
                 "track 绘制段 "
                 f"{totals['step_repeat_expanded_track_segments']} 条"
             )
+        if totals.get("step_repeat_expanded_regions"):
+            expanded_parts.append(
+                "region 环集 "
+                f"{totals['step_repeat_expanded_regions']} 个"
+            )
+        unexpanded_parts = []
+        if totals.get("step_repeat_unexpanded_regions"):
+            unexpanded_parts.append(
+                "跨 SR 边界 region 环集 "
+                f"{totals['step_repeat_unexpanded_regions']} 个未展开"
+            )
+        if totals.get("step_repeat_unexpanded_clear_primitives"):
+            unexpanded_parts.append(
+                "clear 图元 "
+                f"{totals['step_repeat_unexpanded_clear_primitives']} "
+                "个未展开（只计数披露）"
+            )
         if expanded_parts:
             line += (
                 "；块内图元已展开实例参与对账（"
                 + "、".join(expanded_parts)
-                + "；region/clear 图元未展开）"
+                + (
+                    "；" + "、".join(unexpanded_parts)
+                    if unexpanded_parts
+                    else ""
+                )
+                + "）"
+            )
+        elif unexpanded_parts:
+            line += (
+                "、重复实例未展开对账（"
+                + "、".join(unexpanded_parts)
+                + "）"
             )
         else:
             line += "、重复实例未展开对账"
