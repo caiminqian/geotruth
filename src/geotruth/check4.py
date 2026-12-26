@@ -72,6 +72,18 @@
   ``outline_strokes_uncovered``）。零超差且零未覆盖时报告 schema 与
   引入本检查前逐字一致（summary/pad_comparison/coverage/not_covered
   均不加键）。
+- 过孔中心对账（Round NG）：源 ``VIA`` 记录无 layerId（通孔，
+  ``viaType=NORMAL``），同一过孔在顶/底层 Gerber 的 Via 区块各 flash
+  一次，故不按层归属猜测，而是把全部已映射铜皮层的 ``via_points``
+  层内去重后取并集，与源 VIA 中心在容差内双向最近匹配（与 pad/钻孔
+  同口径）：源过孔无对应点报 ``GERBER_VIA_MISSING``，Gerber 点无
+  对应源过孔报 ``GERBER_VIA_EXTRA``。单层删点而另一层仍在时并集
+  仍命中、不报（层归属不可判定，如实保留此盲区）。层内重复点、
+  容差内多对一/一对多歧义、未映射铜皮层的 via 点一律计数动态
+  披露、不猜测；未映射层有点时抑制 MISSING（缺失不可证明）。
+  无 Via 区块时不对账并动态披露。零差且零披露时报告 schema 与
+  引入本检查前逐字一致（summary/via_comparison/coverage/
+  not_covered 均不加键）。带孔焊盘中心不在此列（仍走钻孔对账）。
 - 弧线（G02/G03）、多环铜渗、FILL/POUR、异形焊盘、丝印/钢网/过孔 mask 不进入
   v1 的 pad-level 几何比对。Gerber 不含网络名，因此不做同网/异网判定。
   Region（G36/G37）、clear 极性图元（``%LPC%``）与 step-repeat 块（``%SR%``）
@@ -130,6 +142,7 @@ class GerberLayer:
     pad_strokes: tuple[_Stroke, ...]
     pad_section_present: bool
     via_points: tuple[Point, ...] = ()
+    via_section_present: bool = False
     track_segments: tuple[tuple[Point, Point], ...] = ()
     layer_name: str = ""
     # 未做几何对账、但显式计数的图元（Round NC）：region 数、clear 极性
@@ -215,6 +228,9 @@ class PcbModel:
     pads: list[PadSource]
     holes: list[tuple[str, str, Point, float | None]]
     layers: dict[str, dict[str, str]] = field(default_factory=dict)
+    # 源 VIA 中心（mm）与孔径（mm），Round NG 过孔对账用；
+    # holes 仍含过孔+带孔焊盘，口径不变。
+    vias: list[tuple[Point, float]] = field(default_factory=list)
 
 
 @dataclass
@@ -563,6 +579,10 @@ def load_pcb(path: str | Path) -> PcbModel:
         pads=pads,
         holes=holes,
         layers=layers,
+        vias=[
+            ((center[0] * 0.0254, center[1] * 0.0254), diameter)
+            for center, diameter in vias
+        ],
     )
 # ---------------------------------------------------------------------------
 # Gerber
@@ -668,6 +688,7 @@ def parse_gerber(text: str, path: str) -> GerberLayer:
     last_x: float | None = None
     last_y: float | None = None
     has_pad_section = False
+    has_via_section = False
     layer_name = ""
     region_count = 0
     clear_primitive_count = 0
@@ -735,6 +756,8 @@ def parse_gerber(text: str, path: str) -> GerberLayer:
                 flush_stroke()
                 if current_section == "pad":
                     has_pad_section = True
+                if current_section == "via":
+                    has_via_section = True
                 current_section = new_section
                 previous = None
             continue
@@ -854,6 +877,8 @@ def parse_gerber(text: str, path: str) -> GerberLayer:
 
     if current_section == "pad":
         has_pad_section = True
+    if current_section == "via":
+        has_via_section = True
     flush_stroke()
     return GerberLayer(
         path=path,
@@ -864,6 +889,7 @@ def parse_gerber(text: str, path: str) -> GerberLayer:
         pad_strokes=tuple(pad_strokes),
         pad_section_present=has_pad_section,
         via_points=tuple(via_points),
+        via_section_present=has_via_section,
         track_segments=tuple(track_segments),
         layer_name=layer_name,
         region_count=region_count,
@@ -1503,6 +1529,187 @@ def _match_pad_endpoints(
             sorted(size_uncovered_reasons.items())
         )
     return findings, pad_notes
+
+
+def _match_via_points(
+    model: PcbModel,
+    layers: Sequence[tuple[GerberLayer, str]],
+    tolerance_mm: float,
+    *,
+    unmapped_via_point_count: int = 0,
+) -> tuple[list[Finding], dict[str, object] | None]:
+    """Gerber via 点并集与源 VIA 中心双向对账（Round NG）。
+
+    源 VIA 无 layerId、通孔在各铜皮层重复 flash，故已映射铜皮层
+    的 via_points 层内去重后取并集再匹配，不猜层归属。零差且零
+    披露计数时返回 notes=None，报告 schema 不加键。
+    """
+    if not layers:
+        if not unmapped_via_point_count:
+            return [], None
+        return [], {
+            "method": "via-point-union",
+            "status": "unmapped",
+            "source_via_count": len(model.vias),
+            "gerber_via_point_count": 0,
+            "missing_count": 0,
+            "extra_count": 0,
+            "unmapped_via_point_count": unmapped_via_point_count,
+        }
+    if not any(
+        layer.via_section_present or layer.via_points
+        for layer, _label in layers
+    ):
+        if not model.vias and not unmapped_via_point_count:
+            return [], None
+        notes: dict[str, object] = {
+            "method": "via-point-union",
+            "status": "unavailable",
+            "reason": "no Via Start region in mapped copper Gerber",
+            "source_via_count": len(model.vias),
+            "gerber_via_point_count": 0,
+            "missing_count": 0,
+            "extra_count": 0,
+        }
+        if unmapped_via_point_count:
+            notes["unmapped_via_point_count"] = unmapped_via_point_count
+        return [], notes
+
+    duplicate_count = 0
+    point_layers: dict[tuple[float, float], list[str]] = {}
+    union_points: list[Point] = []
+    for layer, label in layers:
+        deduped = _dedupe_points(layer.via_points)
+        duplicate_count += len(layer.via_points) - len(deduped)
+        for point in deduped:
+            key = (round(point[0], 6), round(point[1], 6))
+            if key not in point_layers:
+                point_layers[key] = []
+                union_points.append(point)
+            if label not in point_layers[key]:
+                point_layers[key].append(label)
+
+    source_centers = [center for center, _diameter in model.vias]
+    # 歧义计数：容差内一对多/多对一只披露、不猜身份（双向最近
+    # 匹配与 pad/钻孔同口径，歧义本身不产生 finding）。
+    gerber_ambiguous = sum(
+        1
+        for point in union_points
+        if sum(
+            1
+            for center in source_centers
+            if math.hypot(point[0] - center[0], point[1] - center[1])
+            <= tolerance_mm
+        )
+        > 1
+    )
+    source_ambiguous = sum(
+        1
+        for center in source_centers
+        if sum(
+            1
+            for point in union_points
+            if math.hypot(point[0] - center[0], point[1] - center[1])
+            <= tolerance_mm
+        )
+        > 1
+    )
+
+    findings: list[Finding] = []
+    missing_count = 0
+    suppressed_missing = 0
+    for center, diameter in model.vias:
+        nearest_index, distance = _nearest_candidate(center, union_points)
+        if distance <= tolerance_mm:
+            continue
+        if unmapped_via_point_count:
+            # 未映射铜皮层的 via 点未参与匹配，缺失不可证明：
+            # 抑制 MISSING 并计数披露，不猜测。
+            suppressed_missing += 1
+            continue
+        missing_count += 1
+        nearest = (
+            union_points[nearest_index] if nearest_index >= 0 else None
+        )
+        _append_finding(
+            findings,
+            "GERBER_VIA_MISSING",
+            f"铜皮 Gerber 缺少源工程过孔（源中心 "
+            f"{center[0]:.3f},{center[1]:.3f} mm）",
+            x=center[0],
+            y=center[1],
+            detail={
+                "source": "pcb",
+                "source_center_mm": [round(center[0], 6), round(center[1], 6)],
+                "hole_diameter_mm": round(diameter, 6),
+                "nearest_gerber_via_mm": (
+                    [round(nearest[0], 6), round(nearest[1], 6)]
+                    if nearest is not None
+                    else None
+                ),
+                "nearest_distance_mm": (
+                    round(distance, 6) if math.isfinite(distance) else None
+                ),
+                "tolerance_mm": tolerance_mm,
+                "match_mode": "via-point-union",
+            },
+        )
+    extra_count = 0
+    for point in union_points:
+        _, distance = _nearest_candidate(point, source_centers)
+        if distance <= tolerance_mm:
+            continue
+        extra_count += 1
+        key = (round(point[0], 6), round(point[1], 6))
+        _append_finding(
+            findings,
+            "GERBER_VIA_EXTRA",
+            f"铜皮 Gerber 过孔点没有对应的源工程过孔"
+            f"（{point[0]:.3f},{point[1]:.3f} mm）",
+            x=float(point[0]),
+            y=float(point[1]),
+            detail={
+                "source": "gerber",
+                "layers": point_layers.get(key, []),
+                "point_mm": [round(point[0], 6), round(point[1], 6)],
+                "nearest_source_distance_mm": (
+                    round(distance, 6) if math.isfinite(distance) else None
+                ),
+                "tolerance_mm": tolerance_mm,
+                "match_mode": "via-point-union",
+            },
+        )
+
+    if not (
+        missing_count
+        or extra_count
+        or duplicate_count
+        or gerber_ambiguous
+        or source_ambiguous
+        or unmapped_via_point_count
+        or suppressed_missing
+    ):
+        return findings, None
+    notes = {
+        "method": "via-point-union",
+        "status": "degraded" if missing_count or extra_count else "matched",
+        "source_via_count": len(model.vias),
+        "gerber_via_point_count": len(union_points),
+        "missing_count": missing_count,
+        "extra_count": extra_count,
+    }
+    if duplicate_count:
+        notes["duplicate_via_point_count"] = duplicate_count
+    if gerber_ambiguous or source_ambiguous:
+        notes["ambiguous_gerber_point_count"] = gerber_ambiguous
+        notes["ambiguous_source_via_count"] = source_ambiguous
+    if unmapped_via_point_count:
+        notes["unmapped_via_point_count"] = unmapped_via_point_count
+    if suppressed_missing:
+        notes["missing_suppressed_count"] = suppressed_missing
+    return findings, notes
+
+
 # ---------------------------------------------------------------------------
 # 检查入口 + 报告结构
 # ---------------------------------------------------------------------------
@@ -1551,7 +1758,8 @@ def _unreconciled_totals(package: dict) -> dict[str, int]:
 
 def _coverage(package: dict, bom_info: dict | None,
             pnp_info: dict | None, tolerance_mm: float,
-            pad_size_uncovered: int = 0) -> dict[str, object]:
+            pad_size_uncovered: int = 0,
+            via_notes: dict | None = None) -> dict[str, object]:
     coverage: dict[str, object] = {
         "bom": "by Designator set" if bom_info is not None else "not present",
         "pick_and_place": "by Designator set + Mid X/Mid Y" if pnp_info is not None else "not present",
@@ -1574,7 +1782,14 @@ def _coverage(package: dict, bom_info: dict | None,
         "tolerance_mm": tolerance_mm,
     }
     totals = _unreconciled_totals(package)
-    if totals or pad_size_uncovered:
+    via_unreconciled = bool(via_notes) and bool(
+        via_notes.get("duplicate_via_point_count")
+        or via_notes.get("ambiguous_gerber_point_count")
+        or via_notes.get("ambiguous_source_via_count")
+        or via_notes.get("unmapped_via_point_count")
+        or via_notes.get("status") in ("unavailable", "unmapped")
+    )
+    if totals or pad_size_uncovered or via_unreconciled:
         parts = []
         if totals.get("regions"):
             parts.append(f"{totals['regions']} pour region(s)")
@@ -1597,6 +1812,32 @@ def _coverage(package: dict, bom_info: dict | None,
                 "pad-size comparison uncovered (unknown/macro aperture, "
                 "ambiguous match, or unknown source size)"
             )
+        if via_unreconciled:
+            assert via_notes is not None
+            if via_notes.get("duplicate_via_point_count"):
+                parts.append(
+                    f"{via_notes['duplicate_via_point_count']} duplicate "
+                    "Gerber via point(s) within a copper layer (deduped)"
+                )
+            ambiguous_total = int(
+                via_notes.get("ambiguous_gerber_point_count", 0)
+            ) + int(via_notes.get("ambiguous_source_via_count", 0))
+            if ambiguous_total:
+                parts.append(
+                    f"{ambiguous_total} ambiguous via match(es) within "
+                    "tolerance (identity not guessed)"
+                )
+            if via_notes.get("unmapped_via_point_count"):
+                parts.append(
+                    f"{via_notes['unmapped_via_point_count']} via point(s) "
+                    "on unmapped copper layer(s), excluded from via "
+                    "reconciliation"
+                )
+            if via_notes.get("status") in ("unavailable", "unmapped"):
+                parts.append(
+                    "via reconciliation unavailable (no Via Start region "
+                    "in mapped copper Gerber)"
+                )
         coverage["gerber_unreconciled_primitives"] = (
             "package contains " + ", ".join(parts) + ", counted but not reconciled"
         )
@@ -1628,6 +1869,8 @@ def check_production(
     top_handled = False
     top_source = package.get("top_source") or ""
     copper_layer_findings: list[Finding] = []
+    mapped_via_layers: list[tuple[GerberLayer, str]] = []
+    unmapped_via_point_count = 0
     for entry in package.get("copper_layers", []):
         layer: GerberLayer = entry["layer"]
         layer_id, source_info, evidence, reason = _map_copper_layer(model, layer)
@@ -1651,6 +1894,7 @@ def check_production(
         if layer.unreconciled_counts:
             layer_info["unreconciled_counts"] = layer.unreconciled_counts
         if layer_id is None:
+            unmapped_via_point_count += len(_dedupe_points(layer.via_points))
             layer_info["pad_comparison"] = {
                 "status": "unmapped",
                 "reason": reason,
@@ -1679,6 +1923,9 @@ def check_production(
             )
             layer_info["pad_comparison"] = layer_pad_notes
             copper_layer_findings.extend(layer_findings)
+            mapped_via_layers.append(
+                (layer, f"{layer_type}:{source_info.get('layerName', '')}")
+            )
             if is_top_entry:
                 top_pad_notes = layer_pad_notes
                 top_handled = True
@@ -1789,6 +2036,17 @@ def check_production(
         findings.extend(pad_findings)
     findings.extend(copper_layer_findings)
 
+    via_layers = list(mapped_via_layers)
+    if top is not None and not top_handled:
+        via_layers.append((top, top.display_name))
+    via_findings, via_notes = _match_via_points(
+        model,
+        via_layers,
+        tolerance,
+        unmapped_via_point_count=unmapped_via_point_count,
+    )
+    findings.extend(via_findings)
+
     drill_points = package.get("drill_points", [])
     if drill_points or package.get("drill_files"):
         drill_centers = [(point.x, point.y) for point in drill_points]
@@ -1840,6 +2098,8 @@ def check_production(
         "GERBER_PAD_MISSING": 3,
         "GERBER_PAD_EXTRA": 3,
         "GERBER_PAD_SIZE_MISMATCH": 3,
+        "GERBER_VIA_MISSING": 3,
+        "GERBER_VIA_EXTRA": 3,
         "DRILL_HOLE_MISSING": 4,
         "DRILL_HOLE_EXTRA": 4,
     }
@@ -1852,9 +2112,13 @@ def check_production(
     }
     for kind in sort_order:
         count = sum(1 for finding in finding_dicts if finding["kind"] == kind)
-        # 光圈尺寸键仅在确有超差时出现，零超差时 summary schema
-        # 与引入 Round NF 前逐字一致。
-        if kind == "GERBER_PAD_SIZE_MISMATCH" and not count:
+        # 光圈尺寸/过孔键仅在确有超差时出现，零超差时 summary
+        # schema 与引入 Round NF/NG 前逐字一致。
+        if kind in (
+            "GERBER_PAD_SIZE_MISMATCH",
+            "GERBER_VIA_MISSING",
+            "GERBER_VIA_EXTRA",
+        ) and not count:
             continue
         summary[kind.lower()] = count
     pad_size_uncovered_total = sum(
@@ -1903,6 +2167,36 @@ def check_production(
             "尺寸未对账（宏/未知形状光圈、匹配歧义或源焊盘宽高未知），"
             "已计数披露、未猜测"
         )
+    if via_notes:
+        if via_notes.get("duplicate_via_point_count"):
+            not_covered.append(
+                f"本包铜皮层内有 {via_notes['duplicate_via_point_count']} "
+                "个重复 Gerber 过孔点，已去重后对账并计数披露"
+            )
+        ambiguous_total = int(
+            via_notes.get("ambiguous_gerber_point_count", 0)
+        ) + int(via_notes.get("ambiguous_source_via_count", 0))
+        if ambiguous_total:
+            not_covered.append(
+                f"本包有 {ambiguous_total} 处过孔容差内多对一/一对多"
+                "歧义匹配，已计数披露、未猜测身份"
+            )
+        if via_notes.get("unmapped_via_point_count"):
+            not_covered.append(
+                f"本包未映射铜皮层有 "
+                f"{via_notes['unmapped_via_point_count']} 个过孔点"
+                "未参与过孔对账"
+                + (
+                    f"，{via_notes['missing_suppressed_count']} 条"
+                    " GERBER_VIA_MISSING 因缺失不可证明被抑制"
+                    if via_notes.get("missing_suppressed_count")
+                    else ""
+                )
+            )
+        if via_notes.get("status") == "unavailable":
+            not_covered.append(
+                "已映射铜皮 Gerber 无 Via Start 区块，过孔级对账未执行"
+            )
     if top is None:
         not_covered.append("没有找到顶层铜皮 Gerber，焊盘级对账未执行")
     unmapped_layers = [
@@ -1948,9 +2242,13 @@ def check_production(
         "top_layer": top_summary,
         "copper_layers": copper_layers_report,
         "pad_comparison": pad_notes,
+        # via_comparison 仅在有超差/披露计数时出现，零差时
+        # schema 与引入 Round NG 前逐字一致。
+        **({"via_comparison": via_notes} if via_notes else {}),
         "coverage": _coverage(
             package, bom_info, pnp_info, tolerance,
             pad_size_uncovered=pad_size_uncovered_total,
+            via_notes=via_notes,
         ),
         "not_covered": not_covered,
         "summary": summary,
