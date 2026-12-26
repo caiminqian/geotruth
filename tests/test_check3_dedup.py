@@ -8,13 +8,22 @@ Round MY adds emission-time dedup by geometric-pair identity key (kind,
 net, layers, geometry signature; ``primitive_id`` ignored).  These tests
 assert the deduped behaviour plus mutation guards that genuinely distinct
 pairs still emit.
+
+Round OA adds element-level exact-identity dedup at load: repeated source
+rows / ``PAD_NET`` links (same non-empty primitive_id, kind, net, layers,
+full geometry) collapse before scan, so element counts and island_size
+count physical primitives; coincident distinct-id primitives, unnamed
+elements, and same-id elements with different geometry are retained.
 """
+import json
 import sys
+import tempfile
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
-from geotruth.check3 import Segment, scan_elements
+from geotruth.check3 import (Circle, Segment, _dedup_exact_elements,
+                             check_spacing, load_elements, scan_elements)
 
 
 def _line(net, primitive_id, y, width=2.0):
@@ -83,10 +92,156 @@ def test_distinct_geometry_is_not_swallowed():
     assert sorted(f.detail["clearance"] for f in findings) == [3.0, 4.0]
 
 
+def _record(kind, body, head=None):
+    the_head = {"type": kind, "ticket": 1}
+    if head:
+        the_head.update(head)
+    return json.dumps(the_head) + "||" + json.dumps(body) + "|"
+
+
+def _write(rows):
+    handle = tempfile.NamedTemporaryFile(
+        "w", suffix=".epcb2", delete=False, encoding="utf-8")
+    handle.write("\n".join(rows))
+    handle.close()
+    return Path(handle.name)
+
+
+def _line_row(net, primitive_id, y, width=2.0):
+    return _record("LINE", {"netName": net, "startX": 0, "startY": y,
+                            "endX": 10, "endY": y, "layerId": 1,
+                            "width": width}, {"id": primitive_id})
+
+
+def _pcb_rows():
+    return [_record("DOCHEAD", {"docType": "PCB"}),
+            _record("LAYER", {"layerType": "TOP"}, {"id": '["LAYER",1]'})]
+
+
+def test_exact_duplicate_rows_collapse_at_load_coincident_id_retained():
+    # gd32e230 class x4 exact rows + bk7258 class coincident distinct id:
+    # elements 6 rows -> 3 primitives; the one HARD finding is unchanged.
+    rows = _pcb_rows() + [_line_row("A", "a", 0)] * 4 + \
+        [_line_row("A", "a2", 0), _line_row("B", "b", 5)]
+    path = _write(rows)
+    try:
+        elements = load_elements(path)
+        assert [e.primitive_id for e in elements] == ["a", "a2", "b"], \
+            elements
+        findings = check_spacing(path)
+        assert len(findings) == 1, findings
+        finding = findings[0]
+        assert (finding.kind, finding.level) == \
+            ("SPACING_VIOLATION", "HARD"), finding
+        assert (finding.detail["net_a"], finding.detail["net_b"],
+                finding.detail["clearance"]) == ("A", "B", 3.0), finding
+    finally:
+        path.unlink()
+
+
+def test_exact_duplicates_do_not_inflate_island_size():
+    # Touching A/B pair with A row repeated x4: one short, island of the
+    # 2 physical primitives (pre-OA island_size counted 5 rows).
+    rows = _pcb_rows() + [_line_row("A", "a", 0)] * 4 + \
+        [_line_row("B", "b", 1)]
+    path = _write(rows)
+    try:
+        findings = check_spacing(path)
+        assert len(findings) == 1, findings
+        assert (findings[0].kind, findings[0].level) == \
+            ("FOREIGN_NET_SHORT", "HARD"), findings
+        assert findings[0].detail["island_size"] == 2, findings
+        assert findings[0].detail["island_n_labels"] == 2, findings
+    finally:
+        path.unlink()
+
+
+def test_exact_duplicate_pour_rows_preserve_warn():
+    pour = _record("POUR", {"netName": "GND", "layerId": 1,
+                            "path": [0, 0, "L", 100, 0, 100, 100, 0, 100]},
+                   {"id": "p1"})
+    inside = _record("LINE", {"netName": "SIG", "startX": 40, "startY": 50,
+                              "endX": 60, "endY": 50, "layerId": 1,
+                              "width": 2.0}, {"id": "s1"})
+    path = _write(_pcb_rows() + [pour] * 4 + [inside])
+    try:
+        assert [e.primitive_id for e in load_elements(path)] == \
+            ["p1", "s1"]
+        findings = check_spacing(path)
+        assert len(findings) == 1, findings
+        assert findings[0].level == "WARN", findings
+        assert findings[0].detail["tag"] == "pour-clearance-assumed", \
+            findings
+        assert findings[0].detail["island_size"] == 2, findings
+    finally:
+        path.unlink()
+
+
+def test_exact_duplicate_pad_net_links_collapse():
+    # Footprint expansion: repeated PAD_NET link for pad p0 expands once;
+    # coincident pad p1 (distinct id, same geometry) is retained.
+    pad = {"num": "1", "centerX": 0.0, "centerY": 0.0, "padAngle": 0,
+           "layerId": 1, "plated": True,
+           "defaultPad": {"padType": "RECT", "width": 10.0,
+                          "height": 10.0}}
+    rows = _pcb_rows() + [
+        _record("COMPONENT", {"x": 100.0, "y": 100.0, "angle": 0},
+                {"id": "e1"}),
+        _record("ATTR", {"parentId": "e1", "key": "Footprint",
+                         "value": "fp1"}, {"id": "attr1"}),
+        _record("DOCHEAD", {"docType": "FOOTPRINT", "uuid": "fp1"}),
+        _record("PAD", pad, {"id": "p0"}),
+        _record("PAD", dict(pad, num="2"), {"id": "p1"}),
+        _record("DOCHEAD", {"docType": "PCB"}),
+    ]
+    link_p0 = _record("PAD_NET", {"padNet": "A"},
+                      {"id": '["PAD_NET","e1","1","p0"]'})
+    rows += [link_p0] * 3 + [
+        _record("PAD_NET", {"padNet": "A"},
+                {"id": '["PAD_NET","e1","2","p1"]'})]
+    path = _write(rows)
+    try:
+        elements = load_elements(path)
+        assert [e.primitive_id for e in elements] == ["p0", "p1"], \
+            elements
+    finally:
+        path.unlink()
+
+
+def test_exact_key_guards():
+    a = _line("A", "a", 0.0)
+    # Reversed endpoints are the same geometry: collapse.
+    reversed_a = Segment("A", (10.0, 0.0), (0.0, 0.0), 1, "a", "LINE",
+                         (1,), width=2.0)
+    assert _dedup_exact_elements([a, reversed_a]) == [a]
+    # Same id/center/layer/size but rotated about the center: distinct
+    # geometry, retained (center+size alone would wrongly collapse).
+    rotated = Segment("A", (5.0, -5.0), (5.0, 5.0), 1, "a", "LINE",
+                      (1,), width=2.0)
+    assert len(_dedup_exact_elements([a, rotated])) == 2
+    # Same id, different width or net: retained.
+    assert len(_dedup_exact_elements([a, _line("A", "a", 0.0, 4.0)])) == 2
+    assert len(_dedup_exact_elements([a, _line("B", "a", 0.0)])) == 2
+    # Unnamed exact copies prove no identity: retained.
+    unnamed = _line("A", "", 0.0)
+    assert len(_dedup_exact_elements([unnamed, unnamed])) == 2
+    # Circle hole radius is part of size: retained when it differs.
+    solid = Circle("A", (0.0, 0.0), 5.0, 1, "v", "VIA", (1,))
+    holed = Circle("A", (0.0, 0.0), 5.0, 1, "v", "VIA", (1,),
+                   hole_radius=2.0)
+    assert len(_dedup_exact_elements([solid, holed])) == 2
+    assert _dedup_exact_elements([solid, solid]) == [solid]
+
+
 if __name__ == "__main__":
     test_duplicate_element_record_emits_once()
     test_distinct_element_pair_emits_once_no_symmetric_double_count()
     test_coincident_records_with_distinct_ids_emit_once()
     test_both_sides_duplicated_emit_once()
     test_distinct_geometry_is_not_swallowed()
-    print("5 check3 dedup tests passed")
+    test_exact_duplicate_rows_collapse_at_load_coincident_id_retained()
+    test_exact_duplicates_do_not_inflate_island_size()
+    test_exact_duplicate_pour_rows_preserve_warn()
+    test_exact_duplicate_pad_net_links_collapse()
+    test_exact_key_guards()
+    print("10 check3 dedup tests passed")
