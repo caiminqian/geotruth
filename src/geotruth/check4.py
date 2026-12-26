@@ -266,6 +266,9 @@ class GerberLayer:
     # dark region 环集（Round NI）与 clear region 数；region_count
     # 仍是全部 G36 计数（含 clear），口径不变。
     regions: tuple[GerberRegion, ...] = ()
+    # clear 极性（%LPC%）region 环集（Round NN）：与 dark regions
+    # 分开保留，只用于精确面积/质心披露，不进浇铜匹配/计数。
+    clear_regions: tuple[GerberRegion, ...] = ()
     clear_region_count: int = 0
     clear_primitive_count: int = 0
     step_repeat_block_count: int = 0
@@ -1199,6 +1202,14 @@ def parse_gerber(text: str, path: str) -> GerberLayer:
     region_section: str | None = None
     region_arc = False
     region_arc_edges: list[tuple[int, int, Point | None, bool, bool]] = []
+    # 当前 clear region 的环集（Round NN）：与 dark 分开保留。
+    clear_regions: list[GerberRegion] = []
+    clear_region_rings: list[list[Point]] | None = None
+    clear_region_section: str | None = None
+    clear_region_arc = False
+    clear_region_arc_edges: list[
+        tuple[int, int, Point | None, bool, bool]
+    ] = []
     clear_primitive_count = 0
     step_repeat_block_count = 0
     polarity_clear = False
@@ -1288,11 +1299,16 @@ def parse_gerber(text: str, path: str) -> GerberLayer:
                 clear_primitive_count += 1
                 clear_region_count += 1
                 region_rings = None
+                clear_region_rings = []
+                clear_region_section = current_section
+                clear_region_arc = False
+                clear_region_arc_edges = []
             else:
                 region_rings = []
                 region_section = current_section
                 region_arc = False
                 region_arc_edges = []
+                clear_region_rings = None
         elif re.search(r"\bG0?37\b", line):
             in_region = False
             if region_rings is not None:
@@ -1308,6 +1324,21 @@ def parse_gerber(text: str, path: str) -> GerberLayer:
                 )
                 region_rings = None
                 region_arc_edges = []
+            if clear_region_rings is not None:
+                clear_regions.append(
+                    GerberRegion(
+                        rings=tuple(
+                            tuple(ring)
+                            for ring in clear_region_rings
+                            if ring
+                        ),
+                        section=clear_region_section,
+                        arc=clear_region_arc,
+                        arc_edges=tuple(clear_region_arc_edges),
+                    )
+                )
+                clear_region_rings = None
+                clear_region_arc_edges = []
         elif (
             polarity_clear
             and not in_region
@@ -1358,7 +1389,30 @@ def parse_gerber(text: str, path: str) -> GerberLayer:
 
         def record_point(point: Point) -> None:
             nonlocal previous, drawn_previous, region_arc
+            nonlocal clear_region_arc
             recorded_points.append(point)
+            if in_region and clear_region_rings is not None:
+                # clear region 环集捕获（Round NN）：与 dark 分开，
+                # 环/弧边口径同 dark，供精确面积/质心披露。
+                if interpolation in (2, 3) and operation in (None, 1):
+                    clear_region_arc = True
+                if operation == 2 or not clear_region_rings:
+                    clear_region_rings.append([point])
+                elif operation in (None, 1):
+                    if interpolation in (2, 3):
+                        clear_region_arc_edges.append(
+                            (
+                                len(clear_region_rings) - 1,
+                                len(clear_region_rings[-1]) - 1,
+                                (ij_values["I"], ij_values["J"])
+                                if "I" in ij_values
+                                and "J" in ij_values
+                                else None,
+                                interpolation == 2,
+                                single_quadrant,
+                            )
+                        )
+                    clear_region_rings[-1].append(point)
             if polarity_clear:
                 # clear 图元是挖空而非铜：不进 pad 候选/via/track，
                 # 也不与后续 dark 点连段；坐标状态（last_x/last_y）
@@ -1494,6 +1548,22 @@ def parse_gerber(text: str, path: str) -> GerberLayer:
         )
         region_rings = None
         region_arc_edges = []
+    if clear_region_rings is not None:
+        # clear region G36 无 G37 收尾（文件截断）：保留环集并
+        # 标记不可判，只计数降级、不披露。
+        clear_regions.append(
+            GerberRegion(
+                rings=tuple(
+                    tuple(ring) for ring in clear_region_rings if ring
+                ),
+                section=clear_region_section,
+                arc=True,
+                arc_edges=tuple(clear_region_arc_edges),
+                unclosed=True,
+            )
+        )
+        clear_region_rings = None
+        clear_region_arc_edges = []
     flush_stroke()
     return GerberLayer(
         path=path,
@@ -1511,6 +1581,7 @@ def parse_gerber(text: str, path: str) -> GerberLayer:
         layer_name=layer_name,
         region_count=region_count,
         regions=tuple(regions),
+        clear_regions=tuple(clear_regions),
         clear_region_count=clear_region_count,
         clear_primitive_count=clear_primitive_count,
         step_repeat_block_count=step_repeat_block_count,
@@ -3108,6 +3179,8 @@ def _match_pour_regions(
         "arc_or_unclosed_region_count": 0,
         "degenerate_region_count": 0,
         "clear_region_count": unmapped_clear_region_count,
+        "clear_arc_region_count": 0,
+        "clear_multi_ring_arc_region_count": 0,
         "source_pour_uncovered_count": model.pour_uncovered_count,
         "source_arc_segment_count": model.source_arc_segment_count,
         "source_pours_without_mapped_layer_count": 0,
@@ -3126,6 +3199,10 @@ def _match_pour_regions(
     gerber_arc_probes: list[dict[str, object]] = []
     # 可判多环弧边 region 净面积披露（Round NM）：不进匹配。
     multi_ring_arc_probes: list[dict[str, object]] = []
+    # clear 极性弧边 region 精确面积/质心披露（Round NN）：
+    # 只披露、不进匹配、不计 unmatched、不报 finding。
+    clear_arc_probes: list[dict[str, object]] = []
+    clear_multi_ring_arc_probes: list[dict[str, object]] = []
     arc_matching = {
         "matched_count": 0,
         "area_perimeter_mismatch_count": 0,
@@ -3228,6 +3305,43 @@ def _match_pour_regions(
                 gerber_metrics.append(metrics)
                 gerber_vertex_counts.append(len(region.rings[0]))
                 gerber_is_arc.append(False)
+        for region in layer.clear_regions:
+            if not region.arc:
+                continue
+            probe = _gerber_arc_region_metrics(region, tolerance_mm)
+            if probe is not None:
+                if probe[0] <= tolerance_mm ** 2:
+                    # 退化 clear 弧边 region：保留 clear_region_count
+                    # 降级，不披露零面积/不猜。
+                    continue
+                counts["clear_arc_region_count"] += 1
+                clear_arc_probes.append(
+                    {
+                        "area_mm2": round(probe[0], 6),
+                        "perimeter_mm": round(probe[1], 6),
+                        "arc_segment_count": probe[2],
+                        "centroid_x_mm": round(probe[3][0], 6),
+                        "centroid_y_mm": round(probe[3][1], 6),
+                    }
+                )
+            elif len(region.rings) >= 2:
+                multi_probe = _gerber_multi_ring_arc_region_metrics(
+                    region, tolerance_mm
+                )
+                if multi_probe is None:
+                    continue
+                counts["clear_arc_region_count"] += 1
+                counts["clear_multi_ring_arc_region_count"] += 1
+                clear_multi_ring_arc_probes.append(
+                    {
+                        "area_mm2": round(multi_probe[0], 6),
+                        "perimeter_mm": round(multi_probe[1], 6),
+                        "arc_segment_count": multi_probe[2],
+                        "centroid_x_mm": round(multi_probe[3][0], 6),
+                        "centroid_y_mm": round(multi_probe[3][1], 6),
+                        "ring_count": multi_probe[4],
+                    }
+                )
         counts["source_pour_count"] += len(source_metrics)
         decidable_source = [
             index
@@ -3436,6 +3550,19 @@ def _match_pour_regions(
             "multi-ring arc-edge region(s) (outer minus holes by "
             "nesting depth and ring orientation); not included "
             "in pour matching, not findings"
+        )
+    if clear_arc_probes:
+        notes["gerber_clear_arc_region_area_perimeter"] = clear_arc_probes
+    if clear_multi_ring_arc_probes:
+        notes[
+            "gerber_clear_multi_ring_arc_region_area_perimeter"
+        ] = clear_multi_ring_arc_probes
+    if clear_arc_probes or clear_multi_ring_arc_probes:
+        notes["clear_arc_region_note"] = (
+            "exact area/perimeter/centroid disclosed for "
+            "clear-polarity arc-edge region(s) (single-ring or "
+            "decidable multi-ring net); disclosure only, not "
+            "included in pour matching, not findings"
         )
     if arc_participated:
         notes["arc_pour_matching"] = {
@@ -3711,6 +3838,13 @@ def _coverage(package: dict, bom_info: dict | None,
                 pour_parts.append(
                     f"{pour_notes['clear_region_count']} clear-polarity "
                     "region(s), excluded from pour area"
+                )
+            if pour_notes.get("clear_arc_region_count"):
+                pour_parts.append(
+                    f"{pour_notes['clear_arc_region_count']} "
+                    "clear-polarity arc-edge region(s) with exact "
+                    "area/perimeter/centroid disclosed (not in pour "
+                    "matching)"
                 )
             if pour_notes.get("source_pour_uncovered_count"):
                 pour_parts.append(
@@ -4278,6 +4412,14 @@ def check_production(
             not_covered.append(
                 f"本包铜皮层有 {pour_notes['clear_region_count']} 个 "
                 "clear 极性 region（挖空），不计入浇铜面积"
+            )
+        if pour_notes.get("clear_arc_region_count"):
+            not_covered.append(
+                f"本包铜皮层有 "
+                f"{pour_notes['clear_arc_region_count']} 个 clear 极性"
+                "弧边 region 已精确计算面积/周长/质心并在 "
+                "pour_comparison 披露（单环或可判多环净值）；"
+                "只披露、未进浇铜匹配、不报 finding"
             )
         if pour_notes.get("source_pour_uncovered_count"):
             not_covered.append(
