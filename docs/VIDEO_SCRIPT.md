@@ -36,7 +36,7 @@
 ## 3.1 可选的诚实边界（5:40–6:00）
 
 - **画面**：一行小字“只有 finding 进入 confirmed 状态才叫确认短路”。
-- **旁白**：HARD 是可复核的约束违反，不等于已经人工确认的某条短路。当前铜包络口径下 15 板 raw HARD = dispositioned HARD = 24,100（旧中心线口径 10,811 仅作对照，不是同一把尺子），不应把「24,100 HARD」直接说成「24,100 处短路」。如果时间紧，此段可压缩为 30 秒，放在结尾前。
+- **旁白**：HARD 是可复核的约束违反，不等于已经人工确认的某条短路。当前铜包络口径下 15 板 raw HARD = dispositioned HARD = 23,349（Round MY 去重后；去重前 24,100 去掉 751 条重复 HARD，gd32e230 记录四倍重复、bk7258 记录双倍重复；旧中心线口径 10,811 仅作对照，不是同一把尺子），不应把「23,349 HARD」直接说成「23,349 处短路」。如果时间紧，此段可压缩为 30 秒，放在结尾前。
 
 ## 4. 可复现：固定注入与测试（6:00–7:30）
 
@@ -44,15 +44,15 @@
 - **旁白**：五类故障——开路、异网短路、引脚对调、过孔失效、生产包漂移——每类固定 5 例，共 25 例；当前固定合成集为 `25/25`，五类各自都是 5/5。阈值在跑之前写死：单类 ≥80%、整体 ≥90%，不按结果挑阈值。
 - **画面**：只展示 `summary` 中的原始计数，不写“100% 全胜”；用「25/25」而不是「约 100%」。
 - **旁白**：这些样本是程序注入的临时副本，不是真实事故板；`25/25` 证明的是这套固定探针可复现，不承诺真实生产缺陷的召回率。
-- **测试**：如果时间允许，跑 `for t in tests/test_*.py; do PYTHONPATH=src python3 "$t"; done`，屏幕只显示 18 个脚本的退出码；或展示 152 个测试函数全部 exit 0 这个数字，并说明本机没有 `pytest`，逐脚本直接运行。
+- **测试**：如果时间允许，跑 `for t in tests/test_*.py; do PYTHONPATH=src python3 "$t"; done`，屏幕只显示 19 个脚本的退出码；或展示 193 个测试函数全部 exit 0 这个数字，并说明本机没有 `pytest`，逐脚本直接运行。
 
 ## 5. 诚实总账（7:30–8:30）
 
-- **画面**：`docs/ACCEPTANCE.md` 的精简表，突出四行：已扫描 15 块；raw HARD = dispositioned HARD = 24,100；confirmed short = 0；T4 = 25/25。
-- **旁白**：24,100 是铜包络口径下几何断言的总数，不是已确认的短路；其中 `foreign_net_hard` 2,377 条（9.9%），19,798 条是多标签铜岛复核，1,925 条同时带 POUR 外框未解析。整批没有被改名成 WARN；3 类账单合计为 24,100，不存在“其余”或空类。另有 17,192 条 `pour-clearance-assumed` WARN，不计入 HARD 分母。
-- **异网分带与类内限定**：`foreign_net_hard` 按 clearance 分布为 `<4 mil` 250 条、`4–6 mil` 2,127 条（分带仅为报告层，阈值仍 6.0 mil）。`foreign_net_hard` 类内 `FOREIGN_NET_SHORT` = 0（最小 clearance 0.001 mil）；全 finding 的 `FOREIGN_NET_SHORT` 合计 25,911（HARD 8,719 + WARN 17,192），其中 8,719 条 HARD 全部来自多标签岛/POUR 未解析类，不属于 foreign 类，不能只写“SHORT=0”。
-- **LT4 聚类补充**：250 条 `<4 mil` 异网 finding 归为 125 个 cluster（56 个多 finding cluster 覆盖 181 条 + 69 个孤立 pair），去重后 224 个 distinct 几何 pair（26 条重复发射来自 16 个重复几何）；聚类只是证据分类，不是 confirmed-short 升级。
-- **关键澄清**：当前没有任何一条 finding 有逐条的人工/编辑器铜皮裁决，所以「confirmed short = 0」是观测状态，不是「几何上没问题」。反过来，它也不是把 24,100 条判成误报。
+- **画面**：`docs/ACCEPTANCE.md` 的精简表，突出四行：已扫描 15 块；raw HARD = dispositioned HARD = 23,349；confirmed short = 0；T4 = 25/25。
+- **旁白**：23,349 是铜包络口径下几何断言的总数（Round MY 去重后），不是已确认的短路；其中 `foreign_net_hard` 2,333 条（10.0%），19,149 条是多标签铜岛复核，1,867 条同时带 POUR 外框未解析。整批没有被改名成 WARN；3 类账单合计为 23,349，不存在“其余”或空类。另有 16,876 条 `pour-clearance-assumed` WARN，不计入 HARD 分母。
+- **异网分带与类内限定**：`foreign_net_hard` 按 clearance 分布为 `<4 mil` 224 条、`4–6 mil` 2,109 条（分带仅为报告层，阈值仍 6.0 mil）。`foreign_net_hard` 类内 `FOREIGN_NET_SHORT` = 0（最小 clearance 0.001 mil）；全 finding 的 `FOREIGN_NET_SHORT` 合计 25,046（HARD 8,170 + WARN 16,876），其中 8,170 条 HARD 全部来自多标签岛/POUR 未解析类，不属于 foreign 类，不能只写“SHORT=0”。
+- **LT4 聚类补充**：Round MY 去重后 `<4 mil` 异网 finding 为 224 个 distinct 几何 pair（26 条重复发射来自 16 个重复几何）；去重前 250 条的聚类表归为 125 个 cluster（56 个多 finding cluster 覆盖 181 条 + 69 个孤立 pair），在 `docs/FOREIGN_LT4_LEDGER.md` 中标为 pre-dedup 证据；聚类只是证据分类，不是 confirmed-short 升级。
+- **关键澄清**：当前没有任何一条 finding 有逐条的人工/编辑器铜皮裁决，所以「confirmed short = 0」是观测状态，不是「几何上没问题」。反过来，它也不是把 23,349 条判成误报。
 - **可选**：如果提前播放事故板的修复版，最好在这里再回到那一帧，形成“发现—修复—复核”闭环。
 - **画面右下角字幕（mirror 边界）**：变换矩阵的 mirror 分支（只翻 x 约定）、rotation 90/270/45 及组合属于 convention-only，仅证明三模块实现一致与代数不变量；仓内夹具 `isMirror` 全为 false，不能称为 fixture 已验证事实。
 
