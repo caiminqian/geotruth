@@ -15,12 +15,15 @@ import io
 import json
 import sys
 import tempfile
+import types
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
 from geotruth.check3 import (Circle, Polygon, Segment, check_spacing,
-                             load_elements, scan_elements, summarize_spacing_bands)
+                             disclose_foreign_lt4_clusters,
+                             foreign_lt4_cluster_ledger, load_elements,
+                             scan_elements, summarize_spacing_bands)
 from geotruth.report_html import normalize_level
 
 FIXTURE = Path(__file__).parent / "fixtures" / "pcb_wired" / "PCB2.epcb2"
@@ -1368,6 +1371,82 @@ def test_cli_check3_dynamic_malformed_keys_nonzero_only():
                      "malformed_mirror_inputs": 2}, stats
 
 
+def _lt4_finding(kind_a, prim_a, net_a, center_a, kind_b, prim_b, net_b,
+                 center_b, clearance, disposition="foreign_net_hard"):
+    return types.SimpleNamespace(detail={
+        "kind_a": kind_a, "primitive_id_a": prim_a, "net_a": net_a,
+        "center_a": center_a, "kind_b": kind_b, "primitive_id_b": prim_b,
+        "net_b": net_b, "center_b": center_b, "clearance": clearance,
+        "disposition": disposition})
+
+
+def test_foreign_lt4_clusters_group_by_shared_element_hub():
+    hub = ("POUR", "pour1", "3V3", [0.0, 0.0])
+    findings = [
+        _lt4_finding(*hub, "PAD", "p1", "GPIO1", [5.0, 0.0], 3.0),
+        _lt4_finding("PAD", "p2", "GPIO2", [6.0, 0.0], *hub, 1.0),
+        _lt4_finding(*hub, "VIA", "v1", "GND", [7.0, 0.0], 2.0),
+        _lt4_finding("LINE", "l1", "A", [0.0, 9.0],
+                     "PAD", "p9", "B", [1.0, 9.0], 0.5),
+        # Excluded: short (0), 4-6 mil band, other disposition.
+        _lt4_finding(*hub, "PAD", "p3", "GPIO3", [8.0, 0.0], 0.0),
+        _lt4_finding(*hub, "PAD", "p4", "GPIO4", [9.0, 0.0], 5.0),
+        _lt4_finding(*hub, "PAD", "p5", "GPIO5", [10.0, 0.0], 2.0,
+                     disposition="multi_label_island_review"),
+    ]
+    ledger = foreign_lt4_cluster_ledger(findings)
+    assert ledger == [
+        {"findings": 3, "distinct_elements": 4,
+         "kind_pairs": {"PAD-POUR": 2, "POUR-VIA": 1},
+         "nets": ["3V3", "GND", "GPIO1", "GPIO2"],
+         "clearance_min": 1.0, "clearance_max": 3.0},
+        {"findings": 1, "distinct_elements": 2,
+         "kind_pairs": {"LINE-PAD": 1}, "nets": ["A", "B"],
+         "clearance_min": 0.5, "clearance_max": 0.5},
+    ], ledger
+    # Input order must not change the ranked ledger.
+    assert foreign_lt4_cluster_ledger(findings[::-1]) == ledger
+    result = disclose_foreign_lt4_clusters({}, findings)
+    assert result == {"foreign_lt4_clusters": ledger}, result
+
+
+def test_foreign_lt4_clusters_zero_case_leaves_result_untouched():
+    band_only = [_lt4_finding("LINE", "l1", "A", [0.0, 0.0],
+                              "PAD", "p1", "B", [1.0, 0.0], 5.0)]
+    assert foreign_lt4_cluster_ledger(band_only) == []
+    assert foreign_lt4_cluster_ledger([]) == []
+    result = {"spacing_bands": {"lt_4_mil": 0}}
+    assert disclose_foreign_lt4_clusters(result, band_only) is result
+    assert result == {"spacing_bands": {"lt_4_mil": 0}}, result
+
+
+def test_foreign_lt4_clusters_reproduce_saved_corpus_ledger():
+    # The 250 saved <4 mil findings are not re-runnable in-repo (corpus
+    # boards live outside it), but clustering the saved subset per board
+    # must reproduce the saved cluster_summary exactly.
+    report = json.loads((Path(__file__).resolve().parents[1] / "reports"
+                         / "foreign-lt4-20261220.json").read_text(
+                             encoding="utf-8"))
+    by_board = {}
+    for saved in report["findings"]:
+        by_board.setdefault(saved["board"], []).append(
+            types.SimpleNamespace(detail=saved))
+    rows = [row for board in sorted(by_board)
+            for row in foreign_lt4_cluster_ledger(by_board[board])]
+    summary = report["cluster_summary"]
+    assert sum(row["findings"] for row in rows) == 250, rows[:3]
+    assert len(rows) == summary["clusters"] == 125, len(rows)
+    assert sum(row["findings"] > 1 for row in rows) == \
+        summary["multi_finding_clusters"] == 56
+    assert sum(row["findings"] == 1 for row in rows) == \
+        summary["isolated_pairs"] == 69
+    assert sum(row["findings"] for row in rows if row["findings"] > 1) == \
+        summary["findings_in_multi_clusters"] == 181
+    assert sum(row["distinct_elements"] for row in rows) == \
+        summary["distinct_elements"] == 355
+    assert max(row["findings"] for row in rows) == 18
+
+
 if __name__ == "__main__":
     test_clean_fixture_has_no_foreign_net_short()
     test_clean_fixture_models_expected_elements()
@@ -1390,4 +1469,7 @@ if __name__ == "__main__":
     test_transform_fallback_chain_counts_only_used_value()
     test_bool_and_nonfinite_angle_are_malformed()
     test_cli_check3_dynamic_malformed_keys_nonzero_only()
-    print("21 check3 tests passed")
+    test_foreign_lt4_clusters_group_by_shared_element_hub()
+    test_foreign_lt4_clusters_zero_case_leaves_result_untouched()
+    test_foreign_lt4_clusters_reproduce_saved_corpus_ledger()
+    print("24 check3 tests passed")
