@@ -3,6 +3,10 @@
 覆盖 rotation {0, 90, 180, 270, 45} x mirror {False, True} x 非对称点：
 - check1._transform / check2._transform / check4._absolute_for_pad 逐值一致；
 - 不变量：连续两次镜像 = 恒等、旋转 360° = 恒等、距离保持；
+- Round NT 扩钉：负角/分数角/超 360° 角三模块一致、合成顺序
+  （先镜像后旋转 != 先旋转后镜像）、原点退化与零平移。
+  无缩放/剪切参数，不可表示；畸形 rotation/isMirror 的解析层
+  计数披露在 test_check2.py 钉住。
 - 约定标注：只有 rotation 0/180（非镜像）有 Demo fixture 实测证据；
   mirror、90/270/45 均为约定实现（convention-only），不是 fixture 已验证事实。
 运行：PYTHONPATH=src python3 tests/test_transform_matrix.py 或 pytest。
@@ -105,10 +109,59 @@ def test_distance_preservation():
                         rot, mirror, i, j, d0, d1)
 
 
+def test_extended_rotations_agree_across_modules():
+    """负角/分数角/超 360° 角：三模块逐值一致，且与解析式一致。"""
+    for rot in (-90, -45, -0.5, 30, 123.4, 450, 720.5):
+        for mirror in MIRRORS:
+            for x, y in POINTS:
+                a, b, c = _all_three(x, y, rot, mirror, *CENTER)
+                assert a == b == c, (rot, mirror, x, y, a, b, c)
+                lx = -x if mirror else x
+                rad = math.radians(rot)
+                expected = (CENTER[0] + lx * math.cos(rad) - y * math.sin(rad),
+                            CENTER[1] + lx * math.sin(rad) + y * math.cos(rad))
+                assert a == expected, (rot, mirror, x, y, a, expected)
+    # 负角与等价正角一致（-90 == 270，浮点容差）。
+    neg = c1_transform(3.0, 7.0, -90, False, *CENTER)
+    pos = c1_transform(3.0, 7.0, 270, False, *CENTER)
+    assert math.isclose(neg[0], pos[0], abs_tol=1e-9), (neg, pos)
+    assert math.isclose(neg[1], pos[1], abs_tol=1e-9), (neg, pos)
+
+
+def test_composition_order_is_mirror_then_rotate():
+    """合成顺序钉死：先镜像（只翻 x）后旋转；反序结果不同。"""
+    # (3,7) rot=90 mirror: 先镜像 (-3,7) 再旋转 (-7,-3) -> (93,-43)。
+    got = c1_transform(3.0, 7.0, 90, True, *CENTER)
+    assert got == (93.0, -43.0), got
+    # 反序（先旋转后镜像 x）: (3,7)->(-7,3)->(7,3) -> (107,-37)，不同。
+    rx, ry = c1_transform(3.0, 7.0, 90, False, 0.0, 0.0)
+    reversed_order = (CENTER[0] - rx, CENTER[1] + ry)
+    assert reversed_order == (107.0, -37.0), reversed_order
+    assert got != reversed_order
+    # 镜像+180 与单镜像的差：镜像后旋转 180 等于只翻 y。
+    got180 = c1_transform(3.0, 7.0, 180, True, *CENTER)
+    assert math.isclose(got180[0], 103.0, abs_tol=1e-9), got180
+    assert math.isclose(got180[1], -47.0, abs_tol=1e-9), got180
+
+
+def test_degenerate_origin_and_zero_translation():
+    """退化形态：原点在任意旋转/镜像下只受平移；零平移不偏移。"""
+    for rot in ROTATIONS + (-33.3, 999.0):
+        for mirror in MIRRORS:
+            a, b, c = _all_three(0.0, 0.0, rot, mirror, *CENTER)
+            assert a == b == c == CENTER, (rot, mirror, a, b, c)
+    assert c1_transform(3.0, 7.0, 0, False, 0.0, 0.0) == (3.0, 7.0)
+    assert c2_transform(3.0, 7.0, 0, True, 0.0, 0.0) == (-3.0, 7.0)
+    assert c4_transform(0.0, 0.0, 0, True, 3.0, 7.0) == (-3.0, 7.0)
+
+
 if __name__ == "__main__":
     test_modules_agree_exactly_on_matrix()
     test_expected_values_for_asymmetric_point()
     test_mirror_twice_is_identity()
     test_rotation_360_is_identity()
     test_distance_preservation()
-    print("5 transform-matrix tests passed")
+    test_extended_rotations_agree_across_modules()
+    test_composition_order_is_mirror_then_rotate()
+    test_degenerate_origin_and_zero_translation()
+    print("8 transform-matrix tests passed")
