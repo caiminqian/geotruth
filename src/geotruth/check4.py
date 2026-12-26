@@ -84,6 +84,26 @@
   无 Via 区块时不对账并动态披露。零差且零披露时报告 schema 与
   引入本检查前逐字一致（summary/via_comparison/coverage/
   not_covered 均不加键）。带孔焊盘中心不在此列（仍走钻孔对账）。
+- 走线段对账（Round NH）：源 ``LINE`` 记录带 layerId/net/起终点/width
+  （mil），按已映射铜皮层逐层与 Gerber Track 区块的**绘制段**对账。
+  fixture 实测钉住映射：顶层 7 条源 LINE 与 7 条 D01 绘制段逐条端点
+  精确对应（共线相邻 LINE 不合并、过孔/拐点处不拆分、一条折线
+  stroke 含多条 LINE 逐 D01 对应），线宽 10 mil = 0.254 mm 与绘制
+  光圈 D13（C 0.254）逐字一致。legacy ``track_segments`` 计数另含
+  D02 跳转幻影段（坐标粘连的 ``D02`` 未被 ``\\bD02\\b`` 识别，fixture
+  9 = 7 绘制 + 2 幻影），counts/bbox 口径不变、不参与对账；对账只用
+  新增 ``drawn_track_segments``（D01/modal 操作才成段，带光圈与
+  弧/region 标记）。段集双向匹配（端点容差内、方向无关）：源段无
+  对应报 ``GERBER_TRACK_MISSING``，绘制段无对应报
+  ``GERBER_TRACK_EXTRA``。残余段若被对方共线段并集覆盖（导出器
+  拆分/合并形态）降级为 split/merge 覆盖计数披露、不报 finding；
+  弧段、region 内段、线宽不可判（非 C 光圈/未知光圈/源宽未知）或
+  线宽超差、容差内多对一歧义、退化段一律计数动态披露。未映射铜皮
+  层有绘制段、该层有弧段或 step-repeat 时 MISSING 不可证明、抑制
+  并计数；无 Track 区块或源 LINE 所在层无已映射 Gerber 时只披露
+  不报。零差且零披露时报告 schema 与引入本检查前逐字一致
+  （summary/track_comparison/coverage/not_covered 均不加键）。
+  源 ``ARC`` 记录形态未钉（fixture 无），不解析；弧走线只计数披露。
 - 弧线（G02/G03）、多环铜渗、FILL/POUR、异形焊盘、丝印/钢网/过孔 mask 不进入
   v1 的 pad-level 几何比对。Gerber 不含网络名，因此不做同网/异网判定。
   Region（G36/G37）、clear 极性图元（``%LPC%``）与 step-repeat 块（``%SR%``）
@@ -132,6 +152,22 @@ class _Stroke:
         return (self.points[2 * i], self.points[2 * i + 1])
 
 
+@dataclass(frozen=True)
+class DrawnTrackSegment:
+    """Track 区块一条实际绘制段（Round NH）：D01/modal 操作成段。
+
+    与 legacy ``track_segments`` 的区别：D02 跳转/D03 flash 不成段
+    （legacy 计数含坐标粘连 D02 的幻影段，口径保留不变）；另带绘制
+    光圈与弧/region 标记，供走线对账降级披露。clear 极性段不入列。
+    """
+
+    start: Point
+    end: Point
+    aperture: int | None = None
+    arc: bool = False
+    region: bool = False
+
+
 @dataclass
 class GerberLayer:
     path: str
@@ -144,6 +180,8 @@ class GerberLayer:
     via_points: tuple[Point, ...] = ()
     via_section_present: bool = False
     track_segments: tuple[tuple[Point, Point], ...] = ()
+    track_section_present: bool = False
+    drawn_track_segments: tuple[DrawnTrackSegment, ...] = ()
     layer_name: str = ""
     # 未做几何对账、但显式计数的图元（Round NC）：region 数、clear 极性
     # 图元数（按 D01/D03 操作计，clear region 按 1 个计）、step-repeat 块数。
@@ -222,6 +260,17 @@ class ComponentSource:
 
 
 @dataclass
+class TrackSource:
+    """源 LINE 记录（Round NH）：层归属明确，可逐层对账。"""
+
+    layer_id: str
+    net: str
+    start_mm: Point
+    end_mm: Point
+    width_mm: float
+
+
+@dataclass
 class PcbModel:
     path: str
     components: dict[str, ComponentSource]
@@ -231,6 +280,8 @@ class PcbModel:
     # 源 VIA 中心（mm）与孔径（mm），Round NG 过孔对账用；
     # holes 仍含过孔+带孔焊盘，口径不变。
     vias: list[tuple[Point, float]] = field(default_factory=list)
+    # 源 LINE 走线段（mm），Round NH 走线对账用。
+    lines: list[TrackSource] = field(default_factory=list)
 
 
 @dataclass
@@ -439,6 +490,7 @@ def load_pcb(path: str | Path) -> PcbModel:
     pads_raw: dict[str, dict[str, object]] = {}
     pad_nets: dict[str, tuple[str, str, str]] = {}
     vias: list[tuple[Point, float]] = []
+    lines: list[TrackSource] = []
     designator_attrs: dict[str, str] = {}
     layers: dict[str, dict[str, str]] = {}
     doc_type = ""
@@ -519,6 +571,30 @@ def load_pcb(path: str | Path) -> PcbModel:
                 continue
             center = (_float(body.get("centerX")), _float(body.get("centerY")))
             vias.append((center, diameter * 0.0254))
+            continue
+        if kind == "LINE" and doc_type == "PCB":
+            # 空 body 是删除墓碑记录（fixture 实测），无几何不入列；
+            # 层归属/起终点缺失同样不猜、不入列。
+            if not all(
+                key in body
+                for key in ("layerId", "startX", "startY", "endX", "endY")
+            ):
+                continue
+            lines.append(
+                TrackSource(
+                    layer_id=str(body.get("layerId")),
+                    net=str(body.get("netName") or ""),
+                    start_mm=(
+                        _float(body.get("startX")) * 0.0254,
+                        _float(body.get("startY")) * 0.0254,
+                    ),
+                    end_mm=(
+                        _float(body.get("endX")) * 0.0254,
+                        _float(body.get("endY")) * 0.0254,
+                    ),
+                    width_mm=_float(body.get("width")) * 0.0254,
+                )
+            )
 
     components: dict[str, ComponentSource] = {}
     for component_id, (x, y, angle, mirror) in components_raw.items():
@@ -583,6 +659,7 @@ def load_pcb(path: str | Path) -> PcbModel:
             ((center[0] * 0.0254, center[1] * 0.0254), diameter)
             for center, diameter in vias
         ],
+        lines=lines,
     )
 # ---------------------------------------------------------------------------
 # Gerber
@@ -682,6 +759,9 @@ def parse_gerber(text: str, path: str) -> GerberLayer:
     pad_strokes: list[_Stroke] = []
     via_points: list[Point] = []
     track_segments: list[tuple[Point, Point]] = []
+    drawn_track_segments: list[DrawnTrackSegment] = []
+    drawn_previous: Point | None = None
+    has_track_section = False
     current_points: list[Point] = []
     current_aperture: int | None = None
     previous: Point | None = None
@@ -732,6 +812,7 @@ def parse_gerber(text: str, path: str) -> GerberLayer:
                 # 不与前后 dark 图元合并成同一 stroke。
                 flush_stroke()
                 previous = None
+                drawn_previous = None
                 polarity_clear = line[3] == "C"
             elif line.startswith("%SR") and line != "%SR*%":
                 # 带参数的 %SRX..Y..I..J..*% 开启一个 step-repeat 块；
@@ -760,6 +841,9 @@ def parse_gerber(text: str, path: str) -> GerberLayer:
                     has_via_section = True
                 current_section = new_section
                 previous = None
+                drawn_previous = None
+                if current_section == "track":
+                    has_track_section = True
             continue
 
         if re.search(r"\bG0?36\b", line):
@@ -816,16 +900,37 @@ def parse_gerber(text: str, path: str) -> GerberLayer:
         coordinate_y: float | None = None
 
         def record_point(point: Point) -> None:
-            nonlocal previous
+            nonlocal previous, drawn_previous
             recorded_points.append(point)
             if polarity_clear:
                 # clear 图元是挖空而非铜：不进 pad 候选/via/track，
                 # 也不与后续 dark 点连段；坐标状态（last_x/last_y）
                 # 仍由调用方更新，modal 继承不受影响。
                 previous = None
+                drawn_previous = None
                 return
             if previous is not None and current_section == "track":
                 track_segments.append((previous, point))
+            if current_section == "track":
+                # 绘制段（Round NH）：只有 D01/modal 操作成段；
+                # D02 跳转与 D03 flash 只更新当前点，不成段——
+                # legacy track_segments 的 D02 幻影段不进对账。
+                if operation in (2, 3):
+                    drawn_previous = point
+                else:
+                    if drawn_previous is not None:
+                        drawn_track_segments.append(
+                            DrawnTrackSegment(
+                                start=drawn_previous,
+                                end=point,
+                                aperture=current_aperture,
+                                arc=interpolation in (2, 3),
+                                region=in_region,
+                            )
+                        )
+                    drawn_previous = point
+            else:
+                drawn_previous = None
             previous = point
             current_points.append(point)
 
@@ -891,6 +996,8 @@ def parse_gerber(text: str, path: str) -> GerberLayer:
         via_points=tuple(via_points),
         via_section_present=has_via_section,
         track_segments=tuple(track_segments),
+        track_section_present=has_track_section,
+        drawn_track_segments=tuple(drawn_track_segments),
         layer_name=layer_name,
         region_count=region_count,
         clear_primitive_count=clear_primitive_count,
@@ -1710,6 +1817,321 @@ def _match_via_points(
     return findings, notes
 
 
+def _segment_matches(
+    first: tuple[Point, Point],
+    second: tuple[Point, Point],
+    tolerance_mm: float,
+) -> bool:
+    """两段端点在容差内对应（方向无关）。"""
+    def close(a: Point, b: Point) -> bool:
+        return math.hypot(a[0] - b[0], a[1] - b[1]) <= tolerance_mm
+
+    return (close(first[0], second[0]) and close(first[1], second[1])) or (
+        close(first[0], second[1]) and close(first[1], second[0])
+    )
+
+
+def _segment_covered_by_union(
+    segment: tuple[Point, Point],
+    others: Sequence[tuple[Point, Point]],
+    tolerance_mm: float,
+) -> bool:
+    """segment 是否被 others 中共线段的并集覆盖（拆分/合并形态）。
+
+    只认共线覆盖：对方段两端到本段直线的垂距均在容差内，投影区间
+    并集盖满本段（间隙与端部余量均不超过容差）。不做几何猜测，
+    覆盖成立只降级披露、不报 finding。
+    """
+    (ax, ay), (bx, by) = segment
+    length = math.hypot(bx - ax, by - ay)
+    if length <= tolerance_mm:
+        return False
+    ux, uy = (bx - ax) / length, (by - ay) / length
+    intervals: list[tuple[float, float]] = []
+    for (cx, cy), (dx, dy) in others:
+        if abs((cx - ax) * uy - (cy - ay) * ux) > tolerance_mm:
+            continue
+        if abs((dx - ax) * uy - (dy - ay) * ux) > tolerance_mm:
+            continue
+        t1 = (cx - ax) * ux + (cy - ay) * uy
+        t2 = (dx - ax) * ux + (dy - ay) * uy
+        lo = max(min(t1, t2), -tolerance_mm)
+        hi = min(max(t1, t2), length + tolerance_mm)
+        if hi >= lo:
+            intervals.append((lo, hi))
+    covered_to = 0.0
+    for lo, hi in sorted(intervals):
+        if lo > covered_to + tolerance_mm:
+            return False
+        covered_to = max(covered_to, hi)
+    return covered_to >= length - tolerance_mm
+
+
+def _match_track_segments(
+    model: PcbModel,
+    layers: Sequence[tuple[GerberLayer, str, str]],
+    tolerance_mm: float,
+    *,
+    unmapped_track_segment_count: int = 0,
+) -> tuple[list[Finding], dict[str, object] | None]:
+    """Gerber 绘制走线段与源 LINE 逐层对账（Round NH）。
+
+    layers 为 (Gerber 层, 源 layerId, 层标签)。段集双向匹配；
+    残余段被对方共线并集覆盖时按拆分/合并降级披露。弧段、region
+    内段不参与段匹配；未映射层有绘制段、该层有弧段或 step-repeat
+    时 MISSING 不可证明、抑制并计数。零差且零披露时 notes=None，
+    报告 schema 不加键。
+    """
+    if not layers:
+        if not unmapped_track_segment_count:
+            return [], None
+        return [], {
+            "method": "track-segment-per-layer",
+            "status": "unmapped",
+            "source_line_count": len(model.lines),
+            "gerber_drawn_segment_count": 0,
+            "matched_count": 0,
+            "missing_count": 0,
+            "extra_count": 0,
+            "unmapped_track_segment_count": unmapped_track_segment_count,
+        }
+
+    findings: list[Finding] = []
+    counts = {
+        "source_line_count": 0,
+        "gerber_drawn_segment_count": 0,
+        "matched_count": 0,
+        "missing_count": 0,
+        "extra_count": 0,
+        "ambiguous_source_line_count": 0,
+        "ambiguous_gerber_segment_count": 0,
+        "split_merge_covered_source_count": 0,
+        "split_merge_covered_gerber_count": 0,
+        "arc_track_segment_count": 0,
+        "region_track_segment_count": 0,
+        "width_mismatch_count": 0,
+        "width_uncovered_count": 0,
+        "degenerate_source_line_count": 0,
+        "degenerate_gerber_segment_count": 0,
+        "missing_suppressed_count": 0,
+        "unavailable_source_line_count": 0,
+    }
+    mapped_layer_ids = {layer_id for _layer, layer_id, _label in layers}
+    without_mapped = sum(
+        1 for line in model.lines if line.layer_id not in mapped_layer_ids
+    )
+
+    for layer, layer_id, label in layers:
+        source_all = [line for line in model.lines if line.layer_id == layer_id]
+        drawn = layer.drawn_track_segments
+        if not layer.track_section_present and not drawn:
+            # 无 Track 区块：与过孔无 Via 区块同口径，只披露不报。
+            counts["unavailable_source_line_count"] += len(source_all)
+            continue
+        arc_segments = [seg for seg in drawn if seg.arc and not seg.region]
+        counts["arc_track_segment_count"] += len(arc_segments)
+        counts["region_track_segment_count"] += sum(
+            1 for seg in drawn if seg.region
+        )
+        straight = [seg for seg in drawn if not seg.arc and not seg.region]
+        source: list[TrackSource] = []
+        for line in source_all:
+            if math.hypot(
+                line.end_mm[0] - line.start_mm[0],
+                line.end_mm[1] - line.start_mm[1],
+            ) <= tolerance_mm:
+                counts["degenerate_source_line_count"] += 1
+            else:
+                source.append(line)
+        gerber: list[DrawnTrackSegment] = []
+        for seg in straight:
+            if math.hypot(
+                seg.end[0] - seg.start[0], seg.end[1] - seg.start[1]
+            ) <= tolerance_mm:
+                counts["degenerate_gerber_segment_count"] += 1
+            else:
+                gerber.append(seg)
+        counts["source_line_count"] += len(source)
+        counts["gerber_drawn_segment_count"] += len(gerber)
+
+        source_segments = [(line.start_mm, line.end_mm) for line in source]
+        gerber_segments = [(seg.start, seg.end) for seg in gerber]
+        candidates: list[list[int]] = [
+            [
+                j
+                for j, gerber_segment in enumerate(gerber_segments)
+                if _segment_matches(source_segment, gerber_segment, tolerance_mm)
+            ]
+            for source_segment in source_segments
+        ]
+        counts["ambiguous_source_line_count"] += sum(
+            1 for options in candidates if len(options) > 1
+        )
+        counts["ambiguous_gerber_segment_count"] += sum(
+            1
+            for j in range(len(gerber))
+            if sum(1 for options in candidates if j in options) > 1
+        )
+        # 最大二分匹配（增广路），避免贪心顺序把可匹配段误报残余。
+        matched_gerber_for_source: dict[int, int] = {}
+        matched_source_for_gerber: dict[int, int] = {}
+
+        def augment(source_index: int, seen: set[int]) -> bool:
+            for gerber_index in candidates[source_index]:
+                if gerber_index in seen:
+                    continue
+                seen.add(gerber_index)
+                owner = matched_source_for_gerber.get(gerber_index)
+                if owner is None or augment(owner, seen):
+                    matched_gerber_for_source[source_index] = gerber_index
+                    matched_source_for_gerber[gerber_index] = source_index
+                    return True
+            return False
+
+        for source_index in range(len(source)):
+            augment(source_index, set())
+        counts["matched_count"] += len(matched_gerber_for_source)
+
+        # 线宽对账只对已匹配段：C 光圈直径 vs 源 width；非 C/未知
+        # 光圈/源宽未知降级计数，超差计数披露，均不另报 finding。
+        for source_index, gerber_index in matched_gerber_for_source.items():
+            line = source[source_index]
+            seg = gerber[gerber_index]
+            aperture = (
+                layer.apertures.get(seg.aperture)
+                if seg.aperture is not None
+                else None
+            )
+            size, _reason = _aperture_size_mm(layer, seg.aperture)
+            if (
+                size is None
+                or aperture is None
+                or str(aperture.get("shape", "")) != "C"
+                or line.width_mm <= 0
+            ):
+                counts["width_uncovered_count"] += 1
+            elif abs(size[0] - line.width_mm) > tolerance_mm:
+                counts["width_mismatch_count"] += 1
+
+        suppress_missing = bool(
+            unmapped_track_segment_count
+            or arc_segments
+            or layer.step_repeat_block_count
+        )
+        for source_index, line in enumerate(source):
+            if source_index in matched_gerber_for_source:
+                continue
+            if _segment_covered_by_union(
+                source_segments[source_index], gerber_segments, tolerance_mm
+            ):
+                counts["split_merge_covered_source_count"] += 1
+                continue
+            if suppress_missing:
+                counts["missing_suppressed_count"] += 1
+                continue
+            counts["missing_count"] += 1
+            _append_finding(
+                findings,
+                "GERBER_TRACK_MISSING",
+                f"铜皮 Gerber 缺少源工程走线段（{label}，网络 "
+                f"{line.net or '-'}，{line.start_mm[0]:.3f},"
+                f"{line.start_mm[1]:.3f} mm → {line.end_mm[0]:.3f},"
+                f"{line.end_mm[1]:.3f} mm）",
+                net=line.net or None,
+                x=(line.start_mm[0] + line.end_mm[0]) / 2,
+                y=(line.start_mm[1] + line.end_mm[1]) / 2,
+                detail={
+                    "source": "pcb",
+                    "layer": label,
+                    "source_layer_id": layer_id,
+                    "net": line.net or None,
+                    "source_start_mm": [
+                        round(line.start_mm[0], 6),
+                        round(line.start_mm[1], 6),
+                    ],
+                    "source_end_mm": [
+                        round(line.end_mm[0], 6),
+                        round(line.end_mm[1], 6),
+                    ],
+                    "width_mm": round(line.width_mm, 6),
+                    "tolerance_mm": tolerance_mm,
+                    "match_mode": "track-segment-per-layer",
+                },
+            )
+        for gerber_index, seg in enumerate(gerber):
+            if gerber_index in matched_source_for_gerber:
+                continue
+            if _segment_covered_by_union(
+                gerber_segments[gerber_index], source_segments, tolerance_mm
+            ):
+                counts["split_merge_covered_gerber_count"] += 1
+                continue
+            counts["extra_count"] += 1
+            _append_finding(
+                findings,
+                "GERBER_TRACK_EXTRA",
+                f"铜皮 Gerber 走线段没有对应的源工程走线（{label}，"
+                f"{seg.start[0]:.3f},{seg.start[1]:.3f} mm → "
+                f"{seg.end[0]:.3f},{seg.end[1]:.3f} mm）",
+                x=(seg.start[0] + seg.end[0]) / 2,
+                y=(seg.start[1] + seg.end[1]) / 2,
+                detail={
+                    "source": "gerber",
+                    "layer": label,
+                    "source_layer_id": layer_id,
+                    "start_mm": [round(seg.start[0], 6), round(seg.start[1], 6)],
+                    "end_mm": [round(seg.end[0], 6), round(seg.end[1], 6)],
+                    "aperture": seg.aperture,
+                    "tolerance_mm": tolerance_mm,
+                    "match_mode": "track-segment-per-layer",
+                },
+            )
+
+    disclosure_keys = [
+        key
+        for key in counts
+        if key
+        not in (
+            "source_line_count",
+            "gerber_drawn_segment_count",
+            "matched_count",
+            "missing_count",
+            "extra_count",
+        )
+        and counts[key]
+    ]
+    if not (
+        counts["missing_count"]
+        or counts["extra_count"]
+        or disclosure_keys
+        or without_mapped
+        or unmapped_track_segment_count
+    ):
+        return findings, None
+    if counts["missing_count"] or counts["extra_count"]:
+        status = "degraded"
+    elif counts["unavailable_source_line_count"] and not counts["matched_count"]:
+        status = "unavailable"
+    else:
+        status = "matched"
+    notes: dict[str, object] = {
+        "method": "track-segment-per-layer",
+        "status": status,
+        "source_line_count": counts["source_line_count"],
+        "gerber_drawn_segment_count": counts["gerber_drawn_segment_count"],
+        "matched_count": counts["matched_count"],
+        "missing_count": counts["missing_count"],
+        "extra_count": counts["extra_count"],
+    }
+    for key in disclosure_keys:
+        notes[key] = counts[key]
+    if without_mapped:
+        notes["source_lines_without_mapped_layer_count"] = without_mapped
+    if unmapped_track_segment_count:
+        notes["unmapped_track_segment_count"] = unmapped_track_segment_count
+    return findings, notes
+
+
 # ---------------------------------------------------------------------------
 # 检查入口 + 报告结构
 # ---------------------------------------------------------------------------
@@ -1759,7 +2181,8 @@ def _unreconciled_totals(package: dict) -> dict[str, int]:
 def _coverage(package: dict, bom_info: dict | None,
             pnp_info: dict | None, tolerance_mm: float,
             pad_size_uncovered: int = 0,
-            via_notes: dict | None = None) -> dict[str, object]:
+            via_notes: dict | None = None,
+            track_notes: dict | None = None) -> dict[str, object]:
     coverage: dict[str, object] = {
         "bom": "by Designator set" if bom_info is not None else "not present",
         "pick_and_place": "by Designator set + Mid X/Mid Y" if pnp_info is not None else "not present",
@@ -1789,7 +2212,22 @@ def _coverage(package: dict, bom_info: dict | None,
         or via_notes.get("unmapped_via_point_count")
         or via_notes.get("status") in ("unavailable", "unmapped")
     )
-    if totals or pad_size_uncovered or via_unreconciled:
+    track_unreconciled = bool(track_notes) and bool(
+        track_notes.get("ambiguous_source_line_count")
+        or track_notes.get("ambiguous_gerber_segment_count")
+        or track_notes.get("split_merge_covered_source_count")
+        or track_notes.get("split_merge_covered_gerber_count")
+        or track_notes.get("arc_track_segment_count")
+        or track_notes.get("region_track_segment_count")
+        or track_notes.get("width_mismatch_count")
+        or track_notes.get("width_uncovered_count")
+        or track_notes.get("degenerate_source_line_count")
+        or track_notes.get("degenerate_gerber_segment_count")
+        or track_notes.get("unmapped_track_segment_count")
+        or track_notes.get("source_lines_without_mapped_layer_count")
+        or track_notes.get("status") in ("unavailable", "unmapped")
+    )
+    if totals or pad_size_uncovered or via_unreconciled or track_unreconciled:
         parts = []
         if totals.get("regions"):
             parts.append(f"{totals['regions']} pour region(s)")
@@ -1838,6 +2276,71 @@ def _coverage(package: dict, bom_info: dict | None,
                     "via reconciliation unavailable (no Via Start region "
                     "in mapped copper Gerber)"
                 )
+        if track_unreconciled:
+            assert track_notes is not None
+            ambiguous_total = int(
+                track_notes.get("ambiguous_source_line_count", 0)
+            ) + int(track_notes.get("ambiguous_gerber_segment_count", 0))
+            if ambiguous_total:
+                parts.append(
+                    f"{ambiguous_total} ambiguous track segment match(es) "
+                    "within tolerance (identity not guessed)"
+                )
+            split_merge_total = int(
+                track_notes.get("split_merge_covered_source_count", 0)
+            ) + int(track_notes.get("split_merge_covered_gerber_count", 0))
+            if split_merge_total:
+                parts.append(
+                    f"{split_merge_total} track segment(s) covered only "
+                    "by collinear split/merge union (not segment-matched)"
+                )
+            if track_notes.get("arc_track_segment_count"):
+                parts.append(
+                    f"{track_notes['arc_track_segment_count']} arc track "
+                    "segment(s), excluded from track reconciliation"
+                )
+            if track_notes.get("region_track_segment_count"):
+                parts.append(
+                    f"{track_notes['region_track_segment_count']} region "
+                    "segment(s) inside Track section, excluded from "
+                    "track reconciliation"
+                )
+            if track_notes.get("width_mismatch_count"):
+                parts.append(
+                    f"{track_notes['width_mismatch_count']} matched track "
+                    "segment(s) with aperture width beyond tolerance"
+                )
+            if track_notes.get("width_uncovered_count"):
+                parts.append(
+                    f"{track_notes['width_uncovered_count']} matched track "
+                    "segment(s) with track-width comparison uncovered "
+                    "(non-circle/unknown aperture or unknown source width)"
+                )
+            degenerate_total = int(
+                track_notes.get("degenerate_source_line_count", 0)
+            ) + int(track_notes.get("degenerate_gerber_segment_count", 0))
+            if degenerate_total:
+                parts.append(
+                    f"{degenerate_total} degenerate track segment(s), "
+                    "excluded from track reconciliation"
+                )
+            if track_notes.get("unmapped_track_segment_count"):
+                parts.append(
+                    f"{track_notes['unmapped_track_segment_count']} drawn "
+                    "track segment(s) on unmapped copper layer(s), "
+                    "excluded from track reconciliation"
+                )
+            if track_notes.get("source_lines_without_mapped_layer_count"):
+                parts.append(
+                    f"{track_notes['source_lines_without_mapped_layer_count']} "
+                    "source track line(s) on layer(s) without mapped "
+                    "copper Gerber, not reconciled"
+                )
+            if track_notes.get("status") in ("unavailable", "unmapped"):
+                parts.append(
+                    "track reconciliation unavailable (no Track Start "
+                    "region in mapped copper Gerber)"
+                )
         coverage["gerber_unreconciled_primitives"] = (
             "package contains " + ", ".join(parts) + ", counted but not reconciled"
         )
@@ -1871,6 +2374,8 @@ def check_production(
     copper_layer_findings: list[Finding] = []
     mapped_via_layers: list[tuple[GerberLayer, str]] = []
     unmapped_via_point_count = 0
+    mapped_track_layers: list[tuple[GerberLayer, str, str]] = []
+    unmapped_track_segment_count = 0
     for entry in package.get("copper_layers", []):
         layer: GerberLayer = entry["layer"]
         layer_id, source_info, evidence, reason = _map_copper_layer(model, layer)
@@ -1895,6 +2400,9 @@ def check_production(
             layer_info["unreconciled_counts"] = layer.unreconciled_counts
         if layer_id is None:
             unmapped_via_point_count += len(_dedupe_points(layer.via_points))
+            unmapped_track_segment_count += sum(
+                1 for seg in layer.drawn_track_segments if not seg.region
+            )
             layer_info["pad_comparison"] = {
                 "status": "unmapped",
                 "reason": reason,
@@ -1925,6 +2433,13 @@ def check_production(
             copper_layer_findings.extend(layer_findings)
             mapped_via_layers.append(
                 (layer, f"{layer_type}:{source_info.get('layerName', '')}")
+            )
+            mapped_track_layers.append(
+                (
+                    layer,
+                    layer_id,
+                    f"{layer_type}:{source_info.get('layerName', '')}",
+                )
             )
             if is_top_entry:
                 top_pad_notes = layer_pad_notes
@@ -2047,6 +2562,20 @@ def check_production(
     )
     findings.extend(via_findings)
 
+    if top is not None and not top_handled:
+        # 顶层回退路径无源层归属：绘制段按未映射计，抑制 MISSING，
+        # 不猜它对应哪一源层（与 pad 回退的层归属口径不同，如实披露）。
+        unmapped_track_segment_count += sum(
+            1 for seg in top.drawn_track_segments if not seg.region
+        )
+    track_findings, track_notes = _match_track_segments(
+        model,
+        mapped_track_layers,
+        tolerance,
+        unmapped_track_segment_count=unmapped_track_segment_count,
+    )
+    findings.extend(track_findings)
+
     drill_points = package.get("drill_points", [])
     if drill_points or package.get("drill_files"):
         drill_centers = [(point.x, point.y) for point in drill_points]
@@ -2100,6 +2629,8 @@ def check_production(
         "GERBER_PAD_SIZE_MISMATCH": 3,
         "GERBER_VIA_MISSING": 3,
         "GERBER_VIA_EXTRA": 3,
+        "GERBER_TRACK_MISSING": 3,
+        "GERBER_TRACK_EXTRA": 3,
         "DRILL_HOLE_MISSING": 4,
         "DRILL_HOLE_EXTRA": 4,
     }
@@ -2112,12 +2643,14 @@ def check_production(
     }
     for kind in sort_order:
         count = sum(1 for finding in finding_dicts if finding["kind"] == kind)
-        # 光圈尺寸/过孔键仅在确有超差时出现，零超差时 summary
-        # schema 与引入 Round NF/NG 前逐字一致。
+        # 光圈尺寸/过孔/走线键仅在确有超差时出现，零超差时 summary
+        # schema 与引入 Round NF/NG/NH 前逐字一致。
         if kind in (
             "GERBER_PAD_SIZE_MISMATCH",
             "GERBER_VIA_MISSING",
             "GERBER_VIA_EXTRA",
+            "GERBER_TRACK_MISSING",
+            "GERBER_TRACK_EXTRA",
         ) and not count:
             continue
         summary[kind.lower()] = count
@@ -2197,6 +2730,82 @@ def check_production(
             not_covered.append(
                 "已映射铜皮 Gerber 无 Via Start 区块，过孔级对账未执行"
             )
+    if track_notes:
+        ambiguous_total = int(
+            track_notes.get("ambiguous_source_line_count", 0)
+        ) + int(track_notes.get("ambiguous_gerber_segment_count", 0))
+        if ambiguous_total:
+            not_covered.append(
+                f"本包有 {ambiguous_total} 处走线段容差内多对一/一对多"
+                "歧义匹配，已计数披露、未猜测身份"
+            )
+        split_merge_total = int(
+            track_notes.get("split_merge_covered_source_count", 0)
+        ) + int(track_notes.get("split_merge_covered_gerber_count", 0))
+        if split_merge_total:
+            not_covered.append(
+                f"本包有 {split_merge_total} 条走线段仅被对方共线段"
+                "并集覆盖（拆分/合并形态），未做段级匹配、已计数披露"
+            )
+        if track_notes.get("arc_track_segment_count"):
+            not_covered.append(
+                f"本包铜皮层有 {track_notes['arc_track_segment_count']} "
+                "条弧走线段，未参与走线段对账"
+                + (
+                    f"，{track_notes['missing_suppressed_count']} 条"
+                    " GERBER_TRACK_MISSING 因缺失不可证明被抑制"
+                    if track_notes.get("missing_suppressed_count")
+                    else ""
+                )
+            )
+        if track_notes.get("region_track_segment_count"):
+            not_covered.append(
+                f"本包 Track 区块内有 "
+                f"{track_notes['region_track_segment_count']} 条 region "
+                "边段，未参与走线段对账"
+            )
+        if track_notes.get("width_mismatch_count"):
+            not_covered.append(
+                f"本包有 {track_notes['width_mismatch_count']} 条已匹配"
+                "走线段的光圈直径与源线宽超差，已计数披露、未报 finding"
+            )
+        if track_notes.get("width_uncovered_count"):
+            not_covered.append(
+                f"本包有 {track_notes['width_uncovered_count']} 条已匹配"
+                "走线段的线宽未对账（非 C/未知光圈或源线宽未知），"
+                "已计数披露、未猜测"
+            )
+        degenerate_total = int(
+            track_notes.get("degenerate_source_line_count", 0)
+        ) + int(track_notes.get("degenerate_gerber_segment_count", 0))
+        if degenerate_total:
+            not_covered.append(
+                f"本包有 {degenerate_total} 条退化走线段（长度不超过"
+                "容差），未参与走线段对账"
+            )
+        if track_notes.get("unmapped_track_segment_count"):
+            not_covered.append(
+                f"本包未映射铜皮层有 "
+                f"{track_notes['unmapped_track_segment_count']} 条绘制"
+                "走线段未参与走线对账"
+                + (
+                    f"，{track_notes['missing_suppressed_count']} 条"
+                    " GERBER_TRACK_MISSING 因缺失不可证明被抑制"
+                    if track_notes.get("missing_suppressed_count")
+                    and not track_notes.get("arc_track_segment_count")
+                    else ""
+                )
+            )
+        if track_notes.get("source_lines_without_mapped_layer_count"):
+            not_covered.append(
+                f"本包源工程有 "
+                f"{track_notes['source_lines_without_mapped_layer_count']} "
+                "条走线所在层无已映射铜皮 Gerber，未做走线对账"
+            )
+        if track_notes.get("status") == "unavailable":
+            not_covered.append(
+                "已映射铜皮 Gerber 无 Track Start 区块，走线段级对账未执行"
+            )
     if top is None:
         not_covered.append("没有找到顶层铜皮 Gerber，焊盘级对账未执行")
     unmapped_layers = [
@@ -2245,10 +2854,14 @@ def check_production(
         # via_comparison 仅在有超差/披露计数时出现，零差时
         # schema 与引入 Round NG 前逐字一致。
         **({"via_comparison": via_notes} if via_notes else {}),
+        # track_comparison 仅在有超差/披露计数时出现，零差时
+        # schema 与引入 Round NH 前逐字一致。
+        **({"track_comparison": track_notes} if track_notes else {}),
         "coverage": _coverage(
             package, bom_info, pnp_info, tolerance,
             pad_size_uncovered=pad_size_uncovered_total,
             via_notes=via_notes,
+            track_notes=track_notes,
         ),
         "not_covered": not_covered,
         "summary": summary,
