@@ -24,6 +24,7 @@ from geotruth.check4 import (
     ArcPourProbe,
     DrawnTrackSegment,
     GerberLayer,
+    PadSource,
     PcbModel,
     PourSource,
     TrackSource,
@@ -32,6 +33,7 @@ from geotruth.check4 import (
     parse_gerber,
     _gerber_arc_region_metrics,
     _gerber_multi_ring_arc_region_metrics,
+    _match_pad_endpoints,
     _match_pour_regions,
     _parse_source_arc_pour_probe,
     _match_track_segments,
@@ -545,27 +547,31 @@ def test_clear_polarity_pad_is_excluded_and_counted():
     )
 
 
-def test_step_repeat_is_counted_not_expanded():
-    # 已修复静默性（Round NC，NA §4.2）：%SR% 步进重复块被显式计数
-    # 披露；重复实例仍不展开（2x2 只记 1 个 pad 端点），阵列式导出
-    # 仍会假报 GERBER_PAD_MISSING——但报告会明说本包含 SR 块。
-    # Round NO 扩展：参数解析披露——I/J 无小数点时按 FS 小数位
-    # 解码（HEADER 为 5 位，100000 -> 1.0mm），实例数 X*Y=4 与
-    # pitch 范围只披露、不展开几何。
+def test_step_repeat_expanded_into_pad_endpoints():
+    # Round NC/NO 计数披露 + Round NP 展开：闭合、格式良好、
+    # 非嵌套块把块内 pad flash 端点按 X/Y/I/J 网格展开为实例
+    # 端点候选（原点实例即基础端点，只加 3 个非原点实例）。
+    # I/J 无小数点时按 FS 小数位解码（HEADER 5 位，100000 ->
+    # 1.0mm）。
     layer = _layer(
         "%SRX2Y2I100000J100000*%\n"
         "G04 Pad Start*\nG54D10*\nG01X0Y0D03*\nG04 Pad End*\n"
         "%SR*%\nM02*\n"
     )
-    assert layer.pad_endpoints == [(0.0, 0.0)]
+    assert sorted(layer.pad_endpoints) == [
+        (0.0, 0.0), (0.0, 1.0), (1.0, 0.0), (1.0, 1.0),
+    ]
     assert layer.step_repeat_block_count == 1
     assert layer.step_repeat_instance_count == 4
     assert layer.step_repeat_malformed_block_count == 0
     assert layer.step_repeat_pitches_mm == ((1.0, 1.0),)
+    assert len(layer.step_repeat_expanded_endpoints) == 3
+    assert layer.step_repeat_expansion_downgraded_block_count == 0
     summary = _top_layer_summary(layer)
     assert summary["unreconciled_counts"] == {
         "step_repeat_blocks": 1,
         "step_repeat_instances": 4,
+        "step_repeat_expanded_endpoints": 3,
     }
     assert summary["step_repeat_pitch_mm"] == {
         "min_i": 1.0, "max_i": 1.0, "min_j": 1.0, "max_j": 1.0,
@@ -575,8 +581,10 @@ def test_step_repeat_is_counted_not_expanded():
 def test_step_repeat_multi_block_instances_and_pitch():
     # Round NO：多个格式良好块实例数求和、pitch 取 min/max；
     # 单重复轴步距可为 0（不校验），带小数点的 I/J 按当前单位
-    # 十进制读，inch 单位换算 mm。端到端注入真实包：findings
-    # 不变，coverage/not_covered 同步动态披露实例与 pitch。
+    # 十进制读，inch 单位换算 mm。端到端注入真实包（Round NP
+    # 翻转）：整段 pad 被 SR 包住时 4 个基础端点展开出 20 个
+    # 非原点实例端点，源焊盘只有原点 4 个，故 missing 仍 0、
+    # extra 20；coverage/not_covered 同步动态披露展开数。
     layer = _layer(
         "%SRX3Y1I200000J0*%\n%SR*%\n"
         "%SRX1Y4I0J50000*%\n%SR*%\nM02*\n"
@@ -600,10 +608,14 @@ def test_step_repeat_multi_block_instances_and_pitch():
             "%SRX2Y3I100000J200000*%\nG04 Pad Start*",
         ).replace("G04 Pad End*", "G04 Pad End*\n%SR*%")
     )
-    assert result["summary"]["total_findings"] == 0
+    assert result["summary"]["total_findings"] == 20
+    assert result["summary"]["gerber_pad_missing"] == 0
+    assert result["summary"]["gerber_pad_extra"] == 20
+    assert result["pad_comparison"]["candidate_count"] == 24
     assert result["top_layer"]["unreconciled_counts"] == {
         "step_repeat_blocks": 1,
         "step_repeat_instances": 6,
+        "step_repeat_expanded_endpoints": 20,
     }
     assert result["top_layer"]["step_repeat_pitch_mm"] == {
         "min_i": 1.0, "max_i": 1.0, "min_j": 2.0, "max_j": 2.0,
@@ -674,12 +686,132 @@ def test_step_repeat_zero_case_schema_unchanged():
     assert layer.step_repeat_block_count == 0
     assert layer.step_repeat_instance_count == 0
     assert layer.step_repeat_malformed_block_count == 0
+    assert layer.step_repeat_expanded_endpoints == ()
+    assert layer.step_repeat_expansion_downgraded_block_count == 0
     assert layer.unreconciled_counts == {}
     assert "step_repeat_pitch_mm" not in _top_layer_summary(layer)
     result = check_production(PRODUCTION, PCB)
     assert "unreconciled_counts" not in result["top_layer"]
     assert "step_repeat_pitch_mm" not in result["top_layer"]
     assert not any("step-repeat" in line for line in result["not_covered"])
+
+
+def _grid_pads(points):
+    return [
+        PadSource("R1", str(index + 1), "N1", (0.0, 0.0), point, 0.8, 0.8)
+        for index, point in enumerate(points)
+    ]
+
+
+def test_step_repeat_expansion_matches_grid_missing_not_suppressed():
+    # Round NP 特征化钉住 suppress_missing 交互：GERBER_PAD_MISSING
+    # 从不因 SR 抑制（展开前 2x2 阵列假报 3 条 missing，见 NO
+    # 报告口径）；展开后真实例命中、missing 归零，但网格外源
+    # 焊盘仍照常报 missing。走线 suppress_missing 则按任一 SR
+    # 块（含畸形）抑制，口径不因展开改变。
+    layer = _layer(
+        "%SRX2Y2I100000J100000*%\n"
+        "G04 Pad Start*\nG54D10*\nG01X0Y0D03*\nG04 Pad End*\n"
+        "%SR*%\nM02*\n"
+    )
+    grid = [(0.0, 0.0), (1.0, 0.0), (0.0, 1.0), (1.0, 1.0)]
+    model = PcbModel(
+        path="probe.epcb2", components={}, pads=_grid_pads(grid), holes=[]
+    )
+    findings, notes = _match_pad_endpoints(model, layer, 0.01)
+    assert findings == []
+    assert notes["missing_count"] == 0
+    assert notes["extra_count"] == 0
+    assert notes["candidate_count"] == 4
+    far = PcbModel(
+        path="probe.epcb2", components={},
+        pads=_grid_pads(grid + [(5.0, 5.0)]), holes=[],
+    )
+    findings, notes = _match_pad_endpoints(far, layer, 0.01)
+    assert [finding.kind for finding in findings] == ["GERBER_PAD_MISSING"]
+    assert notes["missing_count"] == 1
+    track_layer = GerberLayer(
+        path="probe.gtl", display_name="probe.gtl", units="mm",
+        decimal_places=5, apertures={13: {"shape": "C", "raw": "0.254"}},
+        pad_strokes=(), pad_section_present=False,
+        track_section_present=True,
+        drawn_track_segments=(
+            DrawnTrackSegment((9.0, 9.0), (11.0, 9.0), 13),
+        ),
+        step_repeat_block_count=1,
+        step_repeat_malformed_block_count=1,
+    )
+    track_model = PcbModel(
+        path="probe.epcb2", components={}, pads=[], holes=[],
+        lines=[TrackSource("1", "N1", (0.0, 0.0), (2.0, 0.0), 0.254)],
+    )
+    findings, notes = _match_track_segments(
+        track_model, [(track_layer, "1", "TOP:Top Layer")], 0.01
+    )
+    assert "GERBER_TRACK_MISSING" not in [f.kind for f in findings]
+    assert notes["missing_count"] == 0
+    assert notes["missing_suppressed_count"] == 1
+
+
+def test_step_repeat_malformed_blocks_not_expanded():
+    # Round NP：畸形/未闭合/嵌套块不展开，块内 flash 保持基础
+    # 端点当前行为，网格源焊盘的 missing 照常报（不抑制）。
+    bodies = [
+        "%SRX2Y2*%\nG04 Pad Start*\nG54D10*\nG01X0Y0D03*\n"
+        "G04 Pad End*\n%SR*%\nM02*\n",
+        "%SRX2Y2I100000J100000*%\nG04 Pad Start*\nG54D10*\n"
+        "G01X0Y0D03*\nG04 Pad End*\nM02*\n",
+        "%SRX2Y2I100000J100000*%\nG04 Pad Start*\nG54D10*\n"
+        "G01X0Y0D03*\n%SRX3Y3I100000J100000*%\n%SR*%\n"
+        "G04 Pad End*\n%SR*%\nM02*\n",
+    ]
+    grid = [(0.0, 0.0), (1.0, 0.0), (0.0, 1.0), (1.0, 1.0)]
+    model = PcbModel(
+        path="probe.epcb2", components={}, pads=_grid_pads(grid), holes=[]
+    )
+    for body in bodies:
+        layer = _layer(body)
+        assert layer.pad_endpoints == [(0.0, 0.0)]
+        assert layer.step_repeat_expanded_endpoints == ()
+        assert layer.step_repeat_expansion_downgraded_block_count == 0
+        findings, notes = _match_pad_endpoints(model, layer, 0.01)
+        assert [f.kind for f in findings] == ["GERBER_PAD_MISSING"] * 3
+        assert notes["missing_count"] == 3
+
+
+def test_step_repeat_expansion_cap_downgrade():
+    # Round NP 展开上限钉住：单块实例数 <=256 且基础端点数 x
+    # 实例数 <=8192 才展开；超限整块降级只披露（实例/pitch
+    # 照常披露），动态计 downgraded，端点保持基础集。
+    def block(repeats, flashes=1):
+        lines = "".join(
+            f"G54D{10 if index % 2 == 0 else 13}*\n"
+            f"G01X{index * 100000}Y0D03*\n"
+            for index in range(flashes)
+        )
+        return _layer(
+            f"%SR{repeats}I100000J100000*%\n"
+            f"G04 Pad Start*\n{lines}G04 Pad End*\n%SR*%\nM02*\n"
+        )
+
+    at_cap = block("X16Y16")
+    assert len(at_cap.step_repeat_expanded_endpoints) == 255
+    assert at_cap.step_repeat_expansion_downgraded_block_count == 0
+    over = block("X17Y16")
+    assert over.pad_endpoints == [(0.0, 0.0)]
+    assert over.step_repeat_instance_count == 272
+    assert over.unreconciled_counts == {
+        "step_repeat_blocks": 1,
+        "step_repeat_instances": 272,
+        "step_repeat_expansion_downgraded_blocks": 1,
+    }
+    endpoints_at_cap = block("X16Y16", flashes=32)
+    assert len(endpoints_at_cap.step_repeat_expanded_endpoints) == 8160
+    assert endpoints_at_cap.step_repeat_expansion_downgraded_block_count == 0
+    endpoints_over = block("X16Y16", flashes=33)
+    assert len(endpoints_over.pad_endpoints) == 33
+    assert endpoints_over.step_repeat_expanded_endpoints == ()
+    assert endpoints_over.step_repeat_expansion_downgraded_block_count == 1
 
 
 def test_aperture_macro_definition_ignored_but_name_kept():
