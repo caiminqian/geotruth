@@ -128,6 +128,16 @@
   SYMBOL 文档）、Gerber 无 region；源 ``FILL``/``POLY`` 仅在 PCB
   文档且落在已知铜层（或层未知）时作浇铜候选。零差且零披露时
   报告 schema 与引入本检查前逐字一致（不加 ``pour_comparison``）。
+- 弧边浇铜精确面积/周长探针（Round NK，只披露）：单环源浇铜
+  轮廓含 ``ARC``/``CARC`` 段（弦+有符号扫掠角导出半径，圆弧段
+  面积修正 ``(r²/2)(θ−sinθ)``）或单环 Gerber region 含 G02/G03
+  弧边（I/J 圆心）时，精确面积/周长动态披露进
+  ``pour_comparison``；宿主仍计入既有 uncovered/arc 计数，
+  不产生 finding、不参与匹配（弧边环质心口径未定）。零弦、
+  ``|扫掠|>=360°``、缺 I/J、端点不在圆上、多环、未闭合一律
+  降级为既有计数，不猜。Gerber 弧边起点=终点按整圆计（与
+  bbox 采样同口径，G74/G75 未解析）。零弧边时不加键，零差
+  schema 逐字一致。
 - 弧线（G02/G03）、多环铜渗、异形焊盘、丝印/钢网/过孔 mask 不进入
   v1 的 pad-level 几何比对。Gerber 不含网络名，因此不做同网/异网判定。
   Region（G36/G37）、clear 极性图元（``%LPC%``）与 step-repeat 块（``%SR%``）
@@ -210,6 +220,12 @@ class GerberRegion:
     rings: tuple[tuple[Point, ...], ...]
     section: str | None = None
     arc: bool = False
+    # 弧边钉住（Round NK）：(环序号, 边序号, I/J 圆心偏移或 None,
+    # 是否顺时针)；边序号为环内相邻点对序号。只供精确面积/周长
+    # 披露探针，不参与匹配。unclosed 为 G36 无 G37 收尾标记
+    # （此前借 arc=True 降级，口径保留、另加显式标记区分真弧边）。
+    arc_edges: tuple[tuple[int, int, Point | None, bool], ...] = ()
+    unclosed: bool = False
 
 
 @dataclass
@@ -332,6 +348,22 @@ class PourSource:
     ring_mm: tuple[Point, ...]
 
 
+@dataclass(frozen=True)
+class ArcPourProbe:
+    """单环弧边源浇铜的精确面积/周长探针（Round NK，只披露）。
+
+    宿主记录仍计入 ``pour_uncovered_count`` 与
+    ``source_arc_segment_count``、不进 ``pours`` 匹配（质心口径
+    未定）；此探针只把圆弧段修正后的面积/周长动态披露。
+    """
+
+    layer_id: str
+    kind: str
+    area_mm2: float
+    perimeter_mm: float
+    arc_segment_count: int
+
+
 @dataclass
 class PcbModel:
     path: str
@@ -352,6 +384,8 @@ class PcbModel:
     # PCB 文档独立 ARC/CARC 记录数（形态未钉、不解析几何）。
     source_arc_segment_count: int = 0
     arc_record_uncovered_count: int = 0
+    # 单环弧边源浇铜精确面积/周长探针（Round NK，只披露）。
+    arc_pour_probes: list[ArcPourProbe] = field(default_factory=list)
 
 
 @dataclass
@@ -615,6 +649,105 @@ def _count_source_arc_segments(raw: object) -> int:
     return count
 
 
+def _is_number(token: object) -> bool:
+    return (
+        isinstance(token, (int, float))
+        and not isinstance(token, bool)
+        and math.isfinite(float(token))
+    )
+
+
+def _parse_source_arc_pour_probe(
+    raw: object,
+) -> tuple[float, float, int] | None:
+    """单环弧边源浇铜轮廓 → (精确面积 mm², 周长 mm, 弧段数)。
+
+    只认恰好一环、显式闭合、边仅为直线点对/``L`` 点对与
+    ``ARC``/``CARC 有符号扫掠角(度, 逆时针为正) endX endY``
+    （前一点为起点，mil）。面积 = 弦多边形 shoelace 加每弧段
+    圆弧段修正 ``(r²/2)(θ−sinθ)``（θ 有符号弧度，r 由弦长与
+    扫掠角导出 ``chord/(2 sin(|θ|/2))``）；周长弧边取 ``r|θ|``
+    而非弦长。零弦、扫掠为 0 或 ``|扫掠|>=360°``、多环、其他
+    曲线、未闭合、退化面积一律 None（调用方保留既有计数披露，
+    不猜）。整圆须以两段半圆等形式给出，单段 360° 不判。
+    """
+    if not isinstance(raw, list) or not raw:
+        return None
+    rings = raw if isinstance(raw[0], list) else [raw]
+    if len(rings) != 1 or not isinstance(rings[0], list):
+        return None
+    tokens = rings[0]
+    points: list[Point] = []
+    # 边表：(起点, 终点, 有符号扫掠弧度或 None=直线)
+    edges: list[tuple[Point, Point, float | None]] = []
+    index = 0
+    expect_point = False
+    while index < len(tokens):
+        token = tokens[index]
+        if isinstance(token, str):
+            if token == "L" and points and not expect_point:
+                expect_point = True
+                index += 1
+                continue
+            if token in ("ARC", "CARC") and points and not expect_point:
+                if index + 3 >= len(tokens) or not all(
+                    _is_number(tokens[index + offset])
+                    for offset in (1, 2, 3)
+                ):
+                    return None
+                sweep_deg = float(tokens[index + 1])  # type: ignore[arg-type]
+                end = (
+                    float(tokens[index + 2]) * 0.0254,  # type: ignore[arg-type]
+                    float(tokens[index + 3]) * 0.0254,  # type: ignore[arg-type]
+                )
+                if sweep_deg == 0 or abs(sweep_deg) >= 360.0:
+                    return None
+                edges.append(
+                    (points[-1], end, math.radians(sweep_deg))
+                )
+                points.append(end)
+                index += 4
+                continue
+            return None
+        if (
+            not _is_number(token)
+            or index + 1 >= len(tokens)
+            or not _is_number(tokens[index + 1])
+        ):
+            return None
+        point = (
+            float(token) * 0.0254,  # type: ignore[arg-type]
+            float(tokens[index + 1]) * 0.0254,  # type: ignore[arg-type]
+        )
+        if points:
+            edges.append((points[-1], point, None))
+        points.append(point)
+        expect_point = False
+        index += 2
+    if expect_point or len(points) < 3 or points[0] != points[-1]:
+        return None
+    arc_count = sum(1 for _s, _e, sweep in edges if sweep is not None)
+    if not arc_count or len(set(points)) < 2:
+        return None
+    twice_area = 0.0
+    perimeter = 0.0
+    for start, end, sweep in edges:
+        twice_area += start[0] * end[1] - end[0] * start[1]
+        chord = math.hypot(end[0] - start[0], end[1] - start[1])
+        if sweep is None:
+            perimeter += chord
+            continue
+        if chord == 0:
+            return None
+        radius = chord / (2.0 * math.sin(abs(sweep) / 2.0))
+        twice_area += radius * radius * (sweep - math.sin(sweep))
+        perimeter += radius * abs(sweep)
+    area = abs(twice_area) / 2.0
+    if area == 0 or perimeter == 0:
+        return None
+    return area, perimeter, arc_count
+
+
 def load_pcb(path: str | Path) -> PcbModel:
     """读取 ``.epcb2`` 的元件绝对位置、焊盘中心和孔。"""
     components_raw: dict[str, tuple[float, float, float, bool]] = {}
@@ -755,6 +888,7 @@ def load_pcb(path: str | Path) -> PcbModel:
     pours: list[PourSource] = []
     pour_uncovered_count = 0
     source_arc_segment_count = 0
+    arc_pour_probes: list[ArcPourProbe] = []
     for kind, layer_id, net, raw_path in pour_candidates:
         info = layers.get(layer_id)
         if kind in ("FILL", "POLY") and info is not None and not (
@@ -767,6 +901,23 @@ def load_pcb(path: str | Path) -> PcbModel:
         ring = _parse_source_pour_ring(raw_path)
         if not layer_id or ring is None:
             pour_uncovered_count += 1
+            # 弧边探针（Round NK）：宿主计数口径不变，只另记可
+            # 精确计算的单环弧边轮廓面积/周长供披露，不进匹配。
+            probe = (
+                _parse_source_arc_pour_probe(raw_path)
+                if layer_id
+                else None
+            )
+            if probe is not None:
+                arc_pour_probes.append(
+                    ArcPourProbe(
+                        layer_id=layer_id,
+                        kind=kind,
+                        area_mm2=probe[0],
+                        perimeter_mm=probe[1],
+                        arc_segment_count=probe[2],
+                    )
+                )
             continue
         pours.append(
             PourSource(layer_id=layer_id, net=net, kind=kind, ring_mm=ring)
@@ -840,6 +991,7 @@ def load_pcb(path: str | Path) -> PcbModel:
         pour_uncovered_count=pour_uncovered_count,
         source_arc_segment_count=source_arc_segment_count,
         arc_record_uncovered_count=arc_record_uncovered_count,
+        arc_pour_probes=arc_pour_probes,
     )
 # ---------------------------------------------------------------------------
 # Gerber
@@ -957,6 +1109,7 @@ def parse_gerber(text: str, path: str) -> GerberLayer:
     region_rings: list[list[Point]] | None = None
     region_section: str | None = None
     region_arc = False
+    region_arc_edges: list[tuple[int, int, Point | None, bool]] = []
     clear_primitive_count = 0
     step_repeat_block_count = 0
     polarity_clear = False
@@ -1046,6 +1199,7 @@ def parse_gerber(text: str, path: str) -> GerberLayer:
                 region_rings = []
                 region_section = current_section
                 region_arc = False
+                region_arc_edges = []
         elif re.search(r"\bG0?37\b", line):
             in_region = False
             if region_rings is not None:
@@ -1056,9 +1210,11 @@ def parse_gerber(text: str, path: str) -> GerberLayer:
                         ),
                         section=region_section,
                         arc=region_arc,
+                        arc_edges=tuple(region_arc_edges),
                     )
                 )
                 region_rings = None
+                region_arc_edges = []
         elif (
             polarity_clear
             and not in_region
@@ -1121,6 +1277,21 @@ def parse_gerber(text: str, path: str) -> GerberLayer:
                 if operation == 2 or not region_rings:
                     region_rings.append([point])
                 elif operation in (None, 1):
+                    if interpolation in (2, 3):
+                        # 弧边钉住（Round NK）：边序号为当前环
+                        # 相邻点对序号；缺 I/J 任一记 None 降级，
+                        # 不按 0 猜圆心。
+                        region_arc_edges.append(
+                            (
+                                len(region_rings) - 1,
+                                len(region_rings[-1]) - 1,
+                                (ij_values["I"], ij_values["J"])
+                                if "I" in ij_values
+                                and "J" in ij_values
+                                else None,
+                                interpolation == 2,
+                            )
+                        )
                     region_rings[-1].append(point)
             if previous is not None and current_section == "track":
                 track_segments.append((previous, point))
@@ -1215,9 +1386,12 @@ def parse_gerber(text: str, path: str) -> GerberLayer:
                 rings=tuple(tuple(ring) for ring in region_rings if ring),
                 section=region_section,
                 arc=True,
+                arc_edges=tuple(region_arc_edges),
+                unclosed=True,
             )
         )
         region_rings = None
+        region_arc_edges = []
     flush_stroke()
     return GerberLayer(
         path=path,
@@ -2412,6 +2586,72 @@ def _ring_metrics(
     )
 
 
+def _gerber_arc_region_metrics(
+    region: GerberRegion, tolerance_mm: float
+) -> tuple[float, float, int] | None:
+    """单环弧边 Gerber region → (精确面积 mm², 周长 mm, 弧边数)。
+
+    面积 = 弦多边形 shoelace 加每弧边圆弧段修正
+    ``(r²/2)(θ−sinθ)``（θ 有符号扫掠，G03 逆时针为正、G02
+    顺时针为负，圆心 = 起点 + I/J）；周长弧边取 ``r|θ|``。
+    弧边起点=终点按整圆 ``θ=±2π``（与 bbox 采样同口径，
+    G74/G75 未解析）。多环、未闭合（G36 无 G37 或首尾不精确
+    重合）、缺 I/J、半径为零、端点不在圆上（超容差）、扫掠
+    为零（终点与起点同方向但不重合，0/整圆歧义）、退化面积
+    一律 None，保留既有计数降级，不猜。
+    """
+    if region.unclosed or not region.arc or len(region.rings) != 1:
+        return None
+    ring = region.rings[0]
+    if len(ring) < 2 or ring[0] != ring[-1]:
+        return None
+    arc_by_edge: dict[int, tuple[Point, bool]] = {}
+    for ring_index, edge_index, offset, clockwise in region.arc_edges:
+        if ring_index != 0 or offset is None:
+            return None
+        arc_by_edge[edge_index] = (offset, clockwise)
+    if not arc_by_edge:
+        return None
+    twice_area = 0.0
+    perimeter = 0.0
+    for edge_index, (start, end) in enumerate(zip(ring, ring[1:])):
+        twice_area += start[0] * end[1] - end[0] * start[1]
+        arc = arc_by_edge.get(edge_index)
+        if arc is None:
+            perimeter += math.hypot(end[0] - start[0], end[1] - start[1])
+            continue
+        offset, clockwise = arc
+        radius = math.hypot(offset[0], offset[1])
+        if radius == 0:
+            return None
+        center = (start[0] + offset[0], start[1] + offset[1])
+        if (
+            abs(
+                math.hypot(end[0] - center[0], end[1] - center[1])
+                - radius
+            )
+            > tolerance_mm
+        ):
+            return None
+        if start == end:
+            sweep = -2.0 * math.pi if clockwise else 2.0 * math.pi
+        else:
+            angle0 = math.atan2(start[1] - center[1], start[0] - center[0])
+            angle1 = math.atan2(end[1] - center[1], end[0] - center[0])
+            if clockwise:
+                sweep = -((angle0 - angle1) % (2.0 * math.pi))
+            else:
+                sweep = (angle1 - angle0) % (2.0 * math.pi)
+            if sweep == 0:
+                return None
+        twice_area += radius * radius * (sweep - math.sin(sweep))
+        perimeter += radius * abs(sweep)
+    area = abs(twice_area) / 2.0
+    if area == 0 or perimeter == 0:
+        return None
+    return area, perimeter, len(arc_by_edge)
+
+
 def _match_pour_regions(
     model: PcbModel,
     layers: Sequence[tuple[GerberLayer, str, str]],
@@ -2448,6 +2688,9 @@ def _match_pour_regions(
     counts["source_pours_without_mapped_layer_count"] = sum(
         1 for pour in model.pours if pour.layer_id not in mapped_layer_ids
     )
+    # 弧边精确面积/周长探针（Round NK，只披露）：不进匹配判定，
+    # 既有 uncovered/arc 计数口径不变；无探针时不加键。
+    gerber_arc_probes: list[dict[str, object]] = []
 
     for layer, layer_id, _label in layers:
         counts["clear_region_count"] += layer.clear_region_count
@@ -2459,6 +2702,15 @@ def _match_pour_regions(
             if region.arc:
                 counts["arc_or_unclosed_region_count"] += 1
                 gerber_metrics.append(None)
+                probe = _gerber_arc_region_metrics(region, tolerance_mm)
+                if probe is not None:
+                    gerber_arc_probes.append(
+                        {
+                            "area_mm2": round(probe[0], 6),
+                            "perimeter_mm": round(probe[1], 6),
+                            "arc_segment_count": probe[2],
+                        }
+                    )
             elif len(region.rings) != 1:
                 # 多环：挖空/孤岛/切入语义不可判，不按净面积猜。
                 counts["multi_ring_region_count"] += 1
@@ -2612,6 +2864,22 @@ def _match_pour_regions(
     }
     for key in disclosure_keys:
         notes[key] = counts[key]
+    if model.arc_pour_probes:
+        notes["source_arc_pour_area_perimeter"] = [
+            {
+                "area_mm2": round(probe.area_mm2, 6),
+                "perimeter_mm": round(probe.perimeter_mm, 6),
+                "arc_segment_count": probe.arc_segment_count,
+            }
+            for probe in model.arc_pour_probes
+        ]
+    if gerber_arc_probes:
+        notes["gerber_arc_region_area_perimeter"] = gerber_arc_probes
+    if model.arc_pour_probes or gerber_arc_probes:
+        notes["arc_area_perimeter_note"] = (
+            "exact arc-edge area/perimeter disclosed only; "
+            "centroid definition unsettled, not used for matching"
+        )
     return notes
 
 
@@ -2890,6 +3158,17 @@ def _coverage(package: dict, bom_info: dict | None,
                 pour_parts.append(
                     f"{pour_notes['source_pours_without_mapped_layer_count']} "
                     "source pour(s) on layer(s) without mapped copper Gerber"
+                )
+            arc_probe_total = len(
+                pour_notes.get("source_arc_pour_area_perimeter", [])  # type: ignore[arg-type]
+            ) + len(
+                pour_notes.get("gerber_arc_region_area_perimeter", [])  # type: ignore[arg-type]
+            )
+            if arc_probe_total:
+                pour_parts.append(
+                    f"{arc_probe_total} arc-edge pour outline(s)/region(s) "
+                    "with exact area/perimeter disclosed "
+                    "(centroid undefined, not matched)"
                 )
             parts.extend(pour_parts)
         coverage["gerber_unreconciled_primitives"] = (
@@ -3439,6 +3718,15 @@ def check_production(
                 f"源工程有 "
                 f"{pour_notes['source_pours_without_mapped_layer_count']} "
                 "块浇铜所在层无已映射铜皮 Gerber，未做浇铜对账"
+            )
+        arc_probe_total = len(
+            pour_notes.get("source_arc_pour_area_perimeter", [])
+        ) + len(pour_notes.get("gerber_arc_region_area_perimeter", []))
+        if arc_probe_total:
+            not_covered.append(
+                f"本包有 {arc_probe_total} 个单环弧边浇铜轮廓/region "
+                "已精确计算面积/周长并在 pour_comparison 披露，"
+                "但弧边环质心口径未定、未参与匹配对账"
             )
     if top is None:
         not_covered.append("没有找到顶层铜皮 Gerber，焊盘级对账未执行")
