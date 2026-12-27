@@ -1732,6 +1732,136 @@ def test_malformed_line_endpoint_and_width_counted_not_guessed():
     assert out["malformed_line_width_inputs"] == 7, out
 
 
+def test_malformed_path_tokens_counted_not_guessed():
+    # Round OL（queue H seed step 5）：_parse_polyline 的 path/ARC 数值
+    # token 此前走 _float（R 快捷键走 float）静默回退："1000" 被当
+    # 1000、True 被当 1、垃圾值/NaN 变 0（R 的 NaN 甚至进几何），均无
+    # 披露。现只认有限非 bool JSON 数字，畸形值逐 token 计数并回退
+    # 既有默认 0.0，None 视为未设不计数。只统计通过网名/铜层过滤、
+    # 进入几何解析的记录；cli 非零才输出，且双加载只计一次。
+    def poly_lines(records):
+        lines = [
+            _join({"type": "DOCHEAD", "ticket": 1},
+                  {"docType": "PCB", "uuid": "u"}),
+            _join({"type": "LAYER", "ticket": 2, "id": '["LAYER",15]'},
+                  {"layerType": "TOP"}),
+        ]
+        for i, (net, layer, path) in enumerate(records):
+            lines.append(_join(
+                {"type": "POUR", "ticket": 10 + i, "id": f"p{i + 1}"},
+                {"netName": net, "layerId": layer, "path": path}))
+        return lines
+
+    token_path = [0, 0, "L", 10, 0, "ARC", 90, 20, 10, "L", 20, 20]
+    r_path = ["R", 0, 0, 10, 10, 0, 0]
+    imp_path = [0, 0, 10, 0, 10, 10]
+    bads = ("1000", True, "junk", float("nan"))
+
+    # 合法基线几何非空且不计数。
+    stats = _fresh_stats()
+    legal = _geometry_signature(
+        _write_tmp(poly_lines([("A", 15, [list(token_path)])])), stats)
+    assert len(legal) == 1 and legal[0].startswith("Polygon"), legal
+    assert "malformed_path_token_inputs" not in stats, stats
+
+    # 逐数值位置（初始点、L 坐标、ARC 角/端点）四类畸形值：几何与
+    # 同位置合法 0 相同，计数恰 1（ARC 采样不重复计数）。
+    for pos in (0, 1, 3, 4, 6, 7, 8, 10, 11):
+        zero = [list(token_path)]
+        zero[0][pos] = 0
+        zero_sig = _geometry_signature(
+            _write_tmp(poly_lines([("A", 15, zero)])))
+        for bad in bads:
+            mut = [list(token_path)]
+            mut[0][pos] = bad
+            stats = _fresh_stats()
+            sig = _geometry_signature(
+                _write_tmp(poly_lines([("A", 15, mut)])), stats)
+            assert sig == zero_sig, (pos, bad)
+            assert stats == {"malformed_rotation_inputs": 0,
+                             "malformed_mirror_inputs": 0,
+                             "malformed_path_token_inputs": 1}, (pos, bad, stats)
+    # 全 token 畸形：9 个 token 各计一次，几何退化为空也不漏计。
+    all_bad = [list(token_path)]
+    for pos in (0, 1, 3, 4, 6, 7, 8, 10, 11):
+        all_bad[0][pos] = "junk"
+    stats = _fresh_stats()
+    assert _geometry_signature(
+        _write_tmp(poly_lines([("A", 15, all_bad)])), stats) == []
+    assert stats["malformed_path_token_inputs"] == 9, stats
+
+    # R 快捷键五项 x,y,w,h,rot。
+    for pos in range(1, 6):
+        zero = [list(r_path)]
+        zero[0][pos] = 0
+        zero_sig = _geometry_signature(
+            _write_tmp(poly_lines([("A", 15, [zero[0]])])))
+        for bad in bads:
+            mut = [list(r_path)]
+            mut[0][pos] = bad
+            stats = _fresh_stats()
+            sig = _geometry_signature(
+                _write_tmp(poly_lines([("A", 15, mut)])), stats)
+            assert sig == zero_sig, (pos, bad)
+            assert stats == {"malformed_rotation_inputs": 0,
+                             "malformed_mirror_inputs": 0,
+                             "malformed_path_token_inputs": 1}, (pos, bad, stats)
+    r_all = [list(r_path)]
+    for pos in range(1, 6):
+        r_all[0][pos] = True
+    stats = _fresh_stats()
+    _geometry_signature(_write_tmp(poly_lines([("A", 15, r_all)])), stats)
+    assert stats["malformed_path_token_inputs"] == 5, stats
+
+    # 隐式坐标对的每个 token 同样严格（"1000"/True/"junk"/NaN 回退 0）。
+    for pos in (2, 3, 4, 5):
+        zero = [list(imp_path)]
+        zero[0][pos] = 0
+        zero_sig = _geometry_signature(
+            _write_tmp(poly_lines([("A", 15, [zero[0]])])))
+        for bad in bads:
+            mut = [list(imp_path)]
+            mut[0][pos] = bad
+            stats = _fresh_stats()
+            sig = _geometry_signature(
+                _write_tmp(poly_lines([("A", 15, mut)])), stats)
+            assert sig == zero_sig, (pos, bad)
+            assert stats["malformed_path_token_inputs"] == 1, (pos, bad, stats)
+
+    # None 视为未设：不计数、几何同合法 0。
+    for path_val, pos in (([list(token_path)], 0), ([list(r_path)], 1),
+                          ([list(imp_path)], 2)):
+        unset = [list(path_val[0])]
+        unset[0][pos] = None
+        zero = [list(path_val[0])]
+        zero[0][pos] = 0
+        stats = _fresh_stats()
+        assert _geometry_signature(
+            _write_tmp(poly_lines([("A", 15, unset)])), stats) == \
+            _geometry_signature(_write_tmp(poly_lines([("A", 15, zero)])))
+        assert "malformed_path_token_inputs" not in stats, stats
+
+    # 未进入几何的记录（空网名 / 非铜层）不计数。
+    skipped_bad = [list(token_path)]
+    for pos in (0, 1, 3, 4, 6, 7, 8, 10, 11):
+        skipped_bad[0][pos] = "junk"
+    stats = _fresh_stats()
+    assert _geometry_signature(_write_tmp(poly_lines(
+        [("", 15, skipped_bad), ("A", 50, skipped_bad)])), stats) == []
+    assert "malformed_path_token_inputs" not in stats, stats
+
+    # cli 动态键非零才出现；check3 双加载仍只计一次（9 不是 18）。
+    from geotruth import cli
+    clean = cli.check3(str(FIXTURE))
+    assert "malformed_path_token_inputs" not in clean
+    one = [list(token_path)]
+    one[0][3] = "1000"
+    out = cli.check3(str(_write_tmp(poly_lines([("A", 15, one)]))))
+    assert out["malformed_path_token_inputs"] == 1, out
+    out = cli.check3(str(_write_tmp(poly_lines([("A", 15, all_bad)]))))
+    assert out["malformed_path_token_inputs"] == 9, out
+
+
 def _lt4_finding(kind_a, prim_a, net_a, center_a, kind_b, prim_b, net_b,
                  center_b, clearance, disposition="foreign_net_hard"):
     return types.SimpleNamespace(detail={
@@ -1994,10 +2124,11 @@ if __name__ == "__main__":
     test_malformed_pad_size_and_hole_counted_not_guessed()
     test_malformed_via_center_and_diameter_counted_not_guessed()
     test_malformed_line_endpoint_and_width_counted_not_guessed()
+    test_malformed_path_tokens_counted_not_guessed()
     test_foreign_lt4_clusters_group_by_shared_element_hub()
     test_foreign_lt4_hub_verdict_duplicate_outranks_single_hub()
     test_foreign_lt4_duplicate_excess_sources_split_without_dedup()
     test_foreign_lt4_clusters_zero_case_leaves_result_untouched()
     test_foreign_lt4_clusters_reproduce_saved_corpus_ledger()
     test_foreign_lt4_saved_corpus_rank_divergence_pin()
-    print("33 check3 tests passed")
+    print("34 check3 tests passed")
