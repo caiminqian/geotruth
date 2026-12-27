@@ -2199,6 +2199,203 @@ def test_malformed_check2_pcb_attr_key_counted_not_guessed():
     assert dirty_cli[key] == 29 and sch_key not in dirty_cli
 
 
+def test_malformed_check2_doc_uuid_counted_not_guessed():
+    # Round PZ: 原理图 DOCHEAD uuid 只认字符串（沿 _as_text
+    # strip、空串未设），是 symbol_models_by_doc 分桶键、
+    # 元件 Symbol 属性值的 join 目标；缺失/None 未设不计数；
+    # 在场非字符串（含 0/False/[]）逐 DOCHEAD 计数并回退
+    # None 不建桶，不猜 uuid。PCB 加载器不消费 uuid，不读
+    # 不计数（无 PCB 键）。
+    key = "malformed_check2_doc_uuid_inputs"
+
+    def rec(type_, id_, body):
+        return _join({"type": type_, "id": id_}, body)
+
+    def dochead(uuid_marker, doc="SYMBOL"):
+        body = {"docType": doc}
+        if uuid_marker[0] == "set":
+            body["uuid"] = uuid_marker[1]
+        return rec("DOCHEAD", "d1", body)
+
+    def build(uuid_marker=("set", "u1"), join_key="u1", doc="SYMBOL",
+              symbol_part="OTHER.1", symbol_value="MODELX",
+              pre=(), mid=()):
+        # 文档 Symbol ATTR 的 partId 与元件 partId 不同：
+        # 型号 MODELX 只能经 by_doc 分桶 join 命中，否则
+        # 回退 _component_model("PART.1") == "PART"。
+        lines = list(pre)
+        lines.append(dochead(uuid_marker, doc))
+        lines += list(mid)
+        lines += [
+            rec("ATTR", "a1", {"parentId": "s1", "partId": symbol_part,
+                               "key": "Symbol", "value": symbol_value}),
+            rec("COMPONENT", "comp1",
+                {"x": 10, "y": 20, "partId": "PART.1"}),
+            rec("ATTR", "a2", {"parentId": "comp1",
+                               "key": "Designator", "value": "R1"}),
+            rec("ATTR", "a3", {"parentId": "comp1", "key": "Symbol",
+                               "value": join_key}),
+        ]
+        stats = {}
+        comp = _load_schematic(_write_tmp(lines, ".esch2"), stats)[0]
+        assert set(stats) <= {key}, stats
+        return comp.model, stats.get(key, 0)
+
+    # 合法字符串沿 _as_text strip 后分桶；join 侧不 strip
+    # 的既有不对称钉住：带空白 uuid 只命中去空白 join。
+    model, count = build()
+    assert (model, count) == ("MODELX", 0)
+    model, count = build(("set", " u1 "), "u1")
+    assert (model, count) == ("MODELX", 0)
+    for uuid, join_key in ((" u1 ", " u1 "), ("u1", " u1 "),
+                           ("u1", "u2"), ("", ""), ("   ", "")):
+        model, count = build(("set", uuid), join_key)
+        assert (model, count) == ("PART", 0), (uuid, join_key)
+
+    # 缺失/None 同为未设不计数、不建桶（"None" 字面亦不命中）。
+    for marker in (("missing",), ("set", None)):
+        for join_key in ("u1", "None", ""):
+            model, count = build(marker, join_key)
+            assert (model, count) == ("PART", 0), (marker, join_key)
+
+    # 畸形在场值：逐条计数 1、回退 None，字面量伪造 join
+    # 拆除（此前 123/["u1"]/0/1.5/[]/{} 均命中同字面
+    # Symbol 属性，bool 被静默吞掉）。
+    for bad, literal in ((123, "123"), (0, "0"), (True, "True"),
+                         (False, "False"), (1.5, "1.5"),
+                         (["u1"], "['u1']"), ([], "[]"), ({}, "{}")):
+        model, count = build(("set", bad), literal)
+        assert (model, count) == ("PART", 1), bad
+
+    # 无文档类型门：任何 doc 头下合法照常分桶、畸形照常计数。
+    for doc in ("SYMBOL", "FOOTPRINT", "SCH_PAGE", "PCB", ""):
+        model, count = build(doc=doc)
+        assert (model, count) == ("MODELX", 0), doc
+        model, count = build(("set", 123), "123", doc=doc)
+        assert (model, count) == ("PART", 1), doc
+
+    # uuid 在 DOCHEAD 处即取用：其后无 Symbol ATTR、或
+    # Symbol value 缺失/None/空时畸形仍计数（合法亦不建桶）。
+    for symbol_value in (None, "", "   "):
+        model, count = build(("set", 123), "123",
+                             symbol_value=symbol_value)
+        assert (model, count) == ("PART", 1), symbol_value
+        model, count = build(symbol_value=symbol_value)
+        assert (model, count) == ("PART", 0), symbol_value
+    stats = {}
+    _load_schematic(_write_tmp([dochead(("set", 123))], ".esch2"),
+                    stats)
+    assert stats == {key: 1}, stats
+
+    # 重复 DOCHEAD 逐条计数、状态后写覆盖：合法头后畸形头
+    # 在 Symbol ATTR 前覆盖状态则不建桶；已存合法桶不被
+    # 后写畸形头撤销；畸形后合法照常分桶；两畸形计 2。
+    model, count = build(mid=[dochead(("set", 123))])
+    assert (model, count) == ("PART", 1)
+    stored = [dochead(("set", "u1")),
+              rec("ATTR", "a0", {"parentId": "s1",
+                                 "partId": "OTHER.1", "key": "Symbol",
+                                 "value": "MODELX"})]
+    model, count = build(("set", 123), "u1", pre=stored)
+    assert (model, count) == ("MODELX", 1)
+    model, count = build(("set", 123), "u1",
+                         mid=[dochead(("set", "u1"))])
+    assert (model, count) == ("MODELX", 1)
+    model, count = build(("set", 123), "123",
+                         mid=[dochead(("set", ["u1"]))])
+    assert (model, count) == ("PART", 2)
+    # Symbol ATTR 在任何 DOCHEAD 之前：无桶可存，畸形头
+    # 在其后出现只计数、不补建 join。
+    early = [rec("ATTR", "a0", {"parentId": "s1",
+                                "partId": "OTHER.1", "key": "Symbol",
+                                "value": "MODELX"})]
+    model, count = build(("set", 123), "123", pre=early)
+    assert (model, count) == ("PART", 1)
+
+    # partId 路径不受影响：Symbol ATTR partId 与元件相同
+    # 时畸形 uuid 仍计数，但型号经 symbol_models 命中。
+    model, count = build(("set", 123), "123", symbol_part="PART.1")
+    assert (model, count) == ("MODELX", 1)
+
+    # PCB 加载器不消费 uuid：合法/畸形/未设同形、无计数。
+    for uuid in ("u1", 123, ["u1"], 0, False, None):
+        lines = [rec("DOCHEAD", "d1", {"docType": "PCB",
+                                       "uuid": uuid}),
+                 rec("COMPONENT", "comp1", {"x": 10, "y": 20}),
+                 rec("ATTR", "a1", {"parentId": "comp1",
+                                    "key": "Designator",
+                                    "value": "R1"})]
+        stats = {}
+        comp = _load_pcb_components(_write_tmp(lines, ".epcb2"),
+                                    stats)[0]
+        assert (comp.designator, comp.model) == ("R1", None), uuid
+        assert stats == {}, (uuid, stats)
+
+    # 真实 fixture：原理图 14 条 DOCHEAD（SYMBOL 5/DEVICE 5/
+    # FOOTPRINT 2/BLOB 1/SCH_PAGE 1，uuid 全合法字符串）
+    # 全部畸形 -> 计数 14；已配对 D1/R1 型号经 partId 路径
+    # 不变，未配对网络标号实例的型号原经 by_doc 桶命中、
+    # 畸形后回退 symbol_models[partId] 后写值（钉住确切
+    # 变化）；与 None/空串变异除计数外逐字相同。PCB 7 条
+    # DOCHEAD 全部畸形 -> 无键、输出不变（纯披露）。
+    def mutate(path, value):
+        out, hits = [], 0
+        for line in path.read_text(encoding="utf-8").splitlines():
+            head, body = _split_line(line)
+            if head.get("type") == "DOCHEAD":
+                line = _join(head, dict(body, uuid=value))
+                hits += 1
+            out.append(line)
+        return out, hits
+
+    def normalized(result):
+        result = json.loads(json.dumps(result))
+        result.pop("schematic")
+        result.pop("pcb")
+        result["coverage"].pop(key, None)
+        return result
+
+    sch_out, sch_hits = mutate(SCHEMATIC, 123)
+    assert sch_hits == 14, sch_hits
+    dirty_sch = _write_tmp(sch_out, ".esch2")
+    dirty = check_pin_mapping(dirty_sch, PCB, references=[])
+    assert dirty["coverage"][key] == 14, dirty["coverage"]
+    clean = check_pin_mapping(SCHEMATIC, PCB, references=[])
+    assert key not in clean["coverage"]
+    assert [c["schematic_model"] for c in dirty["components"]] == \
+        [c["schematic_model"] for c in clean["components"]] == \
+        ["KT-0603R", "0603WAF1002T5E"]
+    assert [u["model"] for u in clean["unmatched_schematic"]] == \
+        ["3faece34a69a1152", "Power-5V", "Ground-GND"]
+    assert [u["model"] for u in dirty["unmatched_schematic"]] == \
+        ["Ground-GND"] * 3
+    for unset in (None, ""):
+        result = check_pin_mapping(
+            _write_tmp(mutate(SCHEMATIC, unset)[0], ".esch2"),
+            PCB, references=[])
+        assert key not in result["coverage"], unset
+        assert normalized(result) == normalized(dirty), unset
+
+    pcb_out, pcb_hits = mutate(PCB, 123)
+    assert pcb_hits == 7, pcb_hits
+    dirty_pcb = _write_tmp(pcb_out, ".epcb2")
+    result = check_pin_mapping(SCHEMATIC, dirty_pcb, references=[])
+    assert key not in result["coverage"], result["coverage"]
+    assert normalized(result) == normalized(clean)
+    # 两侧都畸形只计原理图 14；同一畸形原理图文件作两参数
+    # 只计一次（PCB 加载器不读 uuid、不双计）。
+    both = check_pin_mapping(dirty_sch, dirty_pcb, references=[])
+    assert both["coverage"][key] == 14, both["coverage"]
+    same = check_pin_mapping(dirty_sch, dirty_sch, references=[])
+    assert same["coverage"][key] == 14, same["coverage"]
+
+    # cli check2 直通 coverage：干净无键，畸形计数 14 不双计。
+    clean_cli = cli.check2(str(SCHEMATIC), str(PCB))["coverage"]
+    assert key not in clean_cli
+    dirty_cli = cli.check2(str(dirty_sch), str(PCB))["coverage"]
+    assert dirty_cli[key] == 14, dirty_cli
+
+
 if __name__ == "__main__":
     test_baseline_is_handoff_clean()
     test_duplicate_designator_is_reported_not_silently_skipped()
@@ -2227,4 +2424,5 @@ if __name__ == "__main__":
     test_malformed_check2_pad_num_counted_not_guessed()
     test_malformed_check2_attr_key_counted_not_guessed()
     test_malformed_check2_pcb_attr_key_counted_not_guessed()
-    print("27 check2 tests passed")
+    test_malformed_check2_doc_uuid_counted_not_guessed()
+    print("28 check2 tests passed")
