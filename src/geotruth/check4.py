@@ -524,6 +524,13 @@ class PcbModel:
     # isMirror/mirror 值畸形时计数披露、回退既有默认。
     malformed_rotation_inputs: int = 0
     malformed_mirror_inputs: int = 0
+    # 畸形 PAD 字段计数（Round OM，queue H seed step 6）：PAD
+    # centerX/centerY、defaultPad width/height、hole width/height
+    # 畸形时计数披露、回退既有默认 0.0。键名带 check4 前缀，
+    # 与 check3 的 malformed_pad_* 分开，避免混口径。
+    malformed_check4_pad_center_inputs: int = 0
+    malformed_check4_pad_size_inputs: int = 0
+    malformed_check4_pad_hole_inputs: int = 0
     # 单环弧边源浇铜精确面积/周长/质心（Round NK/NL，只披露）。
     arc_pour_probes: list[ArcPourProbe] = field(default_factory=list)
 
@@ -709,7 +716,8 @@ def _float(value: object, default: float = 0.0) -> float:
 
 
 def _transform_angle(value: object,
-                     stats: dict[str, int] | None = None) -> float:
+                     stats: dict[str, int] | None = None,
+                     key: str = "malformed_rotation_inputs") -> float:
     """变换角只认有限 JSON 数字（int/float，非 bool）。
 
     ``None`` 视为未设（语料 ATTR rotation 有 null 形态），不计数；
@@ -722,9 +730,49 @@ def _transform_angle(value: object,
     if (isinstance(value, bool) or not isinstance(value, (int, float))
             or not math.isfinite(value)):
         if stats is not None:
-            stats["malformed_rotation_inputs"] += 1
+            stats[key] = stats.get(key, 0) + 1
         return 0.0
     return float(value)
+
+
+def _pad_center(value: object,
+                stats: dict[str, int] | None = None) -> float:
+    """PAD 中心 centerX/centerY 严格判定（Round OM）。
+
+    此前走 ``_float`` 静默回退：``"1000"`` 被当 1000、``True`` 被当
+    1、垃圾值静默变 0，均无披露。计数键独立
+    （``malformed_check4_pad_center_inputs``，按坐标逐个计）；
+    回退值仍为既有默认 0.0，``None`` 视为未设不计数。
+    """
+    return _transform_angle(
+        value, stats, "malformed_check4_pad_center_inputs")
+
+
+def _pad_size(value: object,
+              stats: dict[str, int] | None = None) -> float:
+    """PAD 外形 ``defaultPad`` width/height 严格判定（Round OM）。
+
+    此前走 ``_float`` 静默回退：``"1000"`` 被当 1000、``True`` 被当
+    1、垃圾值静默变 0，均无披露。计数键独立
+    （``malformed_check4_pad_size_inputs``，按字段逐个计）；
+    回退值仍为既有默认 0.0，``None`` 视为未设不计数。
+    """
+    return _transform_angle(
+        value, stats, "malformed_check4_pad_size_inputs")
+
+
+def _pad_hole_size(value: object,
+                   stats: dict[str, int] | None = None) -> float:
+    """PAD 钻孔 ``hole`` width/height 严格判定（Round OM）。
+
+    此前走 ``_float`` 静默回退：``"1000"`` 被当 1000、``True`` 被当
+    1、垃圾值静默变 0（孔随之消失），均无披露。计数键独立
+    （``malformed_check4_pad_hole_inputs``，按字段逐个计）；
+    回退值仍为既有默认 0.0，``None`` 视为未设不计数。仅在
+    ``hole`` 为 dict 时调用（既有分支语义不变）。
+    """
+    return _transform_angle(
+        value, stats, "malformed_check4_pad_hole_inputs")
 
 
 def _transform_mirror(value: object,
@@ -990,6 +1038,9 @@ def load_pcb(path: str | Path) -> PcbModel:
     transform_stats = {
         "malformed_rotation_inputs": 0,
         "malformed_mirror_inputs": 0,
+        "malformed_check4_pad_center_inputs": 0,
+        "malformed_check4_pad_size_inputs": 0,
+        "malformed_check4_pad_hole_inputs": 0,
     }
     designator_attrs: dict[str, str] = {}
     layers: dict[str, dict[str, str]] = {}
@@ -1044,19 +1095,24 @@ def load_pcb(path: str | Path) -> PcbModel:
             default_pad = body.get("defaultPad")
             if not isinstance(default_pad, dict):
                 default_pad = {}
-            width_mil = _float(default_pad.get("width"))
-            height_mil = _float(default_pad.get("height"))
+            width_mil = _pad_size(default_pad.get("width"),
+                                  transform_stats)
+            height_mil = _pad_size(default_pad.get("height"),
+                                   transform_stats)
             hole = body.get("hole")
             hole_mm: float | None = None
             if isinstance(hole, dict):
-                hole_w = _float(hole.get("width"))
-                hole_h = _float(hole.get("height"))
+                hole_w = _pad_hole_size(hole.get("width"),
+                                        transform_stats)
+                hole_h = _pad_hole_size(hole.get("height"),
+                                        transform_stats)
                 hole_mm = max(hole_w, hole_h) * 0.0254
                 if hole_mm <= 0:
                     hole_mm = None
             pads_raw[pad_id] = {
                 "number": str(body.get("num", "")),
-                "local": (_float(body.get("centerX")), _float(body.get("centerY"))),
+                "local": (_pad_center(body.get("centerX"), transform_stats),
+                          _pad_center(body.get("centerY"), transform_stats)),
                 "width": width_mil * 0.0254,
                 "height": height_mil * 0.0254,
                 "hole": hole_mm,
@@ -1240,6 +1296,12 @@ def load_pcb(path: str | Path) -> PcbModel:
             transform_stats["malformed_rotation_inputs"]),
         malformed_mirror_inputs=(
             transform_stats["malformed_mirror_inputs"]),
+        malformed_check4_pad_center_inputs=(
+            transform_stats["malformed_check4_pad_center_inputs"]),
+        malformed_check4_pad_size_inputs=(
+            transform_stats["malformed_check4_pad_size_inputs"]),
+        malformed_check4_pad_hole_inputs=(
+            transform_stats["malformed_check4_pad_hole_inputs"]),
         arc_pour_probes=arc_pour_probes,
     )
 # ---------------------------------------------------------------------------
@@ -4184,7 +4246,10 @@ def _coverage(package: dict, bom_info: dict | None,
             track_notes: dict | None = None,
             pour_notes: dict | None = None,
             malformed_rotation_inputs: int = 0,
-            malformed_mirror_inputs: int = 0) -> dict[str, object]:
+            malformed_mirror_inputs: int = 0,
+            malformed_check4_pad_center_inputs: int = 0,
+            malformed_check4_pad_size_inputs: int = 0,
+            malformed_check4_pad_hole_inputs: int = 0) -> dict[str, object]:
     coverage: dict[str, object] = {
         "bom": "by Designator set" if bom_info is not None else "not present",
         "pick_and_place": "by Designator set + Mid X/Mid Y" if pnp_info is not None else "not present",
@@ -4500,6 +4565,17 @@ def _coverage(package: dict, bom_info: dict | None,
         coverage["malformed_rotation_inputs"] = malformed_rotation_inputs
     if malformed_mirror_inputs:
         coverage["malformed_mirror_inputs"] = malformed_mirror_inputs
+    # 畸形 PAD 字段（Round OM）：同上，非零才出现，零畸形时
+    # coverage schema 逐字节不变。
+    if malformed_check4_pad_center_inputs:
+        coverage["malformed_check4_pad_center_inputs"] = (
+            malformed_check4_pad_center_inputs)
+    if malformed_check4_pad_size_inputs:
+        coverage["malformed_check4_pad_size_inputs"] = (
+            malformed_check4_pad_size_inputs)
+    if malformed_check4_pad_hole_inputs:
+        coverage["malformed_check4_pad_hole_inputs"] = (
+            malformed_check4_pad_hole_inputs)
     return coverage
 
 
@@ -5208,6 +5284,12 @@ def check_production(
             pour_notes=pour_notes,
             malformed_rotation_inputs=model.malformed_rotation_inputs,
             malformed_mirror_inputs=model.malformed_mirror_inputs,
+            malformed_check4_pad_center_inputs=(
+                model.malformed_check4_pad_center_inputs),
+            malformed_check4_pad_size_inputs=(
+                model.malformed_check4_pad_size_inputs),
+            malformed_check4_pad_hole_inputs=(
+                model.malformed_check4_pad_hole_inputs),
         ),
         "not_covered": not_covered,
         "summary": summary,
