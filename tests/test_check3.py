@@ -1658,6 +1658,80 @@ def test_malformed_via_center_and_diameter_counted_not_guessed():
     assert out["malformed_via_diameter_inputs"] == 1, out
 
 
+def test_malformed_line_endpoint_and_width_counted_not_guessed():
+    # Round OK（queue H seed step 4）：LINE startX/startY/endX/endY
+    # 与 width 此前走 _float 静默回退，"1000" 被当 1000、True 被当
+    # 1、垃圾值静默变 0，均无披露。现与 VIA 同口径严格判定；端点
+    # 与线宽计数键分开、按字段逐个计；合法值几何不变。fixture 中
+    # 18 条 LINE 记录仅 7 条带 netName 进几何，无 netName 的记录
+    # 不计数。端点在退化检查前读：全畸形回退 (0,0)==(0,0) 致
+    # LINE 被丢弃，端点仍计数、width 不读不计数。
+    def mutate_lines(endpoints=..., width=...):
+        hits = 0
+        out = []
+        for line in _read_lines():
+            head, body = _split(line)
+            if head.get("type") == "LINE":
+                body = dict(body)
+                if endpoints is not ...:
+                    for key, value in zip(
+                            ("startX", "startY", "endX", "endY"), endpoints):
+                        body[key] = value
+                if width is not ...:
+                    body["width"] = width
+                line = _join(head, body)
+                hits += 1
+            out.append(line)
+        assert hits == 18, f"fixture 中 LINE 记录应为 18，实际 {hits}"
+        return out
+
+    baseline = _geometry_signature(FIXTURE)
+    endpoint_zero = _geometry_signature(
+        _write_tmp(mutate_lines(endpoints=(0, 0, 0, 0))))
+    width_zero = _geometry_signature(_write_tmp(mutate_lines(width=0)))
+    assert endpoint_zero != baseline and len(endpoint_zero) == 5
+    assert width_zero != baseline and len(width_zero) == 12
+    for bad in ("1000", True, "junk", float("nan")):
+        stats = _fresh_stats()
+        lines = mutate_lines(endpoints=(bad, bad, bad, bad))
+        assert _geometry_signature(_write_tmp(lines), stats) == endpoint_zero
+        # 仅 7 条带 netName 的 LINE × 四端点字段 = 28。
+        assert stats["malformed_line_endpoint_inputs"] == 28, (bad, stats)
+        # 退化丢弃后 width 不读、不计数。
+        assert "malformed_line_width_inputs" not in stats, (bad, stats)
+        stats = _fresh_stats()
+        lines = mutate_lines(width=bad)
+        assert _geometry_signature(_write_tmp(lines), stats) == width_zero
+        assert stats["malformed_line_width_inputs"] == 7, (bad, stats)
+        assert "malformed_line_endpoint_inputs" not in stats, (bad, stats)
+    # None 视为未设：不计数、不新增键，几何同合法零值。
+    stats = _fresh_stats()
+    lines = mutate_lines(endpoints=(None, None, None, None), width=None)
+    assert _geometry_signature(_write_tmp(lines), stats) == endpoint_zero
+    assert "malformed_line_endpoint_inputs" not in stats, stats
+    assert "malformed_line_width_inputs" not in stats, stats
+    # 对照：合法数值确实改变几何且不计数，证明字段被实际取用。
+    stats = _fresh_stats()
+    lines = mutate_lines(endpoints=(1000, 1000, 2000, 2000))
+    assert _geometry_signature(_write_tmp(lines), stats) != baseline
+    assert "malformed_line_endpoint_inputs" not in stats, stats
+    stats = _fresh_stats()
+    lines = mutate_lines(width=1000)
+    assert _geometry_signature(_write_tmp(lines), stats) != baseline
+    assert "malformed_line_width_inputs" not in stats, stats
+    # cli 动态键非零才出现且不双计；干净输入无此二键。
+    from geotruth import cli
+    clean = cli.check3(str(FIXTURE))
+    assert "malformed_line_endpoint_inputs" not in clean
+    assert "malformed_line_width_inputs" not in clean
+    lines = mutate_lines(endpoints=("1000", "1000", "1000", "1000"))
+    out = cli.check3(str(_write_tmp(lines)))
+    assert out["malformed_line_endpoint_inputs"] == 28, out
+    lines = mutate_lines(width="1000")
+    out = cli.check3(str(_write_tmp(lines)))
+    assert out["malformed_line_width_inputs"] == 7, out
+
+
 def _lt4_finding(kind_a, prim_a, net_a, center_a, kind_b, prim_b, net_b,
                  center_b, clearance, disposition="foreign_net_hard"):
     return types.SimpleNamespace(detail={
@@ -1919,10 +1993,11 @@ if __name__ == "__main__":
     test_malformed_pad_center_counted_not_guessed()
     test_malformed_pad_size_and_hole_counted_not_guessed()
     test_malformed_via_center_and_diameter_counted_not_guessed()
+    test_malformed_line_endpoint_and_width_counted_not_guessed()
     test_foreign_lt4_clusters_group_by_shared_element_hub()
     test_foreign_lt4_hub_verdict_duplicate_outranks_single_hub()
     test_foreign_lt4_duplicate_excess_sources_split_without_dedup()
     test_foreign_lt4_clusters_zero_case_leaves_result_untouched()
     test_foreign_lt4_clusters_reproduce_saved_corpus_ledger()
     test_foreign_lt4_saved_corpus_rank_divergence_pin()
-    print("32 check3 tests passed")
+    print("33 check3 tests passed")
