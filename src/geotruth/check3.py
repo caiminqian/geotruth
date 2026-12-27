@@ -1242,6 +1242,30 @@ def _pad_center(value: object,
     return _transform_angle(value, stats, "malformed_pad_center_inputs")
 
 
+def _pad_size(value: object,
+              stats: dict[str, int] | None = None) -> float:
+    """PAD 外形 ``defaultPad`` width/height 严格判定（Round OI）。
+
+    此前走 ``_float`` 静默回退：``"1000"`` 被当 1000、``True`` 被当
+    1、垃圾值静默变 0（焊盘随之消失），均无披露。计数键独立
+    （``malformed_pad_size_inputs``，按字段逐个计）；回退值仍为
+    既有默认 0.0，``None`` 视为未设不计数。
+    """
+    return _transform_angle(value, stats, "malformed_pad_size_inputs")
+
+
+def _pad_hole_size(value: object,
+                   stats: dict[str, int] | None = None) -> float:
+    """PAD 钻孔 ``hole`` width/height 严格判定（Round OI）。
+
+    与外形同族但计数键分开（``malformed_pad_hole_inputs``，按字段
+    逐个计），避免外形与钻孔混口径；回退值仍为既有默认 0.0，
+    ``None`` 视为未设不计数。只对实际读取的字段判定：hole width
+    未设时 height 不读、亦不计数（既有链语义不变）。
+    """
+    return _transform_angle(value, stats, "malformed_pad_hole_inputs")
+
+
 def _transform_mirror(value: object,
                       stats: dict[str, int] | None = None) -> bool:
     """镜像只认 JSON 布尔 ``true``（与参照表严格 bool 同口径）。
@@ -1630,19 +1654,19 @@ def _load_elements(path: str | Path,
             default_pad = body.get("defaultPad")
             if not isinstance(default_pad, dict):
                 default_pad = {}
-            width = _float(default_pad.get("width"))
-            height = _float(default_pad.get("height"))
+            width = _pad_size(default_pad.get("width"), stats)
+            height = _pad_size(default_pad.get("height"), stats)
             hole = body.get("hole")
             hole_diameter = None
             hole_min_diameter = None
             hole_width = None
             hole_height = None
             if isinstance(hole, dict) and hole.get("width") is not None:
-                hole_width = _float(hole.get("width"))
+                hole_width = _pad_hole_size(hole.get("width"), stats)
                 hole_diameter = hole_width
                 hole_min_diameter = hole_width
                 if hole.get("height") is not None:
-                    hole_height = _float(hole.get("height"))
+                    hole_height = _pad_hole_size(hole.get("height"), stats)
                     hole_min_diameter = min(hole_min_diameter, hole_height)
             raw_layer = body.get("layerId")
             try:
