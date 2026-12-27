@@ -132,6 +132,24 @@
   被真值门挡下）故无位号/型号属性/网络标号 join；PIN
   仍保留，且 ``pin_attrs`` 接受空 ``parentId``，故与
   合法空 id 一样可命中空 parent 的 Pin Number/Name。
+- 原理图 ATTR ``parentId`` 形态（Round QC 钉住）：只认
+  字符串原样（不 strip，兼作 ``attrs`` 键与
+  ``pin_attrs[(partId, parentId)]`` 键的第二元）；缺失/
+  ``None`` 视为未设不计数，合法 ``""`` 只进
+  ``pin_attrs``（空 id PIN 的桶）、不进 ``attrs``，既有
+  分支不对称不变。在场但非字符串的畸形值（含
+  ``0``/``False``/``[]``）不猜 parent，只计数披露
+  （``coverage`` 非零才带
+  ``malformed_check2_attr_parent_id_inputs``，单键：同一
+  记录同一读点供两分支、Pin Number 本就双存，拆键会
+  双计）并回退 ``None``（两分支都不存、不建桶：回退
+  ``""`` 会伪造空 id PIN 的 join、且使 ``attrs`` 出现
+  原本不可达的 ``""`` 键让空 id COMPONENT 可 join）；
+  此前真值畸形 ``123``/``["c1"]`` 经 ``str()`` 误连合法
+  字符串 id 的同字面，假值畸形被 ``attrs`` 真值门挡下
+  却落入 ``pin_attrs`` 的 ``"0"``/``"False"``/``"[]"``
+  桶，均无披露。PCB 侧 ATTR ``parentId`` 仍未披露
+  （后续轮次）。
 - 不把焊盘几何图形与引用表联结；引脚功能/极性判断只使用编号、名称与网络名。
 - 两焊脚器件的两个焊盘同接同一网络时单独报 ``PIN_NET_COLLAPSE``（HARD）；
   这是网络落点本身的旁路，不依赖功能名或极性，也不会用于对称电阻
@@ -545,6 +563,67 @@ def _schematic_record_id(value: object,
     return ""
 
 
+def _attr_parent_id(value: object,
+                    stats: dict[str, int] | None = None) -> str | None:
+    """原理图 ATTR body ``parentId`` 严格判定（Round QC）。
+
+    ``_load_schematic`` 把返回值作两个 join 键：``attrs``
+    键（COMPONENT id 的 Designator/Symbol/Global Net Name
+    查表，PIN 无 partId 属性时亦作回退查表）与
+    ``pin_attrs[(partId, parentId)]`` 第二元（PIN id 的
+    Pin Number/Name 查表）——QB 两站的另一 join 半边。
+    此前两分支均静默强制：``attrs`` 在真值门
+    （``parent and key and value is not None``）后
+    ``str(parent)``，``pin_attrs`` 在 ``parent is not
+    None``（且 key 为 Pin Number/Name、partId 在场）后
+    ``str(parent)``。真值畸形 ``123``/``["c1"]``/``True``/
+    ``1.5`` 落入字面键，合法字符串 COMPONENT/PIN id 同
+    字面即可伪造 join（QB 的镜像），且畸形记录后写可
+    覆盖合法同字面链接；假值畸形 ``0``/``False``/``[]``/
+    ``{}`` 分支分裂：永不进 ``attrs``（真值门），却落入
+    ``pin_attrs`` 的 ``"0"``/``"False"``/``"[]"``/``"{}"``
+    桶，合法 PIN id 同字面照常命中、后写亦可覆盖，均无
+    披露。现只认字符串原样返回（不 strip，``" c1 "`` 仍
+    只命中带空白 id）；缺失/``None`` 同为未设，返回
+    ``None`` 不计数（两分支本就跳过：``attrs`` 真值门、
+    ``pin_attrs`` 的 ``is not None`` 门）；合法 ``""``
+    原样返回，既有不对称不变——``attrs`` 真值门挡下
+    （永无 ``""`` 键、空 id COMPONENT 不可 join），
+    ``pin_attrs`` 接受（空 id PIN 的活桶，QB 钉住）。
+    在场但非字符串的畸形值（含假值）逐 ATTR 记录计数
+    一次（``malformed_check2_attr_parent_id_inputs``，
+    动态键非零才出现）并回退 ``None``，不猜 parent：
+    单键而非按分支拆键，因同一记录同一读点供两分支
+    （Pin Number 记录本就双存，拆键双计或任意归属），
+    PR 原理图单键与 check3 的
+    ``malformed_check3_attr_parent_id_inputs`` 单键同例；
+    PS 的拆分是按加载器/文件，本站 PCB 侧
+    ``parentId``（``_load_pcb_components``）尚未披露，
+    后续以 ``pcb_`` 键拆分定位。回退 ``None`` 即两分支
+    都不存、不建桶，与未设同形：回退 ``""`` 对
+    ``pin_attrs`` 会伪造空 id PIN 的 join（该桶是活的），
+    对 ``attrs`` 则造出原本不可达的 ``""`` 键、使空 id
+    COMPONENT 变得可 join，两者都改变合法行为，故不用。
+    计数只及取用：parentId 对每条 ATTR 都先于
+    key/value/partId 门读取（两分支门都查它），故这些
+    门不门控计数（同 PR 的 key、check3 的 parentId 先例；
+    key 本身畸形时两计数各计一次、互不吞没）；同记录
+    其余消费不变——``key="Symbol"`` 的 partId 型号链接
+    不查 parentId，畸形 parent 下照常存入。加载器无
+    文档类型门，ATTR 在任何 doc 下（乃至 DOCHEAD
+    之前）逐条计数；重复记录逐条计数，畸形记录不存
+    不覆盖、合法后写照常覆盖。
+    """
+    if isinstance(value, str):
+        return value
+    if value is None:
+        return None
+    if stats is not None:
+        stats["malformed_check2_attr_parent_id_inputs"] = \
+            stats.get("malformed_check2_attr_parent_id_inputs", 0) + 1
+    return None
+
+
 def _load_schematic(path: str | Path,
                     stats: dict[str, int] | None = None
                     ) -> list[_SchematicComponent]:
@@ -564,9 +643,9 @@ def _load_schematic(path: str | Path,
             continue
         if rec.type == "ATTR":
             key = _attr_key(body.get("key"), stats)
-            parent = body.get("parentId")
+            parent = _attr_parent_id(body.get("parentId"), stats)
             if parent and key and body.get("value") is not None:
-                attrs.setdefault(str(parent), {})[key] = body["value"]
+                attrs.setdefault(parent, {})[key] = body["value"]
             symbol_part = body.get("partId")
             if key == "Symbol" and symbol_part is not None:
                 value = _as_text(body.get("value"))
@@ -577,7 +656,7 @@ def _load_schematic(path: str | Path,
             if (key in (_PIN_NUMBER_KEY, _PIN_NAME_KEY) and parent is not None
                     and body.get("partId") is not None):
                 pin_attrs.setdefault(
-                    (str(body.get("partId")), str(parent)), {})[key] = \
+                    (str(body.get("partId")), parent), {})[key] = \
                     body.get("value")
         elif rec.type == "PIN":
             if "x" in body and "y" in body and body.get("partId"):
