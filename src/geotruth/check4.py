@@ -588,6 +588,14 @@ class PcbModel:
     # None/缺失视为未设不计数。只计实际取用记录（resolved
     # layer_id 非空才存储），逐记录计数、后写覆盖不免计。
     malformed_check4_layer_name_inputs: int = 0
+    # 畸形 PAD_NET padNet 计数（Round OW，queue H seed step 16）：
+    # padNet 是焊盘的网络标签，决定焊盘发现（缺失/尺寸）的
+    # 网络归因。此前 str(... or "") 静默强制后非字符串值变成
+    # 互异网络标签（falsy 值静默变空），无披露。畸形时计数
+    # 披露、回退 ""；None/缺失视为未设不计数（此前两者同为
+    # ""）。只计实际取用记录（PCB 文档且 head id >= 4 段），
+    # 逐记录计数、后写覆盖不免计。
+    malformed_check4_pad_net_inputs: int = 0
     # 单环弧边源浇铜精确面积/周长/质心（Round NK/NL，只披露）。
     arc_pour_probes: list[ArcPourProbe] = field(default_factory=list)
 
@@ -1035,6 +1043,32 @@ def _layer_name(value: object,
     return ""
 
 
+def _pad_net(value: object,
+             stats: dict[str, int] | None = None) -> str:
+    """``PAD_NET padNet`` 严格判定（Round OW）。
+
+    焊盘网络名在语料中恒为字符串（GND/VCC/$1N1 等），是
+    焊盘的网络标签，决定焊盘发现（缺失/尺寸）的网络归因。
+    此前 ``str(body.get("padNet") or "")`` 把 ``123``/``True``/
+    ``["GND"]`` 静默强制为互异网络标签，``0``/``False``/``[]``
+    静默变空，均无披露。现只认字符串原样返回；非字符串
+    畸形值逐取用记录计数
+    （``malformed_check4_pad_net_inputs``）并回退 ``""``。
+    ``None``/缺失视为未设，返回 ``""`` 不计数（与既有
+    ``malformed_*_inputs`` 口径一致，且此处更强：``or ""``
+    使两者此前同为 ``""``，无语义可区分）。只对实际取用
+    的 PAD_NET 记录判定（PCB 文档且 head id >= 4 段才调用，
+    非 PCB/短 id 记录不计；同焊盘后写覆盖时先写记录已
+    取用，仍计数）。
+    """
+    if value is None or isinstance(value, str):
+        return value or ""
+    if stats is not None:
+        stats["malformed_check4_pad_net_inputs"] = \
+            stats.get("malformed_check4_pad_net_inputs", 0) + 1
+    return ""
+
+
 def _transform_mirror(value: object,
                       stats: dict[str, int] | None = None) -> bool:
     """镜像只认 JSON 布尔 ``true``（与参照表严格 bool 同口径）。
@@ -1311,6 +1345,7 @@ def load_pcb(path: str | Path) -> PcbModel:
         "malformed_check4_doc_type_inputs": 0,
         "malformed_check4_layer_type_inputs": 0,
         "malformed_check4_layer_name_inputs": 0,
+        "malformed_check4_pad_net_inputs": 0,
     }
     designator_attrs: dict[str, str] = {}
     layers: dict[str, dict[str, str]] = {}
@@ -1397,7 +1432,7 @@ def load_pcb(path: str | Path) -> PcbModel:
                 pad_nets[str(parts[3])] = (
                     str(parts[1]),
                     str(parts[2]),
-                    str(body.get("padNet") or ""),
+                    _pad_net(body.get("padNet"), transform_stats),
                 )
             continue
         if kind == "VIA" and doc_type == "PCB":
@@ -1603,6 +1638,8 @@ def load_pcb(path: str | Path) -> PcbModel:
             transform_stats["malformed_check4_layer_type_inputs"]),
         malformed_check4_layer_name_inputs=(
             transform_stats["malformed_check4_layer_name_inputs"]),
+        malformed_check4_pad_net_inputs=(
+            transform_stats["malformed_check4_pad_net_inputs"]),
         arc_pour_probes=arc_pour_probes,
     )
 # ---------------------------------------------------------------------------
@@ -4560,7 +4597,8 @@ def _coverage(package: dict, bom_info: dict | None,
             malformed_check4_net_name_inputs: int = 0,
             malformed_check4_doc_type_inputs: int = 0,
             malformed_check4_layer_type_inputs: int = 0,
-            malformed_check4_layer_name_inputs: int = 0) -> dict[str, object]:
+            malformed_check4_layer_name_inputs: int = 0,
+            malformed_check4_pad_net_inputs: int = 0) -> dict[str, object]:
     coverage: dict[str, object] = {
         "bom": "by Designator set" if bom_info is not None else "not present",
         "pick_and_place": "by Designator set + Mid X/Mid Y" if pnp_info is not None else "not present",
@@ -4925,6 +4963,10 @@ def _coverage(package: dict, bom_info: dict | None,
     if malformed_check4_layer_name_inputs:
         coverage["malformed_check4_layer_name_inputs"] = (
             malformed_check4_layer_name_inputs)
+    # 畸形 PAD_NET padNet（Round OW）：同上，非零才出现。
+    if malformed_check4_pad_net_inputs:
+        coverage["malformed_check4_pad_net_inputs"] = (
+            malformed_check4_pad_net_inputs)
     return coverage
 
 
@@ -5659,6 +5701,8 @@ def check_production(
                 model.malformed_check4_layer_type_inputs),
             malformed_check4_layer_name_inputs=(
                 model.malformed_check4_layer_name_inputs),
+            malformed_check4_pad_net_inputs=(
+                model.malformed_check4_pad_net_inputs),
         ),
         "not_covered": not_covered,
         "summary": summary,
