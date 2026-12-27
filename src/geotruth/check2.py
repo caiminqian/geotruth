@@ -281,6 +281,33 @@
   ``str(partId)`` 强制转换延后、value 独立判定；
   同记录原始值另存 ``attrs[parent]["Symbol"]`` 作
   QE 查表键，两站独立计数。
+- 原理图 ``Pin Number`` 属性形态（Round QJ 钉住）：
+  引脚构造时只认字符串（沿 ``_as_text`` 去首尾空白、
+  空串/纯空白 -> ``None``，合法字符串除既有 strip 外
+  逐字保留），此前 ``_as_text`` 把非字符串经 ``str()``
+  强制成字面编号（``2`` -> ``"2"``、``["2"]`` ->
+  ``"['2']"``、``0`` -> ``"0"``、``[]`` -> ``"[]"``），
+  伪造编号随之与 PCB 焊盘、参照表行 join，``True``/
+  ``False`` 则被静默吞为无编号。值取自
+  ``pin_attrs[(partId, pin_id)]`` 桶（桶在场即整桶
+  优先、``attrs[pin_id]`` 被遮蔽），无桶才回退
+  ``attrs[pin_id]``；ATTR 分支原样存入含假值畸形，
+  故缺失/显式 ``None``/``""``/纯空白同为未设不计数
+  （``pin_attrs`` 桶存 ``None`` 亦然，且桶在场遮蔽
+  ``attrs`` 合法值）；在场但非字符串的畸形值（含
+  ``0``/``False``/``[]`` 与此前被吞的 bool）不猜
+  编号，只计数披露（``coverage`` 非零才带
+  ``malformed_check2_pin_number_inputs``）并回退
+  ``None`` 无编号，引脚随之退出编号集合匹配
+  （焊盘/参照行失去该编号的 join）。计数按原始
+  PIN 记录的构造读点：每条过 x/y/partId 门的 PIN
+  读一次，实例化拷贝不重读不重计；无元件实例化
+  的孤儿 partId 引脚、重复 PIN 记录照常逐条计数，
+  被后写覆盖的畸形值、被遮蔽来源里的畸形值不
+  计数（只判被选来源的最终值）；PIN 门外记录
+  （无 x/y、partId 缺失/假值）不构造不计数，
+  partId 真值畸形的 ``str()`` 键强制转换延后、
+  value 独立判定。
 - 不把焊盘几何图形与引用表联结；引脚功能/极性判断只使用编号、名称与网络名。
 - 两焊脚器件的两个焊盘同接同一网络时单独报 ``PIN_NET_COLLAPSE``（HARD）；
   这是网络落点本身的旁路，不依赖功能名或极性，也不会用于对称电阻
@@ -1091,6 +1118,87 @@ def _schematic_symbol_model(value: object,
     return None
 
 
+def _schematic_pin_number(value: object,
+                          stats: dict[str, int] | None = None
+                          ) -> str | None:
+    """原理图 ``Pin Number`` 属性值严格判定（Round QJ）。
+
+    ``_load_schematic`` 在引脚构造遍对每条过 x/y/partId
+    门的原始 PIN 记录读本站一次：值取自
+    ``pin_attrs[(partId, pin_id)]`` 桶的 ``Pin Number``
+    键，桶不存在时才取 ``attrs[pin_id]`` 同键（桶在场
+    即整桶优先，``attrs`` 被遮蔽，连桶内只有
+    ``Pin Name``、编号键缺失时亦然）。编号串是符号
+    引脚与 PCB 焊盘、参照表行 join 的身份
+    （``_pin_by_number``/编号集合匹配）。此前无门控
+    直接 ``_as_text(values.get(_PIN_NUMBER_KEY))``：
+    非字符串经 ``str()`` 强制转换，畸形 ``2``/
+    ``["2"]``/``0``/``[]`` 变 ``"2"``/``"['2']"``/
+    ``"0"``/``"[]"``（``str()`` 后皆真值）伪造编号
+    身份并参与 join；bool 则被 ``_as_text`` 静默吞为
+    ``None``（无编号），均无披露。现只认字符串（沿
+    ``_as_text`` 去首尾空白、空串/纯空白 -> ``None``，
+    与 QF-QI 同口径）：合法字符串除既有 strip 外
+    逐字保留（``" 2 "`` -> ``"2"``，合法 ``"0"``/
+    ``"None"`` 是普通编号），行为逐字节不变。未设
+    形态须按本站重导：ATTR 分支原样存入含假值畸形
+    （``pin_attrs`` 连 ``value`` 缺失/显式 ``None``
+    也存 ``None`` 并建桶，``attrs`` 则不存 ``None``
+    但存 ``""``/纯空白与假值畸形），故编号键缺失、
+    显式 ``None``、``""``、纯空白在被选来源里同归
+    ``None``，同为未设不计数；桶内存 ``None`` 仍
+    遮蔽 ``attrs`` 的合法编号（既有来源选择不变，
+    不因未设而回退另一来源）。在场但非字符串的
+    畸形值（含 ``0``/``False``/``[]`` 与此前被吞的
+    bool）计数一次
+    （``malformed_check2_pin_number_inputs``，动态键
+    非零才出现）并回退 ``None`` 无编号，不猜编号：
+    与未设同形，引脚随之退出编号集合匹配（焊盘/
+    参照行失去该编号 join，此前 ``2`` -> ``"2"``
+    尚能 join 的脏文件亦然，是拆除伪造身份的披露
+    代价）。回退不用 ``""``：合法 ``""`` 本就归
+    ``None``，``""`` 不是本站合法/未设输入能产生的
+    形态，且编号集合匹配本就滤掉假值、行为相同，
+    只会让畸形在输出中与未设异形（同 QF-QI 理由）。
+    bool 的产出结果不变（此前已是无编号），只新增
+    计数。计数单位是原始 PIN 记录的构造读点：值在
+    全部 ATTR 摄入后、实例化前逐原始引脚读一次，
+    之后引脚对象按元件实例 ``replace()`` 拷贝，
+    拷贝不重读，故同 partId 多实例只计一次（非
+    QF/QG/QH 的逐实例消费），无元件实例化的孤儿
+    partId 引脚照常计数（构造时无从知道是否被
+    实例化），重复 PIN 记录逐条构造逐条计数。只判
+    被选来源的最终值：同桶/同 ``attrs`` 键被后写
+    覆盖的畸形值不计数（两条畸形记录只剩最终值、
+    计一次，与 QI 的逐记录计数不同，因本站读点在
+    摄入之后），被遮蔽来源（桶在场时的 ``attrs``）
+    里的畸形值不计数；反之桶键 partId 不命中时
+    同记录双写的 ``attrs`` 副本被消费，畸形照常
+    计数。PIN 门外记录（无 x/y、partId 缺失/假值
+    含 ``0``/``False``/``[]``/``""``）不构造、值
+    不读不计数；PIN/ATTR ``partId`` 真值畸形
+    （如 ``123``）的 ``str()`` 键强制转换是延后
+    轮次（桶键与 PIN partId 同经 ``str()`` 仍可
+    命中），本站只独立判定 value。key 畸形（PR
+    计数）时不等于 ``Pin Number``、parent 畸形
+    （QC 计数）或缺失/``None`` 时两来源都不存入，
+    值不读不计数；parent 为 ``""`` 时只进
+    ``pin_attrs`` 空 parent 桶，仅空 id 引脚消费
+    （QB 活桶）。PCB 加载器不读此值（焊盘编号是
+    PH 的 ``num``），只有原理图一键；同一文件同时
+    作两参数时只计原理图侧构造读点。``Pin Name``
+    同桶同来源选择、仍走 ``_as_text``，是延后轮次。
+    """
+    if isinstance(value, str):
+        return _as_text(value)
+    if value is None:
+        return None
+    if stats is not None:
+        stats["malformed_check2_pin_number_inputs"] = \
+            stats.get("malformed_check2_pin_number_inputs", 0) + 1
+    return None
+
+
 def _load_schematic(path: str | Path,
                     stats: dict[str, int] | None = None
                     ) -> list[_SchematicComponent]:
@@ -1160,7 +1268,8 @@ def _load_schematic(path: str | Path,
         pins.append(_SchematicPin(
             pin_id=pin_id,
             part_id=part_id,
-            number=_as_text(values.get(_PIN_NUMBER_KEY)),
+            number=_schematic_pin_number(values.get(_PIN_NUMBER_KEY),
+                                         stats),
             name=_as_text(values.get(_PIN_NAME_KEY)),
             x=float(body["x"]),
             y=float(body["y"]),
@@ -1621,20 +1730,22 @@ def check_pin_mapping(schematic_path: str | Path, pcb_path: str | Path,
 
     # 畸形输入（rotation/angle/isMirror/PAD num/两侧 ATTR
     # key、parentId 与 Designator/Global Net Name/原理图
-    # DOCHEAD uuid 与 Symbol 查表/PCB COMPONENT/PAD id）
-    # 只计数披露、不猜：非零才进 coverage 动态键，基线
-    # 逐字节不变。PAD num、ATTR key/parentId、DOCHEAD
-    # uuid、Symbol 查表、Designator 与 PCB id 键分别由
-    # _pad_num/_attr_key/_attr_parent_id/_doc_uuid/
-    # _symbol_lookup_key/_schematic_designator/
-    # _pcb_designator/_pcb_record_id/
-    # _schematic_global_net_name 懒创建，零畸形时不出现；
-    # 两侧文件各加载一次，ATTR key、parentId 与
-    # Designator 计数均按侧拆分（原理图/PCB 各一键），
-    # 同一文件作两参数时两侧各计一次、单键内不双计；
-    # Global Net Name、DOCHEAD uuid 与 Symbol 查表只
-    # 原理图侧消费，PCB COMPONENT/PAD id 只 PCB 加载器
-    # 消费，同一文件作两参数各只计一次。
+    # DOCHEAD uuid 与 Symbol 查表/型号/Pin Number/PCB
+    # COMPONENT/PAD id）只计数披露、不猜：非零才进
+    # coverage 动态键，基线逐字节不变。PAD num、ATTR
+    # key/parentId、DOCHEAD uuid、Symbol 查表、Designator
+    # 与 PCB id 键分别由 _pad_num/_attr_key/
+    # _attr_parent_id/_doc_uuid/_symbol_lookup_key/
+    # _schematic_designator/_pcb_designator/
+    # _pcb_record_id/_schematic_global_net_name/
+    # _schematic_symbol_model/_schematic_pin_number
+    # 懒创建，零畸形时不出现；两侧文件各加载一次，ATTR
+    # key、parentId 与 Designator 计数均按侧拆分（原理图/
+    # PCB 各一键），同一文件作两参数时两侧各计一次、
+    # 单键内不双计；Global Net Name、DOCHEAD uuid、
+    # Symbol 查表/型号与 Pin Number 只原理图侧消费，
+    # PCB COMPONENT/PAD id 只 PCB 加载器消费，同一文件
+    # 作两参数各只计一次。
     input_stats = {
         "malformed_rotation_inputs": 0,
         "malformed_mirror_inputs": 0,
@@ -1771,8 +1882,9 @@ def check_pin_mapping(schematic_path: str | Path, pcb_path: str | Path,
                if value},
             # 动态键：畸形输入计数（变换/PAD num/两侧 ATTR
             # key、parentId 与 Designator/Global Net Name/
-            # DOCHEAD uuid/Symbol 查表/PCB COMPONENT/PAD
-            # id），非零才出现（基线逐字节不变）。
+            # DOCHEAD uuid/Symbol 查表/型号/Pin Number/PCB
+            # COMPONENT/PAD id），非零才出现（基线逐字节
+            # 不变）。
             **{key: value for key, value in input_stats.items()
                if value},
         },
