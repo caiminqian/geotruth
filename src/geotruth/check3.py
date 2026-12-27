@@ -1667,6 +1667,42 @@ def _doc_type(value: object,
     return ""
 
 
+def _pad_type(value: object,
+              stats: dict[str, int] | None = None) -> str:
+    """PAD ``defaultPad.padType`` 外形类严格判定（Round PP）。
+
+    ``_PadDef.shape`` 在 ``_pad_is_copper_free`` 与
+    ``_pad_element`` 中 upper 后与 ``RECT``/``ELLIPSE``/
+    ``ROUND`` 比较，决定矩形/圆形外轮廓还是保守口径（异形
+    不猜外形、元素不建）。此前
+    ``str(default_pad.get("padType", ""))`` 静默强制（无
+    ``or``）：int ``123`` -> ``"123"``、显式 ``null`` ->
+    ``"None"``、list ``["RECT"]`` -> ``"['RECT']"``，焊盘
+    静默失去声明的外形类，均无披露。无 JSON 非字符串经
+    upper 后能强制成 ``RECT``/``ELLIPSE``/``ROUND``，故畸形
+    只能减外形类、不能造外形类，本修复纯披露、脏几何不变。
+    现与 Round PL/PM/PN/PO 同口径：只认字符串原样返回（不
+    strip，既有 upper 比较不变，``"rect"`` 仍为矩形、
+    ``" RECT"`` 仍非特殊外形）；``None``/缺失视为未设，
+    返回 ``""`` 不计数（今日 ``"None"`` 同为非特殊外形，
+    几何不变）。在场但非字符串的畸形值（含 ``0``/``False``）
+    逐取用 PAD 记录计数
+    （``malformed_check3_pad_type_inputs``）并回退 ``""``，
+    不猜外形。空 primitive-id 的 PAD 在读点之前被跳过、
+    非 dict ``defaultPad`` 被换成 ``{}``，两者均不取用本
+    字段、不计数；PAD 在任何 doc 类型下都被取用（分桶不
+    门控读取），重复记录逐条计数。
+    """
+    if isinstance(value, str):
+        return value
+    if value is None:
+        return ""
+    if stats is not None:
+        stats["malformed_check3_pad_type_inputs"] = \
+            stats.get("malformed_check3_pad_type_inputs", 0) + 1
+    return ""
+
+
 def _pad_polygon(center: Point, width: float, height: float,
                  angle_deg: float) -> tuple[Point, ...]:
     """把焊盘外形近似成以中心点旋转 ``angle_deg`` 的矩形（逆时针为正）。"""
@@ -2089,7 +2125,7 @@ def _load_elements(path: str | Path,
                 hole_min_diameter=hole_min_diameter,
                 hole_width=hole_width,
                 hole_height=hole_height,
-                shape=str(default_pad.get("padType", "")),
+                shape=_pad_type(default_pad.get("padType"), stats),
             )
             # PAD 图元实际归封装文档所有。没有 DOCHEAD uuid 的异常源文件
             # 仍放在匿名桶里，后续只有“全局 ID 唯一”时才会采用。
