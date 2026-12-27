@@ -1929,6 +1929,118 @@ def _doc_uuid(value: object,
     return ""
 
 
+def _component_id(value: object,
+                  stats: dict[str, int] | None = None) -> str:
+    """COMPONENT head/body ``id`` 严格判定（Round PX）。
+
+    仅 PCB 文档的 COMPONENT 分支取用：返回值是
+    ``components`` 的字典键，是 ATTR ``parentId``
+    （PW 起只认字符串）与 PAD_NET 元件段（PK 起只认
+    字符串）共同命中的 join 键。此前
+    ``str(rec.head.get("id", body.get("id", "")))``
+    静默强制：真值畸形 ``123`` 变 ``"123"``，合法字符串
+    parentId/PAD_NET 段 ``"123"`` 仍可命中、从另一侧
+    伪造 PW 已拆除的元件→封装 join；``["c1"]`` 变
+    ``"['c1']"`` 可命中同字面字符串键；假值畸形
+    ``0``/``False`` 并不塌陷（与 ``or ""`` 站点不同），
+    而是变真值串 ``"0"``/``"False"`` 成互异键；显式
+    ``None`` head id 因 ``.get`` 默认值只在键缺失时
+    生效而变 ``"None"``、阻断 body 回退，缺失却落
+    body——两种未设形态后果不同，均无披露。现与
+    Round PL-PW 及 check4 PF 同口径：只认字符串原样
+    返回（不 strip，``" c1 "`` 与今日一致；合法 ``""``
+    为空键、不计数）；head 缺失/``None`` 同为未设、
+    落 body id（body 自身同规则判定：缺失/``None``
+    未设不计数）；在场但非字符串的畸形值（head 或
+    实际取用的 body，含 ``0``/``False``/``[]``）逐
+    取用 PCB COMPONENT 记录计数
+    （``malformed_check3_component_id_inputs``）并
+    回退 ``""``，不猜 id。调用方决定回退链：head
+    在场且非 ``None`` 时只判 head（畸形计一次、body
+    不读不计，不同命名空间不猜身份；合法 ``""``
+    亦不落 body，与今日一致）；head 缺失/``None``
+    时才判 body（双异常不双计）。回退 ``""`` 与
+    合法空键/未设同落 ``components[""]``（同 PU
+    匿名桶的收敛口径，不新增空 id 跳过：今日空键
+    元件本就存入，跳过会连带改变合法 ``""``/缺失
+    的几何与同记录 x/y/angle/mirror 的取用计数）：
+    畸形与未设/``""`` 元件同键后写覆盖，空
+    parentId 本就关门存不了封装链接，但空 PAD_NET
+    元件段（合法空串或畸形回退、后者另计）仍可
+    命中该收敛键、唯一焊盘照常全局解析——多报
+    可见 finding 的间距安全侧，计数披露收敛。
+    反之字面量伪造 join（head ``123`` 对合法字符串
+    ``"123"``）被拆除：``components`` 无 ``"123"``
+    键，``_resolve_pad_link`` 先查元件即落空，该
+    元件铜面消失（焊盘 id 全局唯一亦救不回，唯一
+    回退只救封装链接缺失、不救元件身份缺失）——
+    拆除强制伪造的已披露代价。非 PCB 文档
+    COMPONENT 不读 id、不计数；重复记录逐条计数。
+    """
+    if isinstance(value, str):
+        return value
+    if value is None:
+        return ""
+    if stats is not None:
+        stats["malformed_check3_component_id_inputs"] = \
+            stats.get("malformed_check3_component_id_inputs", 0) + 1
+    return ""
+
+
+def _pad_id(value: object,
+            stats: dict[str, int] | None = None) -> str:
+    """PAD head/body ``id`` 严格判定（Round PX）。
+
+    PAD 分支无 doc_type 门、任何文档下取用：返回值
+    是封装桶 ``footprint_pads[doc_uuid]``（或未限定
+    桶 ``unqualified_pads``）的字典键，是 PAD_NET
+    焊盘 id 段（PJ 起只认字符串）的 join 目标；
+    元素去重身份则取链接侧 ``link.pad_id``，本键
+    只决定焊盘定义能否被链接命中。此前
+    ``str(rec.head.get("id", body.get("id", "")))``
+    静默强制：``123`` 变 ``"123"`` 可被合法字符串
+    PAD_NET 段 ``"123"`` 命中、伪造 join；``["p1"]``
+    变 ``"['p1']"`` 同理；假值畸形 ``0``/``False``
+    变真值串 ``"0"``/``"False"`` 不触发空 id 跳过；
+    显式 ``None`` head id 变 ``"None"`` 阻断 body
+    回退（``.get`` 默认值只在键缺失时生效），缺失
+    却落 body；只有合法 ``""``/双缺失才落 ``""``
+    被 ``if not primitive_id: continue`` 静默跳过。
+    现与 Round PL-PW 及 check4 PE 同口径：只认
+    字符串原样返回（不 strip；合法 ``""`` 触发既有
+    空 id 跳过、不计数）；head 缺失/``None`` 同为
+    未设、落 body id（body 自身同规则判定：缺失/
+    ``None`` 未设不计数）；在场但非字符串的畸形值
+    （head 或实际取用的 body，含 ``0``/``False``/
+    ``[]``）逐取用 PAD 记录计数
+    （``malformed_check3_pad_id_inputs``）并回退
+    ``""``——触发既有空 id 跳过、整条 PAD 定义
+    丢弃，不猜 id。调用方决定回退链：head 在场且
+    非 ``None`` 时只判 head（畸形计一次、body 不读
+    不计；合法 ``""`` 亦不落 body，与今日一致）；
+    head 缺失/``None`` 时才判 body（双异常不双计）。
+    跳过时同记录 num/layerId/plated 等字段未取用
+    不计数（既有读序不变）。回退方向须明说：畸形
+    焊盘定义消失后，合法链接在该封装桶内只能靠
+    编号回退（by_number）或落空；同 id 焊盘在
+    其他桶重复时，原本歧义而消失的链接可因全局
+    唯一变为命中另一桶、铜面移位/恢复（间距
+    安全侧多报）；焊盘 id 本就唯一时定义消失即
+    铜面消失、全局唯一回退救不回——拆除字面量
+    伪造 join（head ``123`` 对合法 ``"123"`` 段）
+    的已披露代价，计数使导出方 bug 可见。重复
+    记录逐条计数、同 id 后写覆盖不撤销先写取用。
+    """
+    if isinstance(value, str):
+        return value
+    if value is None:
+        return ""
+    if stats is not None:
+        stats["malformed_check3_pad_id_inputs"] = \
+            stats.get("malformed_check3_pad_id_inputs", 0) + 1
+    return ""
+
+
 def _pad_polygon(center: Point, width: float, height: float,
                  angle_deg: float) -> tuple[Point, ...]:
     """把焊盘外形近似成以中心点旋转 ``angle_deg`` 的矩形（逆时针为正）。"""
@@ -2277,7 +2389,15 @@ def _load_elements(path: str | Path,
                 if doc_type == "FOOTPRINT" else ""
             continue
         if kind == "COMPONENT" and doc_type == "PCB":
-            component_id = str(rec.head.get("id", body.get("id", "")))
+            # head id 在场且非 None 时只判 head（畸形计
+            # head 一次、不读 body id，Round PX）；head
+            # 缺失/None 视为未设，落 body id（自身按同
+            # 规则判定）。回退 "" 与合法空键同存
+            # components[""]，不新增空 id 跳过。
+            if "id" in rec.head and rec.head.get("id") is not None:
+                component_id = _component_id(rec.head.get("id"), stats)
+            else:
+                component_id = _component_id(body.get("id"), stats)
             try:
                 components[component_id] = _Component(
                     x=_component_position(body.get("x"), stats),
@@ -2304,7 +2424,14 @@ def _load_elements(path: str | Path,
                     component_footprints[parent] = value
             continue
         if kind == "PAD":
-            primitive_id = str(rec.head.get("id", body.get("id", "")))
+            # head id 在场且非 None 时只判 head（畸形计
+            # head 一次、不读 body id，Round PX）；head
+            # 缺失/None 视为未设，落 body id（自身按同
+            # 规则判定）。回退 "" 触发既有空 id 跳过。
+            if "id" in rec.head and rec.head.get("id") is not None:
+                primitive_id = _pad_id(rec.head.get("id"), stats)
+            else:
+                primitive_id = _pad_id(body.get("id"), stats)
             if not primitive_id:
                 continue
             default_pad = body.get("defaultPad")
