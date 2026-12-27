@@ -64,6 +64,7 @@ def _add_malformed_transform_keys(result: dict,
                 "malformed_check3_doc_type_inputs",
                 "malformed_check3_pad_type_inputs",
                 "malformed_check3_attr_key_inputs",
+                "malformed_check3_attr_value_inputs",
                 "malformed_check3_pad_plated_inputs",
                 "malformed_check3_doc_uuid_inputs"):
         if stats.get(key):
@@ -121,6 +122,7 @@ def check3(path: str, min_spacing: float = DEFAULT_MIN_SPACING,
              "malformed_check3_doc_type_inputs": 0,
              "malformed_check3_pad_type_inputs": 0,
              "malformed_check3_attr_key_inputs": 0,
+             "malformed_check3_attr_value_inputs": 0,
              "malformed_check3_pad_plated_inputs": 0,
              "malformed_check3_doc_uuid_inputs": 0}
     elements = load_elements(p)
