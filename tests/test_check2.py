@@ -1686,6 +1686,136 @@ def test_malformed_pcb_transform_inputs_counted_not_guessed():
     assert "malformed_rotation_inputs" not in result["coverage"]
 
 
+def test_malformed_check2_pad_num_counted_not_guessed():
+    # Round PH：PAD body num 只认字符串（_as_text 去空白/空串缺失）；
+    # 缺失/None 未设不计数；在场非字符串逐取用记录计数并回退 None，
+    # int 2 不得误连编号 "2"，bool 不得再被静默吞掉。
+    key = "malformed_check2_pad_num_inputs"
+    lines = PCB.read_text(encoding="utf-8").splitlines()
+
+    def mutate_e15(value, delete=False, extra=()):
+        out = []
+        hits = 0
+        for line in lines:
+            head, body = _split_line(line)
+            if head.get("type") == "PAD" and head.get("id") == D1_PAD_2_ID:
+                body = dict(body)
+                if delete:
+                    body.pop("num", None)
+                else:
+                    body["num"] = value
+                line = _join(head, body)
+                hits += 1
+            out.append(line)
+        assert hits == 1, hits
+        return _write_tmp(out + list(extra), ".epcb2")
+
+    def pad_record(pad_id, body):
+        return _join({"type": "PAD", "id": pad_id}, body)
+
+    def d1_numbers(result):
+        return sorted(str(p["number"])
+                      for p in _component(result, "D1")["pcb_pads"])
+
+    # 干净 fixture 无动态键；合法字符串（含去空白）正常解析。
+    clean = check_pin_mapping(SCHEMATIC, PCB, references=[])
+    assert key not in clean["coverage"], clean["coverage"]
+    for legal in ("2", " 2 "):
+        result = check_pin_mapping(
+            SCHEMATIC, mutate_e15(legal), references=[])
+        assert key not in result["coverage"], (legal, result["coverage"])
+        assert d1_numbers(result) == ["1", "2"], (legal, result)
+        assert "PIN_PAD_NUMBER_MISMATCH" not in _error_kinds(result)
+
+    # 缺失/None/空串/纯空白：未设不计数，编号为 None。
+    for value, delete in ((None, True), (None, False), ("", False),
+                          ("  ", False)):
+        result = check_pin_mapping(
+            SCHEMATIC, mutate_e15(value, delete=delete), references=[])
+        assert key not in result["coverage"], (value, result["coverage"])
+        assert d1_numbers(result) == ["1", "None"], (value, result)
+
+    # 畸形在场值：逐条计数 1、回退 None、不误连（int 2 尤甚）。
+    for bad in (2, 123, True, False, 2.0, ["2"], {"n": 2}):
+        result = check_pin_mapping(
+            SCHEMATIC, mutate_e15(bad), references=[])
+        assert result["coverage"][key] == 1, (bad, result["coverage"])
+        assert d1_numbers(result) == ["1", "None"], (bad, result)
+        assert "PIN_PAD_NUMBER_MISMATCH" in _error_kinds(result), bad
+
+    # 重复逐取用记录计数：同 pad_id 两条畸形 -> 2；
+    # 畸形后被合法同 id 覆盖 -> 仍计 1 且合法编号解析。
+    extra = [pad_record(D1_PAD_2_ID,
+                        {"num": 123, "centerX": 0, "centerY": 0})]
+    result = check_pin_mapping(
+        SCHEMATIC, mutate_e15(2, extra=extra), references=[])
+    assert result["coverage"][key] == 2, result["coverage"]
+    assert d1_numbers(result) == ["1", "None"], result
+    extra = [pad_record(D1_PAD_2_ID,
+                        {"num": "2", "centerX": 0, "centerY": 0})]
+    result = check_pin_mapping(
+        SCHEMATIC, mutate_e15(2, extra=extra), references=[])
+    assert result["coverage"][key] == 1, result["coverage"]
+    assert d1_numbers(result) == ["1", "2"], result
+
+    # 不同 pad_id 的重复畸形记录各计一条（编号同为 None，
+    # _pads_by_number 不收 None，不产生误连）。
+    d1_pcb_id = "8052bcab54d49116"
+    extra = []
+    for pad_id in ("zz4", "zz5"):
+        extra.append(pad_record(
+            pad_id, {"num": 7, "centerX": 5, "centerY": 5}))
+        link = json.dumps(["PAD_NET", d1_pcb_id, "7", pad_id])
+        extra.append(_join({"type": "PAD_NET", "id": link},
+                           {"padNet": "VCC"}))
+    result = check_pin_mapping(
+        SCHEMATIC, _write_tmp(lines + extra, ".epcb2"), references=[])
+    assert result["coverage"][key] == 2, result["coverage"]
+    assert d1_numbers(result) == ["1", "2", "None", "None"], result
+
+    # 跳过记录不计数：pad_id 为空、center 不可 float 时 num 未取用
+    # （既有读序：center 先于 num 求值）。
+    skipped = [
+        pad_record("", {"num": 123, "centerX": 0, "centerY": 0}),
+        pad_record("zz6", {"num": 123, "centerX": "bad", "centerY": 0}),
+        pad_record("zz7", {"num": 123, "centerX": 0, "centerY": None}),
+    ]
+    result = check_pin_mapping(
+        SCHEMATIC, _write_tmp(lines + skipped, ".epcb2"), references=[])
+    assert key not in result["coverage"], result["coverage"]
+
+    # 已取用但未挂 PAD_NET 的 PAD（进 pad_defs 后未挂到器件）仍计数：
+    # 与 PG 及变换输入对未配对记录的计数口径一致；body id 回退同然。
+    unlinked = [
+        pad_record("zz8", {"num": 123, "centerX": 0, "centerY": 0}),
+        _join({"type": "PAD"},
+              {"id": "zz9", "num": True, "centerX": 0, "centerY": 0}),
+    ]
+    result = check_pin_mapping(
+        SCHEMATIC, _write_tmp(lines + unlinked, ".epcb2"), references=[])
+    assert result["coverage"][key] == 2, result["coverage"]
+    assert d1_numbers(result) == ["1", "2"], result
+
+    # 真实 fixture 全部 4 条 PAD 畸形 -> 计数 4。
+    mutated = []
+    hits = 0
+    for line in lines:
+        head, body = _split_line(line)
+        if head.get("type") == "PAD":
+            line = _join(head, dict(body, num=123))
+            hits += 1
+        mutated.append(line)
+    assert hits == 4, hits
+    result = check_pin_mapping(
+        SCHEMATIC, _write_tmp(mutated, ".epcb2"), references=[])
+    assert result["coverage"][key] == 4, result["coverage"]
+
+    # cli check2 直通 coverage：干净无键，畸形计数 1。
+    assert key not in cli.check2(str(SCHEMATIC), str(PCB))["coverage"]
+    dirty = cli.check2(str(SCHEMATIC), str(mutate_e15(2)))
+    assert dirty["coverage"][key] == 1, dirty["coverage"]
+
+
 if __name__ == "__main__":
     test_baseline_is_handoff_clean()
     test_duplicate_designator_is_reported_not_silently_skipped()
@@ -1711,4 +1841,5 @@ if __name__ == "__main__":
     test_pin_refs_string_booleans_do_not_enable_symmetric_or_polarity()
     test_malformed_transform_inputs_counted_not_guessed()
     test_malformed_pcb_transform_inputs_counted_not_guessed()
-    print("24 check2 tests passed")
+    test_malformed_check2_pad_num_counted_not_guessed()
+    print("25 check2 tests passed")
