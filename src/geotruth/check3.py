@@ -2041,6 +2041,126 @@ def _pad_id(value: object,
     return ""
 
 
+def _line_id(value: object,
+             stats: dict[str, int] | None = None) -> str:
+    """LINE head ``id`` 严格判定（Round PY）。
+
+    PCB 文档 LINE 分支在元素实际建成时取用（无网名、
+    退化 a==b 的记录在此之前跳过、id 不读不计数；
+    非铜层 LINE 仍建元素、照常取用）：返回值是
+    ``Segment.primitive_id``，即 ``_exact_element_key``
+    的精确去重身份，也原样进 finding 明细。此前
+    ``str(rec.head.get("id", ""))`` 静默强制：畸形
+    ``123`` 变 ``"123"``，与合法 ``"123"`` 的重合
+    LINE 成精确重复、被静默去重丢弃（元素/island
+    计数少一）；``["l1"]`` 变 ``"['l1']"`` 同理；
+    假值畸形 ``0``/``False`` 变真值串 ``"0"``/
+    ``"False"`` 成互异身份；显式 ``None`` 变
+    ``"None"``（可与合法 ``"None"`` 去重合并），
+    缺失却落 ``""`` 无名、去重豁免——两种未设形态
+    后果不同，均无披露，finding 还把强制字面量当
+    源文件原样披露。现与 Round PL-PX 同口径：只认
+    字符串原样返回（不 strip，``" l1 "`` 与今日
+    一致；合法 ``""`` 无名、不计数）；缺失/``None``
+    同为未设、回退 ``""`` 不计数（无 body 回退，
+    今日亦不读 body id；``"None"`` 是 ``str()``
+    伪影、不是身份）；在场但非字符串的畸形值
+    （含 ``0``/``False``/``[]``）逐取用 LINE 记录
+    计数（``malformed_check3_line_id_inputs``）并
+    回退 ``""`` 无名，不猜 id。无名元素去重豁免：
+    此前被强制字面量吞掉的重合元素恢复保留
+    （可见侧多报），两条畸形重合 LINE 亦双双
+    保留、逐条计数。重复记录逐条计数。
+    """
+    if isinstance(value, str):
+        return value
+    if value is None:
+        return ""
+    if stats is not None:
+        stats["malformed_check3_line_id_inputs"] = \
+            stats.get("malformed_check3_line_id_inputs", 0) + 1
+    return ""
+
+
+def _via_id(value: object,
+            stats: dict[str, int] | None = None) -> str:
+    """VIA head ``id`` 严格判定（Round PY）。
+
+    PCB 文档 VIA 分支在元素实际建成时取用（无网名、
+    viaDiameter<=0 的记录在此之前跳过、id 不读
+    不计数）：返回值是 ``Circle.primitive_id``，
+    即 ``_exact_element_key`` 的精确去重身份，也
+    原样进 finding 明细。此前
+    ``str(rec.head.get("id", ""))`` 静默强制：畸形
+    ``123`` 变 ``"123"``，与合法 ``"123"`` 的重合
+    VIA 成精确重复、被静默去重丢弃；``["v1"]`` 变
+    ``"['v1']"`` 同理；假值畸形 ``0``/``False`` 变
+    真值串 ``"0"``/``"False"``；显式 ``None`` 变
+    ``"None"``（可与合法 ``"None"`` 去重合并），
+    缺失却落 ``""`` 无名、去重豁免——两种未设形态
+    后果不同，均无披露。现与 Round PL-PX 同口径：
+    只认字符串原样返回（不 strip；合法 ``""``
+    无名、不计数）；缺失/``None`` 同为未设、回退
+    ``""`` 不计数（无 body 回退，今日亦不读 body
+    id）；在场但非字符串的畸形值（含 ``0``/
+    ``False``/``[]``）逐取用 VIA 记录计数
+    （``malformed_check3_via_id_inputs``）并回退
+    ``""`` 无名，不猜 id。无名元素去重豁免：此前
+    被强制字面量吞掉的重合元素恢复保留（可见侧
+    多报），两条畸形重合 VIA 亦双双保留、逐条
+    计数。重复记录逐条计数。
+    """
+    if isinstance(value, str):
+        return value
+    if value is None:
+        return ""
+    if stats is not None:
+        stats["malformed_check3_via_id_inputs"] = \
+            stats.get("malformed_check3_via_id_inputs", 0) + 1
+    return ""
+
+
+def _poly_id(value: object,
+             stats: dict[str, int] | None = None) -> str:
+    """POLY/POUR/FILL head ``id`` 严格判定（Round PY）。
+
+    PCB 文档 POLY/POUR/FILL 分支在元素实际建成时
+    取用（无网名、非铜层、path 解析不足 3 点的
+    记录在此之前跳过、id 不读不计数）：返回值是
+    ``Polygon.primitive_id``，即
+    ``_exact_element_key`` 的精确去重身份（kind
+    仍区分 POLY/POUR/FILL），也原样进 finding
+    明细。此前 ``str(rec.head.get("id", ""))``
+    静默强制：畸形 ``123`` 变 ``"123"``，与合法
+    ``"123"`` 的同 kind 重合多边形成精确重复、被
+    静默去重丢弃；``["p1"]`` 变 ``"['p1']"`` 同理；
+    假值畸形 ``0``/``False`` 变真值串 ``"0"``/
+    ``"False"``；显式 ``None`` 变 ``"None"``（可与
+    合法 ``"None"`` 去重合并），缺失却落 ``""``
+    无名、去重豁免——两种未设形态后果不同，均无
+    披露。现与 Round PL-PX 同口径：只认字符串
+    原样返回（不 strip；合法 ``""`` 无名、不
+    计数）；缺失/``None`` 同为未设、回退 ``""``
+    不计数（无 body 回退，今日亦不读 body id）；
+    在场但非字符串的畸形值（含 ``0``/``False``/
+    ``[]``）逐取用 POLY/POUR/FILL 记录计数
+    （``malformed_check3_poly_id_inputs``，一键
+    覆盖同分支三 kind）并回退 ``""`` 无名，不猜
+    id。无名元素去重豁免：此前被强制字面量吞掉
+    的重合元素恢复保留（可见侧多报），两条畸形
+    重合多边形亦双双保留、逐条计数。重复记录
+    逐条计数。
+    """
+    if isinstance(value, str):
+        return value
+    if value is None:
+        return ""
+    if stats is not None:
+        stats["malformed_check3_poly_id_inputs"] = \
+            stats.get("malformed_check3_poly_id_inputs", 0) + 1
+    return ""
+
+
 def _pad_polygon(center: Point, width: float, height: float,
                  angle_deg: float) -> tuple[Point, ...]:
     """把焊盘外形近似成以中心点旋转 ``angle_deg`` 的矩形（逆时针为正）。"""
@@ -2537,7 +2657,8 @@ def _load_elements(path: str | Path,
             layers = (layer_i,) if layer_i in copper_ids else ()
             width = _line_width(body.get("width"), stats)
             elements.append(Segment(net, a, b, layer_i,
-                                    str(rec.head.get("id", "")), "LINE", layers,
+                                    _line_id(rec.head.get("id"), stats),
+                                    "LINE", layers,
                                     width))
         elif kind == "VIA":
             net = _net_name(body.get("netName"), stats)
@@ -2552,7 +2673,8 @@ def _load_elements(path: str | Path,
             # 覆盖全部铜层。不得的 blind/buried via 以后另行建模。
             layers = tuple(sorted(copper_ids))
             elements.append(Circle(net, center, diameter / 2.0, None,
-                                   str(rec.head.get("id", "")), "VIA", layers))
+                                   _via_id(rec.head.get("id"), stats),
+                                   "VIA", layers))
         elif kind in ("POLY", "POUR", "FILL"):
             net = _net_name(body.get("netName"), stats)
             if not net:
@@ -2570,7 +2692,8 @@ def _load_elements(path: str | Path,
             poly = _parse_polyline(body.get("path"), stats)
             if poly and len(poly) >= 3:
                 elements.append(Polygon(net, tuple(poly), layer_i,
-                                        str(rec.head.get("id", "")), kind,
+                                        _poly_id(rec.head.get("id"), stats),
+                                        kind,
                                         (layer_i,)))
 
     # ---- 焊盘：按封装 → PAD 图元 → 网络的顺序同步到画布 ----
