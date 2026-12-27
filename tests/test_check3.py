@@ -4077,6 +4077,307 @@ def test_malformed_check3_pad_plated_counted_not_guessed():
     assert out[key] == 4, out
 
 
+def test_malformed_check3_doc_uuid_counted_not_guessed():
+    # Round PU (queue H step 40): DOCHEAD FOOTPRINT uuid
+    # is the bucket key for that document's PAD
+    # definitions and the join target of the PCB ATTR
+    # Footprint value. The old
+    # str(body.get("uuid") or "") coerced silently:
+    # truthy malformed 123/["fp1"] filed pads under
+    # "123"/"['fp1']", a bucket no legal ATTR value
+    # names (unless the exporter also wrote that literal
+    # string, fabricating the join and disambiguating a
+    # duplicate pad id); a globally unique pad id was
+    # still rescued by the global-unique fallback, an
+    # ambiguous one silently lost its copper. Falsy
+    # malformed 0/False/[] and null/missing collapsed
+    # to the anonymous "" bucket, equally silent. Now,
+    # mirroring PL-PS: legal = string verbatim (no
+    # strip; "" is the legal anonymous bucket);
+    # None/missing unset -> "", uncounted;
+    # present-malformed (incl. 0/False) counted once
+    # per consumed FOOTPRINT DOCHEAD record on the
+    # dynamic key malformed_check3_doc_uuid_inputs,
+    # fallback "" anonymous, never guessed from
+    # truthiness/coercion. Fallback direction: a unique
+    # anonymous pad resolves globally exactly as the
+    # coerced bucket did (geometry unchanged, count
+    # only), but distinct malformed values (and
+    # malformed vs unset/"") now merge into one
+    # anonymous bucket, last same-id definition wins,
+    # so a pad previously lost to two-bucket ambiguity
+    # can regain its copper -- visible findings over
+    # hidden shorts, the PT spacing-safe side. The
+    # fabricated literal join (uuid 123 vs ATTR "123")
+    # is dismantled: under ambiguity that pad no
+    # longer disambiguates. uuid is read only on
+    # FOOTPRINT heads (PO counts malformed docType);
+    # duplicate DOCHEAD count per record, doc state
+    # last-wins, pads filed under earlier heads keep
+    # their bucket.
+    key = "malformed_check3_doc_uuid_inputs"
+    missing = object()
+
+    def head(doc="FOOTPRINT", uuid=missing):
+        body = {"docType": doc}
+        if uuid is not missing:
+            body["uuid"] = uuid
+        return ({"type": "DOCHEAD"}, body)
+
+    def pad(x, pid="p1"):
+        return ({"type": "PAD", "id": pid},
+                {"centerX": x, "centerY": 50, "layerId": 1,
+                 "plated": True, "num": "1",
+                 "defaultPad": {"width": 10, "height": 10,
+                                "padType": "RECT"}})
+
+    def pcb(attr="fp1"):
+        records = [
+            head("PCB"),
+            ({"type": "LAYER", "id": '["LAYER",1]'},
+             {"layerType": "TOP"}),
+            ({"type": "COMPONENT", "id": "c1"},
+             {"x": 0, "y": 0}),
+        ]
+        if attr is not None:
+            records.append(
+                ({"type": "ATTR"},
+                 {"parentId": "c1", "key": "Footprint",
+                  "value": attr}))
+        records.append(
+            ({"type": "PAD_NET",
+              "id": json.dumps(["PAD_NET", "c1", "1",
+                                "p1"])},
+             {"padNet": "NET2"}))
+        return records
+
+    def synth(records):
+        return _write_tmp([_join(h, b) for h, b in records])
+
+    def signature(path, stats=None):
+        return _geometry_signature(path, stats)
+
+    def min_x(records, stats):
+        els = load_elements(synth(records), stats)
+        assert [(e.kind, e.net) for e in els] == \
+            [("PAD", "NET2")], els
+        return min(p[0] for p in els[0].points)
+
+    def unique(uuid, attr="fp1"):
+        return [head(uuid=uuid), pad(0)] + pcb(attr)
+
+    def ambig(uuid, attr="fp1"):
+        # Probed footprint pad p1 at x=0 plus a legal
+        # fp2 footprint pad p1 at x=100: only a bucket
+        # hit on the ATTR value disambiguates.
+        return [head(uuid=uuid), pad(0),
+                head(uuid="fp2"), pad(100)] + pcb(attr)
+
+    # Legal string verbatim: fp1 disambiguates under
+    # ambiguity; "" is the legal anonymous bucket
+    # (unique resolves globally, ambiguous does not);
+    # unstripped " fp1 " never hits the stripped ATTR
+    # value. All uncounted.
+    stats = _fresh_stats()
+    assert min_x(ambig("fp1"), stats) < 10
+    assert key not in stats, stats
+    legal_sig = signature(synth(unique("fp1")),
+                          _fresh_stats())
+    stats = _fresh_stats()
+    assert signature(synth(unique("")), stats) == legal_sig
+    assert key not in stats, stats
+    stats = _fresh_stats()
+    anon = signature(synth(ambig("")), stats)
+    assert anon == [], anon
+    assert key not in stats, stats
+    stats = _fresh_stats()
+    assert signature(synth(ambig(" fp1 ")), stats) == anon
+    assert key not in stats, stats
+    # None/missing unset: "" anonymous, uncounted --
+    # geometry identical to the legal "" case in both
+    # the unique (resolves) and ambiguous (dropped)
+    # boards.
+    for unset in (None, missing):
+        stats = _fresh_stats()
+        assert signature(synth(unique(unset)),
+                         stats) == legal_sig, unset
+        assert key not in stats, (unset, stats)
+        stats = _fresh_stats()
+        assert signature(synth(ambig(unset)),
+                         stats) == anon, unset
+        assert key not in stats, (unset, stats)
+    # Present-malformed, truthy and falsy alike:
+    # counted once, fallback "" -- unique geometry
+    # identical to legal (global-unique rescue, as
+    # today), ambiguous geometry identical to the
+    # anonymous case, never coerced into a named
+    # bucket.
+    for bad in (123, ["fp1"], True, 1.5, {"u": "fp1"},
+                0, False, [], {}):
+        stats = _fresh_stats()
+        assert signature(synth(unique(bad)),
+                         stats) == legal_sig, bad
+        assert stats[key] == 1, (bad, stats)
+        stats = _fresh_stats()
+        assert signature(synth(ambig(bad)),
+                         stats) == anon, bad
+        assert stats[key] == 1, (bad, stats)
+    # Fabricated literal join dismantled: uuid 123 with
+    # ATTR "123" (and ["fp1"] with "['fp1']") used to
+    # hit the coerced bucket and disambiguate; now the
+    # anonymous fallback misses and ambiguity drops
+    # the pad, counted.
+    for bad, attr in ((123, "123"), (["fp1"], "['fp1']")):
+        stats = _fresh_stats()
+        assert signature(synth(ambig(bad, attr)),
+                         stats) == anon, (bad, attr)
+        assert stats[key] == 1, (bad, stats)
+    # Merge collisions add geometry back: distinct
+    # malformed values, and malformed vs unset/"", now
+    # share the anonymous bucket, so the last same-id
+    # definition is globally unique and resolves
+    # (previously two buckets, ambiguous, dropped).
+    # Same malformed twice already merged today; the
+    # geometry is unchanged and now counted per head.
+    for first, second, count in ((123, 456, 2),
+                                 (123, None, 1),
+                                 (123, "", 1),
+                                 (None, 123, 1),
+                                 (123, 123, 2)):
+        stats = _fresh_stats()
+        records = [head(uuid=first), pad(0),
+                   head(uuid=second), pad(100)] + pcb("fp1")
+        assert min_x(records, stats) > 90, (first, second)
+        assert stats[key] == count, (first, second, stats)
+    # Duplicates: pads filed under an earlier head keep
+    # their bucket -- a later malformed head does not
+    # revoke a legal fp1 bucket, and a later legal
+    # head disambiguates over an earlier anonymous
+    # pad. Doc state is last-wins for pads after
+    # consecutive heads, and a malformed FOOTPRINT head
+    # counts even with no pads under it.
+    stats = _fresh_stats()
+    assert min_x([head(uuid="fp1"), pad(0),
+                  head(uuid=123), pad(100)] + pcb("fp1"),
+                 stats) < 10
+    assert stats[key] == 1, stats
+    stats = _fresh_stats()
+    assert min_x([head(uuid=123), pad(0),
+                  head(uuid="fp1"), pad(100)] + pcb("fp1"),
+                 stats) > 90
+    assert stats[key] == 1, stats
+    stats = _fresh_stats()
+    assert signature(synth([head(uuid="fp1"),
+                            head(uuid=123), pad(0),
+                            head(uuid="fp2"), pad(100)]
+                           + pcb("fp1")), stats) == anon
+    assert stats[key] == 1, stats
+    stats = _fresh_stats()
+    assert min_x([head(uuid=123), head(uuid="fp1"),
+                  pad(0), head(uuid="fp2"), pad(100)]
+                 + pcb("fp1"), stats) < 10
+    assert stats[key] == 1, stats
+    stats = _fresh_stats()
+    assert signature(synth([head(uuid=123),
+                            head(uuid=0)] + pcb("fp1")),
+                     stats) == []
+    assert stats[key] == 2, stats
+    # Gating: uuid is read only on FOOTPRINT heads.
+    # SYMBOL/DEVICE/""/PCB heads file pads unqualified
+    # (resolving here) and never count the malformed
+    # uuid; a malformed docType counts on the PO key
+    # only; unset docType counts neither.
+    for doc in ("SYMBOL", "DEVICE", "", "PCB"):
+        stats = _fresh_stats()
+        assert min_x([head(doc, 123), pad(0)] + pcb("fp1"),
+                     stats) < 10, doc
+        assert key not in stats, (doc, stats)
+    stats = _fresh_stats()
+    assert min_x([head(123, 123), pad(0)] + pcb("fp1"),
+                 stats) < 10
+    assert stats["malformed_check3_doc_type_inputs"] == 1
+    assert key not in stats, stats
+    for doc in (None, missing):
+        body = {"uuid": 123}
+        if doc is not missing:
+            body["docType"] = doc
+        stats = _fresh_stats()
+        assert min_x([({"type": "DOCHEAD"}, body), pad(0)]
+                     + pcb("fp1"), stats) < 10, doc
+        assert key not in stats, (doc, stats)
+        assert "malformed_check3_doc_type_inputs" \
+            not in stats, (doc, stats)
+    # Real fixture: 7 DOCHEAD (2 FOOTPRINT), every uuid
+    # a string; the 4 pad ids are globally unique.
+    # Mutating both FOOTPRINT uuids to 123 counts
+    # exactly 2 with geometry identical to clean (the
+    # merged anonymous bucket still resolves every pad
+    # globally); None is uncounted with the same
+    # geometry; 0 counts 2; distinct malformed values
+    # count 2 and merge; mutating all 7 DOCHEAD uuids
+    # still counts exactly 2 (only FOOTPRINT heads
+    # read uuid).
+    def mutate_uuids(value, footprint_only=True):
+        hits = 0
+        out = []
+        for line_ in _read_lines():
+            h, b = _split(line_)
+            if h.get("type") == "DOCHEAD" and (
+                    not footprint_only
+                    or b.get("docType") == "FOOTPRINT"):
+                b = dict(b, uuid=value)
+                line_ = _join(h, b)
+                hits += 1
+            out.append(line_)
+        assert hits == (2 if footprint_only else 7), hits
+        return out
+
+    clean = signature(FIXTURE, _fresh_stats())
+    stats = _fresh_stats()
+    assert signature(_write_tmp(mutate_uuids(123)),
+                     stats) == clean
+    assert stats[key] == 2, stats
+    stats = _fresh_stats()
+    assert signature(_write_tmp(mutate_uuids(None)),
+                     stats) == clean
+    assert key not in stats, stats
+    stats = _fresh_stats()
+    assert signature(_write_tmp(mutate_uuids(0)),
+                     stats) == clean
+    assert stats[key] == 2, stats
+    stats = _fresh_stats()
+    assert signature(_write_tmp(mutate_uuids(
+        123, footprint_only=False)), stats) == clean
+    assert stats[key] == 2, stats
+    distinct = []
+    seen = 0
+    for line_ in _read_lines():
+        h, b = _split(line_)
+        if h.get("type") == "DOCHEAD" and \
+                b.get("docType") == "FOOTPRINT":
+            seen += 1
+            b = dict(b, uuid=100 + seen)
+            line_ = _join(h, b)
+        distinct.append(line_)
+    assert seen == 2, seen
+    stats = _fresh_stats()
+    assert signature(_write_tmp(distinct), stats) == clean
+    assert stats[key] == 2, stats
+    # cli dynamic key nonzero only, no double count
+    # (cli loads the file twice but passes stats
+    # once); clean fixture has no key.
+    from geotruth import cli
+    assert key not in cli.check3(str(FIXTURE))
+    out = cli.check3(str(synth([head(uuid=123),
+                                head(uuid=0)] + pcb("fp1"))))
+    assert out[key] == 2, out
+    out = cli.check3(str(_write_tmp(mutate_uuids(123))))
+    assert out[key] == 2, out
+    out = cli.check3(str(_write_tmp(mutate_uuids(
+        123, footprint_only=False))))
+    assert out[key] == 2, out
+
+
 def _lt4_finding(kind_a, prim_a, net_a, center_a, kind_b, prim_b, net_b,
                  center_b, clearance, disposition="foreign_net_hard"):
     return types.SimpleNamespace(detail={
@@ -4352,10 +4653,11 @@ if __name__ == "__main__":
     test_malformed_check3_pad_type_counted_not_guessed()
     test_malformed_check3_attr_key_counted_not_guessed()
     test_malformed_check3_pad_plated_counted_not_guessed()
+    test_malformed_check3_doc_uuid_counted_not_guessed()
     test_foreign_lt4_clusters_group_by_shared_element_hub()
     test_foreign_lt4_hub_verdict_duplicate_outranks_single_hub()
     test_foreign_lt4_duplicate_excess_sources_split_without_dedup()
     test_foreign_lt4_clusters_zero_case_leaves_result_untouched()
     test_foreign_lt4_clusters_reproduce_saved_corpus_ledger()
     test_foreign_lt4_saved_corpus_rank_divergence_pin()
-    print("46 check3 tests passed")
+    print("47 check3 tests passed")
