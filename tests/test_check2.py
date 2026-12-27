@@ -3501,8 +3501,8 @@ def test_malformed_check2_designator_counted_not_guessed():
     # 字符串（含 0/False/[] 与此前被 _as_text 静默吞
     # 为 None 的 bool，属性字典 value is not None 门
     # 照常存入）逐被消费 COMPONENT 记录计数并回退
-    # None 无位号，不猜字面位号。PCB 侧镜像下一轮，
-    # 本站不读不计数。
+    # None 无位号，不猜字面位号。PCB 侧镜像 Round
+    # QG 另键披露，本站不读不计数。
     key = "malformed_check2_designator_inputs"
 
     def rec(type_, id_, body):
@@ -3674,15 +3674,231 @@ def test_malformed_check2_designator_counted_not_guessed():
     assert all_dirty["coverage"][key] == 4, all_dirty["coverage"]
     assert all_dirty["coverage"]["physical_components_matched"] == 0
 
-    # 同一畸形文件同时作两参数：PCB 侧 Designator
-    # 镜像尚未披露（下一轮），只计原理图侧 2、不
-    # 双计。cli check2 直通 coverage：干净无键，
-    # 畸形只带本站键计数 2。
+    # 同一畸形文件同时作两参数：PCB 侧镜像 Round
+    # QG 已披露，两侧各计各的消费 2、单键内不双计。
+    # cli check2 直通 coverage：干净无键，畸形只带
+    # 本站键计数 2。
     same = check_pin_mapping(dirty_sch, dirty_sch, references=[])
     assert same["coverage"][key] == 2, same["coverage"]
+    assert same["coverage"][
+        "malformed_check2_pcb_designator_inputs"] == 2, same["coverage"]
     assert key not in cli.check2(str(SCHEMATIC), str(PCB))["coverage"]
     dirty_cli = cli.check2(str(dirty_sch), str(PCB))["coverage"]
     assert dirty_cli[key] == 2, dirty_cli
+
+
+def test_malformed_check2_pcb_designator_counted_not_guessed():
+    # Round QG: PCB 元件 Designator 属性值只认字符串
+    # （沿 _as_text strip、空串/纯空白 -> None，配对
+    # casefold 不变），QF 原理图侧的镜像、另键拆分；
+    # 缺失/None/"" 未设不计数；在场非字符串（含
+    # 0/False/[] 与此前被 _as_text 静默吞为 None 的
+    # bool，属性字典 value is not None 门照常存入）
+    # 逐被消费 PCB COMPONENT 记录计数并回退 None
+    # 无位号，不猜字面位号。至此配对 join 两侧均已
+    # 披露。
+    key = "malformed_check2_pcb_designator_inputs"
+    sch_key = "malformed_check2_designator_inputs"
+
+    def rec(type_, id_, body):
+        return _join({"type": type_, "id": id_}, body)
+
+    def build(desig="R1", marker="set", comp_id="pcb1", comp_body=None,
+              parent="pcb1", desig_key="Designator", pre=(), extra=()):
+        lines = list(pre)
+        lines.append(rec("COMPONENT", comp_id,
+                         comp_body if comp_body is not None
+                         else {"x": 0, "y": 0}))
+        lines += list(extra)
+        if marker == "set":
+            lines.append(rec("ATTR", "pa1", {"parentId": parent,
+                                             "key": desig_key,
+                                             "value": desig}))
+        stats = {}
+        comps = _load_pcb_components(_write_tmp(lines, ".epcb2"), stats)
+        return [c.designator for c in comps], stats
+
+    def pair(sch_desig, pcb_desig, marker="set"):
+        sch = [rec("COMPONENT", "comp1",
+                   {"x": 10, "y": 20, "partId": "PART.1"}),
+               rec("ATTR", "a1", {"parentId": "comp1",
+                                  "key": "Designator",
+                                  "value": sch_desig})]
+        pcb = [rec("COMPONENT", "pcb1", {"x": 0, "y": 0})]
+        if marker == "set":
+            pcb.append(rec("ATTR", "pa1", {"parentId": "pcb1",
+                                           "key": "Designator",
+                                           "value": pcb_desig}))
+        result = check_pin_mapping(_write_tmp(sch, ".esch2"),
+                                   _write_tmp(pcb, ".epcb2"),
+                                   references=[])
+        cov = result["coverage"]
+        return (cov["physical_components_matched"],
+                len(result["unmatched_schematic"]),
+                len(result["unmatched_pcb"]), cov.get(key, 0),
+                cov.get(sch_key, 0))
+
+    # 合法字符串沿 _as_text strip（本站既有 strip
+    # 保留），配对 casefold 不变；合法 "None"/"123"
+    # 字面照常作位号配对。
+    assert build() == (["R1"], {})
+    assert build(desig=" R1 ") == (["R1"], {})
+    assert build(desig="r1") == (["r1"], {})
+    assert build(desig="None") == (["None"], {})
+    assert build(desig="123") == (["123"], {})
+    assert pair("R1", "R1") == (1, 0, 0, 0, 0)
+    assert pair("R1", " R1 ") == (1, 0, 0, 0, 0)
+    assert pair("R1", "r1") == (1, 0, 0, 0, 0)
+    assert pair("123", "123") == (1, 0, 0, 0, 0)
+
+    # 缺失/显式 None/""/纯空白同为未设不计数、无
+    # 位号（本就被 _as_text 统一为 None，无 str(None)
+    # 伪造可拆）。
+    assert build(marker="missing") == ([None], {})
+    for unset in (None, "", "  "):
+        assert build(desig=unset) == ([None], {}), unset
+    assert pair("R1", None, marker="missing") == (0, 1, 1, 0, 0)
+
+    # 畸形在场值：真/假均逐条计数 1、回退 None，
+    # 字面量伪造配对拆除（此前 123/0/["R1"]/1.5/[]/{}
+    # 经 str() 与同字面原理图位号配对，True/False 被
+    # 静默吞为无位号）；无同字面原理图位号时同样
+    # 计数、结果不变（unmatched/coverage-only，无
+    # 回退链）。原理图侧键不被本站触碰。
+    for bad in (123, 0, ["R1"], True, False, 1.5, [], {}):
+        assert build(desig=bad) == ([None], {key: 1}), bad
+        assert pair(str(bad), bad) == (0, 1, 1, 1, 0), bad
+    assert pair("R1", 123) == (0, 1, 1, 1, 0)
+
+    # 计数单位是被消费的 PCB COMPONENT 记录（与
+    # QF/QE 同读点），但 PCB 门与原理图侧不同：
+    # 同 id 重复 COMPONENT 在 components 字典中后写
+    # 覆盖、塌缩为一条，只消费一次计 1（原理图侧
+    # 逐个计 2）；无 x/y/partId 门，缺 x/y 照常
+    # 实例化消费；孤儿 parent 无元件消费零计数；
+    # 属性字典后写覆盖决定消费值——畸形被合法覆盖
+    # 不计数，合法被畸形覆盖计 1，两畸形只消费
+    # 最后一条计 1；body attrs 里的 Designator 从不
+    # 读取（与 DeviceName 的 body 回退不同），合法/
+    # 畸形均不消费不计数。
+    dup = [rec("COMPONENT", "pcb1", {"x": 5, "y": 5})]
+    assert build(desig=123, extra=dup) == ([None], {key: 1})
+    assert build(extra=dup) == (["R1"], {})
+    assert build(desig=123, comp_body={}) == ([None], {key: 1})
+    assert build(desig=123, parent="ghost") == ([None], {})
+    early_bad = [rec("ATTR", "pa0", {"parentId": "pcb1",
+                                     "key": "Designator", "value": 123})]
+    assert build(desig="R1", pre=early_bad) == (["R1"], {})
+    early_legal = [rec("ATTR", "pa0", {"parentId": "pcb1",
+                                       "key": "Designator",
+                                       "value": "R1"})]
+    assert build(desig=123, pre=early_legal) == ([None], {key: 1})
+    assert build(desig=0, pre=early_bad) == ([None], {key: 1})
+    assert build(marker="missing",
+                 comp_body={"x": 0, "y": 0,
+                            "attrs": {"Designator": "R9"}}) == ([None], {})
+    assert build(comp_body={"x": 0, "y": 0,
+                            "attrs": {"Designator": 123}}) == (["R1"], {})
+
+    # 同记录其余门决定值是否在场/元件是否实例化：
+    # key 畸形（PS）、parentId 畸形（QD）时值不存入，
+    # 合法空 parentId 被真值门挡下，本站均未设不另
+    # 计数；空 id 元件被 QA 丢弃不消费不计数，畸形
+    # id 只计 QA 键；head 空回退 body id 取到合法
+    # id 照常消费，body id 畸形只计 QA 键后丢弃。
+    # 各计数互不吞没、本站不双计。
+    assert build(desig=123, desig_key=123) == \
+        ([None], {"malformed_check2_pcb_attr_key_inputs": 1})
+    assert build(desig=123, parent=123) == \
+        ([None], {"malformed_check2_pcb_attr_parent_id_inputs": 1})
+    assert build(desig=123, parent="") == ([None], {})
+    assert build(desig=123, comp_id="") == ([], {})
+    assert build(desig=123, comp_id=123) == \
+        ([], {"malformed_check2_pcb_component_id_inputs": 1})
+    assert build(desig=123, comp_id="",
+                 comp_body={"id": "pcb1", "x": 0, "y": 0}) == \
+        ([None], {key: 1})
+    assert build(desig=123, comp_id="",
+                 comp_body={"id": 123}) == \
+        ([], {"malformed_check2_pcb_component_id_inputs": 1})
+
+    # 真实 fixture：2 个 PCB 元件，6 条 Designator
+    # ATTR 中仅 2 条 parent 为实例化元件（D1/R1 合法
+    # 字符串），其余 4 条是模板默认 R?/LED?/U?/?、
+    # parent 为空串被真值门挡下从不存入。被消费
+    # 合法 2 条改 123 -> 计数 2、配对 2 -> 0、两侧
+    # unmatched 5 原理图 / 2 PCB；与 None/"" 变异除
+    # 计数外逐字相同。全部 6 条改 123 仍只计 2
+    # （模板默认 parent 空串永不存入，与原理图侧
+    # 全改计 4 不同），钉住按消费而非按 ATTR 记录
+    # 计数。
+    lines = PCB.read_text(encoding="utf-8").splitlines()
+    consumed = set()
+    for line in lines:
+        head, body = _split_line(line)
+        if head.get("type") == "COMPONENT" and head.get("id"):
+            consumed.add(head.get("id"))
+    assert len(consumed) == 2, consumed
+
+    def mutate(value, scope):
+        out, hits = [], 0
+        for line in lines:
+            head, body = _split_line(line)
+            if head.get("type") == "ATTR" \
+                    and body.get("key") == "Designator" \
+                    and (scope == "all"
+                         or (body.get("parentId") in consumed
+                             and isinstance(body.get("value"), str))):
+                line = _join(head, dict(body, value=value))
+                hits += 1
+            out.append(line)
+        return out, hits
+
+    def normalized(result):
+        result = json.loads(json.dumps(result))
+        result.pop("schematic")
+        result.pop("pcb")
+        result["coverage"].pop(key, None)
+        return result
+
+    dirty_lines, hits = mutate(123, "legal-consumed")
+    assert hits == 2, hits
+    dirty_pcb = _write_tmp(dirty_lines, ".epcb2")
+    dirty = check_pin_mapping(SCHEMATIC, dirty_pcb, references=[])
+    assert dirty["coverage"][key] == 2, dirty["coverage"]
+    assert sch_key not in dirty["coverage"]
+    assert dirty["coverage"]["physical_components_matched"] == 0
+    assert len(dirty["unmatched_schematic"]) == 5
+    assert len(dirty["unmatched_pcb"]) == 2
+    clean = check_pin_mapping(SCHEMATIC, PCB, references=[])
+    assert key not in clean["coverage"]
+    assert clean["coverage"]["physical_components_matched"] == 2
+    for unset in (None, ""):
+        result = check_pin_mapping(
+            SCHEMATIC,
+            _write_tmp(mutate(unset, "legal-consumed")[0], ".epcb2"),
+            references=[])
+        assert key not in result["coverage"], unset
+        assert normalized(result) == normalized(dirty), unset
+
+    all_lines, all_hits = mutate(123, "all")
+    assert all_hits == 6, all_hits
+    all_dirty = check_pin_mapping(
+        SCHEMATIC, _write_tmp(all_lines, ".epcb2"), references=[])
+    assert all_dirty["coverage"][key] == 2, all_dirty["coverage"]
+    assert all_dirty["coverage"]["physical_components_matched"] == 0
+
+    # 同一畸形 PCB 文件同时作两参数：原理图加载器
+    # 无 partId 门下实例化 0 个元件，只计 PCB 侧 2、
+    # 原理图侧键不出现。cli check2 直通 coverage：
+    # 干净无键，畸形只带本站键计数 2。
+    same = check_pin_mapping(dirty_pcb, dirty_pcb, references=[])
+    assert same["coverage"][key] == 2, same["coverage"]
+    assert sch_key not in same["coverage"]
+    assert key not in cli.check2(str(SCHEMATIC), str(PCB))["coverage"]
+    dirty_cli = cli.check2(str(SCHEMATIC), str(dirty_pcb))["coverage"]
+    assert dirty_cli[key] == 2, dirty_cli
+    assert sch_key not in dirty_cli
 
 
 if __name__ == "__main__":
@@ -3720,4 +3936,5 @@ if __name__ == "__main__":
     test_malformed_check2_pcb_attr_parent_id_counted_not_guessed()
     test_malformed_check2_symbol_lookup_counted_not_guessed()
     test_malformed_check2_designator_counted_not_guessed()
-    print("34 check2 tests passed")
+    test_malformed_check2_pcb_designator_counted_not_guessed()
+    print("35 check2 tests passed")
