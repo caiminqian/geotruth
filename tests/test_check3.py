@@ -3063,6 +3063,195 @@ def test_malformed_check3_net_name_counted_not_guessed():
     assert out[key] == 21, out
 
 
+def test_malformed_check3_layer_type_counted_not_guessed():
+    # Round PN (queue H step 33): PCB LAYER body layerType
+    # decides copper membership (TOP/BOTTOM/SIGNAL enter
+    # copper_ids), gating POLY/POUR/FILL admission and
+    # LINE/VIA/PAD layer sets. The old
+    # str(body.get("layerType") or "") coerced silently:
+    # truthy malformed 123 -> "123", ["TOP"] -> "['TOP']",
+    # falsy malformed 0/False collapsed to "" -- the layer
+    # silently lost copper status, its POLY dropped and
+    # its LINE lost layer attribution, uncounted. No JSON
+    # non-string coerces to TOP/BOTTOM/SIGNAL, so malformed
+    # can only subtract copper, never fabricate it: this
+    # fix is disclosure-only, dirty geometry unchanged.
+    # Now, mirroring Round PL/PM: legal = string verbatim
+    # (copper iff in the existing set, exactly as today;
+    # non-copper legal types like silk are normal, no
+    # strip); None/missing unset ("", non-copper,
+    # uncounted); present-malformed (incl. 0/False)
+    # counted once per consumed PCB LAYER record on the
+    # dynamic key malformed_check3_layer_type_inputs,
+    # fallback "" (non-copper, never guessed). Counting is
+    # at the layerType read, after layer_id resolution and
+    # after the PCB-doc gate: non-PCB LAYER records are
+    # uncounted, and a record malformed in both body
+    # layerId (fallback path only; head refs pre-empt it)
+    # and layerType counts both keys once each.
+    key = "malformed_check3_layer_type_inputs"
+    missing = object()
+
+    def layer(layer_type, rid='["LAYER",1]', **over):
+        body = {}
+        if layer_type is not missing:
+            body["layerType"] = layer_type
+        body.update(over)
+        head = {"type": "LAYER"}
+        if rid is not missing:
+            head["id"] = rid
+        return (head, body)
+
+    def synth(layers, pre=()):
+        lines = [_join(head, body) for head, body in pre]
+        lines.append(_join({"type": "DOCHEAD"},
+                           {"docType": "PCB"}))
+        lines += [_join(head, body) for head, body in layers]
+        # Probe elements on layer 1: POLY admitted iff
+        # layer 1 is copper; LINE layer set likewise; VIA
+        # covers exactly the copper set.
+        lines += [
+            _join({"type": "POLY", "id": "p1"},
+                  {"netName": "NET1", "layerId": 1,
+                   "path": [[0, 0, "L", 10, 0, "L", 10, 10]]}),
+            _join({"type": "LINE", "id": "l1"},
+                  {"netName": "NET1", "layerId": 1,
+                   "startX": 0, "startY": 20, "endX": 10,
+                   "endY": 20, "width": 1}),
+            _join({"type": "VIA", "id": "v1"},
+                  {"netName": "NET1", "centerX": 30,
+                   "centerY": 30, "viaDiameter": 10}),
+        ]
+        return _write_tmp(lines)
+
+    def probe(path, stats):
+        return [(e.kind, e.layers)
+                for e in load_elements(path, stats)]
+
+    copper = [("POLY", (1,)), ("LINE", (1,)), ("VIA", (1,))]
+    non_copper = [("LINE", ()), ("VIA", ())]
+
+    # Legal copper strings verbatim: copper, uncounted.
+    for legal in ("TOP", "BOTTOM", "SIGNAL"):
+        stats = _fresh_stats()
+        assert probe(synth([layer(legal)]), stats) == copper, legal
+        assert key not in stats, (legal, stats)
+    # Legal non-copper strings verbatim (incl. "" and
+    # unstripped " TOP"): non-copper, uncounted, exactly
+    # as today.
+    for legal in ("TOP_SILK", "OUTLINE", "", " TOP", "top"):
+        stats = _fresh_stats()
+        assert probe(synth([layer(legal)]), stats) == \
+            non_copper, legal
+        assert key not in stats, (legal, stats)
+    # None/missing unset: "" non-copper, uncounted.
+    for unset in (None, missing):
+        stats = _fresh_stats()
+        assert probe(synth([layer(unset)]), stats) == \
+            non_copper, unset
+        assert key not in stats, (unset, stats)
+    # Present-malformed incl. falsy 0/False/[]: counted
+    # once, fallback "" non-copper -- geometry identical
+    # to the legal "" case, never guessed into copper.
+    for bad in (123, 0, True, False, 1.5, ["TOP"], [],
+                {"t": "TOP"}):
+        stats = _fresh_stats()
+        assert probe(synth([layer(bad)]), stats) == \
+            non_copper, bad
+        assert stats[key] == 1, (bad, stats)
+    # Duplicates count per consumed record. copper_ids
+    # only ever adds: legal TOP then malformed same id
+    # still counts the malformed record and keeps copper;
+    # malformed then legal TOP counts once and the layer
+    # becomes copper.
+    stats = _fresh_stats()
+    assert probe(synth([layer(123), layer(0)]), stats) == \
+        non_copper, stats
+    assert stats[key] == 2, stats
+    stats = _fresh_stats()
+    assert probe(synth([layer("TOP"), layer(123)]),
+                 stats) == copper, stats
+    assert stats[key] == 1, stats
+    stats = _fresh_stats()
+    assert probe(synth([layer(123), layer("TOP")]),
+                 stats) == copper, stats
+    assert stats[key] == 1, stats
+    # Non-PCB LAYER records uncounted: FOOTPRINT-doc
+    # malformed layerType is gated out before the read
+    # (fixture: 109 FOOTPRINT vs 60 PCB LAYER records).
+    stats = _fresh_stats()
+    pre = [({"type": "DOCHEAD"},
+            {"docType": "FOOTPRINT", "uuid": "fp1"}),
+           layer(123, '["LAYER",9]'),
+           layer(0, '["LAYER",10]')]
+    assert probe(synth([layer("TOP")], pre=pre), stats) == \
+        copper, stats
+    assert key not in stats, stats
+    # layerId interaction, head refs present: body
+    # layerId is not read (junk uncounted), layerType
+    # still counted; layer_id comes from the head ref.
+    stats = _fresh_stats()
+    assert probe(synth([layer(123, layerId="junk")]),
+                 stats) == non_copper, stats
+    assert stats[key] == 1, stats
+    assert "malformed_layer_id_inputs" not in stats, stats
+    # layerId interaction, fallback path (no head refs):
+    # both-malformed counts both keys once each; layer_id
+    # falls back to 0, layer 1 stays non-copper.
+    stats = _fresh_stats()
+    assert probe(synth([layer(123, rid=missing,
+                               layerId="junk")]),
+                 stats) == non_copper, stats
+    assert stats[key] == 1, stats
+    assert stats["malformed_layer_id_inputs"] == 1, stats
+    # Fallback path, legal body layerId: id resolves from
+    # the body, malformed layerType counted, non-copper;
+    # legal TOP on the same path is copper, uncounted.
+    stats = _fresh_stats()
+    assert probe(synth([layer(123, rid=missing, layerId=1)]),
+                 stats) == non_copper, stats
+    assert stats[key] == 1, stats
+    assert "malformed_layer_id_inputs" not in stats, stats
+    stats = _fresh_stats()
+    assert probe(synth([layer("TOP", rid=missing,
+                               layerId=1)]),
+                 stats) == copper, stats
+    assert key not in stats, stats
+    # Real fixture: every LAYER layerType malformed (169
+    # records = 109 FOOTPRINT + 60 PCB), but only the 60
+    # PCB-doc records are consumed and counted. Geometry
+    # identical to the layerType="" fallback mutation.
+    def mutate_types(value):
+        hits = 0
+        out = []
+        for line in _read_lines():
+            head, body = _split(line)
+            if head.get("type") == "LAYER":
+                body = dict(body, layerType=value)
+                line = _join(head, body)
+                hits += 1
+            out.append(line)
+        assert hits == 169, f"fixture LAYER count {hits}"
+        return out
+
+    stats = _fresh_stats()
+    dirty = _geometry_signature(_write_tmp(mutate_types(123)),
+                                stats)
+    assert stats[key] == 60, stats
+    assert dirty == _geometry_signature(
+        _write_tmp(mutate_types(""))), dirty
+    # cli dynamic key nonzero only, no double count (cli
+    # loads the file twice but passes stats once); clean
+    # fixture has no key.
+    from geotruth import cli
+    assert key not in cli.check3(str(FIXTURE))
+    out = cli.check3(str(synth([layer(123),
+                                layer(0, '["LAYER",2]')])))
+    assert out[key] == 2, out
+    out = cli.check3(str(_write_tmp(mutate_types(123))))
+    assert out[key] == 60, out
+
+
 def _lt4_finding(kind_a, prim_a, net_a, center_a, kind_b, prim_b, net_b,
                  center_b, clearance, disposition="foreign_net_hard"):
     return types.SimpleNamespace(detail={
@@ -3333,10 +3522,11 @@ if __name__ == "__main__":
     test_malformed_check3_padnet_component_id_counted_not_guessed()
     test_malformed_check3_padnet_pad_net_counted_not_guessed()
     test_malformed_check3_net_name_counted_not_guessed()
+    test_malformed_check3_layer_type_counted_not_guessed()
     test_foreign_lt4_clusters_group_by_shared_element_hub()
     test_foreign_lt4_hub_verdict_duplicate_outranks_single_hub()
     test_foreign_lt4_duplicate_excess_sources_split_without_dedup()
     test_foreign_lt4_clusters_zero_case_leaves_result_untouched()
     test_foreign_lt4_clusters_reproduce_saved_corpus_ledger()
     test_foreign_lt4_saved_corpus_rank_divergence_pin()
-    print("41 check3 tests passed")
+    print("42 check3 tests passed")
