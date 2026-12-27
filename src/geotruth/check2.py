@@ -95,6 +95,15 @@
   拆分以便定位到文件）并回退 ``""``（不进属性字典、不覆盖
   合法同名属性）；此前真值畸形经 ``str()`` 静默强制后永不
   命中、假值畸形被真值门跳过，位号/型号链接静默丢失。
+- 原理图 DOCHEAD ``uuid`` 形态（Round PZ 钉住）：只认字符串
+  （沿 ``_as_text`` 去首尾空白、空串视为未设）；缺失/``None``
+  视为未设不计数。在场但非字符串（含 ``0``/``False``/
+  ``[]``）不猜分桶键，只计数披露（``coverage`` 非零才带
+  ``malformed_check2_doc_uuid_inputs``）并回退 ``None``
+  （不建桶，符号型号只剩 partId 路径）；此前 ``123``/
+  ``["u1"]``/``0`` 经 ``str()`` 误连元件 ``Symbol`` 属性的
+  同字面字符串、bool 被静默吞掉，均无披露。PCB 加载器从不
+  消费 ``uuid``（死存储已删），不读不计数。
 - 不把焊盘几何图形与引用表联结；引脚功能/极性判断只使用编号、名称与网络名。
 - 两焊脚器件的两个焊盘同接同一网络时单独报 ``PIN_NET_COLLAPSE``（HARD）；
   这是网络落点本身的旁路，不依赖功能名或极性，也不会用于对称电阻
@@ -350,6 +359,51 @@ def _attr_key(value: object,
     return ""
 
 
+def _doc_uuid(value: object,
+              stats: dict[str, int] | None = None) -> str | None:
+    """原理图 DOCHEAD body ``uuid`` 严格判定（Round PZ）。
+
+    ``_load_schematic`` 把返回值作 ``symbol_models_by_doc``
+    的分桶键：同文档 ``ATTR key="Symbol"`` 的型号按此键
+    存入，元件 ``Symbol`` 属性值（``str(a.get("Symbol"))``，
+    不 strip）是 join 的另一半。此前
+    ``_as_text(body.get("uuid"))`` 对非字符串走 ``str()``
+    并 strip：真值畸形 ``123``/``["u1"]``/``0``/``1.5``/
+    ``[]``/``{}`` 落入 ``"123"``/``"['u1']"``/``"0"`` 等
+    字面桶，合法字符串 ``Symbol`` 属性同字面即可伪造
+    文档→型号 join；bool 则被 ``_as_text`` 静默吞为
+    ``None``，均无披露。现与 Round PH 同口径：只认字符串
+    （沿 ``_as_text`` 去首尾空白、空串/纯空白 -> ``None``，
+    合法带空白 uuid 仍 strip 后分桶、join 侧不 strip 的
+    既有不对称不变）；缺失/``None`` 同为未设，返回
+    ``None`` 不计数（``_as_text`` 本已统一两者）。在场但
+    非字符串的畸形值（含 ``0``/``False``/``True``）逐
+    DOCHEAD 记录计数（``malformed_check2_doc_uuid_inputs``，
+    动态键非零才出现）并回退 ``None``，不猜 uuid、不建
+    匿名桶：``""`` 桶会与空 ``Symbol`` 属性相撞伪造
+    join，``None`` 则与未设同形，后续 ``Symbol`` ATTR
+    只写 partId 路径（``symbol_models``），型号回退链
+    其余部分不变。原理图加载器不读 ``docType``、无文档
+    类型门，uuid 在 DOCHEAD 处即取用为当前文档状态，
+    故任何 doc 头（乃至其后无 ``Symbol`` ATTR、或
+    ``value`` 缺失/为空）都逐条计数，与 check3 PU 的
+    FOOTPRINT 头计数同理；重复 DOCHEAD 逐条计数、状态
+    后写覆盖，已存入的合法桶不被后写畸形头撤销。
+    ``_load_pcb_components`` 从不消费 uuid（原为死存储，
+    本轮删除）：不读不计数，与 check3 非 FOOTPRINT 文档
+    不读 uuid 同口径，故只有原理图一键、不设 PCB 键；
+    同一文件同时作两参数时只计原理图侧一次。
+    """
+    if isinstance(value, str):
+        return _as_text(value)
+    if value is None:
+        return None
+    if stats is not None:
+        stats["malformed_check2_doc_uuid_inputs"] = \
+            stats.get("malformed_check2_doc_uuid_inputs", 0) + 1
+    return None
+
+
 def _load_schematic(path: str | Path,
                     stats: dict[str, int] | None = None
                     ) -> list[_SchematicComponent]:
@@ -365,7 +419,7 @@ def _load_schematic(path: str | Path,
     for rec in iter_records(path):
         body = rec.body
         if rec.type == "DOCHEAD":
-            current_doc_uuid = _as_text(body.get("uuid"))
+            current_doc_uuid = _doc_uuid(body.get("uuid"), stats)
             continue
         if rec.type == "ATTR":
             key = _attr_key(body.get("key"), stats)
@@ -503,7 +557,8 @@ def _load_pcb_components(path: str | Path,
     for rec in iter_records(path):
         body = rec.body
         if rec.type == "DOCHEAD":
-            current_doc_uuid = _as_text(body.get("uuid"))
+            # PCB 加载器不消费 uuid（无分桶/join，Round PZ
+            # 删死存储）：不读不计数，畸形 uuid 在此无后果。
             continue
         if rec.type == "ATTR":
             # key 先于 parent/value 门读取：假值畸形（0/False/[]）
@@ -860,12 +915,14 @@ def check_pin_mapping(schematic_path: str | Path, pcb_path: str | Path,
                 source_refs.append(reference)
         reference_file = None
 
-    # 畸形输入（rotation/angle/isMirror/PAD num/两侧 ATTR key）
-    # 只计数披露、不猜：非零才进 coverage 动态键，基线逐字节
-    # 不变。PAD num 与 ATTR key 键分别由 _pad_num/_attr_key
+    # 畸形输入（rotation/angle/isMirror/PAD num/两侧 ATTR
+    # key/原理图 DOCHEAD uuid）只计数披露、不猜：非零才进
+    # coverage 动态键，基线逐字节不变。PAD num、ATTR key
+    # 与 DOCHEAD uuid 键分别由 _pad_num/_attr_key/_doc_uuid
     # 懒创建，零畸形时不出现；两侧文件各加载一次，ATTR key
     # 计数按侧拆分（原理图/PCB 各一键），同一文件作两参数时
-    # 两侧各计一次、单键内不双计。
+    # 两侧各计一次、单键内不双计；DOCHEAD uuid 只原理图侧
+    # 消费（PCB 侧不读），同一文件作两参数只计一次。
     input_stats = {
         "malformed_rotation_inputs": 0,
         "malformed_mirror_inputs": 0,
@@ -1000,7 +1057,8 @@ def check_pin_mapping(schematic_path: str | Path, pcb_path: str | Path,
             # 动态键：畸形/缺失参照形态计数，非零才出现（基线逐字节不变）。
             **{key: value for key, value in reference_stats.items()
                if value},
-            # 动态键：畸形输入计数（变换/PAD num/ATTR key），非零才出现
+            # 动态键：畸形输入计数（变换/PAD num/ATTR key/
+            # DOCHEAD uuid），非零才出现
             # （基线逐字节不变）。
             **{key: value for key, value in input_stats.items()
                if value},
