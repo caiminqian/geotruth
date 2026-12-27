@@ -1994,6 +1994,211 @@ def test_malformed_check2_attr_key_counted_not_guessed():
     assert cli.check2(str(dirty_path), str(PCB))["coverage"][key] == 233
 
 
+def test_malformed_check2_pcb_attr_key_counted_not_guessed():
+    # Round PS: PCB ATTR key 只认字符串原样（兼作属性字典键，
+    # 下游按 Designator/DeviceName 精确查表）；缺失/None 未设
+    # 不计数；在场非字符串（含 0/False/[]）逐取用记录计数
+    # （与原理图侧拆分的新键）并回退 ""，不猜键名、不覆盖
+    # 合法同名属性。
+    key = "malformed_check2_pcb_attr_key_inputs"
+    sch_key = "malformed_check2_attr_key_inputs"
+
+    def rec(type_, id_, body):
+        return _join({"type": type_, "id": id_}, body)
+
+    def attr(id_, body):
+        return rec("ATTR", id_, body)
+
+    def build(desig_key="Designator", dev_key="DeviceName", doc="PCB",
+              pre=False, desig_body=None, comp_body=None, extra=()):
+        if desig_body is None:
+            desig_body = {"parentId": "comp1", "key": desig_key,
+                          "value": "R1"}
+        if comp_body is None:
+            comp_body = {"x": 10, "y": 20}
+        first = attr("a1", desig_body)
+        lines = [first] if pre else []
+        lines.append(rec("DOCHEAD", "d1",
+                         {"docType": doc, "uuid": "doc1"}))
+        if not pre:
+            lines.append(first)
+        lines += [
+            attr("a2", {"parentId": "comp1", "key": dev_key,
+                        "value": "MODELX"}),
+            rec("COMPONENT", "comp1", comp_body),
+        ] + list(extra)
+        stats = {}
+        comp = _load_pcb_components(_write_tmp(lines, ".epcb2"), stats)[0]
+        return comp, stats.get(key, 0)
+
+    def shape(comp):
+        return comp.designator, comp.model
+
+    # 合法字符串原样精确查表：仅 Designator/DeviceName
+    # 命中，带空白/小写/近似名均不命中且不计数。
+    comp, count = build()
+    assert shape(comp) == ("R1", "MODELX") and count == 0
+    for legal in (" Designator ", "designator", "DesignatorX", "",
+                  "DeviceName"):
+        comp, count = build(desig_key=legal)
+        assert shape(comp) == (None, "MODELX"), legal
+        assert count == 0, legal
+    for legal in (" DeviceName ", "devicename", ""):
+        comp, count = build(dev_key=legal)
+        assert shape(comp) == ("R1", None), legal
+        assert count == 0, legal
+
+    # 缺失/None 未设不计数，与合法空串同形。
+    for body in ({"parentId": "comp1", "value": "R1"},
+                 {"parentId": "comp1", "key": None, "value": "R1"}):
+        comp, count = build(desig_body=body)
+        assert shape(comp) == (None, "MODELX") and count == 0
+    comp, count = build(dev_key=None)
+    assert shape(comp) == ("R1", None) and count == 0
+
+    # 畸形在场值：逐条计数 1、回退空串、链接丢失但其余不变。
+    for bad in (123, 0, True, False, 1.5, ["Designator"], [],
+                {"k": "Designator"}):
+        comp, count = build(desig_key=bad)
+        assert shape(comp) == (None, "MODELX"), bad
+        assert count == 1, bad
+    for bad in (123, ["DeviceName"], 0, False, []):
+        comp, count = build(dev_key=bad)
+        assert shape(comp) == ("R1", None), bad
+        assert count == 1, bad
+    comp, count = build(desig_key=123, dev_key=0)
+    assert shape(comp) == (None, None) and count == 2
+
+    # 消费者门不门控 key 读取：parent 缺失/空、value 缺失/
+    # None 时畸形仍计数（key 先于 parent/value 门读取，假值
+    # 畸形亦然）；PCB 侧不读 partId，带 partId 合法照常链接、
+    # 畸形照常计数。合法侧各门行为钉住。
+    for body in ({"key": 123, "value": "R1"},
+                 {"parentId": "", "key": 0, "value": "R1"},
+                 {"parentId": "comp1", "key": False},
+                 {"parentId": "comp1", "key": [], "value": None},
+                 {"parentId": "comp1", "partId": "PART.1", "key": 123,
+                  "value": "R1"}):
+        comp, count = build(desig_body=body)
+        assert comp.designator is None and count == 1, body
+    comp, count = build(desig_body={"parentId": "comp1",
+                                    "partId": "PART.1",
+                                    "key": "Designator", "value": "R1"})
+    assert shape(comp) == ("R1", "MODELX") and count == 0
+    for body in ({"key": "Designator", "value": "R1"},
+                 {"parentId": "", "key": "Designator", "value": "R1"},
+                 {"parentId": "comp1", "key": "Designator"},
+                 {"parentId": "comp1", "key": "Designator",
+                  "value": None}):
+        comp, count = build(desig_body=body)
+        assert comp.designator is None and count == 0, body
+
+    # 无文档类型门：任何 doc 头下（乃至 DOCHEAD 之前）ATTR
+    # 都被取用，合法链接、畸形计数（PCB 文件本身含 SYMBOL/
+    # FOOTPRINT 文档的 ATTR，见下方 fixture 盘点）。
+    for doc in ("SYMBOL", "FOOTPRINT", "SCH_PAGE", ""):
+        comp, count = build(doc=doc)
+        assert shape(comp) == ("R1", "MODELX") and count == 0, doc
+        comp, count = build(desig_key=123, doc=doc)
+        assert shape(comp) == (None, "MODELX") and count == 1, doc
+    comp, count = build(pre=True)
+    assert shape(comp) == ("R1", "MODELX") and count == 0
+    comp, count = build(desig_key=["Designator"], pre=True)
+    assert shape(comp) == (None, "MODELX") and count == 1
+
+    # 重复逐条计数、链接后写覆盖、畸形不撤销/不覆盖合法
+    # 属性：空串回退不进属性字典，Designator/DeviceName 均保住。
+    evil = attr("a9", {"parentId": "comp1", "key": 123, "value": "EVIL"})
+    comp, count = build(extra=[evil])
+    assert shape(comp) == ("R1", "MODELX") and count == 1
+    comp, count = build(desig_key=123, extra=[
+        attr("a9", {"parentId": "comp1", "key": "Designator",
+                    "value": "R1"})])
+    assert shape(comp) == ("R1", "MODELX") and count == 1
+    comp, count = build(desig_key=123, extra=[evil])
+    assert shape(comp) == (None, "MODELX") and count == 2
+    comp, count = build(extra=[
+        attr("a9", {"parentId": "comp1", "key": "Designator",
+                    "value": "R2"}),
+        attr("a10", {"parentId": "comp1", "key": ["DeviceName"],
+                     "value": "EVIL"})])
+    assert shape(comp) == ("R2", "MODELX") and count == 1
+
+    # COMPONENT body attrs.DeviceName 优先于 ATTR（既有行为）：
+    # body 有该键（哪怕 None）即遮蔽 ATTR；畸形 ATTR key 在
+    # 被遮蔽时仍逐条计数披露。
+    comp, count = build(comp_body={"x": 10, "y": 20,
+                                   "attrs": {"DeviceName": "BODYMODEL"}})
+    assert shape(comp) == ("R1", "BODYMODEL") and count == 0
+    comp, count = build(comp_body={"x": 10, "y": 20,
+                                   "attrs": {"DeviceName": None}})
+    assert shape(comp) == ("R1", None) and count == 0
+    comp, count = build(dev_key=123,
+                        comp_body={"x": 10, "y": 20,
+                                   "attrs": {"DeviceName": "BODYMODEL"}})
+    assert shape(comp) == ("R1", "BODYMODEL") and count == 1
+
+    # 真实 fixture：PCB2 共 29 条 ATTR（SYMBOL 16/FOOTPRINT 6/
+    # PCB 7，全部合法字符串、无 None）全部畸形 -> PCB 键计数
+    # 29 且只计一次、原理图键不出现；None/空串变异不计数；
+    # 三者输出除计数与路径外逐字相同（纯披露）。
+    lines = PCB.read_text(encoding="utf-8").splitlines()
+
+    def mutate_pcb(value):
+        out, hits = [], 0
+        for line in lines:
+            head, body = _split_line(line)
+            if head.get("type") == "ATTR":
+                line = _join(head, dict(body, key=value))
+                hits += 1
+            out.append(line)
+        assert hits == 29, hits
+        return _write_tmp(out, ".epcb2")
+
+    def normalized(result):
+        result = json.loads(json.dumps(result))
+        result.pop("pcb")
+        result["coverage"].pop(key, None)
+        return result
+
+    dirty_pcb = mutate_pcb(123)
+    dirty = check_pin_mapping(SCHEMATIC, dirty_pcb, references=[])
+    assert dirty["coverage"][key] == 29, dirty["coverage"]
+    assert sch_key not in dirty["coverage"]
+    for unset in (None, ""):
+        result = check_pin_mapping(SCHEMATIC, mutate_pcb(unset),
+                                   references=[])
+        assert key not in result["coverage"], unset
+        assert normalized(result) == normalized(dirty), unset
+
+    # 拆分键语义：两侧都畸形时各计各的（原理图 233/PCB 29）；
+    # 同一畸形 PCB 文件同时作两参数时两侧加载器各消费一次，
+    # 两键各 29、单键内不双计。
+    sch_lines = SCHEMATIC.read_text(encoding="utf-8").splitlines()
+    sch_out, sch_hits = [], 0
+    for line in sch_lines:
+        head, body = _split_line(line)
+        if head.get("type") == "ATTR":
+            line = _join(head, dict(body, key=123))
+            sch_hits += 1
+        sch_out.append(line)
+    assert sch_hits == 233, sch_hits
+    both = check_pin_mapping(_write_tmp(sch_out, ".esch2"), dirty_pcb,
+                             references=[])
+    assert both["coverage"][sch_key] == 233, both["coverage"]
+    assert both["coverage"][key] == 29, both["coverage"]
+    same = check_pin_mapping(dirty_pcb, dirty_pcb, references=[])
+    assert same["coverage"][sch_key] == 29, same["coverage"]
+    assert same["coverage"][key] == 29, same["coverage"]
+
+    # cli check2 直通 coverage：干净两键皆无，PCB 畸形只带
+    # PCB 键计数 29 不双计。
+    clean = cli.check2(str(SCHEMATIC), str(PCB))["coverage"]
+    assert key not in clean and sch_key not in clean
+    dirty_cli = cli.check2(str(SCHEMATIC), str(dirty_pcb))["coverage"]
+    assert dirty_cli[key] == 29 and sch_key not in dirty_cli
+
+
 if __name__ == "__main__":
     test_baseline_is_handoff_clean()
     test_duplicate_designator_is_reported_not_silently_skipped()
@@ -2021,4 +2226,5 @@ if __name__ == "__main__":
     test_malformed_pcb_transform_inputs_counted_not_guessed()
     test_malformed_check2_pad_num_counted_not_guessed()
     test_malformed_check2_attr_key_counted_not_guessed()
-    print("26 check2 tests passed")
+    test_malformed_check2_pcb_attr_key_counted_not_guessed()
+    print("27 check2 tests passed")
