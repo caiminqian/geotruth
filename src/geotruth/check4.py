@@ -541,6 +541,13 @@ class PcbModel:
     # center 仅在记录实际入模（holeDiameter 合法 >0）时计数。
     malformed_check4_via_center_inputs: int = 0
     malformed_check4_via_hole_inputs: int = 0
+    # 畸形 LINE 字段计数（Round OP，queue H seed step 9）：PCB
+    # LINE startX/startY/endX/endY 与 width 畸形时计数披露、
+    # 回退既有默认 0.0。入模门控是键齐全（layerId+四端点），
+    # 不是字段值：畸形值回退后记录仍入模，故只计实际入模
+    # 记录（缺键墓碑不计），无 VIA holeDiameter 式丢弃例外。
+    malformed_check4_line_endpoint_inputs: int = 0
+    malformed_check4_line_width_inputs: int = 0
     # 单环弧边源浇铜精确面积/周长/质心（Round NK/NL，只披露）。
     arc_pour_probes: list[ArcPourProbe] = field(default_factory=list)
 
@@ -827,6 +834,35 @@ def _via_hole(value: object,
         value, stats, "malformed_check4_via_hole_inputs")
 
 
+def _line_endpoint(value: object,
+                   stats: dict[str, int] | None = None) -> float:
+    """LINE 端点 startX/startY/endX/endY 严格判定（Round OP）。
+
+    此前走 ``_float`` 静默回退：``"1000"`` 被当 1000、``True`` 被当
+    1、垃圾值静默变 0，均无披露。计数键独立
+    （``malformed_check4_line_endpoint_inputs``，按坐标逐个计）；
+    回退值仍为既有默认 0.0，``None`` 视为未设不计数。仅在
+    layerId+四端点键齐全、记录实际入模时调用。
+    """
+    return _transform_angle(
+        value, stats, "malformed_check4_line_endpoint_inputs")
+
+
+def _line_width(value: object,
+                stats: dict[str, int] | None = None) -> float:
+    """LINE 线宽 width 严格判定（Round OP）。
+
+    此前走 ``_float`` 静默回退：``"1000"`` 被当 1000、``True`` 被当
+    1、垃圾值静默变 0，均无披露。计数键独立
+    （``malformed_check4_line_width_inputs``，按字段计）；回退值
+    仍为既有默认 0.0，``None``（含键缺失）视为未设不计数。
+    width 不是入模门控：畸形回退 0.0 后记录仍入模，只计实际
+    入模记录。
+    """
+    return _transform_angle(
+        value, stats, "malformed_check4_line_width_inputs")
+
+
 def _transform_mirror(value: object,
                       stats: dict[str, int] | None = None) -> bool:
     """镜像只认 JSON 布尔 ``true``（与参照表严格 bool 同口径）。
@@ -1096,6 +1132,8 @@ def load_pcb(path: str | Path) -> PcbModel:
         "malformed_check4_position_inputs": 0,
         "malformed_check4_via_center_inputs": 0,
         "malformed_check4_via_hole_inputs": 0,
+        "malformed_check4_line_endpoint_inputs": 0,
+        "malformed_check4_line_width_inputs": 0,
     }
     designator_attrs: dict[str, str] = {}
     layers: dict[str, dict[str, str]] = {}
@@ -1205,14 +1243,19 @@ def load_pcb(path: str | Path) -> PcbModel:
                     layer_id=str(body.get("layerId")),
                     net=str(body.get("netName") or ""),
                     start_mm=(
-                        _float(body.get("startX")) * 0.0254,
-                        _float(body.get("startY")) * 0.0254,
+                        _line_endpoint(body.get("startX"),
+                                       transform_stats) * 0.0254,
+                        _line_endpoint(body.get("startY"),
+                                       transform_stats) * 0.0254,
                     ),
                     end_mm=(
-                        _float(body.get("endX")) * 0.0254,
-                        _float(body.get("endY")) * 0.0254,
+                        _line_endpoint(body.get("endX"),
+                                       transform_stats) * 0.0254,
+                        _line_endpoint(body.get("endY"),
+                                       transform_stats) * 0.0254,
                     ),
-                    width_mm=_float(body.get("width")) * 0.0254,
+                    width_mm=_line_width(body.get("width"),
+                                         transform_stats) * 0.0254,
                 )
             )
             continue
@@ -1365,6 +1408,10 @@ def load_pcb(path: str | Path) -> PcbModel:
             transform_stats["malformed_check4_via_center_inputs"]),
         malformed_check4_via_hole_inputs=(
             transform_stats["malformed_check4_via_hole_inputs"]),
+        malformed_check4_line_endpoint_inputs=(
+            transform_stats["malformed_check4_line_endpoint_inputs"]),
+        malformed_check4_line_width_inputs=(
+            transform_stats["malformed_check4_line_width_inputs"]),
         arc_pour_probes=arc_pour_probes,
     )
 # ---------------------------------------------------------------------------
@@ -4315,7 +4362,9 @@ def _coverage(package: dict, bom_info: dict | None,
             malformed_check4_pad_hole_inputs: int = 0,
             malformed_check4_position_inputs: int = 0,
             malformed_check4_via_center_inputs: int = 0,
-            malformed_check4_via_hole_inputs: int = 0) -> dict[str, object]:
+            malformed_check4_via_hole_inputs: int = 0,
+            malformed_check4_line_endpoint_inputs: int = 0,
+            malformed_check4_line_width_inputs: int = 0) -> dict[str, object]:
     coverage: dict[str, object] = {
         "bom": "by Designator set" if bom_info is not None else "not present",
         "pick_and_place": "by Designator set + Mid X/Mid Y" if pnp_info is not None else "not present",
@@ -4653,6 +4702,13 @@ def _coverage(package: dict, bom_info: dict | None,
     if malformed_check4_via_hole_inputs:
         coverage["malformed_check4_via_hole_inputs"] = (
             malformed_check4_via_hole_inputs)
+    # 畸形 LINE 字段（Round OP）：同上，非零才出现。
+    if malformed_check4_line_endpoint_inputs:
+        coverage["malformed_check4_line_endpoint_inputs"] = (
+            malformed_check4_line_endpoint_inputs)
+    if malformed_check4_line_width_inputs:
+        coverage["malformed_check4_line_width_inputs"] = (
+            malformed_check4_line_width_inputs)
     return coverage
 
 
@@ -5373,6 +5429,10 @@ def check_production(
                 model.malformed_check4_via_center_inputs),
             malformed_check4_via_hole_inputs=(
                 model.malformed_check4_via_hole_inputs),
+            malformed_check4_line_endpoint_inputs=(
+                model.malformed_check4_line_endpoint_inputs),
+            malformed_check4_line_width_inputs=(
+                model.malformed_check4_line_width_inputs),
         ),
         "not_covered": not_covered,
         "summary": summary,
