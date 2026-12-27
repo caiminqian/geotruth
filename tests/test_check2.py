@@ -4493,6 +4493,285 @@ def test_malformed_check2_pin_number_counted_not_guessed():
     assert dirty_cli[key] == 6, dirty_cli
 
 
+def test_malformed_check2_pin_name_counted_not_guessed():
+    # Round QK: 原理图 Pin Name 属性值在引脚构造遍
+    # 只认字符串（沿 _as_text strip、空串/纯空白 ->
+    # None，合法字符串除既有 strip 外逐字保留）；值
+    # 与 Pin Number 同取 pin_attrs[(partId, pin_id)]
+    # 桶、无桶才回退 attrs[pin_id]（桶在场整桶优先
+    # 遮蔽 attrs）；键缺失/显式 None/""/纯空白未设
+    # 不计数；在场非字符串（含 0/False/[] 与此前被
+    # _as_text 静默吞为无名称的 bool）逐原始 PIN
+    # 构造读点计数并回退 None 无名称，不猜名称：
+    # 功能不一致判定跳过、极性角色落参照期望名称
+    # （静默化方向）。
+    key = "malformed_check2_pin_name_inputs"
+
+    def rec(type_, id_, body):
+        return _join({"type": type_, "id": id_}, body)
+
+    comp = rec("COMPONENT", "c1",
+               {"x": 0, "y": 0, "partId": "PART.1",
+                "rotation": 0, "isMirror": False})
+    comp2 = rec("COMPONENT", "c2",
+                {"x": 10, "y": 0, "partId": "PART.1",
+                 "rotation": 0, "isMirror": False})
+    pin = rec("PIN", "p1", {"x": 0, "y": 0, "partId": "PART.1"})
+
+    def attr(attr_key, value, parent="p1", part="PART.1",
+             marker="set"):
+        body = {"parentId": parent, "key": attr_key}
+        if marker != "no_part":
+            body["partId"] = part
+        if marker != "missing":
+            body["value"] = value
+        if marker == "no_parent":
+            del body["parentId"]
+        return rec("ATTR", "a1", body)
+
+    def name(value, **kw):
+        return attr("Pin Name", value, **kw)
+
+    def build(records, comps=(comp,), pins=(pin,)):
+        stats = {}
+        loaded = _load_schematic(
+            _write_tmp(list(comps) + list(pins) + list(records),
+                       ".esch2"), stats)
+        return ([[(p.number, p.name) for p in c.pins]
+                 for c in loaded], stats)
+
+    # 合法字符串：除既有 strip 外逐字保留（"0"/"None"
+    # 是普通名称），原行为逐字节不变。
+    assert build([name("A")]) == ([[(None, "A")]], {})
+    assert build([name(" A ")]) == ([[(None, "A")]], {})
+    assert build([name("0")]) == ([[(None, "0")]], {})
+    assert build([name("None")]) == ([[(None, "None")]], {})
+
+    # 未设（pin_attrs 桶内）：无 ATTR、value 缺失/显式
+    # None/""/纯空白同归无名称不计数（ATTR 分支原样
+    # 存入、连 None 也建桶）。
+    assert build([]) == ([[(None, None)]], {})
+    assert build([name(None, marker="missing")]) == \
+        ([[(None, None)]], {})
+    for unset in (None, "", "   "):
+        assert build([name(unset)]) == ([[(None, None)]], {}), unset
+
+    # 在场畸形（pin_attrs 桶内）：真/假均计数 1、无
+    # 名称（此前 2/["A"]/0/[]/1.5/{} 经 str() 变字面
+    # 名称参与功能/极性匹配，True/False 被静默吞掉）。
+    for bad in (2, ["A"], 0, [], True, False, 1.5, {}):
+        assert build([name(bad)]) == ([[(None, None)]], {key: 1}), bad
+
+    # attrs 回退来源（ATTR 无 partId、不建桶）：合法/
+    # 未设/畸形同口径（attrs 不存 None、存 "" 与假值
+    # 畸形原样）。
+    assert build([name("B", marker="no_part")]) == \
+        ([[(None, "B")]], {})
+    for unset in (None, "", "   "):
+        assert build([name(unset, marker="no_part")]) == \
+            ([[(None, None)]], {}), unset
+    for bad in (7, 0, [], False, True):
+        assert build([name(bad, marker="no_part")]) == \
+            ([[(None, None)]], {key: 1}), bad
+
+    # 来源选择：桶在场整桶优先、attrs 被遮蔽——桶内
+    # 只有 Pin Number 时 attrs 合法/畸形名称均被遮蔽
+    # 为未设；桶内畸形/None/缺失遮蔽 attrs 合法（不
+    # 回退另一来源）；桶内合法遮蔽 attrs 畸形（畸形
+    # 不计数）。
+    assert build([attr("Pin Number", "1"),
+                  name("B", marker="no_part")]) == \
+        ([[("1", None)]], {})
+    assert build([attr("Pin Number", "1"),
+                  name(7, marker="no_part")]) == \
+        ([[("1", None)]], {})
+    assert build([name(2), name("B", marker="no_part")]) == \
+        ([[(None, None)]], {key: 1})
+    assert build([name(None), name("B", marker="no_part")]) == \
+        ([[(None, None)]], {})
+    assert build([name(None, marker="missing"),
+                  name("B", marker="no_part")]) == \
+        ([[(None, None)]], {})
+    assert build([name("A"), name(7, marker="no_part")]) == \
+        ([[(None, "A")]], {})
+
+    # 覆盖语义：只判被选来源最终值——畸形被后写合法
+    # 覆盖不计数，合法被后写畸形覆盖计数 1，两条畸形
+    # 只剩最终值计 1（读点在 ATTR 摄入之后）；合法被
+    # 后写 None/"" 覆盖为未设不计数。
+    assert build([name(3), name("A")]) == ([[(None, "A")]], {})
+    assert build([name("A"), name(3)]) == \
+        ([[(None, None)]], {key: 1})
+    assert build([name(2), name(0)]) == ([[(None, None)]], {key: 1})
+    assert build([name("A"), name(None)]) == ([[(None, None)]], {})
+    assert build([name("A"), name("")]) == ([[(None, None)]], {})
+
+    # 与编号独立判定：编号未设时畸形名称照常计数；
+    # 编号畸形（QJ 键）时名称照常读、照常计数，两键
+    # 各 1；编号合法时畸形名称计数、编号保留。无编号
+    # 引脚不进功能/极性匹配，计数仍按构造读点。
+    assert build([name(2)]) == ([[(None, None)]], {key: 1})
+    assert build([attr("Pin Number", 9), name(2)]) == \
+        ([[(None, None)]],
+         {key: 1, "malformed_check2_pin_number_inputs": 1})
+    assert build([attr("Pin Number", "1"), name(2)]) == \
+        ([[("1", None)]], {key: 1})
+
+    # 计数单位是原始 PIN 构造读点（QJ 先例）：同
+    # partId 两实例拷贝引脚不重计；无元件实例化的
+    # 孤儿 partId 引脚照常计数；重复 PIN 记录逐条
+    # 构造逐条计数。
+    assert build([name(2)], comps=(comp, comp2)) == \
+        ([[(None, None)], [(None, None)]], {key: 1})
+    assert build([name(2)], comps=()) == ([], {key: 1})
+    assert build([name(2)], pins=(pin, pin)) == \
+        ([[(None, None), (None, None)]], {key: 2})
+
+    # PIN 门：无 x/y、partId 缺失/假值时不构造、值
+    # 不读不计数；partId 真值畸形 123 的 str() 键强制
+    # 转换延后（PIN/ATTR/COMPONENT 同经 str() 仍命中
+    # 桶与实例化），value 独立判定照常计数；ATTR
+    # partId 123 桶键不命中时同记录双写的 attrs 副本
+    # 被消费，畸形照常计数、合法照常采用。
+    assert build([name(2)],
+                 pins=(rec("PIN", "p1", {"partId": "PART.1"}),)) == \
+        ([[]], {})
+    assert build([name(2)],
+                 pins=(rec("PIN", "p1", {"x": 0, "y": 0}),)) == \
+        ([[]], {})
+    for bad_part in (0, False, [], ""):
+        assert build([name(2, part=bad_part)],
+                     pins=(rec("PIN", "p1",
+                               {"x": 0, "y": 0,
+                                "partId": bad_part}),)) == \
+            ([[]], {}), bad_part
+    pin123 = rec("PIN", "p1", {"x": 0, "y": 0, "partId": 123})
+    comp123 = rec("COMPONENT", "c1",
+                  {"x": 0, "y": 0, "partId": 123,
+                   "rotation": 0, "isMirror": False})
+    assert build([name(2, part=123)], comps=(comp123,),
+                 pins=(pin123,)) == ([[(None, None)]], {key: 1})
+    assert build([name(2, part="123")], comps=(comp123,),
+                 pins=(pin123,)) == ([[(None, None)]], {key: 1})
+    assert build([name(2, part=123)]) == \
+        ([[(None, None)]], {key: 1})
+    assert build([name("B", part=123)]) == ([[(None, "B")]], {})
+
+    # key/parent 门：key 畸形（PR）不等于 Pin Name
+    # 不计数；parent 畸形（QC）/缺失时两来源都不存入
+    # 不计数；parent "" 只进 pin_attrs 空 parent 桶，
+    # 非空 id 引脚不消费不计数、空 id 引脚消费计数
+    # （QB 活桶）。
+    assert build([attr(123, 2)]) == \
+        ([[(None, None)]],
+         {"malformed_check2_attr_key_inputs": 1})
+    assert build([name(2, parent=123)]) == \
+        ([[(None, None)]],
+         {"malformed_check2_attr_parent_id_inputs": 1})
+    assert build([name(2, marker="no_parent")]) == \
+        ([[(None, None)]], {})
+    assert build([name(2, parent="")]) == ([[(None, None)]], {})
+    empty_pin = rec("PIN", "", {"x": 0, "y": 0, "partId": "PART.1"})
+    assert build([name(2, parent="")], pins=(empty_pin,)) == \
+        ([[(None, None)]], {key: 1})
+    assert build([name("A", parent="")], pins=(empty_pin,)) == \
+        ([[(None, "A")]], {})
+
+    # 真实 fixture：6 条 Pin Name ATTR（全带 partId、
+    # 合法字符串）对应 6 条原始 PIN；pid 部件被 3 个
+    # 元件实例化、引脚拷贝共 10 份。6 条全改 int 2 ->
+    # 计数 6（按原始 PIN、非实例拷贝 10），名称拆除
+    # 为无名称，matched 仍 2，与 None/"" 变异除计数外
+    # 逐字相同；改 ["A"] 同口径。同一畸形文件同时作
+    # 两参数时 PCB 加载器不读此值，只计原理图侧 6。
+    # cli check2 直通 coverage：干净无键，畸形带键 6。
+    lines = SCHEMATIC.read_text(encoding="utf-8").splitlines()
+
+    def mutate(value, old=None, part=None):
+        out, hits = [], 0
+        for line in lines:
+            head, body = _split_line(line)
+            if head.get("type") == "ATTR" \
+                    and body.get("key") == "Pin Name" \
+                    and (old is None or body.get("value") == old) \
+                    and (part is None or body.get("partId") == part):
+                line = _join(head, dict(body, value=value))
+                hits += 1
+            out.append(line)
+        return out, hits
+
+    def normalized(result):
+        result = json.loads(json.dumps(result))
+        result.pop("schematic")
+        result.pop("pcb")
+        result["coverage"].pop(key, None)
+        return result
+
+    dirty_lines, hits = mutate(2)
+    assert hits == 6, hits
+    dirty_sch = _write_tmp(dirty_lines, ".esch2")
+    dirty = check_pin_mapping(dirty_sch, PCB, references=[])
+    assert dirty["coverage"][key] == 6, dirty["coverage"]
+    assert dirty["coverage"]["physical_components_matched"] == 2
+    clean = check_pin_mapping(SCHEMATIC, PCB, references=[])
+    assert key not in clean["coverage"]
+    assert clean["coverage"]["physical_components_matched"] == 2
+    for unset in (None, "", ["A"]):
+        result = check_pin_mapping(
+            _write_tmp(mutate(unset)[0], ".esch2"),
+            PCB, references=[])
+        if isinstance(unset, list):
+            assert result["coverage"][key] == 6, result["coverage"]
+        else:
+            assert key not in result["coverage"], unset
+        assert normalized(result) == normalized(dirty), unset
+
+    same = check_pin_mapping(dirty_sch, dirty_sch, references=[])
+    assert same["coverage"][key] == 6, same["coverage"]
+
+    assert key not in cli.check2(str(SCHEMATIC), str(PCB))["coverage"]
+    dirty_cli = cli.check2(str(dirty_sch), str(PCB))["coverage"]
+    assert dirty_cli[key] == 6, dirty_cli
+
+    # 后果方向（静默化）：D1 引脚 1 名称 A 改畸形 2 /
+    # ["A"] 此前经 str() 变 "2"/"['A']" 对期望 A 报
+    # PIN_FUNCTION_MISMATCH，拆除后 symbol_name 为空、
+    # 判定跳过、无错误发现，只带计数 1，与改 None
+    # 除计数外逐字相同。
+    for bad in (2, ["A"]):
+        result = check_pin_mapping(
+            _write_tmp(mutate(bad, old="A", part=D1_PART_ID)[0],
+                       ".esch2"), PCB)
+        assert result["coverage"][key] == 1, result["coverage"]
+        assert _error_kinds(result) == [], result["findings"]
+    unset_result = check_pin_mapping(
+        _write_tmp(mutate(None, old="A", part=D1_PART_ID)[0],
+                   ".esch2"), PCB)
+    assert key not in unset_result["coverage"]
+    assert normalized(unset_result) == normalized(result)
+
+    # 极性角色抢占：参照角色键含字面量 "2"（anode）
+    # 时，合法名称 "2" 在 D1 引脚 2（期望 K、焊盘
+    # GND）报功能不一致 + 极性可疑；畸形 2 拆除后
+    # 角色落参照期望 K（cathode、GND 相符），两发现
+    # 均消失，只带计数 1。
+    refs = [{"model": "KT-0603R", "pins": {"1": "A", "2": "K"},
+             "polarity_sensitive": True,
+             "polarity_roles": {"A": "anode", "K": "cathode",
+                                "2": "anode"}},
+            _R1_REFERENCE]
+    legal = check_pin_mapping(
+        _write_tmp(mutate("2", old="K", part=D1_PART_ID)[0],
+                   ".esch2"), PCB, references=refs)
+    assert _error_kinds(legal) == ["PIN_FUNCTION_MISMATCH",
+                                   "POLARITY_NET_SUSPECT"], legal
+    dismantled = check_pin_mapping(
+        _write_tmp(mutate(2, old="K", part=D1_PART_ID)[0],
+                   ".esch2"), PCB, references=refs)
+    assert dismantled["coverage"][key] == 1, dismantled["coverage"]
+    assert _error_kinds(dismantled) == [], dismantled["findings"]
+
+
 if __name__ == "__main__":
     test_baseline_is_handoff_clean()
     test_duplicate_designator_is_reported_not_silently_skipped()
@@ -4532,4 +4811,5 @@ if __name__ == "__main__":
     test_malformed_check2_global_net_name_counted_not_guessed()
     test_malformed_check2_symbol_model_counted_not_guessed()
     test_malformed_check2_pin_number_counted_not_guessed()
-    print("38 check2 tests passed")
+    test_malformed_check2_pin_name_counted_not_guessed()
+    print("39 check2 tests passed")
