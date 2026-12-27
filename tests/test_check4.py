@@ -9,6 +9,7 @@
 逐个调用 test_* 函数。
 """
 
+import json
 import shutil
 import sys
 import tempfile
@@ -17,7 +18,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
-from geotruth.check4 import check_production, DEFAULT_TOLERANCE_MM
+from geotruth.check4 import check_production, load_pcb, DEFAULT_TOLERANCE_MM
 from geotruth import cli
 from geotruth.report_html import normalize_level
 
@@ -1519,6 +1520,77 @@ def test_cli_check4_baseline_and_usage():
     assert result["tolerance_mm"] == DEFAULT_TOLERANCE_MM
     assert cli.main(["check4"]) == 2
     assert cli.main(["check4", str(PRODUCTION), str(PCB), "--tolerance", "abc"]) == 2
+
+
+def test_malformed_check4_pad_fields_counted_not_guessed():
+    # Round OM（queue H seed step 6）：check4 load_pcb 的 PAD
+    # centerX/centerY、defaultPad width/height、hole width/height
+    # 此前走 _float 静默回退，"1000" 被当 1000、True 被当 1、垃圾值
+    # 静默变 0，均无披露。现严格判定、计数键带 check4 前缀与
+    # check3 分开、按字段逐个计；回退仍为既有默认 0.0，None 视为
+    # 未设不计数；合法值几何不变。
+    keys = ("malformed_check4_pad_center_inputs",
+            "malformed_check4_pad_size_inputs",
+            "malformed_check4_pad_hole_inputs")
+
+    def mutate(value, strip_id=False, hole_value=...):
+        hits = 0
+        out = []
+        for line in PCB.read_text(encoding="utf-8").splitlines():
+            if "||" in line:
+                head_s, body_s = line.split("||", 1)
+                try:
+                    head = json.loads(head_s)
+                    body = json.loads(body_s.rstrip("|"))
+                except ValueError:
+                    head, body = {}, {}
+                if head.get("type") == "PAD":
+                    hits += 1
+                    body = dict(body)
+                    body["centerX"] = value
+                    body["centerY"] = value
+                    default_pad = dict(body.get("defaultPad") or {})
+                    default_pad["width"] = value
+                    default_pad["height"] = value
+                    body["defaultPad"] = default_pad
+                    body["hole"] = ({"width": value, "height": value}
+                                    if hole_value is ... else hole_value)
+                    if strip_id:
+                        head = {k: v for k, v in head.items() if k != "id"}
+                        body.pop("id", None)
+                    line = json.dumps(head) + "||" + json.dumps(body) + "|"
+            out.append(line)
+        assert hits == 4, f"fixture 中 PAD 数应为 4，实际 {hits}"
+        path = Path(tempfile.mkdtemp(prefix="geotruth-check4-")) / "mut.epcb2"
+        path.write_text("\n".join(out), encoding="utf-8")
+        return path
+
+    def signature(model):
+        return [(p.center_mil, p.width_mm, p.height_mm,
+                 p.hole_diameter_mm) for p in model.pads]
+
+    zero = load_pcb(mutate(0))
+    assert all(getattr(zero, k) == 0 for k in keys)
+    for bad in ("1000", True, "junk", float("nan")):
+        model = load_pcb(mutate(bad))
+        assert signature(model) == signature(zero), bad
+        # 4 个 PAD × 每族两字段 = 8。
+        assert [getattr(model, k) for k in keys] == [8, 8, 8], (bad, model)
+    # None 视为未设：不计数，几何同合法零值。
+    model = load_pcb(mutate(None))
+    assert signature(model) == signature(zero)
+    assert [getattr(model, k) for k in keys] == [0, 0, 0], model
+    # 无 pad_id 的 PAD 不进 pads_raw，不计数；hole 非 dict 时
+    # hole 字段不读、不计数（中心/外形仍计）。
+    model = load_pcb(mutate("junk", strip_id=True))
+    assert [getattr(model, k) for k in keys] == [0, 0, 0], model
+    model = load_pcb(mutate("junk", hole_value="junk"))
+    assert [getattr(model, k) for k in keys] == [8, 8, 0], model
+    # coverage 非零才出现三键；干净输入无此键。
+    clean = check_production(str(PRODUCTION), str(PCB))
+    assert all(k not in clean["coverage"] for k in keys), clean["coverage"]
+    dirty = check_production(str(PRODUCTION), str(mutate("1000")))
+    assert [dirty["coverage"][k] for k in keys] == [8, 8, 8], dirty["coverage"]
 
 
 if __name__ == "__main__":
