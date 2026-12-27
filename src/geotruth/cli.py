@@ -44,7 +44,8 @@ def _add_malformed_transform_keys(result: dict,
     # 零畸形输出与严格化前逐字节一致。
     for key in ("malformed_rotation_inputs", "malformed_mirror_inputs",
                 "malformed_pad_angle_inputs",
-                "malformed_position_inputs"):
+                "malformed_position_inputs",
+                "malformed_pad_center_inputs"):
         if stats.get(key):
             result[key] = stats[key]
     return result
@@ -80,7 +81,8 @@ def check3(path: str, min_spacing: float = DEFAULT_MIN_SPACING,
     p = Path(path)
     stats = {"malformed_rotation_inputs": 0, "malformed_mirror_inputs": 0,
              "malformed_pad_angle_inputs": 0,
-             "malformed_position_inputs": 0}
+             "malformed_position_inputs": 0,
+             "malformed_pad_center_inputs": 0}
     elements = load_elements(p)
     # stats 只传 check_spacing 一处：本函数对同一文件加载两次，
     # 两处都传会把同一畸形值双计。
