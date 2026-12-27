@@ -3462,6 +3462,240 @@ def test_malformed_check4_attr_parent_id_counted_not_guessed():
         set_r1_parent(123)))["coverage"][key] == 1
 
 
+def test_malformed_check4_pad_net_component_id_counted_not_guessed():
+    # Round PA: PAD_NET head-id component segment
+    # parts[1] is the pad link's component join key. A
+    # malformed non-string segment previously str()-
+    # coerced silently into a distinct component (123 ->
+    # "123", potentially false-joining that component;
+    # no or "" here, so 0/False/[]/None became
+    # "0"/"False"/"[]"/"None"). Now counted once per
+    # consumed PAD_NET record (PCB doc, head id >= 4
+    # parts), fallback "" -- link attaches to no
+    # component, pad dropped. None segment is unset,
+    # uncounted ("None" was a str() artifact).
+    key = "malformed_check4_pad_net_component_id_inputs"
+    lines = PCB.read_text(encoding="utf-8").splitlines()
+
+    def build(mutate_parts):
+        out = []
+        for line in lines:
+            if "||" in line:
+                head_s, body_s = line.split("||", 1)
+                try:
+                    head = json.loads(head_s)
+                    body = json.loads(body_s.rstrip("|"))
+                except ValueError:
+                    head, body = {}, {}
+                if head.get("type") == "PAD_NET":
+                    parts = json.loads(head["id"])
+                    mutate_parts(parts, body)
+                    head = dict(head)
+                    head["id"] = json.dumps(parts)
+                    line = (json.dumps(head) + "||"
+                            + json.dumps(body) + "|")
+            out.append(line)
+        path = (Path(tempfile.mkdtemp(prefix="geotruth-check4-"))
+                / "mut.epcb2")
+        path.write_text("\n".join(out), encoding="utf-8")
+        return path
+
+    def set_gnd_seg(value):
+        # GND record is D1 pad "2" (pad e15).
+        def mutate(parts, body):
+            if body.get("padNet") == "GND":
+                parts[1] = value
+        return build(mutate)
+
+    def state(model):
+        return (sorted(c.designator
+                       for c in model.components.values()),
+                sorted((pad.designator, pad.number, pad.net)
+                       for pad in model.pads))
+
+    # Fixture: 4 PAD_NET records, all string component
+    # segments, 4 pads. Base count 0.
+    base = load_pcb(PCB)
+    assert base.malformed_check4_pad_net_component_id_inputs == 0
+    assert state(base) == (
+        ["D1", "R1"],
+        [("D1", "1", "$1N1"), ("D1", "2", "GND"),
+         ("R1", "1", "VCC"), ("R1", "2", "$1N1")])
+
+    # Legal non-matching segment verbatim, uncounted:
+    # link joins no component, D1 pad "2" drops.
+    model = load_pcb(set_gnd_seg("ghost"))
+    assert model.malformed_check4_pad_net_component_id_inputs == 0
+    assert state(model) == (
+        ["D1", "R1"],
+        [("D1", "1", "$1N1"), ("R1", "1", "VCC"),
+         ("R1", "2", "$1N1")])
+
+    # ""/None are unset, uncounted, identical dropped
+    # state. Reference for malformed.
+    unset = None
+    for value in ("", None):
+        model = load_pcb(set_gnd_seg(value))
+        assert model.malformed_check4_pad_net_component_id_inputs == 0, value
+        assert state(model)[1] == [
+            ("D1", "1", "$1N1"), ("R1", "1", "VCC"),
+            ("R1", "2", "$1N1")], value
+        if unset is None:
+            unset = model
+        assert state(model) == state(unset), value
+
+    # Malformed segment on the GND record: counted
+    # once, fallback "", state identical to unset (no
+    # distinct/false component).
+    for bad in (123, True, 1.5, ["comp1"], {"x": 1},
+                float("nan"), 0, False, []):
+        model = load_pcb(set_gnd_seg(bad))
+        assert model.malformed_check4_pad_net_component_id_inputs == 1, bad
+        assert state(model) == state(unset), bad
+
+    # Per-record counting: all 4 consumed PAD_NET
+    # records malformed counts 4, no pads (components
+    # themselves still join their designators).
+    def all_bad(parts, body):
+        parts[1] = 123
+    model = load_pcb(build(all_bad))
+    assert model.malformed_check4_pad_net_component_id_inputs == 4
+    assert state(model) == (["D1", "R1"], [])
+
+    def synth(records):
+        path = (Path(tempfile.mkdtemp(prefix="geotruth-check4-"))
+                / "synth.epcb2")
+        path.write_text("\n".join(
+            json.dumps(head) + "||" + json.dumps(body) + "|"
+            for head, body in records), encoding="utf-8")
+        return load_pcb(path)
+
+    def pad_net_rec(seg, pad_net="GND", head_id=None):
+        if head_id is None:
+            head_id = json.dumps(["PAD_NET", seg, "1", "pad1"])
+        head = {"type": "PAD_NET"}
+        if head_id is not False:
+            head["id"] = head_id
+        return (head, {"padNet": pad_net})
+
+    def board(pad_net_records, comp_id="comp1",
+              doc_type="PCB"):
+        return synth([
+            ({"type": "DOCHEAD"}, {"docType": doc_type}),
+            ({"type": "COMPONENT", "id": comp_id},
+             {"x": 0, "y": 0}),
+            ({"type": "ATTR"},
+             {"key": "Designator", "parentId": comp_id,
+              "value": "R1"}),
+            ({"type": "PAD", "id": "pad1"},
+             {"num": "1", "centerX": 0, "centerY": 0,
+              "defaultPad": {"width": 10, "height": 10},
+              "layerId": 1}),
+        ] + pad_net_records)
+
+    # Synthetic legal/unset/malformed on a linked pad.
+    model = board([pad_net_rec("comp1")])
+    assert state(model) == (["R1"], [("R1", "1", "GND")])
+    assert model.malformed_check4_pad_net_component_id_inputs == 0
+    for value in ("ghost", "", None):
+        model = board([pad_net_rec(value)])
+        assert state(model) == (["R1"], []), value
+        assert model.malformed_check4_pad_net_component_id_inputs == 0, value
+    for bad in (123, ["comp1"], True, 0, False, []):
+        model = board([pad_net_rec(bad)])
+        assert state(model) == (["R1"], []), bad
+        assert model.malformed_check4_pad_net_component_id_inputs == 1, bad
+
+    # False-join pinned: component id "123" joins a
+    # legal string segment "123", but an int segment
+    # 123 no longer coerces into it -- counted, no pad.
+    # True/0 vs "True"/"0" likewise.
+    model = board([pad_net_rec("123")], comp_id="123")
+    assert state(model) == (["R1"], [("R1", "1", "GND")])
+    assert model.malformed_check4_pad_net_component_id_inputs == 0
+    for comp_id, seg in (("123", 123), ("True", True),
+                         ("0", 0), ("None", None)):
+        model = board([pad_net_rec(seg)], comp_id=comp_id)
+        assert state(model) == (["R1"], []), (comp_id, seg)
+        assert model.malformed_check4_pad_net_component_id_inputs == (
+            0 if seg is None else 1), (comp_id, seg)
+
+    # Duplicates: last write wins for the stored link.
+    # A malformed record still stores (segment ""), so
+    # it overwrites an earlier legal link; a later
+    # legal record rescues. Each consumed record
+    # counts. None stores "" too, uncounted.
+    model = board([pad_net_rec("comp1"), pad_net_rec(123)])
+    assert model.malformed_check4_pad_net_component_id_inputs == 1
+    assert state(model) == (["R1"], [])
+    model = board([pad_net_rec(123), pad_net_rec("comp1")])
+    assert model.malformed_check4_pad_net_component_id_inputs == 1
+    assert state(model) == (["R1"], [("R1", "1", "GND")])
+    model = board([pad_net_rec(123), pad_net_rec(456)])
+    assert model.malformed_check4_pad_net_component_id_inputs == 2
+    assert state(model) == (["R1"], [])
+    model = board([pad_net_rec(None), pad_net_rec("comp1")])
+    assert model.malformed_check4_pad_net_component_id_inputs == 0
+    assert state(model) == (["R1"], [("R1", "1", "GND")])
+    model = board([pad_net_rec("comp1"), pad_net_rec(None)])
+    assert model.malformed_check4_pad_net_component_id_inputs == 0
+    assert state(model) == (["R1"], [])
+
+    # Unconsumed PAD_NET records are uncounted: non-PCB
+    # doc, head id with < 4 parts, missing/malformed
+    # head id, before any PCB DOCHEAD.
+    model = board([pad_net_rec(123)], doc_type="FOOTPRINT")
+    assert model.pads == []
+    assert model.malformed_check4_pad_net_component_id_inputs == 0
+    for head_id in (json.dumps(["PAD_NET", 123, "1"]),
+                    json.dumps(["PAD_NET", 123]),
+                    False, "junk", "[not json"):
+        model = board([pad_net_rec(123, head_id=head_id)])
+        assert model.pads == [], head_id
+        assert model.malformed_check4_pad_net_component_id_inputs == 0, head_id
+    model = synth([pad_net_rec(123),
+                   ({"type": "DOCHEAD"}, {"docType": "PCB"})])
+    assert model.malformed_check4_pad_net_component_id_inputs == 0
+
+    # Consumed but unlinked (no PAD/component to join):
+    # the record was still read and stored, so it
+    # counts. Extra head-id parts (>= 5) still consume.
+    model = synth([({"type": "DOCHEAD"}, {"docType": "PCB"}),
+                   pad_net_rec(123)])
+    assert model.pads == []
+    assert model.malformed_check4_pad_net_component_id_inputs == 1
+    model = board([pad_net_rec(
+        123, head_id=json.dumps(
+            ["PAD_NET", 123, "1", "pad1", "extra"]))])
+    assert model.malformed_check4_pad_net_component_id_inputs == 1
+    assert state(model) == (["R1"], [])
+    model = board([pad_net_rec(
+        "comp1", head_id=json.dumps(
+            ["PAD_NET", "comp1", "1", "pad1", "extra"]))])
+    assert model.malformed_check4_pad_net_component_id_inputs == 0
+    assert state(model) == (["R1"], [("R1", "1", "GND")])
+
+    # Double-malformed record: segment and padNet are
+    # read independently on a consumed record, so both
+    # counters count once (unlike ATTR parentId, whose
+    # fallback leaves the value unconsumed).
+    model = board([pad_net_rec(123, pad_net=456)])
+    assert model.malformed_check4_pad_net_component_id_inputs == 1
+    assert model.malformed_check4_pad_net_inputs == 1
+    assert state(model) == (["R1"], [])
+
+    # Coverage key absent on clean input, nonzero-only
+    # on mutations; cli delegates to check_production,
+    # same count.
+    clean = check_production(str(PRODUCTION), str(PCB))
+    assert key not in clean["coverage"], clean["coverage"]
+    dirty = check_production(str(PRODUCTION),
+                             str(set_gnd_seg(123)))
+    assert dirty["coverage"][key] == 1, dirty["coverage"]
+    assert cli.check4(str(PRODUCTION), str(
+        set_gnd_seg(123)))["coverage"][key] == 1
+
+
 if __name__ == "__main__":
     _tests = [
         fn for name, fn in sorted(globals().items())
