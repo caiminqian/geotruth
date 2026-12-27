@@ -1730,6 +1730,96 @@ def test_malformed_check4_via_fields_counted_not_guessed():
     assert keys[0] not in dirty["coverage"], dirty["coverage"]
 
 
+def test_malformed_check4_line_fields_counted_not_guessed():
+    # Round OP（queue H seed step 9）：check4 load_pcb 的 LINE
+    # startX/startY/endX/endY/width 此前走 _float 静默回退，
+    # "1000" 被当 1000、True 被当 1、垃圾值静默变 0，均无披露。
+    # 现严格判定、端点/线宽分键计数；回退仍为既有默认 0.0，
+    # None 视为未设不计数。入模门控是键齐全而非字段值：畸形
+    # 值回退后记录仍入模，只计实际入模记录（缺键墓碑不计），
+    # 无 VIA holeDiameter 式丢弃例外。只变异 fixture 首条 LINE
+    # （共 7 条，线宽原值 10 mil = 0.254 mm）。
+    keys = ("malformed_check4_line_endpoint_inputs",
+            "malformed_check4_line_width_inputs")
+    endpoint_fields = ("startX", "startY", "endX", "endY")
+
+    def mutate(endpoints=..., width=..., drop=None):
+        done = False
+        out = []
+        for line in PCB.read_text(encoding="utf-8").splitlines():
+            if not done and "||" in line:
+                head_s, body_s = line.split("||", 1)
+                try:
+                    head = json.loads(head_s)
+                    body = json.loads(body_s.rstrip("|"))
+                except ValueError:
+                    head, body = {}, {}
+                if head.get("type") == "LINE":
+                    done = True
+                    body = dict(body)
+                    if endpoints is not ...:
+                        for field in endpoint_fields:
+                            body[field] = endpoints
+                    if width is not ...:
+                        body["width"] = width
+                    if drop is not None:
+                        del body[drop]
+                    line = json.dumps(head) + "||" + json.dumps(body) + "|"
+            out.append(line)
+        assert done, "fixture 中应有 LINE 记录"
+        path = Path(tempfile.mkdtemp(prefix="geotruth-check4-")) / "mut.epcb2"
+        path.write_text("\n".join(out), encoding="utf-8")
+        return path
+
+    def counts(model):
+        return [getattr(model, k) for k in keys]
+
+    # 合法零端点/零线宽：几何锚点，均不计数、记录仍入模。
+    zero_endpoints = load_pcb(mutate(endpoints=0))
+    assert len(zero_endpoints.lines) == 7
+    assert zero_endpoints.lines[0].start_mm == (0.0, 0.0)
+    assert zero_endpoints.lines[0].end_mm == (0.0, 0.0)
+    assert zero_endpoints.lines[0].width_mm == 0.254
+    assert counts(zero_endpoints) == [0, 0]
+    zero_width = load_pcb(mutate(width=0))
+    assert len(zero_width.lines) == 7
+    assert zero_width.lines[0].width_mm == 0.0
+    assert counts(zero_width) == [0, 0]
+    for bad in ("1000", True, "junk", float("nan")):
+        # 端点畸形：回退 0.0 入模，按坐标计 4。
+        model = load_pcb(mutate(endpoints=bad))
+        assert model.lines == zero_endpoints.lines, bad
+        assert counts(model) == [4, 0], (bad, model)
+        # 线宽畸形：回退 0.0 入模（非门控、不丢弃），计 1。
+        model = load_pcb(mutate(width=bad))
+        assert model.lines == zero_width.lines, bad
+        assert counts(model) == [0, 1], (bad, model)
+        # 全字段畸形：无门控先后，两键都计。
+        model = load_pcb(mutate(endpoints=bad, width=bad))
+        assert len(model.lines) == 7 and counts(model) == [4, 1], (bad, model)
+    # None 视为未设：不计数，几何同合法零值。
+    model = load_pcb(mutate(endpoints=None))
+    assert model.lines == zero_endpoints.lines and counts(model) == [0, 0]
+    model = load_pcb(mutate(width=None))
+    assert model.lines == zero_width.lines and counts(model) == [0, 0]
+    # 缺端点键是墓碑：记录不入模，畸形线宽不计数。
+    model = load_pcb(mutate(width="junk", drop="startX"))
+    assert len(model.lines) == 6 and counts(model) == [0, 0], model
+    # 缺 width 键：记录入模、线宽 0.0，不计数。
+    model = load_pcb(mutate(drop="width"))
+    assert len(model.lines) == 7
+    assert model.lines[0].width_mm == 0.0 and counts(model) == [0, 0]
+    # coverage 非零才出现两键；干净输入无此键。
+    clean = check_production(str(PRODUCTION), str(PCB))
+    assert all(k not in clean["coverage"] for k in keys), clean["coverage"]
+    dirty = check_production(str(PRODUCTION), str(mutate(endpoints="1000")))
+    assert dirty["coverage"][keys[0]] == 4, dirty["coverage"]
+    assert keys[1] not in dirty["coverage"], dirty["coverage"]
+    dirty = check_production(str(PRODUCTION), str(mutate(width="1000")))
+    assert dirty["coverage"][keys[1]] == 1, dirty["coverage"]
+    assert keys[0] not in dirty["coverage"], dirty["coverage"]
+
+
 if __name__ == "__main__":
     _tests = [
         fn for name, fn in sorted(globals().items())
