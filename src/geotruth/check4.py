@@ -578,6 +578,16 @@ class PcbModel:
     # 视为未设不计数。只计实际取用记录（resolved layer_id
     # 非空才存储），逐记录计数、后写覆盖不免计。
     malformed_check4_layer_type_inputs: int = 0
+    # 畸形 LAYER layerName 计数（Round OV，queue H seed step 15）：
+    # layerName 不是纯标签：SIGNAL 层须 layerName 归一化后
+    # inner* 才判铜层（_is_copper_source_layer），且
+    # _map_copper_layer 以其归一化值匹配 Gerber G04 Layer 头。
+    # 此前 str() 静默强制后非字符串值使铜层分类/映射无披露
+    # 失效（个别 list/dict 包裹值还经归一化去标点偶然判铜/
+    # 映射成功）。畸形时计数披露、回退 ""（不猜回铜层）；
+    # None/缺失视为未设不计数。只计实际取用记录（resolved
+    # layer_id 非空才存储），逐记录计数、后写覆盖不免计。
+    malformed_check4_layer_name_inputs: int = 0
     # 单环弧边源浇铜精确面积/周长/质心（Round NK/NL，只披露）。
     arc_pour_probes: list[ArcPourProbe] = field(default_factory=list)
 
@@ -994,6 +1004,37 @@ def _layer_type(value: object,
     return ""
 
 
+def _layer_name(value: object,
+                stats: dict[str, int] | None = None) -> str:
+    """``LAYER layerName`` 严格判定（Round OV）。
+
+    层名在语料中恒为字符串（Top Layer/Inner1 等），且不是
+    纯标签：``SIGNAL`` 层须 ``layerName`` 归一化后 ``inner*``
+    才判铜层（``_is_copper_source_layer``），
+    ``_map_copper_layer`` 以其归一化值匹配 Gerber 头。此前
+    ``str(body.get("layerName", ""))`` 把 ``123``/``True`` 静默
+    强制为互异非铜/不匹配标签，分类与映射无披露失效；个别
+    list/dict 包裹值（如 ``["Inner1"]``/``["Top Layer"]``）还
+    经归一化去标点偶然判铜/映射成功。现只认字符串原样返回；
+    非字符串畸形值逐取用记录计数
+    （``malformed_check4_layer_name_inputs``）并回退 ``""``，
+    不猜回铜层——除上述偶然命中外，分类/映射结果与此前
+    一致（无标量非字符串值归一化为 inner* 或头名），只加
+    披露。``None``/缺失视为未设，返回 ``""`` 不计数（与既有
+    ``malformed_*_inputs`` 口径一致：缺失此前默认 ``""``，
+    ``None`` 此前强制为 ``"None"``，两者同为非铜/不匹配
+    未设，无语义可区分）。只对实际取用的 LAYER 记录判定
+    （resolved ``layer_id`` 非空才调用，未存储记录不计；
+    同层后写覆盖时先写记录已取用，仍计数）。
+    """
+    if value is None or isinstance(value, str):
+        return value or ""
+    if stats is not None:
+        stats["malformed_check4_layer_name_inputs"] = \
+            stats.get("malformed_check4_layer_name_inputs", 0) + 1
+    return ""
+
+
 def _transform_mirror(value: object,
                       stats: dict[str, int] | None = None) -> bool:
     """镜像只认 JSON 布尔 ``true``（与参照表严格 bool 同口径）。
@@ -1269,6 +1310,7 @@ def load_pcb(path: str | Path) -> PcbModel:
         "malformed_check4_net_name_inputs": 0,
         "malformed_check4_doc_type_inputs": 0,
         "malformed_check4_layer_type_inputs": 0,
+        "malformed_check4_layer_name_inputs": 0,
     }
     designator_attrs: dict[str, str] = {}
     layers: dict[str, dict[str, str]] = {}
@@ -1290,7 +1332,8 @@ def load_pcb(path: str | Path) -> PcbModel:
                 layers[layer_id] = {
                     "layerType": _layer_type(
                         body.get("layerType"), transform_stats),
-                    "layerName": str(body.get("layerName", "")),
+                    "layerName": _layer_name(
+                        body.get("layerName"), transform_stats),
                 }
             continue
         if kind == "ATTR":
@@ -1558,6 +1601,8 @@ def load_pcb(path: str | Path) -> PcbModel:
             transform_stats["malformed_check4_doc_type_inputs"]),
         malformed_check4_layer_type_inputs=(
             transform_stats["malformed_check4_layer_type_inputs"]),
+        malformed_check4_layer_name_inputs=(
+            transform_stats["malformed_check4_layer_name_inputs"]),
         arc_pour_probes=arc_pour_probes,
     )
 # ---------------------------------------------------------------------------
@@ -4514,7 +4559,8 @@ def _coverage(package: dict, bom_info: dict | None,
             malformed_check4_layer_id_inputs: int = 0,
             malformed_check4_net_name_inputs: int = 0,
             malformed_check4_doc_type_inputs: int = 0,
-            malformed_check4_layer_type_inputs: int = 0) -> dict[str, object]:
+            malformed_check4_layer_type_inputs: int = 0,
+            malformed_check4_layer_name_inputs: int = 0) -> dict[str, object]:
     coverage: dict[str, object] = {
         "bom": "by Designator set" if bom_info is not None else "not present",
         "pick_and_place": "by Designator set + Mid X/Mid Y" if pnp_info is not None else "not present",
@@ -4875,6 +4921,10 @@ def _coverage(package: dict, bom_info: dict | None,
     if malformed_check4_layer_type_inputs:
         coverage["malformed_check4_layer_type_inputs"] = (
             malformed_check4_layer_type_inputs)
+    # 畸形 LAYER layerName（Round OV）：同上，非零才出现。
+    if malformed_check4_layer_name_inputs:
+        coverage["malformed_check4_layer_name_inputs"] = (
+            malformed_check4_layer_name_inputs)
     return coverage
 
 
@@ -5607,6 +5657,8 @@ def check_production(
                 model.malformed_check4_doc_type_inputs),
             malformed_check4_layer_type_inputs=(
                 model.malformed_check4_layer_type_inputs),
+            malformed_check4_layer_name_inputs=(
+                model.malformed_check4_layer_name_inputs),
         ),
         "not_covered": not_covered,
         "summary": summary,
