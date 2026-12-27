@@ -3464,6 +3464,199 @@ def test_malformed_check3_doc_type_counted_not_guessed():
     assert out[key] == 7, out
 
 
+def test_malformed_check3_pad_type_counted_not_guessed():
+    # Round PP (queue H step 35): PAD defaultPad.padType
+    # is the outline class -- _PadDef.shape is upper-
+    # compared to RECT/ELLIPSE/ROUND in _pad_is_copper_free
+    # and _pad_element; anything else takes the
+    # conservative no-guess outline (pad element not
+    # built). The old str(default_pad.get("padType", ""))
+    # coerced silently (no or): 123 -> "123", explicit
+    # null -> "None", ["RECT"] -> "['RECT']" -- the pad
+    # silently lost its declared outline class, uncounted.
+    # No JSON non-string coerces (after upper) to
+    # RECT/ELLIPSE/ROUND, so malformed can only subtract
+    # the outline class, never fabricate one:
+    # disclosure-only, dirty geometry unchanged. Now,
+    # mirroring PL/PM/PN/PO: legal = string verbatim (no
+    # strip; existing upper-compare unchanged);
+    # None/missing unset ("", uncounted; today's "None"
+    # is equally non-special, geometry unchanged);
+    # present-malformed (incl. 0/False) counted once per
+    # consumed PAD record on the dynamic key
+    # malformed_check3_pad_type_inputs, fallback "".
+    # Empty primitive-id PADs skip before the read and a
+    # non-dict defaultPad is replaced by {}: neither
+    # counts. PADs are consumed in every doc type
+    # (bucket choice does not gate the read).
+    key = "malformed_check3_pad_type_inputs"
+    missing = object()
+
+    def board(pad_type=missing, doc="FOOTPRINT", pid="p1",
+              default_pad=missing, extra_pads=()):
+        if default_pad is missing:
+            default_pad = {"width": 10, "height": 10}
+            if pad_type is not missing:
+                default_pad["padType"] = pad_type
+        pad = ({"type": "PAD", "id": pid},
+               {"centerX": 0, "centerY": 50, "layerId": 1,
+                "plated": True, "num": "1",
+                "defaultPad": default_pad})
+        records = [
+            ({"type": "DOCHEAD"},
+             {"docType": doc, "uuid": "fp1"}),
+            pad,
+            *extra_pads,
+            ({"type": "DOCHEAD"}, {"docType": "PCB"}),
+            ({"type": "LAYER", "id": '["LAYER",1]'},
+             {"layerType": "TOP"}),
+            ({"type": "COMPONENT", "id": "c1"},
+             {"x": 0, "y": 0}),
+            ({"type": "ATTR"},
+             {"parentId": "c1", "key": "Footprint",
+              "value": "fp1"}),
+            ({"type": "PAD_NET",
+              "id": json.dumps(["PAD_NET", "c1", "1",
+                                "p1"])},
+             {"padNet": "NET2"}),
+        ]
+        return _write_tmp([_join(head, body)
+                           for head, body in records])
+
+    def signature(path, stats=None):
+        return _geometry_signature(path, stats)
+
+    # Legal strings verbatim: RECT (incl. lowercase via
+    # the existing upper-compare) builds a Polygon,
+    # ELLIPSE/ROUND a Circle, all uncounted.
+    for legal in ("RECT", "rect", "Rect"):
+        stats = _fresh_stats()
+        els = load_elements(board(legal), stats)
+        assert [(type(e).__name__, e.kind, e.net)
+                for e in els] == \
+            [("Polygon", "PAD", "NET2")], legal
+        assert key not in stats, (legal, stats)
+    for legal in ("ELLIPSE", "ellipse", "ROUND", "round"):
+        stats = _fresh_stats()
+        els = load_elements(board(legal), stats)
+        assert [(type(e).__name__, e.kind, e.net)
+                for e in els] == \
+            [("Circle", "PAD", "NET2")], legal
+        assert key not in stats, (legal, stats)
+    # Other legal strings verbatim (incl. "" and
+    # unstripped " RECT"): non-special outline, pad
+    # element not built, uncounted -- exactly as today.
+    stats = _fresh_stats()
+    empty = signature(board(""), stats)
+    assert empty == [], empty
+    assert key not in stats, stats
+    for legal in ("NGON", " RECT", "RECT ", "SLOT"):
+        stats = _fresh_stats()
+        assert signature(board(legal), stats) == empty, legal
+        assert key not in stats, (legal, stats)
+    # None/missing unset: "" non-special, uncounted --
+    # geometry identical to the legal "" case (today's
+    # "None" coercion was equally non-special).
+    for unset in (None, missing):
+        stats = _fresh_stats()
+        assert signature(board(unset), stats) == empty, unset
+        assert key not in stats, (unset, stats)
+    # Present-malformed incl. falsy 0/False/[]: counted
+    # once, fallback "" -- geometry identical to the
+    # legal "" case, never guessed into an outline.
+    for bad in (123, 0, True, False, 1.5, ["RECT"], [],
+                {"t": "RECT"}):
+        stats = _fresh_stats()
+        assert signature(board(bad), stats) == empty, bad
+        assert stats[key] == 1, (bad, stats)
+    # Duplicates count per consumed PAD record (same-id
+    # overwrite does not undo consumption); the surviving
+    # legal RECT definition still builds its element.
+    dup = ({"type": "PAD", "id": "p1"},
+           {"centerX": 0, "centerY": 50, "layerId": 1,
+            "plated": True, "num": "1",
+            "defaultPad": {"width": 10, "height": 10,
+                           "padType": "RECT"}})
+    stats = _fresh_stats()
+    els = load_elements(board(123, extra_pads=[dup]), stats)
+    assert [(type(e).__name__, e.kind) for e in els] == \
+        [("Polygon", "PAD")], els
+    assert stats[key] == 1, stats
+    bad_dup = ({"type": "PAD", "id": "p1"},
+               {"centerX": 0, "centerY": 50, "layerId": 1,
+                "plated": True, "num": "1",
+                "defaultPad": {"width": 10, "height": 10,
+                               "padType": 0}})
+    stats = _fresh_stats()
+    assert signature(board(123, extra_pads=[bad_dup]),
+                     stats) == empty
+    assert stats[key] == 2, stats
+    # Skip/pre-emption: an empty primitive-id PAD is
+    # skipped before the read, and a non-dict defaultPad
+    # (incl. None/missing) is replaced by {} so padType
+    # is never read -- neither counts.
+    stats = _fresh_stats()
+    assert signature(board(123, pid=""), stats) == empty
+    assert key not in stats, stats
+    for default_pad in ("RECT", 123, None, ["RECT"]):
+        stats = _fresh_stats()
+        assert signature(board(default_pad=default_pad),
+                         stats) == empty, default_pad
+        assert key not in stats, (default_pad, stats)
+    # PAD consumption across doc types: bucket choice
+    # does not gate the read -- FOOTPRINT pads count, and
+    # so do anonymous-bucket pads under SYMBOL/PCB/""
+    # doc heads (legal RECT there still resolves via the
+    # anonymous bucket, geometry as the FOOTPRINT case).
+    rect = signature(board("RECT"), _fresh_stats())
+    for doc in ("SYMBOL", "PCB", ""):
+        stats = _fresh_stats()
+        assert signature(board("RECT", doc=doc),
+                         stats) == rect, doc
+        assert key not in stats, (doc, stats)
+        stats = _fresh_stats()
+        assert signature(board(123, doc=doc),
+                         stats) == empty, doc
+        assert stats[key] == 1, (doc, stats)
+    # Real fixture: 4 PAD records, all padType "RECT".
+    # Mutating every padType to 123 counts 4; geometry
+    # identical to the "" fallback mutation and to the
+    # None mutation (None uncounted).
+    def mutate_pad_types(value):
+        hits = 0
+        out = []
+        for line_ in _read_lines():
+            head, body = _split(line_)
+            if head.get("type") == "PAD":
+                body = dict(body, defaultPad=dict(
+                    body["defaultPad"], padType=value))
+                line_ = _join(head, body)
+                hits += 1
+            out.append(line_)
+        assert hits == 4, f"fixture PAD count {hits}"
+        return out
+
+    stats = _fresh_stats()
+    dirty = signature(_write_tmp(mutate_pad_types(123)),
+                      stats)
+    assert stats[key] == 4, stats
+    assert dirty == signature(
+        _write_tmp(mutate_pad_types(""))), dirty
+    stats = _fresh_stats()
+    assert signature(_write_tmp(mutate_pad_types(None)),
+                     stats) == dirty
+    assert key not in stats, stats
+    # cli dynamic key nonzero only, no double count (cli
+    # loads the file twice but passes stats once); clean
+    # fixture has no key.
+    from geotruth import cli
+    assert key not in cli.check3(str(FIXTURE))
+    out = cli.check3(str(board(123, extra_pads=[bad_dup])))
+    assert out[key] == 2, out
+    out = cli.check3(str(_write_tmp(mutate_pad_types(123))))
+    assert out[key] == 4, out
+
+
 def _lt4_finding(kind_a, prim_a, net_a, center_a, kind_b, prim_b, net_b,
                  center_b, clearance, disposition="foreign_net_hard"):
     return types.SimpleNamespace(detail={
@@ -3736,10 +3929,11 @@ if __name__ == "__main__":
     test_malformed_check3_net_name_counted_not_guessed()
     test_malformed_check3_layer_type_counted_not_guessed()
     test_malformed_check3_doc_type_counted_not_guessed()
+    test_malformed_check3_pad_type_counted_not_guessed()
     test_foreign_lt4_clusters_group_by_shared_element_hub()
     test_foreign_lt4_hub_verdict_duplicate_outranks_single_hub()
     test_foreign_lt4_duplicate_excess_sources_split_without_dedup()
     test_foreign_lt4_clusters_zero_case_leaves_result_untouched()
     test_foreign_lt4_clusters_reproduce_saved_corpus_ledger()
     test_foreign_lt4_saved_corpus_rank_divergence_pin()
-    print("43 check3 tests passed")
+    print("44 check3 tests passed")
