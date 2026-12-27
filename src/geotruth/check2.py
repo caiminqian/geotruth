@@ -116,6 +116,22 @@
   ATTR ``parentId`` / PAD_NET 段的同字面字符串，假值畸形
   则塌缩进 body id，均无披露。回退 ``""`` 与合法空 id 同形：
   COMPONENT 不进 ``components``、PAD 跳过记录，不建匿名桶。
+- 原理图 COMPONENT/PIN head ``id`` 形态（Round QB 钉住）：
+  只认字符串原样（不 strip），无 body 回退（body ``id``
+  从不读取）；缺失/``None``/``""`` 同为未设不计数。在场
+  但非字符串的畸形值（含 ``0``/``False``/``[]``）不猜
+  身份，只计数披露（``coverage`` 非零才带
+  ``malformed_check2_component_id_inputs`` /
+  ``malformed_check2_pin_id_inputs``，按种类拆分、与
+  PCB 侧 ``pcb_`` 键区分）并回退 ``""``；此前
+  ``str(head or "")`` 使真值畸形 ``123``/``["c1"]`` 经
+  ``str()`` 误连 ATTR ``parentId`` 的同字面字符串，假值
+  畸形塌缩为 ``""``，均无披露。回退 ``""`` 与合法空 id
+  同形且记录保留（与 QA 丢弃相反）：COMPONENT 仍实例化
+  并挂引脚，只是 ``attrs`` 无 ``""`` 键（空 ``parentId``
+  被真值门挡下）故无位号/型号属性/网络标号 join；PIN
+  仍保留，且 ``pin_attrs`` 接受空 ``parentId``，故与
+  合法空 id 一样可命中空 parent 的 Pin Number/Name。
 - 不把焊盘几何图形与引用表联结；引脚功能/极性判断只使用编号、名称与网络名。
 - 两焊脚器件的两个焊盘同接同一网络时单独报 ``PIN_NET_COLLAPSE``（HARD）；
   这是网络落点本身的旁路，不依赖功能名或极性，也不会用于对称电阻
@@ -472,6 +488,63 @@ def _pcb_record_id(head_id: object, body_id: object,
     return ""
 
 
+def _schematic_record_id(value: object,
+                         stats: dict[str, int] | None,
+                         stats_key: str) -> str:
+    """原理图 COMPONENT/PIN head ``id`` 严格判定（Round QB）。
+
+    ``_load_schematic`` 以返回值作 join 键：COMPONENT id
+    是 ATTR ``parentId`` 的目标（Designator/Symbol/Global
+    Net Name 经 ``attrs`` 查表），PIN id 是 pin ATTR
+    ``parentId`` 的目标（``pin_attrs[(partId, parentId)]``
+    优先、``attrs[pin_id]`` 回退）。此前
+    ``str(head or "")`` 静默强制：真值畸形 ``123``/
+    ``["c1"]``/``True`` 落入字面键 ``"123"``/``"['c1']"``/
+    ``"True"``，合法字符串 ``parentId`` 同字面即可伪造
+    join；假值畸形 ``0``/``False``/``[]``/``{}`` 经
+    ``or`` 塌缩为 ``""``，均无披露。无 body 回退：body
+    ``id`` 从不读取，合法 body id 不救未设 head、畸形
+    body id 不计数（与 QA 的 head/body 链不同，本加载器
+    从无此链，不新造）。现只认字符串原样返回（不 strip，
+    ``" c1 "`` 仍只命中带空白 ``parentId``）；缺失/
+    ``None``/``""`` 同为未设（``or`` 本已统一三者），
+    返回 ``""`` 不计数。在场但非字符串的畸形值（含
+    假值）逐取用记录计数（``stats_key``：COMPONENT
+    ``malformed_check2_component_id_inputs``、PIN
+    ``malformed_check2_pin_id_inputs``，动态键非零才
+    出现）并回退 ``""``，不猜身份。两键拆分因记录、
+    join 半边与后果不同；不带 ``pcb_`` 前缀与原理图
+    ATTR key（PR）同例，并与 QA 的 PCB 键区分定位到
+    文件。回退 ``""`` 与合法空 id 同形、记录保留——
+    与 QA 的丢弃相反，因本加载器合法空 id 本就保留
+    （raw 列表只门控 x/y/partId，不门控 id），丢弃
+    会改变合法行为并连带丢引脚/实例：COMPONENT ``""``
+    仍实例化、按 partId 挂引脚、rotation/mirror 照常
+    取用，只是 ``attrs`` 永无 ``""`` 键（空
+    ``parentId`` 被 ATTR 真值门挡下），故无位号/型号
+    属性/网络标号 join，与合法空 id 逐字相同；PIN
+    ``""`` 仍保留、rotation 照常取用，且
+    ``pin_attrs`` 接受空 ``parentId``（只查
+    ``is not None``），故与合法空 id（及此前假值畸形）
+    一样可命中空 parent 的 Pin Number/Name，同 part
+    多个空 id 引脚共享该桶——真值畸形拆除字面 join 后
+    若存在空 parent 属性会落入此桶，是收敛到合法空
+    形态的披露代价，不另建匿名桶也不丢记录。计数
+    只及被取用记录：id 在 x/y/partId 门内读取，门外
+    记录（无 partId 的网络标号等）id 未读不计数；
+    加载器无文档类型门，门内记录在任何 doc 下（乃至
+    DOCHEAD 之前）逐条计数，重复 id 记录全保留、
+    逐条计数、互不覆盖。
+    """
+    if isinstance(value, str):
+        return value
+    if value is None:
+        return ""
+    if stats is not None:
+        stats[stats_key] = stats.get(stats_key, 0) + 1
+    return ""
+
+
 def _load_schematic(path: str | Path,
                     stats: dict[str, int] | None = None
                     ) -> list[_SchematicComponent]:
@@ -509,14 +582,20 @@ def _load_schematic(path: str | Path,
         elif rec.type == "PIN":
             if "x" in body and "y" in body and body.get("partId"):
                 raw_pins.append((
-                    str(rec.head.get("id") or ""),
+                    _schematic_record_id(
+                        rec.head.get("id"), stats,
+                        "malformed_check2_pin_id_inputs"),
                     str(body.get("partId")),
                     body,
                 ))
         elif rec.type == "COMPONENT":
             # ATTR 与 COMPONENT 在文件中的先后不保证；实例化推迟到读完。
             if "x" in body and "y" in body and body.get("partId"):
-                raw_components.append((str(rec.head.get("id") or ""), body))
+                raw_components.append((
+                    _schematic_record_id(
+                        rec.head.get("id"), stats,
+                        "malformed_check2_component_id_inputs"),
+                    body))
         elif rec.type == "LINE":
             try:
                 start = (float(body["startX"]), float(body["startY"]))
