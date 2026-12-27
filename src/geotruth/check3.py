@@ -1594,6 +1594,45 @@ def _net_name(value: object,
     return ""
 
 
+def _layer_type(value: object,
+                stats: dict[str, int] | None = None) -> str:
+    """PCB LAYER body ``layerType`` 严格判定（Round PN）。
+
+    ``layerType`` 决定铜层成员资格（``TOP``/``BOTTOM``/
+    ``SIGNAL`` 进 ``copper_ids``），进而门控 POLY/POUR/FILL
+    入场与 LINE/VIA/PAD 层集。此前
+    ``str(body.get("layerType") or "")`` 静默强制：真值畸形
+    int ``123`` -> ``"123"``、list ``["TOP"]`` ->
+    ``"['TOP']"``，假值畸形 ``0``/``False`` 塌缩为 ``""``，
+    该层静默失去铜层资格、其元素被丢弃或失去层归属，均无
+    披露。无 JSON 非字符串能强制成
+    ``TOP``/``BOTTOM``/``SIGNAL``，故畸形只能减铜、不能造
+    铜，本修复纯披露、脏几何不变。现与 Round PL/PM 同口
+    径：只认字符串原样返回（铜或非铜均合法，非铜合法类型
+    如丝印层是常态，不 strip）；``None``/缺失视为未设，
+    返回既有默认 ``""`` 不计数（非铜，与今日一致）。在场
+    但非字符串的畸形值（含 ``0``/``False``）逐取用 PCB
+    LAYER 记录计数（``malformed_check3_layer_type_inputs``）
+    并回退 ``""``（非铜），不猜层型。计数在 ``layerType``
+    读取处、``layer_id`` 解析之后：非 PCB 文档的 LAYER 记
+    录在此之前已被文档门跳过，不读不计数；body
+    ``layerId`` 仅回退路径（head refs 缺失/不可解析）才取
+    用，故同记录两者皆畸形时两键各计一次，head refs 在场
+    时 body ``layerId`` 不读不计数、``layerType`` 仍计数。
+    重复 LAYER 记录逐条计数（``copper_ids`` 只增不减：合
+    法铜层记录后同 id 畸形记录仍计数且不撤销铜层资格，
+    畸形后合法铜层记录则使该层成铜）。
+    """
+    if isinstance(value, str):
+        return value
+    if value is None:
+        return ""
+    if stats is not None:
+        stats["malformed_check3_layer_type_inputs"] = \
+            stats.get("malformed_check3_layer_type_inputs", 0) + 1
+    return ""
+
+
 def _pad_polygon(center: Point, width: float, height: float,
                  angle_deg: float) -> tuple[Point, ...]:
     """把焊盘外形近似成以中心点旋转 ``angle_deg`` 的矩形（逆时针为正）。"""
@@ -2037,7 +2076,7 @@ def _load_elements(path: str | Path,
             except (TypeError, ValueError, IndexError):
                 layer_id = _layer_id(body.get("layerId"), stats,
                                      unset=0, fallback=0)
-            layer_type = str(body.get("layerType") or "")
+            layer_type = _layer_type(body.get("layerType"), stats)
             layer_types[layer_id] = layer_type
             if layer_type in ("TOP", "BOTTOM", "SIGNAL"):
                 copper_ids.add(layer_id)
