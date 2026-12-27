@@ -4085,6 +4085,186 @@ def test_malformed_check2_global_net_name_counted_not_guessed():
     assert dirty_cli[key] == 2, dirty_cli
 
 
+def test_malformed_check2_symbol_model_counted_not_guessed():
+    # Round QI: 原理图 Symbol 型号属性值（key=="Symbol"
+    # 且 partId 在场）只认字符串（沿 _as_text strip、
+    # 空串/纯空白 -> None，合法字符串除既有 strip 外
+    # 逐字保留）；value 缺失/None/""/纯空白未设不
+    # 计数、不存入、不清先前合法条目；在场非字符串
+    # （含 0/False/[] 与此前被 _as_text 静默吞为不
+    # 存入的 bool）逐进入分支的 ATTR 记录计数并回退
+    # None 不存入，不猜型号：解析落到回退链其余环节
+    # （symbol_models 另一合法条目或
+    # _component_model(partId)）。
+    key = "malformed_check2_symbol_model_inputs"
+
+    def rec(type_, id_, body):
+        return _join({"type": type_, "id": id_}, body)
+
+    comp = rec("COMPONENT", "c1",
+               {"x": 0, "y": 0, "partId": "PART.1",
+                "rotation": 0, "isMirror": False})
+
+    def sym(value, part="PART.1", parent="", sym_key="Symbol",
+            marker="set"):
+        body = {"parentId": parent, "key": sym_key, "partId": part}
+        if marker != "missing":
+            body["value"] = value
+        if marker == "no_part":
+            del body["partId"]
+        elif marker == "no_parent":
+            del body["parentId"]
+        return rec("ATTR", "a1", body)
+
+    def build(records):
+        stats = {}
+        comps = _load_schematic(
+            _write_tmp([comp] + list(records), ".esch2"), stats)
+        return [c.model for c in comps], stats
+
+    # 合法字符串：除既有 strip 外逐字保留（"123"/
+    # "None" 是普通型号），原行为逐字节不变。
+    assert build([sym("MODEL")]) == (["MODEL"], {})
+    assert build([sym(" MODEL ")]) == (["MODEL"], {})
+    assert build([sym("123")]) == (["123"], {})
+    assert build([sym("None")]) == (["None"], {})
+
+    # 未设：value 缺失/显式 None/""/纯空白同归不
+    # 存入，型号落 _component_model 回退 "PART"，
+    # 不计数（本站不受 parent 门控、只存真值结果）。
+    assert build([sym(None, marker="missing")]) == (["PART"], {})
+    for unset in (None, "", "   "):
+        assert build([sym(unset)]) == (["PART"], {}), unset
+
+    # 在场畸形：真/假均计数 1、不存入、落回退
+    # "PART"（此前 123/["X"]/0/[]/1.5/{} 经 str()
+    # 变字面型号被采用，True/False 被静默吞掉）。
+    for bad in (123, ["X"], 0, [], True, False, 1.5, {}):
+        assert build([sym(bad)]) == (["PART"], {key: 1}), bad
+
+    # 覆盖语义与未设同形：畸形在合法之后保留合法
+    # 条目（此前伪造字面量覆盖之），合法在畸形之后
+    # 照常存入，未设在合法之后同样保留；两条畸形
+    # 记录逐条计数（按记录而非按条目）。
+    assert build([sym("MODEL"), sym(123)]) == (["MODEL"], {key: 1})
+    assert build([sym(123), sym("MODEL")]) == (["MODEL"], {key: 1})
+    assert build([sym("MODEL"), sym("")]) == (["MODEL"], {})
+    assert build([sym(123), sym(0)]) == (["PART"], {key: 2})
+    assert build([sym(123), sym(123)]) == (["PART"], {key: 2})
+
+    # by-doc 桶同口径：畸形条目拆解后查表落空、
+    # 走 symbol_models/_component_model 回退；同 doc
+    # 合法条目不被后写畸形清除；两字典同写只计
+    # 一次，无 doc uuid 只写一字典也计一次。
+    doc = rec("DOCHEAD", "d1", {"uuid": "u1"})
+    lookup = rec("ATTR", "a2", {"parentId": "c1", "key": "Symbol",
+                                "value": "u1"})
+    assert build([doc, sym(123), lookup]) == (["PART"], {key: 1})
+    assert build([sym("MODEL"), doc, sym(123), lookup]) == \
+        (["MODEL"], {key: 1})
+    assert build([doc, sym("MODEL"), sym(123), lookup]) == \
+        (["MODEL"], {key: 1})
+    assert build([doc, sym("BYDOC"), lookup]) == (["BYDOC"], {})
+
+    # 计数单位是进入分支的 ATTR 记录（PR/QC 先例，
+    # 本站在记录时读值）：条目从未被查（孤儿 partId、
+    # doc uuid 无人引用）照常计数。
+    assert build([sym(123, part="OTHER.1")]) == (["PART"], {key: 1})
+    assert build([doc, sym(123, part="OTHER.1"),
+                  rec("DOCHEAD", "d2", {"uuid": "u2"})]) == \
+        (["PART"], {key: 1})
+
+    # 分支门：partId 缺失/None 时不进入、值不读不
+    # 计数（元件侧 Symbol 查表键记录即此形）；partId
+    # 畸形非 None 照常进入，字典键 str(partId) 强制
+    # 转换延后（合法值存入强制键、无人查表），value
+    # 独立判定照常计数。
+    assert build([sym(123, marker="no_part")]) == (["PART"], {})
+    assert build([sym(123, part=None)]) == (["PART"], {})
+    for bad_part in (0, False, [], ""):
+        assert build([sym(123, part=bad_part)]) == \
+            (["PART"], {key: 1}), bad_part
+        assert build([sym("MODEL", part=bad_part)]) == \
+            (["PART"], {}), bad_part
+
+    # parent 不门控本站：缺失/空/畸形 parent 照常
+    # 计数存入（畸形 parent 另计 QC）；原始值另存
+    # attrs[parent]["Symbol"] 作 QE 查表键，parent 为
+    # 实例化元件时两站各计一次、互不吞没。key 畸形
+    # （PR）时不等于 "Symbol"，本站不计数。
+    assert build([sym(123, marker="no_parent")]) == (["PART"], {key: 1})
+    assert build([sym(123, parent=123)]) == \
+        (["PART"], {key: 1,
+                    "malformed_check2_attr_parent_id_inputs": 1})
+    assert build([sym(123, parent="c1")]) == \
+        (["PART"], {key: 1,
+                    "malformed_check2_symbol_lookup_inputs": 1})
+    assert build([sym(123, sym_key=123)]) == \
+        (["PART"], {"malformed_check2_attr_key_inputs": 1})
+    assert build([sym(123, sym_key="Other")]) == (["PART"], {})
+
+    # 真实 fixture：10 条 Symbol ATTR 中 5 条带 partId
+    # （型号记录，合法字符串）、5 条为元件侧查表键
+    # 记录（无 partId）。5 条型号记录改 123 -> 计数
+    # 5，R1/D1 型号经 _component_model 回退不变、
+    # matched 仍 2，与 None/"" 变异除计数外逐字
+    # 相同；全部 10 条改 123 仍只计本站 5，另 5 条
+    # 查表键畸形计 QE 键。同一畸形文件同时作两参数
+    # 时 PCB 加载器不读此分支，只计原理图侧 5。cli
+    # check2 直通 coverage：干净无键，畸形带本站键 5。
+    lines = SCHEMATIC.read_text(encoding="utf-8").splitlines()
+
+    def mutate(value, scope):
+        out, hits = [], 0
+        for line in lines:
+            head, body = _split_line(line)
+            if head.get("type") == "ATTR" \
+                    and body.get("key") == "Symbol" \
+                    and (scope == "all" or body.get("partId") is not None):
+                line = _join(head, dict(body, value=value))
+                hits += 1
+            out.append(line)
+        return out, hits
+
+    def normalized(result):
+        result = json.loads(json.dumps(result))
+        result.pop("schematic")
+        result.pop("pcb")
+        result["coverage"].pop(key, None)
+        return result
+
+    dirty_lines, hits = mutate(123, "model")
+    assert hits == 5, hits
+    dirty_sch = _write_tmp(dirty_lines, ".esch2")
+    dirty = check_pin_mapping(dirty_sch, PCB, references=[])
+    assert dirty["coverage"][key] == 5, dirty["coverage"]
+    assert dirty["coverage"]["physical_components_matched"] == 2
+    clean = check_pin_mapping(SCHEMATIC, PCB, references=[])
+    assert key not in clean["coverage"]
+    assert clean["coverage"]["physical_components_matched"] == 2
+    for unset in (None, ""):
+        result = check_pin_mapping(
+            _write_tmp(mutate(unset, "model")[0], ".esch2"),
+            PCB, references=[])
+        assert key not in result["coverage"], unset
+        assert normalized(result) == normalized(dirty), unset
+
+    all_lines, all_hits = mutate(123, "all")
+    assert all_hits == 10, all_hits
+    all_dirty = check_pin_mapping(
+        _write_tmp(all_lines, ".esch2"), PCB, references=[])
+    assert all_dirty["coverage"][key] == 5, all_dirty["coverage"]
+    assert all_dirty["coverage"][
+        "malformed_check2_symbol_lookup_inputs"] == 5
+
+    same = check_pin_mapping(dirty_sch, dirty_sch, references=[])
+    assert same["coverage"][key] == 5, same["coverage"]
+
+    assert key not in cli.check2(str(SCHEMATIC), str(PCB))["coverage"]
+    dirty_cli = cli.check2(str(dirty_sch), str(PCB))["coverage"]
+    assert dirty_cli[key] == 5, dirty_cli
+
+
 if __name__ == "__main__":
     test_baseline_is_handoff_clean()
     test_duplicate_designator_is_reported_not_silently_skipped()
@@ -4122,4 +4302,5 @@ if __name__ == "__main__":
     test_malformed_check2_designator_counted_not_guessed()
     test_malformed_check2_pcb_designator_counted_not_guessed()
     test_malformed_check2_global_net_name_counted_not_guessed()
-    print("36 check2 tests passed")
+    test_malformed_check2_symbol_model_counted_not_guessed()
+    print("37 check2 tests passed")
