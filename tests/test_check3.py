@@ -2810,6 +2810,259 @@ def test_malformed_check3_padnet_pad_net_counted_not_guessed():
     assert num_key not in out, out
 
 
+def test_malformed_check3_net_name_counted_not_guessed():
+    # Round PM (queue H step 32): LINE/VIA/POLY/POUR/FILL
+    # body netName, one field at three read sites in
+    # _load_elements, each followed by if not net:
+    # continue. The old str(body.get("netName") or "")
+    # coerced silently: truthy malformed 123 -> "123",
+    # True -> "True", ["NET1"] -> "['NET1']" false-joined
+    # a real net of that literal name in spacing findings;
+    # falsy malformed 0/False/[] collapsed to "" and
+    # dropped the element uncounted. Now, mirroring
+    # check4 Round OS _net_name and Round PL _pad_net_net:
+    # legal = string verbatim; None/missing unset ("",
+    # uncounted, element skipped as today);
+    # present-malformed (incl. 0/False) counted once per
+    # consumed record on the one shared dynamic key
+    # malformed_check3_net_name_inputs, fallback "" --
+    # the element is skipped, never guessed/coerced.
+    # Counting is at the netName read, after the PCB-doc
+    # gate and before downstream geometry gates
+    # (degenerate LINE, non-positive VIA diameter,
+    # non-copper POLY layer); downstream malformed
+    # counters are only reached for legal-net records.
+    key = "malformed_check3_net_name_inputs"
+    missing = object()
+    kinds = ("LINE", "VIA", "POLY", "POUR", "FILL")
+
+    def record(kind, net, rid="x1", **over):
+        body = {"layerId": 1}
+        if net is not missing:
+            body["netName"] = net
+        if kind == "LINE":
+            body.update(startX=0, startY=0, endX=10, endY=0,
+                        width=1)
+        elif kind == "VIA":
+            body.update(centerX=0, centerY=0, viaDiameter=10)
+        else:
+            body.update(path=[[0, 0, "L", 10, 0, "L", 10, 10]])
+        body.update(over)
+        return ({"type": kind, "id": rid}, body)
+
+    def synth(records, pre=()):
+        lines = [_join(head, body) for head, body in pre]
+        lines += [
+            _join({"type": "DOCHEAD"}, {"docType": "PCB"}),
+            _join({"type": "LAYER", "id": '["LAYER",1]'},
+                  {"layerType": "TOP"}),
+        ]
+        lines += [_join(head, body) for head, body in records]
+        return _write_tmp(lines)
+
+    def nets(path, stats):
+        return [(e.kind, e.net) for e in load_elements(path, stats)]
+
+    # Legal string verbatim for every kind (no strip):
+    # " NET1 " stays a distinct net; legal "" skips the
+    # element; neither counts.
+    for kind in kinds:
+        stats = _fresh_stats()
+        assert nets(synth([record(kind, "NET1")]), stats) == \
+            [(kind, "NET1")], kind
+        assert key not in stats, (kind, stats)
+        stats = _fresh_stats()
+        assert nets(synth([record(kind, " NET1 ")]), stats) == \
+            [(kind, " NET1 ")], kind
+        assert key not in stats, (kind, stats)
+        stats = _fresh_stats()
+        assert nets(synth([record(kind, "")]), stats) == [], kind
+        assert key not in stats, (kind, stats)
+    # None/missing unset: "" uncounted, element skipped
+    # exactly as before, for every kind.
+    for kind in kinds:
+        for unset in (None, missing):
+            stats = _fresh_stats()
+            assert nets(synth([record(kind, unset)]), stats) == [], \
+                (kind, unset)
+            assert key not in stats, (kind, unset, stats)
+    # Present-malformed incl. falsy 0/False/[]: counted
+    # once, fallback "" skips the element -- truthy
+    # values no longer false-join the literal coerced
+    # net name, for every kind.
+    for kind in kinds:
+        for bad in (123, 999, True, False, 0, 1.5, ["NET1"], [],
+                    {"net": "NET1"}):
+            stats = _fresh_stats()
+            assert nets(synth([record(kind, bad)]), stats) == [], \
+                (kind, bad)
+            assert stats[key] == 1, (kind, bad, stats)
+    # No false-join, explicit: malformed 123/True beside
+    # real nets literally named "123"/"True" join
+    # nothing; only the legal elements enter geometry.
+    stats = _fresh_stats()
+    assert nets(synth([
+        record("LINE", 123, "a"),
+        record("VIA", "123", "b"),
+        record("POUR", True, "c"),
+        record("LINE", "True", "d", startY=50, endY=50),
+    ]), stats) == [("VIA", "123"), ("LINE", "True")]
+    assert stats[key] == 2, stats
+    # One shared counter for all kinds: one malformed
+    # record of each kind sums on the single key.
+    stats = _fresh_stats()
+    assert nets(synth([record(kind, 123, f"r{i}")
+                       for i, kind in enumerate(kinds)]),
+                stats) == []
+    assert stats[key] == 5, stats
+    # Duplicates count per consumed record (element dedup
+    # does not undo consumption); malformed + legal
+    # duplicate: malformed still counted, legal resolves.
+    stats = _fresh_stats()
+    assert nets(synth([record("LINE", 123), record("LINE", 123)]),
+                stats) == []
+    assert stats[key] == 2, stats
+    stats = _fresh_stats()
+    assert nets(synth([record("LINE", 123), record("LINE", "NET1")]),
+                stats) == [("LINE", "NET1")]
+    assert stats[key] == 1, stats
+    # Skipped before netName is read: records in a
+    # non-PCB (FOOTPRINT) document stay uncounted,
+    # whatever their netName.
+    stats = _fresh_stats()
+    pre = [({"type": "DOCHEAD"},
+            {"docType": "FOOTPRINT", "uuid": "fp1"})]
+    pre += [record(kind, 123, f"pre{i}")
+            for i, kind in enumerate(kinds)]
+    assert nets(synth([record("LINE", "NET1")], pre=pre),
+                stats) == [("LINE", "NET1")]
+    assert key not in stats, stats
+    # Downstream counters only reached for legal-net
+    # records: malformed netName + malformed downstream
+    # fields counts the net name only.
+    downstream = ("malformed_line_endpoint_inputs",
+                  "malformed_line_width_inputs",
+                  "malformed_via_diameter_inputs",
+                  "malformed_via_center_inputs",
+                  "malformed_layer_id_inputs",
+                  "malformed_path_token_inputs")
+    stats = _fresh_stats()
+    assert nets(synth([
+        record("LINE", 123, "a", startX="junk", width="junk",
+               layerId="junk"),
+        record("VIA", 123, "b", viaDiameter="junk",
+               centerX="junk", centerY="junk"),
+        record("POLY", 123, "c", layerId="junk",
+               path=[[0, 0, "L", "junk", 0, "L", 10, 10]]),
+    ]), stats) == []
+    assert stats[key] == 3, stats
+    for other in downstream:
+        assert other not in stats, (other, stats)
+    # Legal net, downstream gates: the record is consumed
+    # at the netName read (legal, so uncounted) and the
+    # existing downstream order is unchanged.
+    # Degenerate LINE drops before layerId/width are read.
+    stats = _fresh_stats()
+    assert nets(synth([record("LINE", "NET1", endX=0,
+                              width="junk", layerId="junk")]),
+                stats) == []
+    assert key not in stats, stats
+    assert "malformed_line_width_inputs" not in stats, stats
+    assert "malformed_layer_id_inputs" not in stats, stats
+    # Malformed endpoints fall back degenerate: endpoint
+    # counter counts 4, width still unread.
+    stats = _fresh_stats()
+    assert nets(synth([record("LINE", "NET1", startX="junk",
+                              startY="junk", endX="junk",
+                              endY="junk", width="junk")]),
+                stats) == []
+    assert stats["malformed_line_endpoint_inputs"] == 4, stats
+    assert "malformed_line_width_inputs" not in stats, stats
+    assert key not in stats, stats
+    # Non-degenerate legal LINE reaches layerId/width.
+    stats = _fresh_stats()
+    assert nets(synth([record("LINE", "NET1", width="junk",
+                              layerId="junk")]),
+                stats) == [("LINE", "NET1")]
+    assert stats["malformed_line_width_inputs"] == 1, stats
+    assert stats["malformed_layer_id_inputs"] == 1, stats
+    assert key not in stats, stats
+    # Non-positive VIA diameter drops before center read;
+    # malformed diameter counts and likewise pre-empts it.
+    stats = _fresh_stats()
+    assert nets(synth([record("VIA", "NET1", viaDiameter=0,
+                              centerX="junk", centerY="junk")]),
+                stats) == []
+    assert key not in stats, stats
+    assert "malformed_via_diameter_inputs" not in stats, stats
+    assert "malformed_via_center_inputs" not in stats, stats
+    stats = _fresh_stats()
+    assert nets(synth([record("VIA", "NET1", viaDiameter="junk",
+                              centerX="junk", centerY="junk")]),
+                stats) == []
+    assert stats["malformed_via_diameter_inputs"] == 1, stats
+    assert "malformed_via_center_inputs" not in stats, stats
+    assert key not in stats, stats
+    # Non-copper POLY layer drops before path read;
+    # malformed layerId counts, falls back non-copper,
+    # and likewise pre-empts path; copper + malformed
+    # path token reaches the path counter.
+    junk_path = [[0, 0, "L", 10, 0, "L", "junk", 10]]
+    stats = _fresh_stats()
+    assert nets(synth([record("POLY", "NET1", layerId=50,
+                              path=junk_path)]), stats) == []
+    assert key not in stats, stats
+    assert "malformed_layer_id_inputs" not in stats, stats
+    assert "malformed_path_token_inputs" not in stats, stats
+    stats = _fresh_stats()
+    assert nets(synth([record("POLY", "NET1", layerId="junk",
+                              path=junk_path)]), stats) == []
+    assert stats["malformed_layer_id_inputs"] == 1, stats
+    assert "malformed_path_token_inputs" not in stats, stats
+    assert key not in stats, stats
+    stats = _fresh_stats()
+    assert nets(synth([record("POLY", "NET1", path=junk_path)]),
+                stats) == [("POLY", "NET1")]
+    assert stats["malformed_path_token_inputs"] == 1, stats
+    assert key not in stats, stats
+    # Real fixture: every LINE/VIA/POLY/POUR/FILL netName
+    # malformed (51 records), but only the 21 PCB-doc
+    # LINE/VIA records are consumed -- the 30 FOOTPRINT/
+    # SYMBOL POLY/FILL records are gated out uncounted.
+    # Geometry identical to the netName="" fallback
+    # mutation; downstream neighbour keys absent.
+    def mutate_nets(net):
+        hits = 0
+        out = []
+        for line in _read_lines():
+            head, body = _split(line)
+            if head.get("type") in kinds:
+                body = dict(body, netName=net)
+                line = _join(head, body)
+                hits += 1
+            out.append(line)
+        assert hits == 51, f"fixture netName record count {hits}"
+        return out
+
+    stats = _fresh_stats()
+    dirty = _geometry_signature(_write_tmp(mutate_nets(123)), stats)
+    assert stats[key] == 21, stats
+    for other in downstream:
+        assert other not in stats, (other, stats)
+    assert dirty == _geometry_signature(
+        _write_tmp(mutate_nets(""))), dirty
+    # cli dynamic key nonzero only, no double count (cli
+    # loads the file twice but passes stats once); clean
+    # has no key.
+    from geotruth import cli
+    assert key not in cli.check3(str(FIXTURE))
+    out = cli.check3(str(synth([record("LINE", 123, "a"),
+                                record("VIA", 0, "b")])))
+    assert out[key] == 2, out
+    out = cli.check3(str(_write_tmp(mutate_nets(123))))
+    assert out[key] == 21, out
+
+
 def _lt4_finding(kind_a, prim_a, net_a, center_a, kind_b, prim_b, net_b,
                  center_b, clearance, disposition="foreign_net_hard"):
     return types.SimpleNamespace(detail={
@@ -3079,10 +3332,11 @@ if __name__ == "__main__":
     test_malformed_check3_padnet_pad_id_counted_not_guessed()
     test_malformed_check3_padnet_component_id_counted_not_guessed()
     test_malformed_check3_padnet_pad_net_counted_not_guessed()
+    test_malformed_check3_net_name_counted_not_guessed()
     test_foreign_lt4_clusters_group_by_shared_element_hub()
     test_foreign_lt4_hub_verdict_duplicate_outranks_single_hub()
     test_foreign_lt4_duplicate_excess_sources_split_without_dedup()
     test_foreign_lt4_clusters_zero_case_leaves_result_untouched()
     test_foreign_lt4_clusters_reproduce_saved_corpus_ledger()
     test_foreign_lt4_saved_corpus_rank_divergence_pin()
-    print("40 check3 tests passed")
+    print("41 check3 tests passed")
