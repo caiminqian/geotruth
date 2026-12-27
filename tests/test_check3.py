@@ -3876,6 +3876,207 @@ def test_malformed_check3_attr_key_counted_not_guessed():
     assert out[key] == 7, out
 
 
+def test_malformed_check3_pad_plated_counted_not_guessed():
+    # Round PT (queue H step 39): PAD plated gates all
+    # pad copper -- _pad_element returns None for an
+    # unplated pad (single-layer too), and a plated
+    # MULTI (12) pad spans every copper layer via
+    # _pad_copper_layers. The old
+    # bool(body.get("plated", True)) coerced silently:
+    # truthy malformed "false"/"0"/[False]/1 fabricated
+    # a plated through-hole, falsy malformed 0/""/[] and
+    # explicit null silently un-plated it (copper
+    # deleted), while missing defaulted plated -- three
+    # unset-ish forms, three silent outcomes. Now only
+    # JSON booleans are legal, verbatim (explicit False
+    # is the sole un-plating form, e.g. mounting holes);
+    # None/missing are both unset -> the existing True
+    # default, uncounted (module-wide None semantics;
+    # null no longer un-plates, a disclosed change);
+    # present-malformed counted once per consumed PAD
+    # record on the dynamic key
+    # malformed_check3_pad_plated_inputs, fallback True.
+    # Fallback direction is the spacing-safe side:
+    # un-plating deletes copper and can hide shorts,
+    # fabricated plating can only add visible findings,
+    # and True matches the missing default. Truthy
+    # malformed geometry is unchanged (count only);
+    # falsy malformed regains its copper. Empty
+    # primitive-id PADs skip before the read; PADs are
+    # consumed in every doc type (bucket choice does
+    # not gate the read); duplicates count per record,
+    # last definition wins.
+    key = "malformed_check3_pad_plated_inputs"
+    missing = object()
+
+    def pad_record(plated=missing, pid="p1", layer=12):
+        body = {"centerX": 0, "centerY": 50,
+                "layerId": layer, "num": "1",
+                "defaultPad": {"width": 10, "height": 10,
+                               "padType": "RECT"}}
+        if plated is not missing:
+            body["plated"] = plated
+        return ({"type": "PAD", "id": pid}, body)
+
+    def board(plated=missing, doc="FOOTPRINT", pid="p1",
+              layer=12, extra_pads=()):
+        records = [
+            ({"type": "DOCHEAD"},
+             {"docType": doc, "uuid": "fp1"}),
+            pad_record(plated, pid=pid, layer=layer),
+            *extra_pads,
+            ({"type": "DOCHEAD"}, {"docType": "PCB"}),
+            ({"type": "LAYER", "id": '["LAYER",1]'},
+             {"layerType": "TOP"}),
+            ({"type": "LAYER", "id": '["LAYER",2]'},
+             {"layerType": "BOTTOM"}),
+            ({"type": "COMPONENT", "id": "c1"},
+             {"x": 0, "y": 0}),
+            ({"type": "ATTR"},
+             {"parentId": "c1", "key": "Footprint",
+              "value": "fp1"}),
+            ({"type": "PAD_NET",
+              "id": json.dumps(["PAD_NET", "c1", "1",
+                                "p1"])},
+             {"padNet": "NET2"}),
+        ]
+        return _write_tmp([_join(head, body)
+                           for head, body in records])
+
+    def signature(path, stats=None):
+        return _geometry_signature(path, stats)
+
+    # Legal booleans verbatim: True on MULTI spans both
+    # copper layers, on layer 1 stays on layer 1; False
+    # builds no element at either layer. Uncounted.
+    stats = _fresh_stats()
+    els = load_elements(board(True), stats)
+    assert [(e.kind, e.layer, tuple(e.layers))
+            for e in els] == [("PAD", 12, (1, 2))], els
+    assert key not in stats, stats
+    plated_sig = signature(board(True), _fresh_stats())
+    stats = _fresh_stats()
+    els = load_elements(board(True, layer=1), stats)
+    assert [(e.kind, e.layer, tuple(e.layers))
+            for e in els] == [("PAD", 1, (1,))], els
+    assert key not in stats, stats
+    for layer in (12, 1):
+        stats = _fresh_stats()
+        assert signature(board(False, layer=layer),
+                         stats) == [], layer
+        assert key not in stats, (layer, stats)
+    # None/missing unset: True default, uncounted --
+    # geometry identical to legal True (null previously
+    # un-plated; that silent outcome is gone).
+    for unset in (None, missing):
+        stats = _fresh_stats()
+        assert signature(board(unset), stats) == \
+            plated_sig, unset
+        assert key not in stats, (unset, stats)
+    # Present-malformed, truthy and falsy alike: counted
+    # once, fallback True -- geometry identical to
+    # legal True, never guessed from the value's
+    # truthiness ("false"/0 do not un-plate).
+    for bad in ("false", "true", "0", "", 0, 1, 0.0, 1.5,
+                [False], [], {"p": False}, {}):
+        stats = _fresh_stats()
+        assert signature(board(bad), stats) == \
+            plated_sig, bad
+        assert stats[key] == 1, (bad, stats)
+    # Duplicates count per consumed PAD record; the
+    # surviving (last) definition decides geometry, and
+    # a malformed record neither un-plates a legal True
+    # nor plates over a legal False that follows it.
+    stats = _fresh_stats()
+    assert signature(
+        board("false", extra_pads=[pad_record(False)]),
+        stats) == []
+    assert stats[key] == 1, stats
+    stats = _fresh_stats()
+    assert signature(
+        board(False, extra_pads=[pad_record(0)]),
+        stats) == plated_sig
+    assert stats[key] == 1, stats
+    stats = _fresh_stats()
+    assert signature(
+        board(0, extra_pads=[pad_record("")]),
+        stats) == plated_sig
+    assert stats[key] == 2, stats
+    stats = _fresh_stats()
+    assert signature(
+        board(True, extra_pads=[pad_record(False)]),
+        stats) == []
+    assert key not in stats, stats
+    stats = _fresh_stats()
+    assert signature(
+        board(False, extra_pads=[pad_record(True)]),
+        stats) == plated_sig
+    assert key not in stats, stats
+    # Skip: an empty primitive-id PAD is skipped before
+    # the read -- malformed plated there never counts.
+    stats = _fresh_stats()
+    assert signature(board("false", pid=""), stats) == []
+    assert key not in stats, stats
+    # PAD consumption across doc types: bucket choice
+    # does not gate the read -- anonymous-bucket pads
+    # under SYMBOL/PCB/"" heads count and resolve with
+    # the same geometry as the FOOTPRINT case.
+    for doc in ("SYMBOL", "PCB", ""):
+        stats = _fresh_stats()
+        assert signature(board(True, doc=doc),
+                         stats) == plated_sig, doc
+        assert key not in stats, (doc, stats)
+        stats = _fresh_stats()
+        assert signature(board(0, doc=doc),
+                         stats) == plated_sig, doc
+        assert stats[key] == 1, (doc, stats)
+    # Real fixture: 4 PAD records, all plated True on
+    # layer 1. Mutating every plated to 123 counts 4
+    # with geometry identical to the clean fixture
+    # (fallback True) and to the None mutation (None
+    # uncounted); the False mutation really does remove
+    # the pad copper.
+    def mutate_plated(value):
+        hits = 0
+        out = []
+        for line_ in _read_lines():
+            head, body = _split(line_)
+            if head.get("type") == "PAD":
+                body = dict(body, plated=value)
+                line_ = _join(head, body)
+                hits += 1
+            out.append(line_)
+        assert hits == 4, f"fixture PAD count {hits}"
+        return out
+
+    clean = signature(FIXTURE, _fresh_stats())
+    stats = _fresh_stats()
+    dirty = signature(_write_tmp(mutate_plated(123)),
+                      stats)
+    assert stats[key] == 4, stats
+    assert dirty == clean, dirty
+    stats = _fresh_stats()
+    assert signature(_write_tmp(mutate_plated(None)),
+                     stats) == clean
+    assert key not in stats, stats
+    stats = _fresh_stats()
+    assert signature(_write_tmp(mutate_plated(0)),
+                     stats) == clean
+    assert stats[key] == 4, stats
+    assert signature(_write_tmp(mutate_plated(False)),
+                     _fresh_stats()) != clean
+    # cli dynamic key nonzero only, no double count (cli
+    # loads the file twice but passes stats once); clean
+    # fixture has no key.
+    from geotruth import cli
+    assert key not in cli.check3(str(FIXTURE))
+    out = cli.check3(str(board(0, extra_pads=[
+        pad_record("false")])))
+    assert out[key] == 2, out
+    out = cli.check3(str(_write_tmp(mutate_plated(123))))
+    assert out[key] == 4, out
+
+
 def _lt4_finding(kind_a, prim_a, net_a, center_a, kind_b, prim_b, net_b,
                  center_b, clearance, disposition="foreign_net_hard"):
     return types.SimpleNamespace(detail={
@@ -4150,10 +4351,11 @@ if __name__ == "__main__":
     test_malformed_check3_doc_type_counted_not_guessed()
     test_malformed_check3_pad_type_counted_not_guessed()
     test_malformed_check3_attr_key_counted_not_guessed()
+    test_malformed_check3_pad_plated_counted_not_guessed()
     test_foreign_lt4_clusters_group_by_shared_element_hub()
     test_foreign_lt4_hub_verdict_duplicate_outranks_single_hub()
     test_foreign_lt4_duplicate_excess_sources_split_without_dedup()
     test_foreign_lt4_clusters_zero_case_leaves_result_untouched()
     test_foreign_lt4_clusters_reproduce_saved_corpus_ledger()
     test_foreign_lt4_saved_corpus_rank_divergence_pin()
-    print("45 check3 tests passed")
+    print("46 check3 tests passed")
