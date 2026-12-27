@@ -72,6 +72,12 @@
   ``malformed_rotation_inputs`` / ``malformed_mirror_inputs``），
   并回退既有默认（角 0.0、非镜像）。变换合成顺序为先镜像
   （只翻转 x）、后旋转、再平移；无缩放/剪切参数，不可表示。
+- PAD ``num`` 形态（Round PH 钉住）：只认字符串（沿 ``_as_text``
+  去首尾空白、空串视为缺失）；缺失/``None`` 视为未设不计数。
+  在场但非字符串（int/bool/float/list/dict 等）不猜编号，只计数
+  披露（``coverage`` 非零才带 ``malformed_check2_pad_num_inputs``）
+  并回退 ``None``；此前 int ``2`` 经 ``str()`` 误连编号 ``"2"``、
+  bool 被静默吞掉，均无披露。
 - 不把焊盘几何图形与引用表联结；引脚功能/极性判断只使用编号、名称与网络名。
 - 两焊脚器件的两个焊盘同接同一网络时单独报 ``PIN_NET_COLLAPSE``（HARD）；
   这是网络落点本身的旁路，不依赖功能名或极性，也不会用于对称电阻
@@ -257,6 +263,34 @@ def _transform_mirror(value: object,
     return False
 
 
+def _pad_num(value: object,
+             stats: dict[str, int] | None = None) -> str | None:
+    """PAD body ``num`` 严格判定（Round PH）。
+
+    焊盘编号是符号引脚/参照表编号的连接键。此前
+    ``_as_text(body.get("num"))`` 对非字符串走 ``str()``：
+    int ``2`` -> ``"2"`` 可误连引脚/参照编号 ``"2"``，
+    list/dict 亦成互异字符串；bool 则被静默吞为 ``None``，
+    均无披露。现只认字符串（沿 ``_as_text`` 去首尾空白、
+    空串 -> ``None``）；缺失/``None`` 视为未设，返回
+    ``None`` 不计数。在场但非字符串的畸形值逐取用 PAD
+    记录计数（``malformed_check2_pad_num_inputs``，动态键
+    非零才出现）并回退 ``None``，不猜编号。PAD 分支无
+    文档类型门：pad_id 为空或 center 不可 float 的记录
+    先行跳过（既有读序不变），其 ``num`` 未取用不计数；
+    同 pad_id 后写覆盖、同编号重复时先写/重复记录已取用
+    仍逐条计数（``_pads_by_number`` 只保留其一）。
+    """
+    if isinstance(value, str):
+        return _as_text(value)
+    if value is None:
+        return None
+    if stats is not None:
+        stats["malformed_check2_pad_num_inputs"] = \
+            stats.get("malformed_check2_pad_num_inputs", 0) + 1
+    return None
+
+
 def _load_schematic(path: str | Path,
                     stats: dict[str, int] | None = None
                     ) -> list[_SchematicComponent]:
@@ -426,14 +460,16 @@ def _load_pcb_components(path: str | Path,
             if not pad_id:
                 continue
             try:
-                pad_defs[pad_id] = {
-                    "center_x": float(body.get("centerX", 0.0)),
-                    "center_y": float(body.get("centerY", 0.0)),
-                    "number": _as_text(body.get("num")),
-                    "net": _as_text(body.get("netName")),
-                }
+                center_x = float(body.get("centerX", 0.0))
+                center_y = float(body.get("centerY", 0.0))
             except (TypeError, ValueError):
                 continue
+            pad_defs[pad_id] = {
+                "center_x": center_x,
+                "center_y": center_y,
+                "number": _pad_num(body.get("num"), stats),
+                "net": _as_text(body.get("netName")),
+            }
         elif rec.type == "PAD_NET":
             raw_id = rec.head.get("id")
             if not isinstance(raw_id, str) or not raw_id.startswith("["):
@@ -762,14 +798,15 @@ def check_pin_mapping(schematic_path: str | Path, pcb_path: str | Path,
                 source_refs.append(reference)
         reference_file = None
 
-    # 畸形变换输入（rotation/angle/isMirror）只计数披露、不猜几何：
-    # 非零才进 coverage 动态键，基线逐字节不变。
-    transform_stats = {
+    # 畸形输入（rotation/angle/isMirror/PAD num）只计数披露、不猜：
+    # 非零才进 coverage 动态键，基线逐字节不变。PAD num 键由
+    # _pad_num 懒创建，零畸形时不出现。
+    input_stats = {
         "malformed_rotation_inputs": 0,
         "malformed_mirror_inputs": 0,
     }
-    symbol_components = _load_schematic(schematic_path, transform_stats)
-    pcb_components = _load_pcb_components(pcb_path, transform_stats)
+    symbol_components = _load_schematic(schematic_path, input_stats)
+    pcb_components = _load_pcb_components(pcb_path, input_stats)
     references_by_model = _reference_map(source_refs)
     reference_stats["duplicate_reference_models"] = (
         len(source_refs) - len(references_by_model))
@@ -898,8 +935,9 @@ def check_pin_mapping(schematic_path: str | Path, pcb_path: str | Path,
             # 动态键：畸形/缺失参照形态计数，非零才出现（基线逐字节不变）。
             **{key: value for key, value in reference_stats.items()
                if value},
-            # 动态键：畸形变换输入计数，非零才出现（基线逐字节不变）。
-            **{key: value for key, value in transform_stats.items()
+            # 动态键：畸形输入计数（变换/PAD num），非零才出现
+            # （基线逐字节不变）。
+            **{key: value for key, value in input_stats.items()
                if value},
         },
     }
