@@ -1741,6 +1741,59 @@ def _attr_key(value: object,
     return ""
 
 
+def _attr_parent_id(value: object,
+                    stats: dict[str, int] | None = None) -> str:
+    """ATTR body ``parentId`` 严格判定（Round PW）。
+
+    仅 PCB 文档的 ATTR 分支取用，且在 ``key`` 门控之前无条件
+    读取：返回值是元件实例 id，是元件到封装链接
+    （``component_footprints[parent]``）的 join 键，也是
+    ``_resolve_pad_link`` 中 ``link.component_id`` 查表与
+    查 ``component_footprints`` 的同一 id 的另一半。此前
+    ``str(body.get("parentId") or "")`` 静默强制：真值畸形
+    ``123`` 变 ``"123"``，可与 id 同样被强制的合法字符串
+    id ``"123"`` 元件对上、伪造源文件未写为字符串的
+    元件→封装 join（否则链接永不使用、静默丢失）；``["c1"]``
+    变 ``"['c1']"`` 永不命中 ``c1``，却能命中字面名为
+    ``"['c1']"`` 的元件；假值畸形 ``0``/``False``/``[]``
+    与显式 ``null``/缺失经 ``or`` 同落 ``""``，父键为空使
+    同记录 ``value`` 门控关闭，链接静默丢失。现与
+    Round PL-PV 同口径：只认字符串原样返回（不 strip，
+    ``" c1 "`` 与今日一致不命中 ``"c1"``；合法 ``""`` 为
+    空父键、门控关闭、不计数）；``None``/缺失同为未设，
+    返回 ``""`` 不计数（与 PL-PQ 的 ``None`` 未设口径
+    一致；fixture 的 7 条 PCB ATTR parentId 全为合法
+    字符串、仅 2 条 Footprint 键，无未设形态可循）。
+    在场但非字符串的畸形值（含 ``0``/``False``/``[]``）
+    逐取用 PCB ATTR 记录计数
+    （``malformed_check3_attr_parent_id_inputs``）并回退
+    ``""``，不猜 parentId、不按真值/强制结果成链。
+    计数范围：parentId 在 key 门控之前读取，故非
+    footprint 键（及畸形 key）记录上的畸形 parentId
+    仍计数；回退 ``""`` 使门控
+    ``if parent and key in ...`` 关闭，同记录畸形/
+    合法 ``value`` 不再读取、亦不计 value；非 PCB 文档
+    ATTR 不读 parentId、不计数；重复 ATTR 逐条计数，
+    链接按后写覆盖。回退方向须明说：拆除字面量伪造
+    join（``parentId=123`` 对合法字符串 id ``"123"``
+    元件）会使该元件的封装链接消失，其同 id 重复焊盘
+    不再消歧、铜面可消失——这是拆除强制伪造的已披露
+    代价（同 PU/PV）；焊盘 id 全局唯一时仍按全局唯一
+    回退解析，几何不变。畸形/空 parent 回退关掉同记录
+    value 门控，原本经强制 parent 存下的链接（仅
+    伪造情形）消失，且同记录畸形 value 不再被读入
+    计数（父键已不可信，先于 key 门控的错误披露）。
+    """
+    if isinstance(value, str):
+        return value
+    if value is None:
+        return ""
+    if stats is not None:
+        stats["malformed_check3_attr_parent_id_inputs"] = \
+            stats.get("malformed_check3_attr_parent_id_inputs", 0) + 1
+    return ""
+
+
 def _attr_value(value: object,
                 stats: dict[str, int] | None = None) -> str:
     """ATTR body ``value`` 严格判定（Round PV）。
@@ -2243,7 +2296,7 @@ def _load_elements(path: str | Path,
         if kind == "ATTR" and doc_type == "PCB":
             # Footprint 是“元件实例 → 封装文档”的链接。本 fixture 的 value
             # 是 FOOTPRINT 块的 uuid；保留原始字符串，解析时按 uuid 查。
-            parent = str(body.get("parentId") or "")
+            parent = _attr_parent_id(body.get("parentId"), stats)
             key = _attr_key(body.get("key"), stats).strip().lower()
             if parent and key in ("footprint", "footprintuuid", "footprintid"):
                 value = _attr_value(body.get("value"), stats).strip()
