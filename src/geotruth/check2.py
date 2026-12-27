@@ -197,7 +197,7 @@
   被 ``_as_text`` 静默吞为 ``None`` 的 bool）不猜
   位号，只计数披露（``coverage`` 非零才带
   ``malformed_check2_designator_inputs``，与 PCB 侧
-  镜像按 PR/PS、QC/QD 先例拆分、PCB 侧下一轮）并
+  镜像按 PR/PS、QC/QD 先例拆分）并
   回退 ``None`` 无位号（回退 ``""`` 虽同样不进配对
   桶，但不是本站合法/未设输入能产生的形态，会与
   未设异形、偏离 QE/QD 收敛形态，故不用），元件
@@ -207,6 +207,29 @@
   （实例化读点，与 QE 同先例）：孤儿 parent、被
   x/y/partId 门挡下的元件、被后写覆盖的畸形值都
   不计数，同 id 重复元件逐个计数。
+- PCB 元件 ``Designator`` 属性形态（Round QG 钉住）：
+  与原理图侧同口径只认字符串（沿 ``_as_text`` 去
+  首尾空白、空串/纯空白 -> ``None``，配对 casefold
+  不变）。缺失/显式 ``None``/``""`` 本就统一为
+  ``None`` 同为未设不计数。在场但非字符串的畸形
+  值（含 ``0``/``False``/``[]`` 与此前被 ``_as_text``
+  静默吞为 ``None`` 的 bool）不猜位号，只计数披露
+  （``coverage`` 非零才带
+  ``malformed_check2_pcb_designator_inputs``，与
+  原理图侧按 PR/PS、QC/QD 先例拆分）并回退
+  ``None`` 无位号（回退 ``""`` 同 QF 理由不用：
+  不是本站合法/未设输入能产生的形态），元件落入
+  unmatched/coverage-only、无回退链；此前畸形经
+  ``str()`` 变同字面字符串、与原理图侧合法位号
+  伪造配对。计数按被消费的 PCB COMPONENT 记录
+  （实例化读点，与 QF/QE 同先例），但 PCB 门与
+  原理图侧不同：无 x/y/partId 门，空/畸形 id 元件
+  被 QA 丢弃不消费（head 空时回退 body id 照常
+  消费），同 id 重复 COMPONENT 在 ``components``
+  字典中塌缩为一条、只消费一次（与原理图侧逐个
+  计数不同）；孤儿 parent、被后写覆盖的畸形值、
+  body ``attrs`` 里的 ``Designator``（从不读取）
+  都不计数。至此配对 join 两侧均已披露。
 - 不把焊盘几何图形与引用表联结；引脚功能/极性判断只使用编号、名称与网络名。
 - 两焊脚器件的两个焊盘同接同一网络时单独报 ``PIN_NET_COLLAPSE``（HARD）；
   这是网络落点本身的旁路，不依赖功能名或极性，也不会用于对称电阻
@@ -816,10 +839,10 @@ def _schematic_designator(value: object,
     parentId 畸形（QC 计数）/``value: None`` 时值不
     存入，本站即未设、不另计数；元件 id 畸形（QB
     计数、回退 ``""``）时属性字典无 ``""`` 键，同样
-    未设。PCB 侧镜像 ``_load_pcb_components`` 的
-    ``_as_text(a.get("Designator"))`` 是下一轮（按
-    PR/PS、QC/QD 拆分先例另键），本站不读不计数；
-    同一文件同时作两参数时只计原理图侧消费。
+    未设。PCB 侧镜像由 ``_pcb_designator`` 判定
+    （Round QG，按 PR/PS、QC/QD 拆分先例另键），
+    本站不读不计数；同一文件同时作两参数时两侧
+    各计各的消费、单键内不双计。
     """
     if isinstance(value, str):
         return _as_text(value)
@@ -828,6 +851,70 @@ def _schematic_designator(value: object,
     if stats is not None:
         stats["malformed_check2_designator_inputs"] = \
             stats.get("malformed_check2_designator_inputs", 0) + 1
+    return None
+
+
+def _pcb_designator(value: object,
+                    stats: dict[str, int] | None = None
+                    ) -> str | None:
+    """PCB 元件 ``Designator`` 属性值严格判定（Round QG）。
+
+    ``_load_pcb_components`` 实例化时以返回值作与
+    原理图侧配对的 join 键（``check_pin_mapping``
+    对两侧 designator 做 casefold 后精确配对，假值
+    不进配对桶、只计 coverage），是 QF 原理图侧
+    ``_schematic_designator`` 的镜像。值由 ATTR
+    分支原样存入属性字典（门为 parent/key 真值且
+    ``value is not None``），故假值畸形照常存入、
+    显式 ``None`` 永不存入；body ``attrs`` 里的
+    ``Designator`` 从不读取（与 ``DeviceName`` 的
+    body 回退不同）。此前无门控直接
+    ``_as_text(a.get("Designator"))``：非字符串经
+    ``str()`` 强制转换，畸形 ``123``/``0``/``["R1"]``
+    变 ``"123"``/``"0"``/``"['R1']"``，与原理图侧
+    同字面合法位号即可伪造配对；bool 则被
+    ``_as_text`` 静默吞为 ``None``（无位号），均无
+    披露。现与 QF 同口径只认字符串（沿 ``_as_text``
+    去首尾空白、空串/纯空白 -> ``None``，既有 strip
+    与配对 casefold 均不变）。缺失/显式 ``None``/
+    ``""`` 本就被 ``_as_text`` 统一为 ``None``，同为
+    未设不计数。在场但非字符串的畸形值（含
+    ``0``/``False``/``[]`` 与此前被吞的 bool）逐被
+    消费 PCB COMPONENT 记录计数一次
+    （``malformed_check2_pcb_designator_inputs``，
+    动态键非零才出现，与原理图侧按 PR/PS、QC/QD
+    先例拆分以便定位到文件）并回退 ``None``，不猜
+    位号：配对桶只收真值 designator，回退即无位号、
+    元件落入 unmatched/coverage-only，无回退链可走；
+    回退 ``""`` 同 QF 理由不用（``""`` 不是本站任何
+    合法/未设输入能产生的形态，会使畸形在 unmatched
+    输出中与未设异形，偏离 QE/QD/QF 已立的"畸形
+    收敛到未设形态"）。计数单位是被消费的 PCB
+    COMPONENT 记录而非 ATTR 记录（与 QF/QE 同读点、
+    同先例）：值只在实例化时读，孤儿 parent、被
+    后写覆盖的畸形值都零消费不计数。但 PCB 实例化
+    门与原理图侧不同，须按本侧重导：无 x/y/partId
+    门（缺 x/y 照常实例化、x/y 缺省 0.0），空/畸形
+    id 元件被 QA 丢弃、永不实例化故不消费（head
+    缺失/``None``/``""`` 时回退 body ``id``，取到
+    合法 id 照常消费，body id 畸形则 QA 计数后
+    丢弃）；同 id 重复 COMPONENT 记录在
+    ``components`` 字典中后写覆盖、塌缩为一条，
+    只实例化一次故只计数一次（与原理图侧同 id
+    重复逐个计数不同）。同记录其余门决定值是否
+    在场：key 畸形（PS 计数）/parentId 畸形（QD
+    计数）/``value: None``/合法空 parentId（真值门
+    挡下）时值不存入，本站即未设、不另计数。至此
+    配对 join 两侧均已披露；同一文件同时作两参数
+    时两侧各计各的消费、单键内不双计。
+    """
+    if isinstance(value, str):
+        return _as_text(value)
+    if value is None:
+        return None
+    if stats is not None:
+        stats["malformed_check2_pcb_designator_inputs"] = \
+            stats.get("malformed_check2_pcb_designator_inputs", 0) + 1
     return None
 
 
@@ -1084,7 +1171,7 @@ def _load_pcb_components(path: str | Path,
 
         result.append(_PcbComponent(
             component_id=component_id,
-            designator=_as_text(a.get("Designator")),
+            designator=_pcb_designator(a.get("Designator"), stats),
             model=_model_from_device_name(device_name),
             x=x,
             y=y,
@@ -1359,20 +1446,19 @@ def check_pin_mapping(schematic_path: str | Path, pcb_path: str | Path,
         reference_file = None
 
     # 畸形输入（rotation/angle/isMirror/PAD num/两侧 ATTR
-    # key 与 parentId/原理图 DOCHEAD uuid、Symbol 查表与
-    # Designator/PCB COMPONENT/PAD id）只计数披露、不猜：
+    # key、parentId 与 Designator/原理图 DOCHEAD uuid 与
+    # Symbol 查表/PCB COMPONENT/PAD id）只计数披露、不猜：
     # 非零才进 coverage 动态键，基线逐字节不变。PAD num、
     # ATTR key/parentId、DOCHEAD uuid、Symbol 查表、
     # Designator 与 PCB id 键分别由 _pad_num/_attr_key/
     # _attr_parent_id/_doc_uuid/_symbol_lookup_key/
-    # _schematic_designator/_pcb_record_id 懒创建，零畸形
-    # 时不出现；两侧文件各加载一次，ATTR key 与 parentId
-    # 计数均按侧拆分（原理图/PCB 各一键），同一文件作两
-    # 参数时两侧各计一次、单键内不双计；DOCHEAD uuid、
-    # Symbol 查表与 Designator 只原理图侧消费（PCB 侧
-    # Designator 镜像尚未披露、不读本站键）、PCB
-    # COMPONENT/PAD id 只 PCB 加载器消费，同一文件作两
-    # 参数各只计一次。
+    # _schematic_designator/_pcb_designator/_pcb_record_id
+    # 懒创建，零畸形时不出现；两侧文件各加载一次，ATTR
+    # key、parentId 与 Designator 计数均按侧拆分（原理图/
+    # PCB 各一键），同一文件作两参数时两侧各计一次、单键
+    # 内不双计；DOCHEAD uuid 与 Symbol 查表只原理图侧
+    # 消费、PCB COMPONENT/PAD id 只 PCB 加载器消费，
+    # 同一文件作两参数各只计一次。
     input_stats = {
         "malformed_rotation_inputs": 0,
         "malformed_mirror_inputs": 0,
@@ -1508,9 +1594,9 @@ def check_pin_mapping(schematic_path: str | Path, pcb_path: str | Path,
             **{key: value for key, value in reference_stats.items()
                if value},
             # 动态键：畸形输入计数（变换/PAD num/两侧 ATTR
-            # key 与 parentId/DOCHEAD uuid/Symbol 查表/PCB
-            # COMPONENT/PAD id），非零才出现
-            # （基线逐字节不变）。
+            # key、parentId 与 Designator/DOCHEAD uuid/
+            # Symbol 查表/PCB COMPONENT/PAD id），非零才
+            # 出现（基线逐字节不变）。
             **{key: value for key, value in input_stats.items()
                if value},
         },
