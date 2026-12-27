@@ -2985,6 +2985,232 @@ def test_malformed_check4_designator_value_counted_not_guessed():
         set_r1(123)))["coverage"][key] == 1
 
 
+def test_malformed_check4_pad_num_counted_not_guessed():
+    # Round OY: PAD num is the fallback pad number
+    # (PadSource.number = link number or raw number),
+    # deciding pad attribution only when the PAD_NET
+    # link number is empty. A malformed non-string
+    # previously str()-coerced silently into a distinct
+    # pad number (0 -> "0", None -> "None"; no or ""
+    # erasure here). Now counted once per consumed PAD
+    # record (pad id non-empty; no doc gate), fallback
+    # "". None/missing/"" are unset, uncounted: null is
+    # this format's unset marker and "None" was a str()
+    # artifact, not a real pad number.
+    key = "malformed_check4_pad_num_inputs"
+    lines = PCB.read_text(encoding="utf-8").splitlines()
+
+    def build(mutate_pad):
+        out = []
+        for line in lines:
+            if "||" in line:
+                head_s, body_s = line.split("||", 1)
+                try:
+                    head = json.loads(head_s)
+                    body = json.loads(body_s.rstrip("|"))
+                except ValueError:
+                    head, body = {}, {}
+                if head.get("type") == "PAD":
+                    body = dict(body)
+                    mutate_pad(head, body)
+                    line = (json.dumps(head) + "||"
+                            + json.dumps(body) + "|")
+            out.append(line)
+        path = (Path(tempfile.mkdtemp(prefix="geotruth-check4-"))
+                / "mut.epcb2")
+        path.write_text("\n".join(out), encoding="utf-8")
+        return path
+
+    def set_pad(pad_id, value):
+        def mutate(head, body):
+            if head.get("id") == pad_id:
+                if value == "__MISSING__":
+                    body.pop("num", None)
+                else:
+                    body["num"] = value
+        return build(mutate)
+
+    def state(model):
+        return sorted((pad.designator, pad.number)
+                      for pad in model.pads)
+
+    # Fixture: 4 PAD records, all string num ("1"/"2");
+    # every PAD_NET link number is non-empty, so the
+    # fallback never surfaces in fixture pad numbers.
+    base = load_pcb(PCB)
+    assert base.malformed_check4_pad_num_inputs == 0
+    assert state(base) == [("D1", "1"), ("D1", "2"),
+                           ("R1", "1"), ("R1", "2")]
+
+    # One malformed num: counted once, pad numbers
+    # unchanged (link number wins, fallback inert).
+    model = load_pcb(set_pad("e8", 123))
+    assert model.malformed_check4_pad_num_inputs == 1
+    assert state(model) == state(base)
+    # Legal/unset on the same record: uncounted.
+    for value in ("1", "A1", "", None, "__MISSING__"):
+        model = load_pcb(set_pad("e8", value))
+        assert model.malformed_check4_pad_num_inputs == 0, value
+        assert state(model) == state(base), value
+    # Per-record counting: all 4 PAD nums malformed.
+    model = load_pcb(build(
+        lambda head, body: body.__setitem__("num", 123)))
+    assert model.malformed_check4_pad_num_inputs == 4
+    assert state(model) == state(base)
+
+    def synth(records):
+        path = (Path(tempfile.mkdtemp(prefix="geotruth-check4-"))
+                / "synth.epcb2")
+        path.write_text("\n".join(
+            json.dumps(head) + "||" + json.dumps(body) + "|"
+            for head, body in records), encoding="utf-8")
+        return load_pcb(path)
+
+    def pad(value, pad_id="pad1", body_id=None):
+        body = {"centerX": 0, "centerY": 0,
+                "defaultPad": {"width": 10, "height": 10},
+                "layerId": 1}
+        if value != "__MISSING__":
+            body["num"] = value
+        if body_id is not None:
+            body["id"] = body_id
+        head = {"type": "PAD"}
+        if pad_id is not None:
+            head["id"] = pad_id
+        return (head, body)
+
+    def board(pad_records, link_number=""):
+        return synth([
+            ({"type": "DOCHEAD"}, {"docType": "PCB"}),
+            ({"type": "COMPONENT", "id": "comp1"},
+             {"x": 0, "y": 0}),
+            ({"type": "ATTR"},
+             {"key": "Designator", "parentId": "comp1",
+              "value": "R1"}),
+        ] + pad_records + [
+            ({"type": "PAD_NET",
+              "id": json.dumps(
+                  ["PAD_NET", "comp1", link_number, "pad1"])},
+             {"padNet": "GND"}),
+        ])
+
+    # Empty link number: fallback num decides. Legal
+    # strings verbatim, uncounted.
+    for legal in ("1", "A1", "Custom 9"):
+        model = board([pad(legal)])
+        assert model.malformed_check4_pad_num_inputs == 0, legal
+        assert state(model) == [("R1", legal)], legal
+    # None/missing/"" unset, uncounted, identical state
+    # (pad present, number ""); reference for malformed.
+    unset = None
+    for value in (None, "", "__MISSING__"):
+        model = board([pad(value)])
+        assert model.malformed_check4_pad_num_inputs == 0, value
+        assert state(model) == [("R1", "")], value
+        if unset is None:
+            unset = model
+        assert state(model) == state(unset), value
+    # Malformed: counted once, fallback "", state
+    # identical to unset (falsy values included: they
+    # previously became "0"/"False"/"[]").
+    for bad in (123, True, 1.5, ["1"], {"x": 1},
+                float("nan"), 0, False, []):
+        model = board([pad(bad)])
+        assert model.malformed_check4_pad_num_inputs == 1, bad
+        assert state(model) == state(unset), bad
+    # Non-empty link number wins over legal and
+    # malformed fallback alike; malformed still counts
+    # (record was consumed), attribution unchanged.
+    model = board([pad("9")], link_number="7")
+    assert model.malformed_check4_pad_num_inputs == 0
+    assert state(model) == [("R1", "7")]
+    model = board([pad(123)], link_number="7")
+    assert model.malformed_check4_pad_num_inputs == 1
+    assert state(model) == [("R1", "7")]
+
+    # Duplicates: pads_raw overwrite, last record wins.
+    # A superseded record was still consumed (read), so
+    # malformed counts even though discarded.
+    model = board([pad("9"), pad("8")])
+    assert model.malformed_check4_pad_num_inputs == 0
+    assert state(model) == [("R1", "8")]
+    model = board([pad(123), pad("9")])
+    assert model.malformed_check4_pad_num_inputs == 1
+    assert state(model) == [("R1", "9")]
+    model = board([pad("9"), pad(123)])
+    assert model.malformed_check4_pad_num_inputs == 1
+    assert state(model) == [("R1", "")]
+    model = board([pad(123), pad(456)])
+    assert model.malformed_check4_pad_num_inputs == 2
+    assert state(model) == [("R1", "")]
+
+    # Unconsumed records are uncounted: empty head id
+    # (body id not consulted when head id present) and
+    # no id anywhere. Body-id fallback is consumed.
+    model = board([pad(123, pad_id="", body_id="pad1")])
+    assert model.malformed_check4_pad_num_inputs == 0
+    assert state(model) == []
+    model = board([pad(123, pad_id=None)])
+    assert model.malformed_check4_pad_num_inputs == 0
+    assert state(model) == []
+    model = board([pad(123, pad_id=None, body_id="pad1")])
+    assert model.malformed_check4_pad_num_inputs == 1
+    assert state(model) == [("R1", "")]
+
+    # Consumed but unlinked (no PAD_NET, or link to a
+    # component that never joins): num was read and
+    # stored, counts.
+    model = synth([({"type": "DOCHEAD"}, {"docType": "PCB"}),
+                   pad(123)])
+    assert model.malformed_check4_pad_num_inputs == 1
+    assert state(model) == []
+    model = synth([
+        ({"type": "DOCHEAD"}, {"docType": "PCB"}),
+        pad(123),
+        ({"type": "PAD_NET",
+          "id": json.dumps(["PAD_NET", "ghost", "", "pad1"])},
+         {"padNet": "GND"}),
+    ])
+    assert model.malformed_check4_pad_num_inputs == 1
+    assert state(model) == []
+
+    # PAD has no doc gate: a PAD under a non-PCB doc,
+    # or before any DOCHEAD, is consumed (and joins a
+    # later PCB component), so malformed counts there.
+    tail = [
+        ({"type": "DOCHEAD"}, {"docType": "PCB"}),
+        ({"type": "COMPONENT", "id": "comp1"}, {"x": 0, "y": 0}),
+        ({"type": "ATTR"},
+         {"key": "Designator", "parentId": "comp1",
+          "value": "R1"}),
+        ({"type": "PAD_NET",
+          "id": json.dumps(["PAD_NET", "comp1", "", "pad1"])},
+         {"padNet": "GND"}),
+    ]
+    model = synth([({"type": "DOCHEAD"},
+                    {"docType": "FOOTPRINT"}), pad("5")] + tail)
+    assert model.malformed_check4_pad_num_inputs == 0
+    assert state(model) == [("R1", "5")]
+    model = synth([({"type": "DOCHEAD"},
+                    {"docType": "FOOTPRINT"}), pad(123)] + tail)
+    assert model.malformed_check4_pad_num_inputs == 1
+    assert state(model) == [("R1", "")]
+    model = synth([pad(123)] + tail)
+    assert model.malformed_check4_pad_num_inputs == 1
+    assert state(model) == [("R1", "")]
+
+    # coverage key absent on clean input, nonzero-only
+    # on mutations; cli delegates to check_production,
+    # same count.
+    clean = check_production(str(PRODUCTION), str(PCB))
+    assert key not in clean["coverage"], clean["coverage"]
+    dirty = check_production(str(PRODUCTION),
+                             str(set_pad("e8", 123)))
+    assert dirty["coverage"][key] == 1, dirty["coverage"]
+    assert cli.check4(str(PRODUCTION), str(
+        set_pad("e8", 123)))["coverage"][key] == 1
+
+
 
 if __name__ == "__main__":
     _tests = [
