@@ -1291,6 +1291,33 @@ def _via_diameter(value: object,
     return _transform_angle(value, stats, "malformed_via_diameter_inputs")
 
 
+def _line_endpoint(value: object,
+                   stats: dict[str, int] | None = None) -> float:
+    """LINE 端点 startX/startY/endX/endY 严格判定（Round OK）。
+
+    此前走 ``_float`` 静默回退：``"1000"`` 被当 1000、``True`` 被当
+    1、垃圾值静默变 0，均无披露。计数键独立
+    （``malformed_line_endpoint_inputs``，按坐标逐个计）；回退值仍
+    为既有默认 0.0，``None`` 视为未设不计数。只对带 netName 的
+    LINE 判定（无网名记录不进几何、亦不计数）；端点在退化
+    （a == b）检查之前读取，故回退致退化被丢弃的 netted LINE
+    端点仍计数披露（与 OJ 直径同口径）。
+    """
+    return _transform_angle(value, stats, "malformed_line_endpoint_inputs")
+
+
+def _line_width(value: object,
+                stats: dict[str, int] | None = None) -> float:
+    """LINE 线宽 ``width`` 严格判定（Round OK）。
+
+    与端点同族但计数键分开（``malformed_line_width_inputs``，按
+    字段逐个计）；回退值仍为既有默认 0.0，``None`` 视为未设不
+    计数。width 在退化（a == b）检查之后才读：退化 LINE 不进
+    几何，其 width 不读、亦不计数（既有读序不变）。
+    """
+    return _transform_angle(value, stats, "malformed_line_width_inputs")
+
+
 def _transform_mirror(value: object,
                       stats: dict[str, int] | None = None) -> bool:
     """镜像只认 JSON 布尔 ``true``（与参照表严格 bool 同口径）。
@@ -1761,18 +1788,17 @@ def _load_elements(path: str | Path,
             net = str(body.get("netName") or "")
             if not net:
                 continue
-            try:
-                a = (_float(body.get("startX")), _float(body.get("startY")))
-                b = (_float(body.get("endX")), _float(body.get("endY")))
-                raw_layer = body.get("layerId")
-                layer_i = (int(_float(raw_layer)) if raw_layer is not None
-                           else None)
-            except (TypeError, ValueError):
-                continue
+            a = (_line_endpoint(body.get("startX"), stats),
+                 _line_endpoint(body.get("startY"), stats))
+            b = (_line_endpoint(body.get("endX"), stats),
+                 _line_endpoint(body.get("endY"), stats))
+            raw_layer = body.get("layerId")
+            layer_i = (int(_float(raw_layer)) if raw_layer is not None
+                       else None)
             if a == b:
                 continue
             layers = (layer_i,) if layer_i in copper_ids else ()
-            width = _float(body.get("width"), 0.0)
+            width = _line_width(body.get("width"), stats)
             elements.append(Segment(net, a, b, layer_i,
                                     str(rec.head.get("id", "")), "LINE", layers,
                                     width))
