@@ -1266,6 +1266,31 @@ def _pad_hole_size(value: object,
     return _transform_angle(value, stats, "malformed_pad_hole_inputs")
 
 
+def _via_center(value: object,
+                stats: dict[str, int] | None = None) -> float:
+    """VIA 中心 centerX/centerY 严格判定（Round OJ）。
+
+    此前走 ``_float`` 静默回退：``"1000"`` 被当 1000、``True`` 被当
+    1、垃圾值静默变 0，均无披露。计数键独立
+    （``malformed_via_center_inputs``，按坐标逐个计）；回退值仍为
+    既有默认 0.0，``None`` 视为未设不计数。只对带 netName 且直径
+    合法为正的 VIA 判定（其余记录不进几何、亦不计数）。
+    """
+    return _transform_angle(value, stats, "malformed_via_center_inputs")
+
+
+def _via_diameter(value: object,
+                  stats: dict[str, int] | None = None) -> float:
+    """VIA 直径 ``viaDiameter`` 严格判定（Round OJ）。
+
+    与中心同族但计数键分开（``malformed_via_diameter_inputs``，按
+    字段逐个计）；回退值仍为既有默认 0.0（直径变 0 时该 VIA 被
+    跳过，与此前垃圾值行为一致，只是现在计数披露），``None``
+    视为未设不计数。无 netName 的 VIA 记录不进几何、亦不计数。
+    """
+    return _transform_angle(value, stats, "malformed_via_diameter_inputs")
+
+
 def _transform_mirror(value: object,
                       stats: dict[str, int] | None = None) -> bool:
     """镜像只认 JSON 布尔 ``true``（与参照表严格 bool 同口径）。
@@ -1753,13 +1778,13 @@ def _load_elements(path: str | Path,
                                     width))
         elif kind == "VIA":
             net = str(body.get("netName") or "")
-            diameter = _float(body.get("viaDiameter"))
-            if not net or diameter <= 0:
+            if not net:
                 continue
-            try:
-                center = (_float(body.get("centerX")), _float(body.get("centerY")))
-            except (TypeError, ValueError):
+            diameter = _via_diameter(body.get("viaDiameter"), stats)
+            if diameter <= 0:
                 continue
+            center = (_via_center(body.get("centerX"), stats),
+                      _via_center(body.get("centerY"), stats))
             # 目前 EDA 记录没有可靠的盲孔/埋孔层字段；VIA 按贯穿铜柱处理，
             # 覆盖全部铜层。不得的 blind/buried via 以后另行建模。
             layers = tuple(sorted(copper_ids))
