@@ -1741,6 +1741,57 @@ def _attr_key(value: object,
     return ""
 
 
+def _attr_value(value: object,
+                stats: dict[str, int] | None = None) -> str:
+    """ATTR body ``value`` 严格判定（Round PV）。
+
+    仅 PCB 文档的 ATTR 分支取用，且先经 ``parentId`` 真值与
+    PQ 严格 ``key`` 命中 ``footprint``/``footprintuuid``/
+    ``footprintid`` 双重门控：返回值为元件实例到封装文档的
+    链接目标（``component_footprints[parent]``），在
+    ``_resolve_pad_link`` 中先按该 uuid 查桶再限桶解析。
+    此前 ``str(body.get("value") or "").strip()`` 静默强制：
+    真值畸形 ``123`` 变 ``"123"``，在 PU 之后仍能命中名为
+    ``"123"`` 的合法字符串 uuid 桶、伪造源文件从未声明为
+    字符串的 join；``["fp1"]`` 变 ``"['fp1']"`` 永不命中，
+    链接静默丢失；真值畸形还会覆盖既有合法链接；假值畸形
+    ``0``/``False``/``[]`` 与 ``null``/缺失经 ``or`` 同落
+    ``""``，不存链接、不覆盖既有。现与 Round PL-PS 同口径：
+    只认字符串原样返回，调用方既有 ``.strip()`` 不变
+    （``" fp1 "`` 仍命中 ``"fp1"``；strip 后为空串/纯空白
+    不存链接、不计数）；``None``/缺失同为未设，返回 ``""``
+    不计数（与 PL-PQ 的 ``None`` 未设口径一致；fixture 的
+    29 条 ATTR value 全为字符串、7 条 PCB ATTR 全为字符串、
+    2 条 Footprint 值为合法字符串 uuid，无未设形态可循）。
+    在场但非字符串的畸形值（含 ``0``/``False``/``[]``）
+    逐取用且过门控的 ATTR 记录计数
+    （``malformed_check3_attr_value_inputs``）并回退 ``""``，
+    不猜 value、不按真值/强制结果成链。回退 ``""`` 等于
+    未设：调用方 ``if value:`` 不存链接，既有链接保留
+    （畸形记录不覆盖、不撤销合法链接；此前真值畸形会把
+    链接覆盖成垃圾串而静默丢链，假值/未设则本就跳过）。
+    非 PCB 文档、非 footprint 键、空/缺失 parent 均不读
+    value、不计数；畸形 ``key`` 已由 PQ 回退 ``""`` 不命中，
+    先于同记录 value 读取、不计 value；重复 ATTR 逐条计数，
+    链接按最后的非空合法值后写覆盖（空/缺失/畸形跳过）。
+    回退方向须明说：拆除伪造 join（``value=123`` 对合法
+    ``"123"`` 桶）会使同 id 歧义焊盘不再消歧、铜面可消失，
+    这是拆除强制伪造的已披露代价（同 PU）；焊盘 id 全局
+    唯一时仍按全局唯一回退解析，几何不变。畸形记录不再
+    覆盖既有链接则恢复被今日真值强制覆盖丢掉的链接、
+    多出可见 finding，属间距安全侧；``""`` 亦使畸形与
+    未设/缺失同义。
+    """
+    if isinstance(value, str):
+        return value
+    if value is None:
+        return ""
+    if stats is not None:
+        stats["malformed_check3_attr_value_inputs"] = \
+            stats.get("malformed_check3_attr_value_inputs", 0) + 1
+    return ""
+
+
 def _pad_plated(value: object,
                 stats: dict[str, int] | None = None) -> bool:
     """PAD body ``plated`` 严格判定（Round PT）。
@@ -2195,7 +2246,7 @@ def _load_elements(path: str | Path,
             parent = str(body.get("parentId") or "")
             key = _attr_key(body.get("key"), stats).strip().lower()
             if parent and key in ("footprint", "footprintuuid", "footprintid"):
-                value = str(body.get("value") or "").strip()
+                value = _attr_value(body.get("value"), stats).strip()
                 if value:
                     component_footprints[parent] = value
             continue
