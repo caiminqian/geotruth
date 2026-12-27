@@ -4211,6 +4211,247 @@ def test_malformed_check4_pad_net_number_counted_not_guessed():
         set_gnd_number(123)))["coverage"][key] == 1
 
 
+def test_malformed_check4_layer_head_id_counted_not_guessed():
+    # Round PD: LAYER head-id layer part parts[1] is the
+    # fallback layer id (unset/fallback into _layer_id
+    # for body layerId), i.e. the layers dict key feeding
+    # copper classification/Gerber mapping. Legal values
+    # are integers, so the legal rule follows _layer_id
+    # (non-bool int/integral finite float, str(int(...))),
+    # not the PA/PB/PC string rule. A malformed part
+    # previously str()-coerced silently ("1" -> "1"
+    # false-joined layer 1 and overwrote its definition;
+    # True/1.5/["1"]/None became distinct keys; legal
+    # float 1.0 became distinct key "1.0"). Now counted
+    # once per actually-consumed record -- only when
+    # body layerId is unset/malformed; a legal body
+    # layerId leaves the head part unused and uncounted
+    # -- fallback "" (layer not stored, never overwrites
+    # a real definition). None/missing part is unset,
+    # uncounted. The LAYER branch has no doc_type gate
+    # (pre-existing semantics), so non-PCB/pre-DOCHEAD
+    # records are consumed and counted the same way.
+    key = "malformed_check4_layer_head_id_inputs"
+    lines = PCB.read_text(encoding="utf-8").splitlines()
+
+    def build(mutate):
+        # mutate(parts, body, doc_type) -> bool changed
+        out = []
+        doc_type = ""
+        for line in lines:
+            if "||" in line:
+                head_s, body_s = line.split("||", 1)
+                try:
+                    head = json.loads(head_s)
+                    body = json.loads(body_s.rstrip("|"))
+                except ValueError:
+                    head, body = {}, {}
+                if head.get("type") == "DOCHEAD":
+                    doc_type = body.get("docType", "")
+                if head.get("type") == "LAYER":
+                    parts = json.loads(head["id"])
+                    if mutate(parts, body, doc_type):
+                        head = dict(head)
+                        head["id"] = json.dumps(parts)
+                        line = (json.dumps(head) + "||"
+                                + json.dumps(body) + "|")
+            out.append(line)
+        path = (Path(tempfile.mkdtemp(prefix="geotruth-check4-"))
+                / "mut.epcb2")
+        path.write_text("\n".join(out), encoding="utf-8")
+        return path
+
+    # Fixture census: 169 LAYER records, all int head
+    # parts; 109 in FOOTPRINT docs have no body layerId
+    # (head part is the sole source, consumed), 60 in
+    # the PCB doc have a legal body layerId agreeing
+    # with the head part (head part unused). Base 0.
+    base = load_pcb(PCB)
+    assert base.malformed_check4_layer_head_id_inputs == 0
+    assert base.layers["1"] == {"layerType": "TOP",
+                                "layerName": "Top Layer"}
+
+    # Every head part stringified: only the 109 consumed
+    # (body-unset) records count; the 60 body-legal
+    # records still define their layers, incl. "1".
+    def stringify_all(parts, body, doc_type):
+        parts[1] = str(parts[1])
+        return True
+    model = load_pcb(build(stringify_all))
+    assert model.malformed_check4_layer_head_id_inputs == 109
+    assert model.layers["1"] == base.layers["1"]
+
+    # Head part junked only where body layerId is legal:
+    # never consumed, uncounted, layers byte-identical
+    # to base.
+    def junk_unconsumed(parts, body, doc_type):
+        if body.get("layerId") is None:
+            return False
+        parts[1] = "junk"
+        return True
+    model = load_pcb(build(junk_unconsumed))
+    assert model.malformed_check4_layer_head_id_inputs == 0
+    assert model.layers == base.layers
+
+    def synth(records):
+        path = (Path(tempfile.mkdtemp(prefix="geotruth-check4-"))
+                / "synth.epcb2")
+        path.write_text("\n".join(
+            json.dumps(head) + "||" + json.dumps(body) + "|"
+            for head, body in records), encoding="utf-8")
+        return load_pcb(path)
+
+    def layer_rec(part, body_extra=None, head_id=None,
+                  layer_name="Top Layer"):
+        body = {"layerType": "TOP", "layerName": layer_name}
+        if body_extra:
+            body.update(body_extra)
+        if head_id is None:
+            head_id = json.dumps(["LAYER", part])
+        head = {"type": "LAYER"}
+        if head_id is not False:
+            head["id"] = head_id
+        return (head, body)
+
+    # Legal head parts (body unset): stored under the
+    # normalized integer string, uncounted. 1.0 -> "1"
+    # (was distinct key "1.0" before); 0/-1/huge int
+    # are legal layer ids as in _layer_id.
+    for part, layer_key in ((1, "1"), (1.0, "1"), (0, "0"),
+                            (-1, "-1"), (10 ** 30, str(10 ** 30))):
+        model = synth([layer_rec(part)])
+        assert list(model.layers) == [layer_key], part
+        assert model.malformed_check4_layer_head_id_inputs == 0, part
+
+    # None/missing part, short/missing/unparseable head
+    # id (body unset): unset, uncounted, layer not
+    # stored ("None" was a str() artifact).
+    for head_id in (json.dumps(["LAYER", None]),
+                    json.dumps(["LAYER"]), False, "junk",
+                    "[not json"):
+        model = synth([layer_rec(None, head_id=head_id)])
+        assert model.layers == {}, head_id
+        assert model.malformed_check4_layer_head_id_inputs == 0, head_id
+
+    # Malformed head part (body unset): counted once,
+    # fallback "" -- layer not stored, no coerced key.
+    for bad in ("1", "junk", True, False, 1.5, ["1"],
+                {"x": 1}, float("nan"), float("inf")):
+        model = synth([layer_rec(bad)])
+        assert model.layers == {}, bad
+        assert model.malformed_check4_layer_head_id_inputs == 1, bad
+
+    # False-join blocked: a malformed "1" record no
+    # longer overwrites the real layer 1 definition
+    # (either order); it counts and stores nothing.
+    model = synth([layer_rec(1),
+                   layer_rec("1", layer_name="Fake")])
+    assert model.malformed_check4_layer_head_id_inputs == 1
+    assert model.layers["1"]["layerName"] == "Top Layer"
+    model = synth([layer_rec("1", layer_name="Fake"),
+                   layer_rec(1)])
+    assert model.malformed_check4_layer_head_id_inputs == 1
+    assert model.layers["1"]["layerName"] == "Top Layer"
+
+    # Consumption rule: legal body layerId (int or
+    # integral float) leaves a malformed head part
+    # unused and uncounted; stored under the body id.
+    for body_id in (5, 5.0):
+        model = synth([layer_rec("junk",
+                                 {"layerId": body_id})])
+        assert list(model.layers) == ["5"], body_id
+        assert model.malformed_check4_layer_head_id_inputs == 0
+        assert model.malformed_check4_layer_id_inputs == 0
+
+    # Body layerId malformed: head part is the fallback
+    # and is consumed. Legal head stores the layer
+    # (body counts on its own counter); malformed head
+    # counts too and the layer is not stored.
+    model = synth([layer_rec(7, {"layerId": "junk"})])
+    assert list(model.layers) == ["7"]
+    assert model.malformed_check4_layer_head_id_inputs == 0
+    assert model.malformed_check4_layer_id_inputs == 1
+    model = synth([layer_rec("1", {"layerId": "junk"})])
+    assert model.layers == {}
+    assert model.malformed_check4_layer_head_id_inputs == 1
+    assert model.malformed_check4_layer_id_inputs == 1
+    # Explicit body None is unset: head consumed, body
+    # uncounted.
+    model = synth([layer_rec("1", {"layerId": None})])
+    assert model.layers == {}
+    assert model.malformed_check4_layer_head_id_inputs == 1
+    assert model.malformed_check4_layer_id_inputs == 0
+
+    # Duplicates: each consumed malformed record counts;
+    # a body-legal twin of a malformed record does not.
+    model = synth([layer_rec("1"), layer_rec("1")])
+    assert model.malformed_check4_layer_head_id_inputs == 2
+    assert model.layers == {}
+    model = synth([layer_rec("1"),
+                   layer_rec("1", {"layerId": 1})])
+    assert model.malformed_check4_layer_head_id_inputs == 1
+    assert list(model.layers) == ["1"]
+
+    # Extra head-id parts still consume parts[1].
+    model = synth([layer_rec(
+        None, head_id=json.dumps(["LAYER", "1", "extra"]))])
+    assert model.malformed_check4_layer_head_id_inputs == 1
+    assert model.layers == {}
+    model = synth([layer_rec(
+        None, head_id=json.dumps(["LAYER", 1, "extra"]))])
+    assert model.malformed_check4_layer_head_id_inputs == 0
+    assert list(model.layers) == ["1"]
+
+    # No doc_type gate on the LAYER branch (pre-existing
+    # semantics, unchanged): non-PCB doc and pre-DOCHEAD
+    # records are consumed and counted.
+    model = synth([({"type": "DOCHEAD"},
+                    {"docType": "FOOTPRINT"}),
+                   layer_rec("1")])
+    assert model.malformed_check4_layer_head_id_inputs == 1
+    assert model.layers == {}
+    model = synth([layer_rec("1"),
+                   ({"type": "DOCHEAD"}, {"docType": "PCB"})])
+    assert model.malformed_check4_layer_head_id_inputs == 1
+    assert model.layers == {}
+
+    # Double-malformed with layerType/layerName: they
+    # are read only when the layer is stored. Head
+    # malformed (not stored): type/name uncounted.
+    # Stored via legal head or legal body: type/name
+    # each count once, head counts only if consumed.
+    bad_type_name = {"layerType": 123, "layerName": 456}
+    model = synth([layer_rec("junk", bad_type_name)])
+    assert model.layers == {}
+    assert model.malformed_check4_layer_head_id_inputs == 1
+    assert model.malformed_check4_layer_type_inputs == 0
+    assert model.malformed_check4_layer_name_inputs == 0
+    model = synth([layer_rec(7, dict(bad_type_name,
+                                     layerId="junk"))])
+    assert list(model.layers) == ["7"]
+    assert model.malformed_check4_layer_head_id_inputs == 0
+    assert model.malformed_check4_layer_id_inputs == 1
+    assert model.malformed_check4_layer_type_inputs == 1
+    assert model.malformed_check4_layer_name_inputs == 1
+    model = synth([layer_rec("junk", dict(bad_type_name,
+                                          layerId=5))])
+    assert list(model.layers) == ["5"]
+    assert model.malformed_check4_layer_head_id_inputs == 0
+    assert model.malformed_check4_layer_type_inputs == 1
+    assert model.malformed_check4_layer_name_inputs == 1
+
+    # Coverage key absent on clean input, nonzero-only
+    # on mutations; cli delegates to check_production,
+    # same count.
+    clean = check_production(str(PRODUCTION), str(PCB))
+    assert key not in clean["coverage"], clean["coverage"]
+    dirty = check_production(str(PRODUCTION),
+                             str(build(stringify_all)))
+    assert dirty["coverage"][key] == 109, dirty["coverage"]
+    assert cli.check4(str(PRODUCTION), str(
+        build(stringify_all)))["coverage"][key] == 109
+
+
 if __name__ == "__main__":
     _tests = [
         fn for name, fn in sorted(globals().items())
