@@ -3657,6 +3657,225 @@ def test_malformed_check3_pad_type_counted_not_guessed():
     assert out[key] == 4, out
 
 
+def test_malformed_check3_attr_key_counted_not_guessed():
+    # Round PQ (queue H step 36): ATTR key is the
+    # component -> footprint linkage discriminator --
+    # strip/lower-compared to footprint/footprintuuid/
+    # footprintid in PCB docs only; a hit records value
+    # in component_footprints. The old
+    # str(body.get("key") or "").strip().lower() coerced
+    # silently: 123 -> "123", ["Footprint"] ->
+    # "['footprint']", falsy 0/False/[] -> "" via or --
+    # never matching, linkage silently dropped, pads
+    # falling back to anonymous/global-unique
+    # resolution, uncounted. No JSON non-string coerces
+    # (after strip/lower) into the three names, so
+    # malformed can only subtract the linkage, never
+    # fabricate one: disclosure-only, dirty geometry
+    # unchanged. Now, mirroring PL/PM/PN/PO/PP: legal =
+    # string verbatim (existing strip/lower compare
+    # unchanged); None/missing unset ("", uncounted);
+    # present-malformed (incl. 0/False/[]) counted once
+    # per consumed ATTR record on the dynamic key
+    # malformed_check3_attr_key_inputs, fallback "".
+    # ATTR is consumed only in PCB docs; parentId is
+    # read first but does not gate the key read, while
+    # value is read only on parent+key match, so a
+    # malformed key pre-empts the value read.
+    key = "malformed_check3_attr_key_inputs"
+    missing = object()
+
+    def attr(attr_key=missing, parent="c1", value="fp1"):
+        body = {}
+        if parent is not missing:
+            body["parentId"] = parent
+        if attr_key is not missing:
+            body["key"] = attr_key
+        if value is not missing:
+            body["value"] = value
+        return ({"type": "ATTR"}, body)
+
+    def board(attrs, pre_attrs=()):
+        # fp1/fp2 both define pad p1 at different
+        # geometry: without the ATTR linkage the pad id
+        # is ambiguous across footprints and no element
+        # is built, so linkage is directly observable.
+        records = []
+        for uuid, cy in (("fp1", 50), ("fp2", -50)):
+            records += [
+                ({"type": "DOCHEAD"},
+                 {"docType": "FOOTPRINT", "uuid": uuid}),
+                ({"type": "PAD", "id": "p1"},
+                 {"centerX": 0, "centerY": cy, "layerId": 1,
+                  "plated": True, "num": "1",
+                  "defaultPad": {"width": 10, "height": 10,
+                                 "padType": "RECT"}}),
+            ]
+        records += list(pre_attrs)
+        records += [
+            ({"type": "DOCHEAD"}, {"docType": "PCB"}),
+            ({"type": "LAYER", "id": '["LAYER",1]'},
+             {"layerType": "TOP"}),
+            ({"type": "COMPONENT", "id": "c1"},
+             {"x": 0, "y": 0}),
+            *attrs,
+            ({"type": "PAD_NET",
+              "id": json.dumps(["PAD_NET", "c1", "1",
+                                "p1"])},
+             {"padNet": "NET2"}),
+        ]
+        return _write_tmp([_join(head, body)
+                           for head, body in records])
+
+    def signature(path, stats=None):
+        return _geometry_signature(path, stats)
+
+    # Legal strings verbatim: the three names, any case
+    # and surrounding whitespace (existing strip/lower
+    # compare), link c1 -> fp1 and build its pad.
+    stats = _fresh_stats()
+    linked = signature(board([attr("Footprint")]), stats)
+    assert len(linked) == 1 and "NET2" in linked[0], linked
+    assert key not in stats, stats
+    for legal in ("footprint", "FOOTPRINT", " Footprint ",
+                  "FootprintUUID", "footprintuuid",
+                  " FootPrintId\t"):
+        stats = _fresh_stats()
+        assert signature(board([attr(legal)]),
+                         stats) == linked, legal
+        assert key not in stats, (legal, stats)
+    # Other legal strings verbatim: no linkage, pad id
+    # ambiguous, no element, uncounted -- as today.
+    stats = _fresh_stats()
+    empty = signature(board([attr("")]), stats)
+    assert empty == [], empty
+    assert key not in stats, stats
+    for legal in ("Symbol", "Designator", "FootprintX",
+                  "foot print"):
+        stats = _fresh_stats()
+        assert signature(board([attr(legal)]),
+                         stats) == empty, legal
+        assert key not in stats, (legal, stats)
+    # None/missing unset: fallback "", uncounted,
+    # geometry identical to the legal "" case.
+    for unset in (None, missing):
+        stats = _fresh_stats()
+        assert signature(board([attr(unset)]),
+                         stats) == empty, unset
+        assert key not in stats, (unset, stats)
+    # Present-malformed incl. falsy 0/False/[]: counted
+    # once, fallback "" -- geometry identical to the
+    # legal "" case, value never read (pre-emption:
+    # value "fp1" would link if it were consumed).
+    for bad in (123, 0, True, False, 1.5, ["Footprint"],
+                [], {"k": "Footprint"}):
+        stats = _fresh_stats()
+        assert signature(board([attr(bad)]),
+                         stats) == empty, bad
+        assert stats[key] == 1, (bad, stats)
+    # parentId does not gate the key read: empty/missing
+    # parent with a malformed key still counts; empty
+    # parent with a legal key records no linkage.
+    for parent in ("", missing):
+        stats = _fresh_stats()
+        assert signature(
+            board([attr(123, parent=parent)]),
+            stats) == empty, parent
+        assert stats[key] == 1, (parent, stats)
+        stats = _fresh_stats()
+        assert signature(
+            board([attr("Footprint", parent=parent)]),
+            stats) == empty, parent
+        assert key not in stats, (parent, stats)
+    # Legal key but empty/missing value: no linkage
+    # recorded, uncounted (value site unchanged).
+    for value in ("", missing):
+        stats = _fresh_stats()
+        assert signature(
+            board([attr("Footprint", value=value)]),
+            stats) == empty, value
+        assert key not in stats, (value, stats)
+    # Duplicates count per consumed record; linkage is
+    # last-wins and a malformed record does not undo an
+    # existing linkage.
+    stats = _fresh_stats()
+    assert signature(board([attr(123), attr("Footprint")]),
+                     stats) == linked
+    assert stats[key] == 1, stats
+    stats = _fresh_stats()
+    assert signature(board([attr("Footprint"), attr(123)]),
+                     stats) == linked
+    assert stats[key] == 1, stats
+    stats = _fresh_stats()
+    assert signature(board([attr(123), attr(0)]),
+                     stats) == empty
+    assert stats[key] == 2, stats
+    stats = _fresh_stats()
+    fp2 = signature(board([attr("Footprint", value="fp2")]),
+                    stats)
+    assert fp2 != linked and len(fp2) == 1, fp2
+    assert key not in stats, stats
+    stats = _fresh_stats()
+    assert signature(
+        board([attr("Footprint"),
+               attr("Footprint", value="fp2")]),
+        stats) == fp2
+    assert key not in stats, stats
+    # Doc-type gating: ATTR records under FOOTPRINT /
+    # SYMBOL heads are never consumed -- a malformed key
+    # there never counts and records no linkage.
+    for doc in ("FOOTPRINT", "SYMBOL", ""):
+        pre = [({"type": "DOCHEAD"}, {"docType": doc}),
+               attr(123)]
+        stats = _fresh_stats()
+        assert signature(board([attr("")], pre_attrs=pre),
+                         stats) == empty, doc
+        assert key not in stats, (doc, stats)
+        stats = _fresh_stats()
+        assert signature(
+            board([attr("Footprint")], pre_attrs=pre),
+            stats) == linked, doc
+        assert key not in stats, (doc, stats)
+    # Real fixture: 29 ATTR records, only the 7 in the
+    # PCB doc are consumed (2 of them Footprint linkage,
+    # all keys legal strings). Mutating every ATTR key
+    # to 123 counts exactly 7; geometry identical to
+    # the "" fallback mutation and to the None mutation
+    # (None uncounted).
+    def mutate_attr_keys(value):
+        hits = 0
+        out = []
+        for line_ in _read_lines():
+            head, body = _split(line_)
+            if head.get("type") == "ATTR":
+                body = dict(body, key=value)
+                line_ = _join(head, body)
+                hits += 1
+            out.append(line_)
+        assert hits == 29, f"fixture ATTR count {hits}"
+        return out
+
+    stats = _fresh_stats()
+    dirty = signature(_write_tmp(mutate_attr_keys(123)),
+                      stats)
+    assert stats[key] == 7, stats
+    assert dirty == signature(
+        _write_tmp(mutate_attr_keys(""))), dirty
+    stats = _fresh_stats()
+    assert signature(_write_tmp(mutate_attr_keys(None)),
+                     stats) == dirty
+    assert key not in stats, stats
+    # cli dynamic key nonzero only, no double count (cli
+    # loads the file twice but passes stats once); clean
+    # fixture has no key.
+    from geotruth import cli
+    assert key not in cli.check3(str(FIXTURE))
+    out = cli.check3(str(board([attr(123), attr(0)])))
+    assert out[key] == 2, out
+    out = cli.check3(str(_write_tmp(mutate_attr_keys(123))))
+    assert out[key] == 7, out
+
+
 def _lt4_finding(kind_a, prim_a, net_a, center_a, kind_b, prim_b, net_b,
                  center_b, clearance, disposition="foreign_net_hard"):
     return types.SimpleNamespace(detail={
@@ -3930,10 +4149,11 @@ if __name__ == "__main__":
     test_malformed_check3_layer_type_counted_not_guessed()
     test_malformed_check3_doc_type_counted_not_guessed()
     test_malformed_check3_pad_type_counted_not_guessed()
+    test_malformed_check3_attr_key_counted_not_guessed()
     test_foreign_lt4_clusters_group_by_shared_element_hub()
     test_foreign_lt4_hub_verdict_duplicate_outranks_single_hub()
     test_foreign_lt4_duplicate_excess_sources_split_without_dedup()
     test_foreign_lt4_clusters_zero_case_leaves_result_untouched()
     test_foreign_lt4_clusters_reproduce_saved_corpus_ledger()
     test_foreign_lt4_saved_corpus_rank_divergence_pin()
-    print("44 check3 tests passed")
+    print("45 check3 tests passed")
