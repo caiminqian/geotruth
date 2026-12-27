@@ -2396,6 +2396,240 @@ def test_malformed_check2_doc_uuid_counted_not_guessed():
     assert dirty_cli[key] == 14, dirty_cli
 
 
+def test_malformed_check2_pcb_component_pad_id_counted_not_guessed():
+    # Round QA: PCB COMPONENT/PAD head/body id 只认字符串
+    # 原样；head 缺失/None/"" 未设回退 body id（同口径）；
+    # 在场非字符串（含 0/False/[]，head 或被取用的 body）
+    # 按种类拆键逐条计数并回退 ""（COMPONENT 不存、PAD
+    # 跳过），不读另一处 id、不猜身份。
+    ckey = "malformed_check2_pcb_component_id_inputs"
+    pkey = "malformed_check2_pcb_pad_id_inputs"
+    miss = object()
+
+    def rec(type_, id_, body):
+        head = {"type": type_}
+        if id_ is not miss:
+            head["id"] = id_
+        return _join(head, body)
+
+    def build(ch="c1", cb=miss, parent="c1", ph="p1", pb=miss,
+              linkc="c1", linkp="p1", cextra=None, pextra=None,
+              pre=(), extra=()):
+        cbody = {"x": 10, "y": 20}
+        if cb is not miss:
+            cbody["id"] = cb
+        if cextra:
+            cbody.update(cextra)
+        pbody = {"num": "1", "centerX": 1, "centerY": 2}
+        if pb is not miss:
+            pbody["id"] = pb
+        if pextra:
+            pbody.update(pextra)
+        lines = list(pre) + [
+            rec("COMPONENT", ch, cbody),
+            rec("ATTR", "a1", {"parentId": parent,
+                               "key": "Designator", "value": "R1"}),
+            rec("PAD", ph, pbody),
+            rec("PAD_NET", json.dumps(["PAD_NET", linkc, "1", linkp]),
+                {"padNet": "NET1"}),
+        ] + list(extra)
+        stats = {"malformed_rotation_inputs": 0,
+                 "malformed_mirror_inputs": 0}
+        comps = _load_pcb_components(_write_tmp(lines, ".epcb2"),
+                                     stats)
+        summary = [(c.component_id, c.designator,
+                    sorted((k, v.number, v.net)
+                           for k, v in c.pads.items()))
+                   for c in comps]
+        return summary, {k: v for k, v in stats.items() if v}
+
+    joined = [("c1", "R1", [("p1", "1", "NET1")])]
+    no_pad = [("c1", "R1", [])]
+
+    # 合法字符串原样（不 strip）：带空白 id 只命中带空白
+    # parentId/PAD_NET 段；纯空白 PAD id 存入但 PAD_NET 段
+    # strip 门使其永不命中（既有行为）。
+    assert build() == (joined, {})
+    assert build(ch=" c1 ", parent=" c1 ", linkc=" c1 ") == \
+        ([(" c1 ", "R1", [("p1", "1", "NET1")])], {})
+    assert build(ch=" c1 ")[0] == [(" c1 ", None, [])]
+    assert build(ph=" p1 ", linkp=" p1 ")[0] == \
+        [("c1", "R1", [(" p1 ", "1", "NET1")])]
+    assert build(ph=" p1 ")[0] == no_pad
+    assert build(ph=" ", linkp=" ")[0] == no_pad
+
+    # head 缺失/None/"" 同为未设、回退合法 body id 照常
+    # join；body 亦缺失/None/"" 则 COMPONENT 不存、PAD
+    # 跳过，均不计数，空 parentId/PAD_NET 段也不能命中
+    # （不建 "" 匿名桶，与 check3 收敛不同）。
+    for head in (miss, None, ""):
+        assert build(ch=head, cb="c1") == (joined, {}), head
+        assert build(ph=head, pb="p1") == (joined, {}), head
+        for body in (miss, None, ""):
+            assert build(ch=head, cb=body, parent="", linkc="") == \
+                ([], {}), (head, body)
+            assert build(ph=head, pb=body, linkp="") == \
+                (no_pad, {}), (head, body)
+
+    # 畸形 head（含假值）：逐条计数 1、回退 "" 丢弃，合法
+    # body id 不读（此前真值畸形落字面键、假值畸形经 or
+    # 塌缩进 body 照常 join）。
+    for bad in (123, ["c1"], True, 1.5, 0, False, [], {}):
+        assert build(ch=bad, cb="c1") == ([], {ckey: 1}), bad
+        assert build(ph=bad, pb="p1") == (no_pad, {pkey: 1}), bad
+    # 字面量伪造 join 拆除：123/["c1"] 对合法字符串
+    # parentId/PAD_NET 段同字面此前照常命中。
+    for bad, literal in ((123, "123"), (["c1"], "['c1']"),
+                         (True, "True"), (1.5, "1.5")):
+        assert build(ch=bad, parent=literal, linkc=literal) == \
+            ([], {ckey: 1}), bad
+        assert build(ph=bad, linkp=literal) == \
+            (no_pad, {pkey: 1}), bad
+
+    # 畸形 body 只在 head 未设被取用时计数；合法 head 下
+    # 畸形 body 未读不计数；双畸形只计 head 一次。
+    for head in (miss, None, ""):
+        for bad in (123, 0, False, ["c1"], []):
+            assert build(ch=head, cb=bad) == ([], {ckey: 1}), \
+                (head, bad)
+            assert build(ph=head, pb=bad) == (no_pad, {pkey: 1}), \
+                (head, bad)
+    assert build(cb=123) == (joined, {})
+    assert build(pb=123) == (joined, {})
+    assert build(ch=123, cb=["c1"]) == ([], {ckey: 1})
+    assert build(ph=0, pb=123) == (no_pad, {pkey: 1})
+    # 两键拆分：两侧都畸形各计 1，单侧畸形不带另一键。
+    assert build(ch=123, ph=123) == ([], {ckey: 1, pkey: 1})
+
+    # 同记录字段消费：畸形 COMPONENT 丢弃后 angle 不取用
+    # （合法对照照常计数）；畸形 PAD 跳过后 num 不取用；
+    # PAD id 先于 center 门读取，center 畸形时 id 仍计数、
+    # num 不计数（合法 id 同门对照无键）。
+    assert build(ch=123, cextra={"angle": "90"}) == ([], {ckey: 1})
+    assert build(cextra={"angle": "90"}) == \
+        (joined, {"malformed_rotation_inputs": 1})
+    assert build(ph=123, pextra={"num": 2}) == (no_pad, {pkey: 1})
+    assert build(pextra={"num": 2, "centerX": "bad"}) == (no_pad, {})
+    assert build(ph=123, pextra={"num": 2, "centerX": "bad"}) == \
+        (no_pad, {pkey: 1})
+
+    # 无文档类型门：任何 DOCHEAD 之下（或之前，默认板）
+    # 畸形照常计数、合法照常 join。
+    for doc in ("PCB", "FOOTPRINT", "SYMBOL", ""):
+        pre = [rec("DOCHEAD", "d1", {"docType": doc, "uuid": "u1"})]
+        assert build(pre=pre) == (joined, {}), doc
+        assert build(ch=123, ph=0, pre=pre) == \
+            ([], {ckey: 1, pkey: 1}), doc
+
+    # 重复记录逐条计数：畸形不覆盖合法、合法后写照常
+    # join、两畸形计 2。
+    bad_comp = rec("COMPONENT", 123, {"x": 0, "y": 0})
+    good_comp = rec("COMPONENT", "c1", {"x": 10, "y": 20})
+    assert build(extra=[bad_comp]) == (joined, {ckey: 1})
+    assert build(ch=123, extra=[good_comp]) == (joined, {ckey: 1})
+    assert build(ch=123, extra=[bad_comp]) == ([], {ckey: 2})
+    bad_pad = rec("PAD", 123, {"num": "9", "centerX": 5,
+                               "centerY": 5})
+    good_pad = rec("PAD", "p1", {"num": "1", "centerX": 1,
+                                 "centerY": 2})
+    assert build(extra=[bad_pad]) == (joined, {pkey: 1})
+    assert build(ph=123, extra=[good_pad]) == (joined, {pkey: 1})
+    assert build(ph=123, extra=[bad_pad]) == (no_pad, {pkey: 2})
+
+    # 真实 fixture：PCB 2 条 COMPONENT、4 条 PAD，head id
+    # 全合法字符串、无 body id。head 全部畸形 -> 分别计
+    # 2/4，元件/焊盘丢弃；与 None/"" 变异除计数外逐字
+    # 相同；合法 head 下加畸形 body id 未读、无键不变。
+    def mutate(kind, value, body_id=False):
+        out, hits = [], 0
+        for line in PCB.read_text(encoding="utf-8").splitlines():
+            head, body = _split_line(line)
+            if head.get("type") == kind:
+                if body_id:
+                    line = _join(head, dict(body, id=value))
+                else:
+                    line = _join(dict(head, id=value), body)
+                hits += 1
+            out.append(line)
+        return out, hits
+
+    def normalized(result):
+        result = json.loads(json.dumps(result))
+        result.pop("schematic")
+        result.pop("pcb")
+        result["coverage"].pop(ckey, None)
+        result["coverage"].pop(pkey, None)
+        return result
+
+    clean = check_pin_mapping(SCHEMATIC, PCB, references=[])
+    assert ckey not in clean["coverage"]
+    assert pkey not in clean["coverage"]
+
+    comp_out, comp_hits = mutate("COMPONENT", 123)
+    assert comp_hits == 2, comp_hits
+    dirty_comp = _write_tmp(comp_out, ".epcb2")
+    result = check_pin_mapping(SCHEMATIC, dirty_comp, references=[])
+    assert result["coverage"][ckey] == 2, result["coverage"]
+    assert pkey not in result["coverage"]
+    assert result["components"] == []
+    assert result["summary"]["matched"] == 0
+    for unset in (None, ""):
+        other = check_pin_mapping(
+            SCHEMATIC, _write_tmp(mutate("COMPONENT", unset)[0],
+                                  ".epcb2"), references=[])
+        assert ckey not in other["coverage"], unset
+        assert normalized(other) == normalized(result), unset
+
+    pad_out, pad_hits = mutate("PAD", 123)
+    assert pad_hits == 4, pad_hits
+    dirty_pad = _write_tmp(pad_out, ".epcb2")
+    result = check_pin_mapping(SCHEMATIC, dirty_pad, references=[])
+    assert result["coverage"][pkey] == 4, result["coverage"]
+    assert ckey not in result["coverage"]
+    assert result["summary"]["matched"] == 2
+    assert all(not c["pcb_pads"] for c in result["components"])
+    for unset in (None, ""):
+        other = check_pin_mapping(
+            SCHEMATIC, _write_tmp(mutate("PAD", unset)[0], ".epcb2"),
+            references=[])
+        assert pkey not in other["coverage"], unset
+        assert normalized(other) == normalized(result), unset
+
+    for kind in ("COMPONENT", "PAD"):
+        other = check_pin_mapping(
+            SCHEMATIC,
+            _write_tmp(mutate(kind, 123, body_id=True)[0], ".epcb2"),
+            references=[])
+        assert ckey not in other["coverage"], kind
+        assert pkey not in other["coverage"], kind
+        assert normalized(other) == normalized(clean), kind
+
+    # 两侧都畸形各计 2/4；同一畸形文件作两参数只计 PCB
+    # 加载器一次（原理图加载器不消费这两键）。
+    both_lines, _ = mutate("COMPONENT", 123)
+    both = []
+    for line in both_lines:
+        head, body = _split_line(line)
+        if head.get("type") == "PAD":
+            line = _join(dict(head, id=123), body)
+        both.append(line)
+    dirty_both = _write_tmp(both, ".epcb2")
+    result = check_pin_mapping(SCHEMATIC, dirty_both, references=[])
+    assert result["coverage"][ckey] == 2, result["coverage"]
+    assert result["coverage"][pkey] == 4, result["coverage"]
+    same = check_pin_mapping(dirty_both, dirty_both, references=[])
+    assert same["coverage"][ckey] == 2, same["coverage"]
+    assert same["coverage"][pkey] == 4, same["coverage"]
+
+    # cli check2 直通 coverage：干净无键，畸形计数 2/4。
+    clean_cli = cli.check2(str(SCHEMATIC), str(PCB))["coverage"]
+    assert ckey not in clean_cli and pkey not in clean_cli
+    dirty_cli = cli.check2(str(SCHEMATIC),
+                           str(dirty_both))["coverage"]
+    assert dirty_cli[ckey] == 2, dirty_cli
+    assert dirty_cli[pkey] == 4, dirty_cli
+
+
 if __name__ == "__main__":
     test_baseline_is_handoff_clean()
     test_duplicate_designator_is_reported_not_silently_skipped()
@@ -2425,4 +2659,5 @@ if __name__ == "__main__":
     test_malformed_check2_attr_key_counted_not_guessed()
     test_malformed_check2_pcb_attr_key_counted_not_guessed()
     test_malformed_check2_doc_uuid_counted_not_guessed()
-    print("28 check2 tests passed")
+    test_malformed_check2_pcb_component_pad_id_counted_not_guessed()
+    print("29 check2 tests passed")
