@@ -1633,6 +1633,40 @@ def _layer_type(value: object,
     return ""
 
 
+def _doc_type(value: object,
+              stats: dict[str, int] | None = None) -> str:
+    """DOCHEAD body ``docType`` 严格判定（Round PO）。
+
+    ``docType`` 是 ``_load_elements`` 的主门：只有 ``"PCB"``
+    放行 LAYER/LINE/VIA/POLY 与 COMPONENT/ATTR，只有
+    ``"FOOTPRINT"`` 把 PAD 定义按 ``doc_uuid`` 分桶。此前
+    ``str(body.get("docType", ""))`` 静默强制（无 ``or``）：
+    int ``123`` -> ``"123"``、显式 ``null`` -> ``"None"``、
+    list ``["PCB"]`` -> ``"['PCB']"``，整档被门掉或焊盘落
+    匿名桶，下游计数器因无记录被取用而全静默，均无披露。
+    无 JSON 非字符串能强制成 ``"PCB"``/``"FOOTPRINT"``，故
+    畸形只能减取用、不能造取用，本修复纯披露、脏几何不变。
+    现与 Round PL/PM/PN 同口径：只认字符串原样返回（不
+    strip，``" PCB"``/``"pcb"`` 仍非 PCB，与今日一致）；
+    ``None``/缺失视为未设，返回 ``""`` 不计数（今日
+    ``"None"`` 同为非 PCB/非 FOOTPRINT，几何不变）。在场
+    但非字符串的畸形值（含 ``0``/``False``）逐取用 DOCHEAD
+    记录计数（``malformed_check3_doc_type_inputs``）并回退
+    ``""``，不猜档型。``uuid`` 仅 ``doc_type=="FOOTPRINT"``
+    时才读，故畸形 ``docType`` 先于同记录 ``uuid`` 读取
+    （uuid 不取用）；重复 DOCHEAD 逐条计数、档状态后写
+    覆盖，畸形后合法 PCB 只恢复其后文档的取用。
+    """
+    if isinstance(value, str):
+        return value
+    if value is None:
+        return ""
+    if stats is not None:
+        stats["malformed_check3_doc_type_inputs"] = \
+            stats.get("malformed_check3_doc_type_inputs", 0) + 1
+    return ""
+
+
 def _pad_polygon(center: Point, width: float, height: float,
                  angle_deg: float) -> tuple[Point, ...]:
     """把焊盘外形近似成以中心点旋转 ``angle_deg`` 的矩形（逆时针为正）。"""
@@ -1976,7 +2010,7 @@ def _load_elements(path: str | Path,
         kind = rec.type
         body = rec.body
         if kind == "DOCHEAD":
-            doc_type = str(body.get("docType", ""))
+            doc_type = _doc_type(body.get("docType"), stats)
             doc_uuid = str(body.get("uuid") or "") if doc_type == "FOOTPRINT" else ""
             continue
         if kind == "COMPONENT" and doc_type == "PCB":
