@@ -5059,6 +5059,473 @@ def test_malformed_check3_attr_parent_id_counted_not_guessed():
     assert out[key] == 1, out
 
 
+def test_malformed_check3_component_pad_id_counted_not_guessed():
+    # Round PX (queue H step 43): COMPONENT/PAD head
+    # id is the remaining half of the joins PW/PJ/PK
+    # pinned on the ATTR parentId / PAD_NET segment
+    # side. The old str(rec.head.get("id",
+    # body.get("id", ""))) coerced silently: malformed
+    # 123 became "123" and a legal string parentId /
+    # PAD_NET segment "123" still joined it, fabricating
+    # the join from the other side; ["c1"] became
+    # "['c1']"; falsy malformed 0/False did NOT collapse
+    # (no `or ""` here) but became truthy literal keys
+    # "0"/"False"; explicit None head id became "None"
+    # and blocked the body fallback (.get default only
+    # applies when the key is absent), while a missing
+    # head id fell back to body. Now, mirroring PL-PW
+    # and check4 PE/PF, with two separate dynamic keys
+    # (distinct records, gates and consequences; a shared
+    # key would hide which side the exporter broke):
+    # legal = string verbatim (no strip; legal "" is an
+    # empty key, body unread); head missing/None unset
+    # -> body id judged by the same rule (missing/None
+    # body unset, uncounted); present-malformed head (or
+    # consumed body) counted once per consumed record,
+    # fallback "", body unread when head is malformed.
+    # COMPONENT fallback "" converges with legal ""/unset
+    # in components[""] (PU anonymous-bucket pattern; no
+    # new empty-id skip, so legal ""/missing geometry and
+    # x/y/angle/mirror consumption are unchanged), while
+    # PAD fallback "" triggers the existing empty-id skip
+    # and drops the pad definition. Dismantling the
+    # fabricated literal join drops that component's /
+    # pad's copper even when the pad id is globally
+    # unique (unique-pad fallback rescues a missing
+    # footprint link, not a missing component/pad
+    # identity); a malformed pad in one bucket can make
+    # a duplicate pad id globally unique and move copper
+    # to the other bucket.
+    ckey = "malformed_check3_component_id_inputs"
+    pkey = "malformed_check3_pad_id_inputs"
+    missing = object()
+
+    def pad_rec(hid=missing, bid=missing, cx=0, extra=None):
+        head = {"type": "PAD"}
+        body = {"centerX": cx, "centerY": 50, "layerId": 1,
+                "plated": True, "num": "9",
+                "defaultPad": {"width": 10, "height": 10,
+                               "padType": "RECT"}}
+        if hid is not missing:
+            head["id"] = hid
+        if bid is not missing:
+            body["id"] = bid
+        if extra:
+            body.update(extra)
+        return (head, body)
+
+    def comp_rec(hid=missing, bid=missing, x=0, extra=None):
+        head = {"type": "COMPONENT"}
+        body = {"x": x, "y": 0}
+        if hid is not missing:
+            head["id"] = hid
+        if bid is not missing:
+            body["id"] = bid
+        if extra:
+            body.update(extra)
+        return (head, body)
+
+    def board(comp=None, parent="c1", link_comp="c1",
+              pad=None, link_pad="p1", link_num="1",
+              buckets=(("fp1", 0), ("fp2", 100)),
+              pre=(), extra_comps=(), extra_pads=()):
+        # PAD num "9" vs link number "1": by-number
+        # fallback cannot rescue a missed pad-id join
+        # unless a test opts in via extra_pads.
+        records = list(pre)
+        for uuid, cx in buckets:
+            records.append(({"type": "DOCHEAD"},
+                            {"docType": "FOOTPRINT",
+                             "uuid": uuid}))
+            if uuid == "fp1" and pad is not None:
+                records.append(pad)
+            else:
+                records.append(pad_rec("p1", cx=cx))
+            if uuid == "fp1":
+                records += list(extra_pads)
+        records += [
+            ({"type": "DOCHEAD"}, {"docType": "PCB"}),
+            ({"type": "LAYER", "id": '["LAYER",1]'},
+             {"layerType": "TOP"}),
+            comp if comp is not None else comp_rec("c1"),
+            *extra_comps,
+        ]
+        if parent is not missing:
+            records.append(({"type": "ATTR"},
+                            {"parentId": parent,
+                             "key": "Footprint",
+                             "value": "fp1"}))
+        records.append(
+            ({"type": "PAD_NET",
+              "id": json.dumps(["PAD_NET", link_comp,
+                                link_num, link_pad])},
+             {"padNet": "NET2"}))
+        return _write_tmp([_join(head, body)
+                           for head, body in records])
+
+    def xs(path, stats=None):
+        st = _fresh_stats() if stats is None else stats
+        els = load_elements(path, st)
+        assert all(e.kind == "PAD" and e.net == "NET2"
+                   for e in els), els
+        return [min(p[0] for p in e.points)
+                for e in els], st
+
+    unique = (("fp1", 0),)
+
+    # Legal strings verbatim, no strip: "c1", legal
+    # "123", and spaced " c1 " (only the spaced parent/
+    # link joins it) all resolve fp1 at min_x -5,
+    # uncounted on either key.
+    for cid in ("c1", "123", " c1 "):
+        stats = _fresh_stats()
+        geom, _ = xs(board(comp=comp_rec(cid), parent=cid,
+                           link_comp=cid), stats)
+        assert geom == [-5], (cid, geom)
+        assert ckey not in stats and pkey not in stats, stats
+    stats = _fresh_stats()
+    geom, _ = xs(board(comp=comp_rec(" c1 ")), stats)
+    assert geom == [], geom
+    assert ckey not in stats, stats
+
+    # Head missing/None unset -> body id consumed:
+    # body "c1" joins; body missing/None -> "" stored
+    # under components[""], an empty PAD_NET segment on
+    # the unique board still resolves it globally, the
+    # ambiguous board drops; all uncounted. Explicit
+    # None no longer becomes "None".
+    for hid in (missing, None):
+        stats = _fresh_stats()
+        geom, _ = xs(board(comp=comp_rec(hid, "c1")), stats)
+        assert geom == [-5], (hid, geom)
+        assert ckey not in stats, (hid, stats)
+        for bid in (missing, None):
+            stats = _fresh_stats()
+            geom, _ = xs(board(comp=comp_rec(hid, bid),
+                               parent=missing, link_comp="",
+                               buckets=unique), stats)
+            assert geom == [-5], (hid, bid, geom)
+            assert ckey not in stats, (hid, bid, stats)
+            stats = _fresh_stats()
+            geom, _ = xs(board(comp=comp_rec(hid, bid),
+                               parent=missing, link_comp=""),
+                         stats)
+            assert geom == [], (hid, bid, geom)
+            assert ckey not in stats, (hid, bid, stats)
+    stats = _fresh_stats()
+    geom, _ = xs(board(comp=comp_rec(None, "c1"),
+                       parent="None", link_comp="None"), stats)
+    assert geom == [], geom
+    assert ckey not in stats, stats
+
+    # Legal "" head id: body unread (legal or malformed
+    # body alike), empty key stored, uncounted.
+    for bid in ("c1", 123):
+        stats = _fresh_stats()
+        geom, _ = xs(board(comp=comp_rec("", bid)), stats)
+        assert geom == [], (bid, geom)
+        assert ckey not in stats, (bid, stats)
+        stats = _fresh_stats()
+        geom, _ = xs(board(comp=comp_rec("", bid),
+                           parent=missing, link_comp="",
+                           buckets=unique), stats)
+        assert geom == [-5], (bid, geom)
+        assert ckey not in stats, (bid, stats)
+    # Legal head id: malformed body id unread, uncounted.
+    stats = _fresh_stats()
+    geom, _ = xs(board(comp=comp_rec("c1", 123)), stats)
+    assert geom == [-5], geom
+    assert ckey not in stats, stats
+
+    # Present-malformed head id: counted once, fallback
+    # "", fabricated literal join dismantled on both
+    # ambiguous and unique boards (component lookup
+    # fails before any pad resolution).
+    for bad, literal in ((123, "123"), (0, "0"),
+                         (False, "False"), (True, "True"),
+                         (1.5, "1.5"), (["c1"], "['c1']"),
+                         ([], "[]"), ({}, "{}")):
+        for buckets in (None, unique):
+            stats = _fresh_stats()
+            kw = {} if buckets is None else {"buckets": buckets}
+            geom, _ = xs(board(comp=comp_rec(bad),
+                               parent=literal,
+                               link_comp=literal, **kw), stats)
+            assert geom == [], (bad, buckets, geom)
+            assert stats[ckey] == 1, (bad, buckets, stats)
+            assert pkey not in stats, (bad, stats)
+    # Malformed head: legal body id not read (no guess
+    # across namespaces); malformed body not double
+    # counted. Fallback "" still converges: an empty
+    # link segment on the unique board resolves it.
+    for bid in ("c1", 456):
+        stats = _fresh_stats()
+        geom, _ = xs(board(comp=comp_rec(123, bid)), stats)
+        assert geom == [], (bid, geom)
+        assert stats[ckey] == 1, (bid, stats)
+    stats = _fresh_stats()
+    geom, _ = xs(board(comp=comp_rec(123), parent=missing,
+                       link_comp="", buckets=unique), stats)
+    assert geom == [-5], geom
+    assert stats[ckey] == 1, stats
+    # Malformed body id consumed only when head is
+    # missing/None: counted once, fallback "".
+    for hid in (missing, None):
+        stats = _fresh_stats()
+        geom, _ = xs(board(comp=comp_rec(hid, 123)), stats)
+        assert geom == [], (hid, geom)
+        assert stats[ckey] == 1, (hid, stats)
+        stats = _fresh_stats()
+        geom, _ = xs(board(comp=comp_rec(hid, 123),
+                           parent=missing, link_comp="",
+                           buckets=unique), stats)
+        assert geom == [-5], (hid, geom)
+        assert stats[ckey] == 1, (hid, stats)
+    # Same-record x still consumed/counted on a
+    # malformed-id component (no new skip read-order).
+    stats = _fresh_stats()
+    geom, _ = xs(board(comp=comp_rec(123, extra={"x": "bad"}),
+                       parent="123", link_comp="123"), stats)
+    assert geom == [], geom
+    assert stats[ckey] == 1, stats
+    assert stats["malformed_position_inputs"] == 1, stats
+
+    # Duplicates count per consumed record; a malformed
+    # component never overwrites a legal "c1"; ""-key
+    # convergence is last-write-wins both directions.
+    stats = _fresh_stats()
+    geom, _ = xs(board(comp=comp_rec(123),
+                       extra_comps=[comp_rec(0, x=200)],
+                       parent="123", link_comp="123"), stats)
+    assert geom == [], geom
+    assert stats[ckey] == 2, stats
+    for first, second in ((comp_rec(123, x=200), comp_rec("c1")),
+                          (comp_rec("c1"), comp_rec(123, x=200))):
+        stats = _fresh_stats()
+        geom, _ = xs(board(comp=first,
+                           extra_comps=[second]), stats)
+        assert geom == [-5], geom
+        assert stats[ckey] == 1, stats
+    stats = _fresh_stats()
+    geom, _ = xs(board(comp=comp_rec(""),
+                       extra_comps=[comp_rec(123, x=200)],
+                       parent=missing, link_comp="",
+                       buckets=unique), stats)
+    assert geom == [195], geom
+    assert stats[ckey] == 1, stats
+    stats = _fresh_stats()
+    geom, _ = xs(board(comp=comp_rec(123, x=200),
+                       extra_comps=[comp_rec("")],
+                       parent=missing, link_comp="",
+                       buckets=unique), stats)
+    assert geom == [-5], geom
+    assert stats[ckey] == 1, stats
+    # Non-PCB COMPONENT never reads id, never counts.
+    for doc in ("FOOTPRINT", "SYMBOL", "DEVICE", ""):
+        pre = [({"type": "DOCHEAD"}, {"docType": doc}),
+               comp_rec(123), comp_rec(["c1"])]
+        stats = _fresh_stats()
+        geom, _ = xs(board(pre=pre), stats)
+        assert geom == [-5], (doc, geom)
+        assert ckey not in stats, (doc, stats)
+
+    # PAD legal strings verbatim, no strip.
+    for pid in ("p1", "123", " p1 "):
+        stats = _fresh_stats()
+        geom, _ = xs(board(pad=pad_rec(pid), link_pad=pid,
+                           buckets=unique), stats)
+        assert geom == [-5], (pid, geom)
+        assert pkey not in stats and ckey not in stats, stats
+    stats = _fresh_stats()
+    geom, _ = xs(board(pad=pad_rec(" p1 "), buckets=unique),
+                 stats)
+    assert geom == [], geom
+    assert pkey not in stats, stats
+
+    # PAD head missing/None unset -> body id consumed;
+    # body missing/None -> "" triggers the existing
+    # empty-id skip; explicit None no longer "None".
+    for hid in (missing, None):
+        stats = _fresh_stats()
+        geom, _ = xs(board(pad=pad_rec(hid, "p1"),
+                           buckets=unique), stats)
+        assert geom == [-5], (hid, geom)
+        assert pkey not in stats, (hid, stats)
+        for bid in (missing, None, ""):
+            stats = _fresh_stats()
+            geom, _ = xs(board(pad=pad_rec(hid, bid),
+                               buckets=unique), stats)
+            assert geom == [], (hid, bid, geom)
+            assert pkey not in stats, (hid, bid, stats)
+    stats = _fresh_stats()
+    geom, _ = xs(board(pad=pad_rec(None, "p1"),
+                       link_pad="None", buckets=unique), stats)
+    assert geom == [], geom
+    assert pkey not in stats, stats
+    # Legal "" head id: body unread, pad skipped,
+    # uncounted; legal head: malformed body unread.
+    for bid in ("p1", 123):
+        stats = _fresh_stats()
+        geom, _ = xs(board(pad=pad_rec("", bid),
+                           buckets=unique), stats)
+        assert geom == [], (bid, geom)
+        assert pkey not in stats, (bid, stats)
+    stats = _fresh_stats()
+    geom, _ = xs(board(pad=pad_rec("p1", 123),
+                       buckets=unique), stats)
+    assert geom == [-5], geom
+    assert pkey not in stats, stats
+
+    # Present-malformed PAD head id: counted once,
+    # fallback "" skip drops the definition, fabricated
+    # literal join dismantled; unique pad id does not
+    # rescue a missing pad definition.
+    for bad, literal in ((123, "123"), (0, "0"),
+                         (False, "False"), (True, "True"),
+                         (1.5, "1.5"), (["p1"], "['p1']"),
+                         ([], "[]"), ({}, "{}")):
+        stats = _fresh_stats()
+        geom, _ = xs(board(pad=pad_rec(bad), link_pad=literal,
+                           buckets=unique), stats)
+        assert geom == [], (bad, geom)
+        assert stats[pkey] == 1, (bad, stats)
+        assert ckey not in stats, (bad, stats)
+    # Malformed head: legal body not read; malformed
+    # body not double counted. Malformed body consumed
+    # only when head missing/None.
+    for bid in ("p1", 456):
+        stats = _fresh_stats()
+        geom, _ = xs(board(pad=pad_rec(123, bid),
+                           buckets=unique), stats)
+        assert geom == [], (bid, geom)
+        assert stats[pkey] == 1, (bid, stats)
+    for hid in (missing, None):
+        stats = _fresh_stats()
+        geom, _ = xs(board(pad=pad_rec(hid, 123),
+                           buckets=unique), stats)
+        assert geom == [], (hid, geom)
+        assert stats[pkey] == 1, (hid, stats)
+    # Skipped malformed pad: same-record num/plated/
+    # layerId never read, never counted.
+    stats = _fresh_stats()
+    geom, _ = xs(board(pad=pad_rec(123, extra={
+        "num": 123, "plated": "x", "layerId": "x"}),
+        buckets=unique), stats)
+    assert geom == [], geom
+    assert stats[pkey] == 1, stats
+    for other in ("malformed_check3_pad_num_inputs",
+                  "malformed_check3_pad_plated_inputs",
+                  "malformed_layer_id_inputs"):
+        assert other not in stats, (other, stats)
+
+    # Spacing direction: malformed fp1 pad removed ->
+    # duplicate p1 in fp2 becomes globally unique and
+    # the fp1-linked component resolves to fp2 copper
+    # (min_x 95), counted; by-number fallback inside
+    # the linked bucket can still rescue the link.
+    stats = _fresh_stats()
+    geom, _ = xs(board(pad=pad_rec(123)), stats)
+    assert geom == [95], geom
+    assert stats[pkey] == 1, stats
+    stats = _fresh_stats()
+    geom, _ = xs(board(
+        pad=pad_rec(123),
+        extra_pads=[pad_rec("p2", cx=20,
+                            extra={"num": "1"})],
+        buckets=unique), stats)
+    assert geom == [15], geom
+    assert stats[pkey] == 1, stats
+
+    # PAD duplicates count per record; malformed never
+    # overwrites a legal pad in the same bucket, and a
+    # later legal pad restores resolution.
+    stats = _fresh_stats()
+    geom, _ = xs(board(pad=pad_rec(123),
+                       extra_pads=[pad_rec(0, cx=200)],
+                       buckets=unique), stats)
+    assert geom == [], geom
+    assert stats[pkey] == 2, stats
+    stats = _fresh_stats()
+    geom, _ = xs(board(pad=pad_rec("p1"),
+                       extra_pads=[pad_rec(123, cx=200)],
+                       buckets=unique), stats)
+    assert geom == [-5], geom
+    assert stats[pkey] == 1, stats
+    stats = _fresh_stats()
+    geom, _ = xs(board(pad=pad_rec(123),
+                       extra_pads=[pad_rec("p1", cx=200)],
+                       buckets=unique), stats)
+    assert geom == [195], geom
+    assert stats[pkey] == 1, stats
+    # PAD branch has no doc gate: malformed pads before
+    # any DOCHEAD and in the PCB doc (unqualified bucket)
+    # are consumed and counted; geometry unaffected.
+    stats = _fresh_stats()
+    geom, _ = xs(board(pre=[pad_rec(123, cx=300)]), stats)
+    assert geom == [-5], geom
+    assert stats[pkey] == 1, stats
+    stats = _fresh_stats()
+    geom, _ = xs(board(extra_comps=[pad_rec(123, cx=300)]),
+                 stats)
+    assert geom == [-5], geom
+    assert stats[pkey] == 1, stats
+
+    # Real fixture: 2 COMPONENT and 4 PAD records, all
+    # head ids legal strings, no body id. Mutating head
+    # ids to malformed counts exactly 2 / 4 and drops
+    # all 4 PAD elements (7 LINE + 1 VIA remain); None
+    # and "" are uncounted with the same element loss
+    # (body fallback absent / empty-id skip).
+    def mutate_head_ids(kind, value):
+        hits = 0
+        out = []
+        for line_ in _read_lines():
+            h, b = _split(line_)
+            if h.get("type") == kind:
+                h = dict(h, id=value)
+                line_ = _join(h, b)
+                hits += 1
+            out.append(line_)
+        assert hits == {"COMPONENT": 2, "PAD": 4}[kind], hits
+        return out
+
+    clean_stats = _fresh_stats()
+    clean = _geometry_signature(FIXTURE, clean_stats)
+    assert ckey not in clean_stats, clean_stats
+    assert pkey not in clean_stats, clean_stats
+    for kind, key, expected in (("COMPONENT", ckey, 2),
+                                ("PAD", pkey, 4)):
+        for bad in (123, ["c1"], 0):
+            stats = _fresh_stats()
+            sig = _geometry_signature(
+                _write_tmp(mutate_head_ids(kind, bad)), stats)
+            assert stats[key] == expected, (kind, bad, stats)
+            assert len(sig) == len(clean) - 4, (kind, bad, sig)
+        for unset in (None, ""):
+            stats = _fresh_stats()
+            sig = _geometry_signature(
+                _write_tmp(mutate_head_ids(kind, unset)), stats)
+            assert key not in stats, (kind, unset, stats)
+            assert len(sig) == len(clean) - 4, (kind, unset, sig)
+
+    # cli dynamic keys nonzero only, no double count
+    # (cli loads twice, passes stats once); clean
+    # fixture has neither key.
+    from geotruth import cli
+    clean_out = cli.check3(str(FIXTURE))
+    assert ckey not in clean_out and pkey not in clean_out
+    out = cli.check3(str(board(comp=comp_rec(123),
+                               pad=pad_rec(456),
+                               buckets=unique)))
+    assert out[ckey] == 1 and out[pkey] == 1, out
+    out = cli.check3(str(_write_tmp(
+        mutate_head_ids("COMPONENT", 123))))
+    assert out[ckey] == 2 and pkey not in out, out
+    out = cli.check3(str(_write_tmp(
+        mutate_head_ids("PAD", 123))))
+    assert out[pkey] == 4 and ckey not in out, out
+
+
 def _lt4_finding(kind_a, prim_a, net_a, center_a, kind_b, prim_b, net_b,
                  center_b, clearance, disposition="foreign_net_hard"):
     return types.SimpleNamespace(detail={
@@ -5337,10 +5804,11 @@ if __name__ == "__main__":
     test_malformed_check3_doc_uuid_counted_not_guessed()
     test_malformed_check3_attr_value_counted_not_guessed()
     test_malformed_check3_attr_parent_id_counted_not_guessed()
+    test_malformed_check3_component_pad_id_counted_not_guessed()
     test_foreign_lt4_clusters_group_by_shared_element_hub()
     test_foreign_lt4_hub_verdict_duplicate_outranks_single_hub()
     test_foreign_lt4_duplicate_excess_sources_split_without_dedup()
     test_foreign_lt4_clusters_zero_case_leaves_result_untouched()
     test_foreign_lt4_clusters_reproduce_saved_corpus_ledger()
     test_foreign_lt4_saved_corpus_rank_divergence_pin()
-    print("49 check3 tests passed")
+    print("50 check3 tests passed")
