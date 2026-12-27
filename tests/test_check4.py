@@ -2752,6 +2752,239 @@ def test_malformed_check4_pad_net_counted_not_guessed():
         set_gnd(123)))["coverage"][key] == 1
 
 
+def test_malformed_check4_designator_value_counted_not_guessed():
+    # Round OX: ATTR Designator value is the component
+    # designator joining BOM/PnP reconciliation and pad
+    # attribution; empty drops the component entirely
+    # (if not designator gate). A malformed non-string
+    # previously str()-coerced silently into a distinct
+    # designator (falsy values silently empty, dropping
+    # the component). Now counted once per consumed ATTR
+    # record (parentId non-empty, key == "Designator"; no
+    # doc gate), fallback "" -- so a truthy malformed
+    # value now drops the component, pinned below.
+    key = "malformed_check4_designator_value_inputs"
+    lines = PCB.read_text(encoding="utf-8").splitlines()
+
+    def build(mutate_attr):
+        out = []
+        for line in lines:
+            if "||" in line:
+                head_s, body_s = line.split("||", 1)
+                try:
+                    head = json.loads(head_s)
+                    body = json.loads(body_s.rstrip("|"))
+                except ValueError:
+                    head, body = {}, {}
+                if head.get("type") == "ATTR":
+                    body = dict(body)
+                    mutate_attr(body)
+                    line = (json.dumps(head) + "||"
+                            + json.dumps(body) + "|")
+            out.append(line)
+        path = (Path(tempfile.mkdtemp(prefix="geotruth-check4-"))
+                / "mut.epcb2")
+        path.write_text("\n".join(out), encoding="utf-8")
+        return path
+
+    def set_r1(value):
+        def mutate(body):
+            if (body.get("key") == "Designator"
+                    and body.get("value") == "R1"):
+                if value == "__MISSING__":
+                    body.pop("value", None)
+                else:
+                    body["value"] = value
+        return build(mutate)
+
+    def state(model):
+        return (sorted(c.designator
+                       for c in model.components.values()),
+                sorted((pad.designator, pad.number)
+                       for pad in model.pads))
+
+    # Fixture: 29 ATTR records, all string key/parentId/
+    # value; 6 Designator values but only 2 consumed
+    # (D1/R1, the other 4 have empty parentId). Base 0.
+    base = load_pcb(PCB)
+    assert base.malformed_check4_designator_value_inputs == 0
+    assert state(base) == (["D1", "R1"],
+                           [("D1", "1"), ("D1", "2"),
+                            ("R1", "1"), ("R1", "2")])
+
+    # Legal strings verbatim, uncounted. Empty is legal
+    # unset: R1 component and its pads drop, D1 remains.
+    for legal in ("R1", "R2", "R?", "Custom Ref"):
+        model = load_pcb(set_r1(legal))
+        assert model.malformed_check4_designator_value_inputs == 0, legal
+        assert legal in state(model)[0], legal
+        assert (legal, "1") in state(model)[1], legal
+    model = load_pcb(set_r1(""))
+    assert model.malformed_check4_designator_value_inputs == 0
+    assert state(model) == (["D1"], [("D1", "1"), ("D1", "2")])
+
+    # None/missing/"" are unset, uncounted (the old
+    # str(... or "") already mapped all three to "" and
+    # dropped the component). Reference for malformed.
+    unset = None
+    for value in (None, "", "__MISSING__"):
+        model = load_pcb(set_r1(value))
+        assert model.malformed_check4_designator_value_inputs == 0, value
+        assert state(model) == (["D1"],
+                                [("D1", "1"), ("D1", "2")]), value
+        if unset is None:
+            unset = model
+        assert state(model) == state(unset), value
+
+    # Malformed value on the R1 record: counted once,
+    # fallback "", component+pads dropped, state
+    # identical to unset (truthy malformed no longer
+    # becomes a distinct designator).
+    for bad in (123, True, 1.5, ["R1"], {"x": 1},
+                float("nan"), 0, False, []):
+        model = load_pcb(set_r1(bad))
+        assert model.malformed_check4_designator_value_inputs == 1, bad
+        assert state(model) == state(unset), bad
+
+    # Per-record counting: all 6 Designator records
+    # malformed counts only the 2 consumed (4 empty-
+    # parent records unconsumed), no components/pads.
+    def all_designator_bad(body):
+        if body.get("key") == "Designator":
+            body["value"] = 123
+    model = load_pcb(build(all_designator_bad))
+    assert model.malformed_check4_designator_value_inputs == 2
+    assert state(model) == ([], [])
+
+    def synth(records):
+        path = (Path(tempfile.mkdtemp(prefix="geotruth-check4-"))
+                / "synth.epcb2")
+        path.write_text("\n".join(
+            json.dumps(head) + "||" + json.dumps(body) + "|"
+            for head, body in records), encoding="utf-8")
+        return load_pcb(path)
+
+    def attr(value, parent="comp1", attr_key="Designator"):
+        body = {"key": attr_key, "parentId": parent}
+        if value != "__MISSING__":
+            body["value"] = value
+        return ({"type": "ATTR"}, body)
+
+    def board(attr_records):
+        return synth([
+            ({"type": "DOCHEAD"}, {"docType": "PCB"}),
+            ({"type": "COMPONENT", "id": "comp1"},
+             {"x": 0, "y": 0}),
+        ] + attr_records + [
+            ({"type": "PAD", "id": "pad1"},
+             {"num": "1", "centerX": 0, "centerY": 0,
+              "defaultPad": {"width": 10, "height": 10},
+              "layerId": 1}),
+            ({"type": "PAD_NET",
+              "id": '["PAD_NET","comp1","1","pad1"]'},
+             {"padNet": "GND"}),
+        ])
+
+    # Synthetic legal/unset/malformed on a linked pad.
+    model = board([attr("R1")])
+    assert state(model) == (["R1"], [("R1", "1")])
+    assert model.malformed_check4_designator_value_inputs == 0
+    for value in (None, "", "__MISSING__"):
+        model = board([attr(value)])
+        assert state(model) == ([], []), value
+        assert model.malformed_check4_designator_value_inputs == 0, value
+    for bad in (123, ["R1"], True, 0, False, []):
+        model = board([attr(bad)])
+        assert state(model) == ([], []), bad
+        assert model.malformed_check4_designator_value_inputs == 1, bad
+
+    # Duplicates: setdefault, first record per parent
+    # wins. A superseded duplicate was still consumed
+    # (read), so a malformed duplicate counts even
+    # though discarded; a malformed/unset first record
+    # stores "" and a later legal record cannot rescue
+    # the component.
+    model = board([attr("R1"), attr("R2")])
+    assert state(model) == (["R1"], [("R1", "1")])
+    assert model.malformed_check4_designator_value_inputs == 0
+    model = board([attr("R1"), attr(123)])
+    assert state(model) == (["R1"], [("R1", "1")])
+    assert model.malformed_check4_designator_value_inputs == 1
+    model = board([attr(123), attr("R2")])
+    assert state(model) == ([], [])
+    assert model.malformed_check4_designator_value_inputs == 1
+    model = board([attr(123), attr(456)])
+    assert state(model) == ([], [])
+    assert model.malformed_check4_designator_value_inputs == 2
+    for first in ("", None, "__MISSING__"):
+        model = board([attr(first), attr("R2")])
+        assert state(model) == ([], []), first
+        assert model.malformed_check4_designator_value_inputs == 0, first
+
+    # Unconsumed records are uncounted: non-Designator
+    # key, non-string key, empty/missing/None/falsy
+    # parentId. (No component joins either way.)
+    model = board([attr(123, attr_key="Value")])
+    assert state(model) == ([], [])
+    assert model.malformed_check4_designator_value_inputs == 0
+    model = board([attr(123, attr_key=123)])
+    assert model.malformed_check4_designator_value_inputs == 0
+    for parent in ("", None, 0, False):
+        model = board([attr(123, parent=parent)])
+        assert state(model) == ([], []), parent
+        assert model.malformed_check4_designator_value_inputs == 0, parent
+    model = synth([
+        ({"type": "DOCHEAD"}, {"docType": "PCB"}),
+        ({"type": "COMPONENT", "id": "comp1"}, {"x": 0, "y": 0}),
+        ({"type": "ATTR"}, {"key": "Designator", "value": 123}),
+    ])
+    assert model.malformed_check4_designator_value_inputs == 0
+
+    # Consumed but unlinked (parent never joins a
+    # component): record was read and stored, counts.
+    model = board([attr(123, parent="ghost")])
+    assert state(model) == ([], [])
+    assert model.malformed_check4_designator_value_inputs == 1
+
+    # ATTR has no doc gate: a Designator record under a
+    # non-PCB doc, or before any DOCHEAD, is consumed
+    # (and joins a later PCB component), so malformed
+    # counts there too.
+    model = synth([
+        ({"type": "DOCHEAD"}, {"docType": "FOOTPRINT"}),
+        attr("R9"),
+        ({"type": "DOCHEAD"}, {"docType": "PCB"}),
+        ({"type": "COMPONENT", "id": "comp1"}, {"x": 0, "y": 0}),
+    ])
+    assert state(model) == (["R9"], [])
+    assert model.malformed_check4_designator_value_inputs == 0
+    model = synth([
+        ({"type": "DOCHEAD"}, {"docType": "FOOTPRINT"}),
+        attr(123),
+        ({"type": "DOCHEAD"}, {"docType": "PCB"}),
+        ({"type": "COMPONENT", "id": "comp1"}, {"x": 0, "y": 0}),
+    ])
+    assert state(model) == ([], [])
+    assert model.malformed_check4_designator_value_inputs == 1
+    model = synth([
+        attr(123),
+        ({"type": "DOCHEAD"}, {"docType": "PCB"}),
+        ({"type": "COMPONENT", "id": "comp1"}, {"x": 0, "y": 0}),
+    ])
+    assert state(model) == ([], [])
+    assert model.malformed_check4_designator_value_inputs == 1
+
+    # coverage key absent on clean input, nonzero-only
+    # on mutations; cli delegates to check_production,
+    # same count.
+    clean = check_production(str(PRODUCTION), str(PCB))
+    assert key not in clean["coverage"], clean["coverage"]
+    dirty = check_production(str(PRODUCTION), str(set_r1(123)))
+    assert dirty["coverage"][key] == 1, dirty["coverage"]
+    assert cli.check4(str(PRODUCTION), str(
+        set_r1(123)))["coverage"][key] == 1
+
+
 
 if __name__ == "__main__":
     _tests = [
