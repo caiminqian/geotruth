@@ -4452,6 +4452,259 @@ def test_malformed_check4_layer_head_id_counted_not_guessed():
         build(stringify_all)))["coverage"][key] == 109
 
 
+def test_malformed_check4_pad_id_counted_not_guessed():
+    # Round PE: PAD record id (head id with body id
+    # fallback) is the pads_raw dict key joined against
+    # PAD_NET pad segments (string-only since PB). The
+    # old str(rec.head.get("id", body.get("id", "")))
+    # coerced non-strings silently (int 123 -> "123"
+    # false-joined a PAD_NET link for "123") and a None
+    # head id became "None", blocking the body fallback
+    # (.get only falls through on a missing key). Now:
+    # legal = string verbatim; missing/None head id is
+    # unset and falls through to the body id (itself
+    # string-judged: missing/None unset/uncounted,
+    # present-malformed counted); present-but-malformed
+    # head id counts once per consumed PAD record on
+    # malformed_check4_pad_id_inputs and falls back ""
+    # (record skipped, as empty id already is), never
+    # guessing identity from the different-namespace body
+    # id. A malformed head id skips the record, so PAD
+    # num/layerId stay uncounted (not consumed).
+    key = "malformed_check4_pad_id_inputs"
+
+    def synth(records):
+        path = (Path(tempfile.mkdtemp(prefix="geotruth-check4-"))
+                / "synth.epcb2")
+        path.write_text("\n".join(
+            json.dumps(head) + "||" + json.dumps(body) + "|"
+            for head, body in records), encoding="utf-8")
+        return load_pcb(path)
+
+    def state(model):
+        return sorted((p.designator, p.number, p.net, p.pad_id)
+                      for p in model.pads)
+
+    def pad_rec(head_id=..., body_id=..., body_extra=None):
+        head = {"type": "PAD"}
+        if head_id is not ...:
+            head["id"] = head_id
+        body = {"num": "1", "centerX": 0, "centerY": 0,
+                "defaultPad": {"width": 10, "height": 10},
+                "layerId": 1}
+        if body_id is not ...:
+            body["id"] = body_id
+        if body_extra:
+            body.update(body_extra)
+        return (head, body)
+
+    def board(pad_records, pad_net_id="e15", doc_type="PCB",
+              pre_doc_pad=None):
+        records = []
+        if pre_doc_pad is not None:
+            records.append(pre_doc_pad)
+        records.extend([
+            ({"type": "DOCHEAD"}, {"docType": doc_type}),
+            ({"type": "COMPONENT", "id": "c1"},
+             {"x": 0, "y": 0}),
+            ({"type": "ATTR"},
+             {"key": "Designator", "parentId": "c1",
+              "value": "R1"}),
+        ])
+        records.extend(pad_records)
+        records.append((
+            {"type": "PAD_NET",
+             "id": json.dumps(["PAD_NET", "c1", "1",
+                               pad_net_id])},
+            {"padNet": "GND"}))
+        return synth(records)
+
+    # Fixture: 4 PAD records, all string head ids
+    # (e7/e8/e15/e16); base count 0 and pads intact.
+    base = load_pcb(PCB)
+    assert base.malformed_check4_pad_id_inputs == 0
+    assert len(base.pads) == 4
+    assert sorted(p.pad_id for p in base.pads) == [
+        "e15", "e16", "e7", "e8"]
+
+    # Fixture mutation: head ids turned into ints -> all
+    # 4 consumed PAD records count, no PAD geometry
+    # remains to join (pads drop). Head ids set to None:
+    # body ids are missing in the fixture, so unset,
+    # uncounted, pads drop.
+    lines = PCB.read_text(encoding="utf-8").splitlines()
+
+    def mutate_fixture(value):
+        out = []
+        for line in lines:
+            if "||" in line:
+                head_s, body_s = line.split("||", 1)
+                try:
+                    head = json.loads(head_s)
+                    body = json.loads(body_s.rstrip("|"))
+                except ValueError:
+                    head, body = {}, {}
+                if head.get("type") == "PAD":
+                    head = dict(head)
+                    head["id"] = value
+                    line = (json.dumps(head) + "||"
+                            + json.dumps(body) + "|")
+            out.append(line)
+        path = (Path(tempfile.mkdtemp(prefix="geotruth-check4-"))
+                / "mut.epcb2")
+        path.write_text("\n".join(out), encoding="utf-8")
+        return path
+
+    model = load_pcb(mutate_fixture(123))
+    assert model.malformed_check4_pad_id_inputs == 4
+    assert model.pads == []
+    model = load_pcb(mutate_fixture(None))
+    assert model.malformed_check4_pad_id_inputs == 0
+    assert model.pads == []
+
+    # Legal head string verbatim, joins PAD_NET.
+    model = board([pad_rec("e15")])
+    assert state(model) == [("R1", "1", "GND", "e15")]
+    assert model.malformed_check4_pad_id_inputs == 0
+
+    # Missing/None head id falls through to a legal
+    # body string id (None no longer becomes "None").
+    for head_id in (..., None):
+        model = board([pad_rec(head_id, "e15")])
+        assert state(model) == [("R1", "1", "GND", "e15")], head_id
+        assert model.malformed_check4_pad_id_inputs == 0, head_id
+
+    # Missing/None head AND missing/None body: unset,
+    # uncounted, record skipped.
+    for head_id, body_id in ((..., ...), (..., None),
+                             (None, ...), (None, None)):
+        model = board([pad_rec(head_id, body_id)])
+        assert state(model) == [], (head_id, body_id)
+        assert model.malformed_check4_pad_id_inputs == 0, (
+            head_id, body_id)
+
+    # Present empty head string is legal verbatim: the
+    # record is skipped and the body id is NOT consulted.
+    model = board([pad_rec("", "e15")])
+    assert state(model) == []
+    assert model.malformed_check4_pad_id_inputs == 0
+
+    # Present-but-malformed head id: counted once, fall
+    # back "", skipped; a legal body id is not guessed.
+    for bad in (123, True, False, 1.5, ["e15"], {"x": 1},
+                0, []):
+        model = board([pad_rec(bad, "e15")])
+        assert state(model) == [], bad
+        assert model.malformed_check4_pad_id_inputs == 1, bad
+
+    # Malformed body id is judged on its own when the
+    # head is missing/None: counted once, skipped.
+    for head_id in (..., None):
+        for bad in (123, True, ["e15"], {"x": 1}, 0, []):
+            model = board([pad_rec(head_id, bad)])
+            assert state(model) == [], (head_id, bad)
+            assert model.malformed_check4_pad_id_inputs == 1, (
+                head_id, bad)
+
+    # Head malformed + body malformed: head is consumed
+    # and counts once; body is not read (no double count).
+    model = board([pad_rec(123, 456)])
+    assert state(model) == []
+    assert model.malformed_check4_pad_id_inputs == 1
+    # Head None + body malformed: body counts once.
+    model = board([pad_rec(None, 456)])
+    assert state(model) == []
+    assert model.malformed_check4_pad_id_inputs == 1
+
+    # False-join blocked: int head 123 no longer joins a
+    # PAD_NET link for pad "123"; legal string head
+    # "123" still joins. Same for True, 0, 1.5, list,
+    # dict coerced ids.
+    for pad_id, head_id, count in (
+            ("123", "123", 0), ("123", 123, 1),
+            ("True", "True", 0), ("True", True, 1),
+            ("0", "0", 0), ("0", 0, 1),
+            ("1.5", "1.5", 0), ("1.5", 1.5, 1),
+            ("['e15']", "['e15']", 0),
+            ("['e15']", ["e15"], 1),
+            ("{'x': 1}", "{'x': 1}", 0),
+            ("{'x': 1}", {"x": 1}, 1),
+            ("None", "None", 0)):
+        model = board([pad_rec(head_id)], pad_net_id=pad_id)
+        expected = [] if count else [
+            ("R1", "1", "GND", pad_id)]
+        assert state(model) == expected, (pad_id, head_id)
+        assert model.malformed_check4_pad_id_inputs == count, (
+            pad_id, head_id)
+
+    # None head id no longer joins "None" or blocks body.
+    model = board([pad_rec(None)], pad_net_id="None")
+    assert state(model) == []
+    assert model.malformed_check4_pad_id_inputs == 0
+
+    # Duplicates: malformed records are skipped and
+    # cannot overwrite a legal pad record (either
+    # order); each consumed malformed record counts.
+    model = board([pad_rec("e15"), pad_rec(123)])
+    assert state(model) == [("R1", "1", "GND", "e15")]
+    assert model.malformed_check4_pad_id_inputs == 1
+    model = board([pad_rec(123), pad_rec("e15")])
+    assert state(model) == [("R1", "1", "GND", "e15")]
+    assert model.malformed_check4_pad_id_inputs == 1
+    model = board([pad_rec(123), pad_rec(456)])
+    assert state(model) == []
+    assert model.malformed_check4_pad_id_inputs == 2
+    # Legal duplicate head id: last write wins, no count.
+    model = board([pad_rec("ghost"), pad_rec("e15")])
+    assert state(model) == [("R1", "1", "GND", "e15")]
+    assert model.malformed_check4_pad_id_inputs == 0
+
+    # Double-malformed with PAD num/layerId: a skipped
+    # record's body fields are not consumed, so neither
+    # malformed num nor malformed layerId counts. With a
+    # legal id they are consumed and each counts once.
+    bad_body = {"num": 123, "layerId": "junk"}
+    model = board([pad_rec(123, body_extra=bad_body)])
+    assert state(model) == []
+    assert model.malformed_check4_pad_id_inputs == 1
+    assert model.malformed_check4_pad_num_inputs == 0
+    assert model.malformed_check4_layer_id_inputs == 0
+    model = board([pad_rec(None, 456, body_extra=bad_body)])
+    assert state(model) == []
+    assert model.malformed_check4_pad_id_inputs == 1
+    assert model.malformed_check4_pad_num_inputs == 0
+    assert model.malformed_check4_layer_id_inputs == 0
+    model = board([pad_rec("e15", body_extra=bad_body)])
+    assert model.malformed_check4_pad_id_inputs == 0
+    assert model.malformed_check4_pad_num_inputs == 1
+    assert model.malformed_check4_layer_id_inputs == 1
+    # Layers key from malformed PAD layerId is "" (no
+    # separate layer definition), pad still joins.
+    assert state(model) == [("R1", "1", "GND", "e15")]
+
+    # No doc_type gate on the PAD branch (pre-existing
+    # semantics, unchanged): non-PCB doc and pre-DOCHEAD
+    # records are consumed and counted.
+    model = board([pad_rec(123)], doc_type="FOOTPRINT")
+    assert state(model) == []
+    assert model.malformed_check4_pad_id_inputs == 1
+    model = board([pad_rec("e15")],
+                  pre_doc_pad=pad_rec(123))
+    assert model.malformed_check4_pad_id_inputs == 1
+    assert state(model) == [("R1", "1", "GND", "e15")]
+
+    # Coverage key absent on clean input, nonzero-only
+    # on mutations; cli delegates to check_production,
+    # same count.
+    clean = check_production(str(PRODUCTION), str(PCB))
+    assert key not in clean["coverage"], clean["coverage"]
+    dirty_path = mutate_fixture(123)
+    dirty = check_production(str(PRODUCTION), str(dirty_path))
+    assert dirty["coverage"][key] == 4, dirty["coverage"]
+    assert cli.check4(str(PRODUCTION), str(
+        dirty_path))["coverage"][key] == 4
+
+
 if __name__ == "__main__":
     _tests = [
         fn for name, fn in sorted(globals().items())
