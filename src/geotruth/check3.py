@@ -1318,6 +1318,20 @@ def _line_width(value: object,
     return _transform_angle(value, stats, "malformed_line_width_inputs")
 
 
+def _polyline_token(value: object,
+                    stats: dict[str, int] | None = None) -> float:
+    """折线 path/ARC 数值 token 严格判定（Round OL）。
+
+    此前 ``_parse_polyline`` 对数值 token 走 ``_float``（R 快捷键走
+    ``float``）静默回退：``"1000"`` 被当 1000、``True`` 被当 1、
+    垃圾值/NaN 变 0，均无披露。现只认有限非 bool JSON 数字；``None``
+    视为未设不计数，畸形值逐 token 计数（``malformed_path_token_inputs``）
+    并回退既有默认 0.0。同一 token 只读一次，故 ARC 采样不重复计数；
+    只对已通过网名/铜层过滤、真正进入几何解析的记录计数（读序不变）。
+    """
+    return _transform_angle(value, stats, "malformed_path_token_inputs")
+
+
 def _transform_mirror(value: object,
                       stats: dict[str, int] | None = None) -> bool:
     """镜像只认 JSON 布尔 ``true``（与参照表严格 bool 同口径）。
@@ -1417,13 +1431,16 @@ def _arc_samples(start: Point, end: Point, sweep_deg: float) -> list[Point]:
     return points
 
 
-def _parse_polyline(raw: object) -> list[Point] | None:
+def _parse_polyline(raw: object,
+                    stats: dict[str, int] | None = None) -> list[Point] | None:
     """解析简单闭合多边形 path。
 
     V3 的 ``POUR`` / ``POLY`` 在复杂多边形时用“多边形列表”的嵌套路径；
     这里只取第一条外环壳体，把常见的矩形/外框转换为闭合点序列。``ARC`` /
     ``CARC`` 段按“起点、角度、端点”采样制成折线；``C`` 等其他曲线仍不
     采样，因此该函数不会把未支持的曲线静默当成零长度直线。
+    ``stats`` 为可选 out-param：path/ARC 数值 token 的畸形值按 token
+    逐个计数披露（Round OL），畸形回退既有默认 0.0。
     """
     if not isinstance(raw, list) or not raw:
         return None
@@ -1437,22 +1454,23 @@ def _parse_polyline(raw: object) -> list[Point] | None:
     # 矩形快捷写法 R 会给出 x,y,width,height,rot；当前只用角点，
     # 其余曲线指令不做无损近似。
     if raw and raw[0] == "R":
-        try:
-            if len(raw) >= 7:
-                x, y = float(raw[1]), float(raw[2])
-                w, h = float(raw[3]), float(raw[4])
-                rot = float(raw[5])
-                pts = _pad_polygon((x, y), w, h, rot)
-                if len(pts) >= 3:
-                    return list(pts)
-        except (TypeError, ValueError):
-            return None
+        if len(raw) >= 7:
+            x = _polyline_token(raw[1], stats)
+            y = _polyline_token(raw[2], stats)
+            w = _polyline_token(raw[3], stats)
+            h = _polyline_token(raw[4], stats)
+            rot = _polyline_token(raw[5], stats)
+            pts = _pad_polygon((x, y), w, h, rot)
+            if len(pts) >= 3:
+                return list(pts)
         return None
     if raw and not isinstance(raw[0], (int, float)):
         i = 1 if raw[0] in ("M", "L", "ARC", "CARC", "C") else 0
     else:
         i = 0
-    x, y = _float(raw[i]) if i < len(raw) else 0.0, _float(raw[i + 1]) if i + 1 < len(raw) else 0.0
+    x = _polyline_token(raw[i], stats) if i < len(raw) else 0.0
+    y = (_polyline_token(raw[i + 1], stats)
+         if i + 1 < len(raw) else 0.0)
     points.append((x, y))
     i += 2
     while i + 1 < len(raw):
@@ -1461,7 +1479,8 @@ def _parse_polyline(raw: object) -> list[Point] | None:
             i += 1
             if i + 1 >= len(raw):
                 break
-            points.append((_float(raw[i]), _float(raw[i + 1])))
+            points.append((_polyline_token(raw[i], stats),
+                           _polyline_token(raw[i + 1], stats)))
             i += 2
             continue
         if token in ("ARC", "CARC"):
@@ -1470,8 +1489,10 @@ def _parse_polyline(raw: object) -> list[Point] | None:
             # 若弧参数不完整，则保持已经采集的折线并停止。
             if i + 3 >= len(raw):
                 break
-            arc_end = (_float(raw[i + 2]), _float(raw[i + 3]))
-            arc_points = _arc_samples(points[-1], arc_end, _float(raw[i + 1]))
+            arc_angle = _polyline_token(raw[i + 1], stats)
+            arc_end = (_polyline_token(raw[i + 2], stats),
+                       _polyline_token(raw[i + 3], stats))
+            arc_points = _arc_samples(points[-1], arc_end, arc_angle)
             if arc_points:
                 points.extend(arc_points)
             else:
@@ -1480,11 +1501,13 @@ def _parse_polyline(raw: object) -> list[Point] | None:
             continue
         if token == "C":
             break
-        if isinstance(token, (int, float)) and isinstance(raw[i + 1] if i + 1 < len(raw) else None, (int, float)):
-            points.append((_float(token), _float(raw[i + 1])))
-            i += 2
-            continue
-        break
+        # 隐式坐标对：剩余 token 均按数值位置严格判定（畸形计数并
+        # 回退既有默认 0.0，同合法零值几何；未知字符串不再静默截断
+        # 反而漏披露）。
+        points.append((_polyline_token(token, stats),
+                       _polyline_token(raw[i + 1], stats)))
+        i += 2
+        continue
     # 去重
     out: list[Point] = []
     for p in points:
@@ -1829,7 +1852,7 @@ def _load_elements(path: str | Path,
             # 才把它当作铜皮。空网名的 FILL（多落在焊盘描画层 50/51）不是网络图元。
             if layer_i not in copper_ids:
                 continue
-            poly = _parse_polyline(body.get("path"))
+            poly = _parse_polyline(body.get("path"), stats)
             if poly and len(poly) >= 3:
                 elements.append(Polygon(net, tuple(poly), layer_i,
                                         str(rec.head.get("id", "")), kind,
