@@ -4705,6 +4705,278 @@ def test_malformed_check4_pad_id_counted_not_guessed():
         dirty_path))["coverage"][key] == 4
 
 
+def test_malformed_check4_component_id_counted_not_guessed():
+    # Round PF: COMPONENT record id (head id with body id
+    # fallback) is the components_raw dict key joined
+    # against ATTR parentId (Designator attribution,
+    # string-only since OZ) and the PAD_NET component
+    # segment parts[1] (string-only since PA). The old
+    # str(rec.head.get("id", body.get("id", "")))
+    # coerced non-strings silently (int 123 -> "123"
+    # false-joined ATTR/PAD_NET links for "123") and a
+    # None head id became "None", blocking the body
+    # fallback (.get only falls through on a missing key).
+    # Now: legal = string verbatim; missing/None head id
+    # is unset and falls through to the body id (itself
+    # string-judged: missing/None unset/uncounted,
+    # present-malformed counted); present-but-malformed
+    # head id counts once per consumed PCB COMPONENT
+    # record on malformed_check4_component_id_inputs and
+    # falls back "" (record skipped, as empty id already
+    # is), never guessing identity from the
+    # different-namespace body id. A malformed head id
+    # skips the record, so COMPONENT x/y/angle/mirror stay
+    # uncounted (not consumed). COMPONENT is PCB-doc
+    # gated: non-PCB/pre-DOCHEAD records are unconsumed
+    # and stay uncounted.
+    key = "malformed_check4_component_id_inputs"
+
+    def synth(records):
+        path = (Path(tempfile.mkdtemp(prefix="geotruth-check4-"))
+                / "synth.epcb2")
+        path.write_text("\n".join(
+            json.dumps(head) + "||" + json.dumps(body) + "|"
+            for head, body in records), encoding="utf-8")
+        return load_pcb(path)
+
+    def state(model):
+        return sorted((p.designator, p.number, p.net, p.pad_id)
+                      for p in model.pads)
+
+    def comp_rec(head_id=..., body_id=..., body_extra=None):
+        head = {"type": "COMPONENT"}
+        if head_id is not ...:
+            head["id"] = head_id
+        body = {"x": 0, "y": 0}
+        if body_id is not ...:
+            body["id"] = body_id
+        if body_extra:
+            body.update(body_extra)
+        return (head, body)
+
+    def board(comp_records, attr_parent="c1",
+              padnet_comp="c1", doc_type="PCB",
+              pre_doc_comp=None):
+        records = []
+        if pre_doc_comp is not None:
+            records.append(pre_doc_comp)
+        records.extend([
+            ({"type": "DOCHEAD"}, {"docType": doc_type}),
+            ({"type": "ATTR"},
+             {"key": "Designator", "parentId": attr_parent,
+              "value": "R1"}),
+            ({"type": "PAD", "id": "p1"},
+             {"num": "1", "centerX": 0, "centerY": 0,
+              "defaultPad": {"width": 10, "height": 10},
+              "layerId": 1}),
+            ({"type": "PAD_NET",
+              "id": json.dumps(["PAD_NET", padnet_comp, "1", "p1"])},
+             {"padNet": "GND"}),
+        ])
+        records.extend(comp_records)
+        return synth(records)
+
+    # Fixture: 2 COMPONENT records, all string head ids
+    # (hashes); base count 0 and components intact.
+    base = load_pcb(PCB)
+    assert base.malformed_check4_component_id_inputs == 0
+    assert sorted(base.components) == [
+        "8052bcab54d49116", "da46aaf6401a214b"]
+
+    # Fixture mutation: head ids turned into ints -> both
+    # consumed COMPONENT records count, components drop
+    # (no legal id left to join ATTR parentId). Head ids
+    # set to None: body ids missing in the fixture, so
+    # unset, uncounted, components drop.
+    lines = PCB.read_text(encoding="utf-8").splitlines()
+
+    def mutate_fixture(value):
+        out = []
+        for line in lines:
+            if "||" in line:
+                head_s, body_s = line.split("||", 1)
+                try:
+                    head = json.loads(head_s)
+                    body = json.loads(body_s.rstrip("|"))
+                except ValueError:
+                    head, body = {}, {}
+                if head.get("type") == "COMPONENT":
+                    head = dict(head)
+                    head["id"] = value
+                    line = (json.dumps(head) + "||"
+                            + json.dumps(body) + "|")
+            out.append(line)
+        path = (Path(tempfile.mkdtemp(prefix="geotruth-check4-"))
+                / "mut.epcb2")
+        path.write_text("\n".join(out), encoding="utf-8")
+        return path
+
+    model = load_pcb(mutate_fixture(123))
+    assert model.malformed_check4_component_id_inputs == 2
+    assert model.components == {}
+    model = load_pcb(mutate_fixture(None))
+    assert model.malformed_check4_component_id_inputs == 0
+    assert model.components == {}
+
+    # Legal head string verbatim, joins ATTR parentId and
+    # PAD_NET component segment.
+    model = board([comp_rec("c1")])
+    assert sorted(model.components) == ["c1"]
+    assert state(model) == [("R1", "1", "GND", "p1")]
+    assert model.malformed_check4_component_id_inputs == 0
+
+    # Missing/None head id falls through to a legal body
+    # string id (None no longer becomes "None").
+    for head_id in (..., None):
+        model = board([comp_rec(head_id, "c1")])
+        assert sorted(model.components) == ["c1"], head_id
+        assert state(model) == [("R1", "1", "GND", "p1")], head_id
+        assert model.malformed_check4_component_id_inputs == 0, head_id
+
+    # Missing/None head AND missing/None body: unset,
+    # uncounted, record skipped.
+    for head_id, body_id in ((..., ...), (..., None),
+                             (None, ...), (None, None)):
+        model = board([comp_rec(head_id, body_id)])
+        assert model.components == {}, (head_id, body_id)
+        assert state(model) == [], (head_id, body_id)
+        assert model.malformed_check4_component_id_inputs == 0, (
+            head_id, body_id)
+
+    # Present empty head string is legal verbatim: the
+    # record is skipped and the body id is NOT consulted.
+    model = board([comp_rec("", "c1")])
+    assert model.components == {}
+    assert state(model) == []
+    assert model.malformed_check4_component_id_inputs == 0
+
+    # Present-but-malformed head id: counted once, fall
+    # back "", skipped; a legal body id is not guessed.
+    for bad in (123, True, False, 1.5, ["c1"], {"x": 1},
+                0, []):
+        model = board([comp_rec(bad, "c1")])
+        assert model.components == {}, bad
+        assert state(model) == [], bad
+        assert model.malformed_check4_component_id_inputs == 1, bad
+
+    # Malformed body id is judged on its own when the
+    # head is missing/None: counted once, skipped.
+    for head_id in (..., None):
+        for bad in (123, True, ["c1"], {"x": 1}, 0, []):
+            model = board([comp_rec(head_id, bad)])
+            assert model.components == {}, (head_id, bad)
+            assert model.malformed_check4_component_id_inputs == 1, (
+                head_id, bad)
+
+    # Head malformed + body malformed: head is consumed
+    # and counts once; body is not read (no double count).
+    model = board([comp_rec(123, 456)])
+    assert model.components == {}
+    assert model.malformed_check4_component_id_inputs == 1
+    # Head None + body malformed: body counts once.
+    model = board([comp_rec(None, 456)])
+    assert model.components == {}
+    assert model.malformed_check4_component_id_inputs == 1
+
+    # False-join blocked: int head 123 no longer joins
+    # ATTR parentId or PAD_NET component segment "123";
+    # legal string head "123" still joins. Same for True,
+    # 0, 1.5, list, dict coerced ids.
+    for comp_id, head_id, count in (
+            ("123", "123", 0), ("123", 123, 1),
+            ("True", "True", 0), ("True", True, 1),
+            ("0", "0", 0), ("0", 0, 1),
+            ("1.5", "1.5", 0), ("1.5", 1.5, 1),
+            ("['c1']", "['c1']", 0),
+            ("['c1']", ["c1"], 1),
+            ("{'x': 1}", "{'x': 1}", 0),
+            ("{'x': 1}", {"x": 1}, 1),
+            ("None", "None", 0)):
+        model = board([comp_rec(head_id)], attr_parent=comp_id,
+                      padnet_comp=comp_id)
+        expected = [] if count else [
+            ("R1", "1", "GND", "p1")]
+        assert sorted(model.components) == (
+            [] if count else [comp_id]), (comp_id, head_id)
+        assert state(model) == expected, (comp_id, head_id)
+        assert model.malformed_check4_component_id_inputs == count, (
+            comp_id, head_id)
+
+    # None head id no longer joins "None" or blocks body.
+    model = board([comp_rec(None)], attr_parent="None",
+                  padnet_comp="None")
+    assert model.components == {}
+    assert state(model) == []
+    assert model.malformed_check4_component_id_inputs == 0
+
+    # Duplicates: malformed records are skipped and
+    # cannot overwrite a legal component record (either
+    # order); each consumed malformed record counts.
+    model = board([comp_rec("c1"), comp_rec(123)])
+    assert sorted(model.components) == ["c1"]
+    assert state(model) == [("R1", "1", "GND", "p1")]
+    assert model.malformed_check4_component_id_inputs == 1
+    model = board([comp_rec(123), comp_rec("c1")])
+    assert sorted(model.components) == ["c1"]
+    assert state(model) == [("R1", "1", "GND", "p1")]
+    assert model.malformed_check4_component_id_inputs == 1
+    model = board([comp_rec(123), comp_rec(456)])
+    assert model.components == {}
+    assert state(model) == []
+    assert model.malformed_check4_component_id_inputs == 2
+    # Legal duplicate head id: last write wins, no count.
+    model = board([comp_rec("c1", body_extra={"x": 5}),
+                   comp_rec("c1", body_extra={"x": 7})])
+    assert sorted(model.components) == ["c1"]
+    assert model.components["c1"].center_mil == (7.0, 0.0)
+    assert model.malformed_check4_component_id_inputs == 0
+
+    # Double-malformed with COMPONENT x/y: a skipped
+    # record's body fields are not consumed, so neither
+    # malformed x nor malformed y counts. With a legal id
+    # they are consumed and each counts once.
+    bad_body = {"x": "junk", "y": "junk"}
+    model = board([comp_rec(123, body_extra=bad_body)])
+    assert model.components == {}
+    assert model.malformed_check4_component_id_inputs == 1
+    assert model.malformed_check4_position_inputs == 0
+    model = board([comp_rec(None, 456, body_extra=bad_body)])
+    assert model.components == {}
+    assert model.malformed_check4_component_id_inputs == 1
+    assert model.malformed_check4_position_inputs == 0
+    model = board([comp_rec("c1", body_extra=bad_body)])
+    assert model.malformed_check4_component_id_inputs == 0
+    assert model.malformed_check4_position_inputs == 2
+    assert sorted(model.components) == ["c1"]
+    assert state(model) == [("R1", "1", "GND", "p1")]
+
+    # PCB-doc gate: non-PCB doc and pre-DOCHEAD COMPONENT
+    # records are unconsumed and stay uncounted; legal PCB
+    # record still counts only its own consumption.
+    model = board([comp_rec(123)], doc_type="FOOTPRINT")
+    assert model.components == {}
+    assert model.malformed_check4_component_id_inputs == 0
+    model = board([comp_rec("c1")],
+                  pre_doc_comp=comp_rec(123))
+    assert model.malformed_check4_component_id_inputs == 0
+    assert sorted(model.components) == ["c1"]
+    model = board([comp_rec("c1")],
+                  pre_doc_comp=comp_rec("c1"))
+    assert model.malformed_check4_component_id_inputs == 0
+    assert sorted(model.components) == ["c1"]
+
+    # Coverage key absent on clean input, nonzero-only
+    # on mutations; cli delegates to check_production,
+    # same count.
+    clean = check_production(str(PRODUCTION), str(PCB))
+    assert key not in clean["coverage"], clean["coverage"]
+    dirty_path = mutate_fixture(123)
+    dirty = check_production(str(PRODUCTION), str(dirty_path))
+    assert dirty["coverage"][key] == 2, dirty["coverage"]
+    assert cli.check4(str(PRODUCTION), str(
+        dirty_path))["coverage"][key] == 2
+
+
 if __name__ == "__main__":
     _tests = [
         fn for name, fn in sorted(globals().items())
