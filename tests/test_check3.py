@@ -5535,6 +5535,245 @@ def _lt4_finding(kind_a, prim_a, net_a, center_a, kind_b, prim_b, net_b,
         "disposition": disposition})
 
 
+def test_malformed_check3_line_via_poly_id_counted_not_guessed():
+    # Round PY (queue H step 44): LINE/VIA/POLY head
+    # id, the last head-id coercion in check3. No join
+    # key is at stake, but primitive_id is the
+    # exact-dedup identity (_exact_element_key) and is
+    # disclosed verbatim in finding details. The old
+    # str(rec.head.get("id", "")) coerced silently:
+    # malformed 123 became "123" and a distinct
+    # coincident legal "123" element became an exact
+    # duplicate and was silently dedup-dropped;
+    # ["l1"] became "['l1']"; falsy malformed 0/False
+    # became truthy literal identities "0"/"False";
+    # explicit None became "None" (mergeable with a
+    # legal "None") while missing became "" (unnamed,
+    # dedup-exempt). Now, mirroring PL-PX with three
+    # per-kind dynamic keys (records and gates differ
+    # per kind -- LINE degenerate, VIA diameter, POLY
+    # copper-layer/path -- and a shared key would hide
+    # which record kind the exporter broke; the poly
+    # key covers the POLY/POUR/FILL branch): legal =
+    # string verbatim (no strip; legal "" unnamed);
+    # missing/None unset -> "" uncounted (no body
+    # fallback, body id never read); present-malformed
+    # counted once per consumed record, fallback ""
+    # unnamed and dedup-exempt, so the formerly
+    # swallowed coincident element is restored on the
+    # visible side. Counting is at element
+    # construction: records gated out before it (non-
+    # PCB doc, no net, degenerate LINE, VIA diameter
+    # <= 0, POLY non-copper layer or path < 3 points)
+    # never read id and do not count.
+    lkey = "malformed_check3_line_id_inputs"
+    vkey = "malformed_check3_via_id_inputs"
+    ykey = "malformed_check3_poly_id_inputs"
+    keys = (lkey, vkey, ykey)
+    missing = object()
+
+    def rec(kind, hid=missing, **body):
+        head = {"type": kind}
+        if hid is not missing:
+            head["id"] = hid
+        return (head, body)
+
+    def line_rec(hid=missing, **over):
+        body = {"netName": "N1", "startX": 0, "startY": 0,
+                "endX": 100, "endY": 0, "layerId": 1,
+                "width": 10}
+        body.update(over)
+        return rec("LINE", hid, **body)
+
+    def via_rec(hid=missing, **over):
+        body = {"netName": "N1", "viaDiameter": 20,
+                "centerX": 0, "centerY": 0}
+        body.update(over)
+        return rec("VIA", hid, **body)
+
+    def poly_rec(hid=missing, kind="POLY", **over):
+        body = {"netName": "N1", "layerId": 1,
+                "path": ["L", 0, 0, 100, 0, 100, 100,
+                         0, 100]}
+        body.update(over)
+        return rec(kind, hid, **body)
+
+    builders = (("LINE", line_rec, lkey),
+                ("VIA", via_rec, vkey),
+                ("POLY", poly_rec, ykey))
+
+    def board(*records, doc="PCB"):
+        recs = [({"type": "DOCHEAD"}, {"docType": doc}),
+                ({"type": "LAYER", "id": '["LAYER",1]'},
+                 {"layerType": "TOP"})]
+        recs += list(records)
+        return _write_tmp([_join(h, b) for h, b in recs])
+
+    def ids(path, stats=None):
+        st = _fresh_stats() if stats is None else stats
+        return [(e.kind, e.primitive_id)
+                for e in load_elements(path, st)], st
+
+    # Legal strings verbatim, no strip, uncounted on
+    # any key; legal "" is unnamed and dedup-exempt
+    # (two coincident copies both kept).
+    for kind, make, _key in builders:
+        for legal in ("x1", "123", " x1 "):
+            got, stats = ids(board(make(legal)))
+            assert got == [(kind, legal)], (kind, legal, got)
+            assert all(k not in stats for k in keys), stats
+        got, stats = ids(board(make(""), make("")))
+        assert got == [(kind, ""), (kind, "")], (kind, got)
+        assert all(k not in stats for k in keys), stats
+
+    # Missing/None unset: both "" unnamed, uncounted,
+    # dedup-exempt; explicit None no longer merges
+    # with a legal "None"; body id is never read.
+    for kind, make, _key in builders:
+        for unset in (missing, None):
+            got, stats = ids(board(make(unset), make(unset)))
+            assert got == [(kind, ""), (kind, "")], \
+                (kind, unset, got)
+            assert all(k not in stats for k in keys), stats
+        got, stats = ids(board(make(None), make("None")))
+        assert got == [(kind, ""), (kind, "None")], (kind, got)
+        assert all(k not in stats for k in keys), stats
+    got, stats = ids(board(line_rec(id="body-id")))
+    assert got == [("LINE", "")], got
+    assert lkey not in stats, stats
+
+    # Present-malformed: counted once on its own key
+    # only, fallback "" unnamed, body id unread.
+    for bad in (123, 0, False, True, 1.5, ["l1"], [], {}):
+        got, stats = ids(board(line_rec(bad, id="body-id")))
+        assert got == [("LINE", "")], (bad, got)
+        assert stats[lkey] == 1, (bad, stats)
+        assert vkey not in stats and ykey not in stats, stats
+    for kind, make, key in builders[1:]:
+        for bad in (123, 0, False, ["x1"]):
+            got, stats = ids(board(make(bad)))
+            assert got == [(kind, "")], (kind, bad, got)
+            assert stats[key] == 1, (kind, bad, stats)
+            assert all(k not in stats for k in keys
+                       if k != key), stats
+    for kind in ("POUR", "FILL"):
+        got, stats = ids(board(poly_rec(123, kind=kind)))
+        assert got == [(kind, "")], (kind, got)
+        assert stats[ykey] == 1, (kind, stats)
+
+    # Dedup-drop dismantled: malformed 123 coincident
+    # with legal "123" keeps both elements (the old
+    # coercion silently dropped one); two malformed
+    # coincident copies both kept, counted per record;
+    # a true legal duplicate still dedups, uncounted.
+    for kind, make, key in builders:
+        got, stats = ids(board(make(123), make("123")))
+        assert got == [(kind, ""), (kind, "123")], (kind, got)
+        assert stats[key] == 1, (kind, stats)
+        got, stats = ids(board(make(123), make(456)))
+        assert got == [(kind, ""), (kind, "")], (kind, got)
+        assert stats[key] == 2, (kind, stats)
+        got, stats = ids(board(make("dup"), make("dup")))
+        assert got == [(kind, "dup")], (kind, got)
+        assert all(k not in stats for k in keys), stats
+
+    # Gates before construction: id unread, uncounted.
+    # Non-PCB doc and no-net records of every kind;
+    # degenerate LINE; VIA diameter <= 0; POLY
+    # non-copper layer and path under 3 points. A
+    # non-copper-layer LINE still builds an element,
+    # so its malformed id is consumed and counted.
+    for kind, make, _key in builders:
+        got, stats = ids(board(make(123), doc="FOOTPRINT"))
+        assert got == [], (kind, got)
+        assert all(k not in stats for k in keys), stats
+        got, stats = ids(board(make(123, netName="")))
+        assert got == [], (kind, got)
+        assert all(k not in stats for k in keys), stats
+    got, stats = ids(board(line_rec(123, endX=0)))
+    assert got == [] and lkey not in stats, (got, stats)
+    for diam in (0, -5):
+        got, stats = ids(board(via_rec(123, viaDiameter=diam)))
+        assert got == [] and vkey not in stats, (got, stats)
+    got, stats = ids(board(poly_rec(123, layerId=99)))
+    assert got == [] and ykey not in stats, (got, stats)
+    got, stats = ids(board(poly_rec(123, path=["L", 0, 0, 10, 0])))
+    assert got == [] and ykey not in stats, (got, stats)
+    got, stats = ids(board(line_rec(123, layerId=99)))
+    assert got == [("LINE", "")], got
+    assert stats[lkey] == 1, stats
+
+    # Findings disclose the unnamed fallback, never
+    # the coerced literal "123".
+    stats = _fresh_stats()
+    findings = check_spacing(
+        board(line_rec(123),
+              line_rec("other", netName="N2", startY=12,
+                       endY=12)),
+        stats=stats)
+    assert len(findings) == 1, findings
+    assert findings[0].detail["primitive_id_a"] == "", findings
+    assert findings[0].detail["primitive_id_b"] == "other"
+    assert stats[lkey] == 1, stats
+
+    # Real fixture: PCB-doc LINE/VIA head ids are all
+    # legal strings (7 netted LINE + 1 netted VIA
+    # consumed; no PCB POLY/POUR/FILL). Mutating the
+    # consumed records' head ids to malformed counts
+    # exactly 7 / 1 and keeps every element (unnamed,
+    # dedup-exempt); None/"" uncounted, same elements.
+    def mutate_consumed(value):
+        doc = ""
+        hits = {"LINE": 0, "VIA": 0}
+        out = []
+        for line_ in _read_lines():
+            h, b = _split(line_)
+            if h.get("type") == "DOCHEAD":
+                doc = b.get("docType", "")
+            if doc == "PCB" and h.get("type") in hits \
+                    and b.get("netName"):
+                hits[h["type"]] += 1
+                line_ = _join(dict(h, id=value), b)
+            out.append(line_)
+        assert hits == {"LINE": 7, "VIA": 1}, hits
+        return out
+
+    clean_stats = _fresh_stats()
+    clean = load_elements(FIXTURE, clean_stats)
+    assert all(k not in clean_stats for k in keys), clean_stats
+    assert len(clean) == 12, clean
+    for bad in (123, ["l1"], 0):
+        stats = _fresh_stats()
+        els = load_elements(_write_tmp(mutate_consumed(bad)),
+                            stats)
+        assert stats[lkey] == 7 and stats[vkey] == 1, stats
+        assert ykey not in stats, stats
+        assert len(els) == len(clean), els
+        assert all(e.primitive_id == "" for e in els
+                   if e.kind in ("LINE", "VIA")), els
+    for unset in (None, ""):
+        stats = _fresh_stats()
+        els = load_elements(_write_tmp(mutate_consumed(unset)),
+                            stats)
+        assert all(k not in stats for k in keys), stats
+        assert len(els) == len(clean), els
+
+    # cli dynamic keys nonzero only, no double count
+    # (cli loads twice, passes stats once); clean
+    # fixture has none of the three keys.
+    from geotruth import cli
+    clean_out = cli.check3(str(FIXTURE))
+    assert all(k not in clean_out for k in keys), clean_out
+    out = cli.check3(str(board(line_rec(123), via_rec(456),
+                               poly_rec(789))))
+    assert out[lkey] == 1 and out[vkey] == 1 \
+        and out[ykey] == 1, out
+    out = cli.check3(str(_write_tmp(mutate_consumed(123))))
+    assert out[lkey] == 7 and out[vkey] == 1, out
+    assert ykey not in out, out
+
+
+
 def test_foreign_lt4_clusters_group_by_shared_element_hub():
     hub = ("POUR", "pour1", "3V3", [0.0, 0.0])
     findings = [
@@ -5805,10 +6044,11 @@ if __name__ == "__main__":
     test_malformed_check3_attr_value_counted_not_guessed()
     test_malformed_check3_attr_parent_id_counted_not_guessed()
     test_malformed_check3_component_pad_id_counted_not_guessed()
+    test_malformed_check3_line_via_poly_id_counted_not_guessed()
     test_foreign_lt4_clusters_group_by_shared_element_hub()
     test_foreign_lt4_hub_verdict_duplicate_outranks_single_hub()
     test_foreign_lt4_duplicate_excess_sources_split_without_dedup()
     test_foreign_lt4_clusters_zero_case_leaves_result_untouched()
     test_foreign_lt4_clusters_reproduce_saved_corpus_ledger()
     test_foreign_lt4_saved_corpus_rank_divergence_pin()
-    print("50 check3 tests passed")
+    print("51 check3 tests passed")
