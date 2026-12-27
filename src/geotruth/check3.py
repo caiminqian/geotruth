@@ -1741,6 +1741,42 @@ def _attr_key(value: object,
     return ""
 
 
+def _pad_plated(value: object,
+                stats: dict[str, int] | None = None) -> bool:
+    """PAD body ``plated`` 严格判定（Round PT）。
+
+    ``_PadDef.plated`` 门控全部焊盘铜面：``_pad_element``
+    对非电镀焊盘直接返回 ``None``（单层焊盘亦然），
+    ``MULTI``（12）电镀焊盘则经 ``_pad_copper_layers``
+    贯穿全部铜层。此前 ``bool(body.get("plated", True))``
+    静默强制：真值畸形 ``"false"``/``"0"``/``[False]``/
+    ``1`` 造出电镀通孔，假值畸形 ``0``/``""``/``[]`` 与
+    显式 ``null`` 则静默去电镀、整块铜面消失，缺失却
+    默认电镀——三种未设形态三种后果，均无披露。现只认
+    JSON 布尔原样返回（显式 ``False`` 是安装孔等合法
+    去电镀的唯一形态）；``None``/缺失同为未设，返回
+    既有默认 ``True`` 不计数（与全模块 ``None`` 未设
+    口径一致，相对改前 ``null`` 去电镀是已披露的变化）。
+    在场但非布尔的畸形值逐取用 PAD 记录计数
+    （``malformed_check3_pad_plated_inputs``）并回退
+    ``True``，不猜电镀状态。回退方向取间距安全侧：
+    去电镀删铜、会藏短路，造电镀只可能多报可见的
+    finding，且与缺失默认 ``True`` 同向；真值畸形几何
+    与改前一致、仅新增计数，假值畸形则恢复铜面。
+    空 primitive-id 的 PAD 在读点之前被跳过，不计数；
+    PAD 在任何 doc 类型下都被取用（分桶不门控读取），
+    重复记录逐条计数、同 id 后写覆盖不撤销先写取用。
+    """
+    if isinstance(value, bool):
+        return value
+    if value is None:
+        return True
+    if stats is not None:
+        stats["malformed_check3_pad_plated_inputs"] = \
+            stats.get("malformed_check3_pad_plated_inputs", 0) + 1
+    return True
+
+
 def _pad_polygon(center: Point, width: float, height: float,
                  angle_deg: float) -> tuple[Point, ...]:
     """把焊盘外形近似成以中心点旋转 ``angle_deg`` 的矩形（逆时针为正）。"""
@@ -2158,7 +2194,7 @@ def _load_elements(path: str | Path,
                 angle=_pad_angle(body.get("padAngle"), stats),
                 layer=layer_id,
                 number=_pad_num(body.get("num"), stats),
-                plated=bool(body.get("plated", True)),
+                plated=_pad_plated(body.get("plated"), stats),
                 hole_diameter=hole_diameter,
                 hole_min_diameter=hole_min_diameter,
                 hole_width=hole_width,
