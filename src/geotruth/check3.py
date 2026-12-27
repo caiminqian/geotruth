@@ -1703,6 +1703,44 @@ def _pad_type(value: object,
     return ""
 
 
+def _attr_key(value: object,
+              stats: dict[str, int] | None = None) -> str:
+    """ATTR body ``key`` 严格判定（Round PQ）。
+
+    PCB 文档的 ATTR 分支把 ``key`` strip/lower 后与
+    ``footprint``/``footprintuuid``/``footprintid`` 比较，
+    命中才把 ``value`` 记为元件实例到封装文档的链接
+    （``component_footprints``）。此前
+    ``str(body.get("key") or "").strip().lower()`` 静默
+    强制：int ``123`` -> ``"123"``、list ``["Footprint"]``
+    -> ``"['footprint']"``，永不命中，链接静默丢失、焊盘
+    回退匿名/全局唯一解析，均无披露；假值 ``0``/``False``/
+    ``[]`` 经 ``or`` 同样落 ``""``。无 JSON 非字符串经
+    strip/lower 后能强制成三个 footprint 名，故畸形只能
+    减链接、不能造链接，本修复纯披露、脏几何不变。现与
+    Round PL/PM/PN/PO/PP 同口径：只认字符串原样返回
+    （既有 strip/lower 比较不变，``" Footprint "`` 仍
+    命中）；``None``/缺失视为未设，返回 ``""`` 不计数。
+    在场但非字符串的畸形值（含 ``0``/``False``/``[]``）
+    逐取用 ATTR 记录计数
+    （``malformed_check3_attr_key_inputs``）并回退 ``""``，
+    不猜键名。ATTR 仅在 PCB 文档被取用（FOOTPRINT/
+    SYMBOL 文档的畸形 key 不计数）；``parentId`` 先于
+    ``key`` 读取但不门控 key 读取（parent 为空时畸形 key
+    仍计数），``value`` 仅 parent 与 key 均命中时才读，
+    故畸形 key 先于同记录 value 读取；重复记录逐条
+    计数、链接后写覆盖，畸形记录不撤销既有链接。
+    """
+    if isinstance(value, str):
+        return value
+    if value is None:
+        return ""
+    if stats is not None:
+        stats["malformed_check3_attr_key_inputs"] = \
+            stats.get("malformed_check3_attr_key_inputs", 0) + 1
+    return ""
+
+
 def _pad_polygon(center: Point, width: float, height: float,
                  angle_deg: float) -> tuple[Point, ...]:
     """把焊盘外形近似成以中心点旋转 ``angle_deg`` 的矩形（逆时针为正）。"""
@@ -2070,7 +2108,7 @@ def _load_elements(path: str | Path,
             # Footprint 是“元件实例 → 封装文档”的链接。本 fixture 的 value
             # 是 FOOTPRINT 块的 uuid；保留原始字符串，解析时按 uuid 查。
             parent = str(body.get("parentId") or "")
-            key = str(body.get("key") or "").strip().lower()
+            key = _attr_key(body.get("key"), stats).strip().lower()
             if parent and key in ("footprint", "footprintuuid", "footprintid"):
                 value = str(body.get("value") or "").strip()
                 if value:
