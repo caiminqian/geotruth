@@ -2436,6 +2436,207 @@ def test_malformed_check3_padnet_pad_id_counted_not_guessed():
     assert num_key not in out, out
 
 
+def test_malformed_check3_padnet_component_id_counted_not_guessed():
+    # Round PK (queue H step 30): PAD_NET head-id component_id
+    # segment parts[1] lands in _PadLink.component_id, the
+    # component join key in _resolve_pad_link (unknown
+    # component -> whole link unresolved), and the same value
+    # looked up component_footprints. The old two read sites
+    # each wrote str(parts[1]) with no None ternary, coercing
+    # silently: int 123 -> "123" false-joined a component
+    # whose id is literally "123" (and pulled its footprint
+    # map), None -> "None" false-joined component "None",
+    # bool/list/dict/float became distinct strings. Now:
+    # legal = string verbatim; None unset ("", uncounted,
+    # mirroring Round PI/PJ neighbours -- a disclosed change
+    # from "None"); present-malformed counted once per
+    # consumed record (PCB doc, head id >= 4 segments, legal
+    # non-empty pad_id) on
+    # malformed_check3_padnet_component_id_inputs, fallback
+    # "". The segment is evaluated once and reused for both
+    # component_id and the footprint lookup. The "" fallback
+    # fails the component lookup, so the link stays in
+    # pad_links but resolves nowhere: neither the pad_id
+    # join nor the by-number fallback is reachable. That
+    # trade-off is pinned below, never guessed/coerced.
+    key = "malformed_check3_padnet_component_id_inputs"
+    pad_key = "malformed_check3_padnet_pad_id_inputs"
+    num_key = "malformed_check3_padnet_number_inputs"
+
+    def synth(comp_seg="123", seg="9", pad_id="p1", comp_id="123",
+              net="NET1", extra_links=(), pre_links=()):
+        records = [
+            ({"type": "DOCHEAD"},
+             {"docType": "FOOTPRINT", "uuid": "fp1"}),
+            ({"type": "PAD", "id": "p1"},
+             {"centerX": 0, "centerY": 0, "layerId": 1,
+              "plated": True, "num": "1",
+              "defaultPad": {"width": 10, "height": 10,
+                             "padType": "RECT"}}),
+        ]
+        records.extend(pre_links)
+        records += [
+            ({"type": "DOCHEAD"}, {"docType": "PCB"}),
+            ({"type": "LAYER"}, {"layerId": 1, "layerType": "TOP"}),
+            ({"type": "COMPONENT", "id": comp_id}, {"x": 0, "y": 0}),
+            ({"type": "ATTR"},
+             {"parentId": comp_id, "key": "Footprint",
+              "value": "fp1"}),
+            # seg "9" misses the pad number, so resolution
+            # must come from the pad_id join alone.
+            ({"type": "PAD_NET",
+              "id": json.dumps(["PAD_NET", comp_seg, seg, pad_id])},
+             {"padNet": net}),
+        ]
+        records.extend(extra_links)
+        return _write_tmp([_join(head, body) for head, body in records])
+
+    def link(comp_seg, seg="9", pad_id="p1", net="NET1"):
+        return ({"type": "PAD_NET",
+                 "id": json.dumps(["PAD_NET", comp_seg, seg, pad_id])},
+                {"padNet": net})
+
+    def nets(path, stats):
+        return [(e.kind, e.net) for e in load_elements(path, stats)]
+
+    # Legal string verbatim (no strip): "123" joins component
+    # "123", " 123 " does not. Legal unknown "zz" and legal
+    # "" resolve nowhere; none of these count.
+    stats = _fresh_stats()
+    assert nets(synth("123"), stats) == [("PAD", "NET1")]
+    assert key not in stats, stats
+    for legal in (" 123 ", "zz", ""):
+        stats = _fresh_stats()
+        assert nets(synth(legal), stats) == [], legal
+        assert key not in stats, (legal, stats)
+    # None is unset "": uncounted, and no longer false-joins
+    # a component literally id'd "None" (old str(None)).
+    stats = _fresh_stats()
+    assert nets(synth(None, comp_id="None"), stats) == []
+    assert key not in stats, stats
+    # Present-malformed: counted once, fallback "" resolves
+    # nowhere (int 123 no longer false-joins component
+    # "123" nor pulls its footprint map).
+    for bad in (123, 999, True, False, 0, 1.0, ["123"],
+                {"id": "123"}):
+        stats = _fresh_stats()
+        assert nets(synth(bad), stats) == [], bad
+        assert stats[key] == 1, (bad, stats)
+    # Malformed segments no longer false-join components
+    # whose ids are the coerced strings.
+    for bad, literal in ((123, "123"), (999, "999"),
+                         (True, "True"), (["123"], "['123']")):
+        stats = _fresh_stats()
+        assert nets(synth(bad, comp_id=literal), stats) == [], bad
+        assert stats[key] == 1, (bad, stats)
+    # Trade-off pin: malformed component_id + legal pad_id
+    # and legal number segment still resolves nowhere --
+    # _resolve_pad_link returns None on the unknown ""
+    # component before either the pad_id join or the
+    # by-number fallback (seg "1" -> pad "p1") is reached.
+    stats = _fresh_stats()
+    assert nets(synth(123, seg="1"), stats) == []
+    assert stats[key] == 1, stats
+    assert num_key not in stats, stats
+    stats = _fresh_stats()
+    assert nets(synth(123, seg="1", pad_id="nope"), stats) == []
+    assert stats[key] == 1, stats
+    # Duplicates: the same malformed link twice is two
+    # consumed records -> count 2 (evaluated once per
+    # record despite the two former read sites).
+    stats = _fresh_stats()
+    assert nets(synth(123, extra_links=[link(123)]), stats) == []
+    assert stats[key] == 2, stats
+    # Malformed plus legal duplicate: malformed still
+    # counted, legal link resolves.
+    stats = _fresh_stats()
+    assert nets(synth(123, extra_links=[link("123")]), stats) == \
+        [("PAD", "NET1")]
+    assert stats[key] == 1, stats
+    # Skipped before the segment is read: non-PCB doc and
+    # short head id (< 4 segments) records carrying
+    # malformed component segments stay uncounted.
+    stats = _fresh_stats()
+    assert nets(synth("123", pre_links=[link(123, net="NET9")],
+                      extra_links=[
+                          ({"type": "PAD_NET",
+                            "id": json.dumps(["PAD_NET", 123, "9"])},
+                           {"padNet": "NET8"})]),
+                stats) == [("PAD", "NET1")]
+    assert key not in stats, stats
+    # Read but link unusable downstream: empty padNet is not
+    # a load-time gate, so the malformed segment was still
+    # consumed and counts (loader-consumption口径,
+    # mirroring Round PG/PH/PI/PJ).
+    stats = _fresh_stats()
+    assert nets(synth(123, net=""), stats) == []
+    assert stats[key] == 1, stats
+    # Gate order vs the parts[3] pad_id counter (Round PJ):
+    # pad_id is evaluated first and drops the link if empty,
+    # so a malformed/None/"" pad_id pre-empts component_id
+    # counting on the same record (segment never read, same
+    # masking direction as PJ over the number segment).
+    stats = _fresh_stats()
+    assert nets(synth(123, pad_id=456), stats) == []
+    assert stats[pad_key] == 1, stats
+    assert key not in stats, stats
+    assert num_key not in stats, stats
+    for unset_pad in (None, ""):
+        stats = _fresh_stats()
+        assert nets(synth(123, pad_id=unset_pad), stats) == []
+        assert key not in stats, (unset_pad, stats)
+        assert pad_key not in stats, (unset_pad, stats)
+    # Interaction with the parts[2] number counter (Round
+    # PI): independent segments, neither masks the other.
+    # Both malformed (legal pad_id) -> both keys count once;
+    # legal component + malformed number -> only number key,
+    # pad_id join still resolves.
+    stats = _fresh_stats()
+    assert nets(synth(123, seg=456), stats) == []
+    assert stats[key] == 1, stats
+    assert stats[num_key] == 1, stats
+    assert pad_key not in stats, stats
+    stats = _fresh_stats()
+    assert nets(synth("123", seg=1), stats) == [("PAD", "NET1")]
+    assert key not in stats, stats
+    assert stats[num_key] == 1, stats
+    # Real fixture: all 4 PAD_NET component segments
+    # malformed -> count 4, geometry identical to the
+    # parts[1]="" fallback mutation (both leave all 4 links
+    # unresolved), neighbour segments stay uncounted.
+    def mutate_links(comp_seg):
+        hits = 0
+        out = []
+        for line in _read_lines():
+            head, body = _split(line)
+            if head.get("type") == "PAD_NET":
+                parts = json.loads(head["id"])
+                parts[1] = comp_seg
+                head = dict(head, id=json.dumps(parts))
+                line = _join(head, body)
+                hits += 1
+            out.append(line)
+        assert hits == 4, f"fixture PAD_NET count {hits}"
+        return out
+
+    stats = _fresh_stats()
+    dirty = _geometry_signature(_write_tmp(mutate_links(123)), stats)
+    assert stats[key] == 4, stats
+    assert pad_key not in stats, stats
+    assert num_key not in stats, stats
+    assert dirty == _geometry_signature(
+        _write_tmp(mutate_links(""))), dirty
+    # cli dynamic key nonzero only, no double count (cli
+    # loads the file twice but passes stats once); clean
+    # has no key.
+    from geotruth import cli
+    assert key not in cli.check3(str(FIXTURE))
+    out = cli.check3(str(synth(123, extra_links=[link(123)])))
+    assert out[key] == 2, out
+    assert pad_key not in out, out
+    assert num_key not in out, out
+
+
 def _lt4_finding(kind_a, prim_a, net_a, center_a, kind_b, prim_b, net_b,
                  center_b, clearance, disposition="foreign_net_hard"):
     return types.SimpleNamespace(detail={
@@ -2703,10 +2904,11 @@ if __name__ == "__main__":
     test_malformed_check3_pad_num_counted_not_guessed()
     test_malformed_check3_padnet_number_counted_not_guessed()
     test_malformed_check3_padnet_pad_id_counted_not_guessed()
+    test_malformed_check3_padnet_component_id_counted_not_guessed()
     test_foreign_lt4_clusters_group_by_shared_element_hub()
     test_foreign_lt4_hub_verdict_duplicate_outranks_single_hub()
     test_foreign_lt4_duplicate_excess_sources_split_without_dedup()
     test_foreign_lt4_clusters_zero_case_leaves_result_untouched()
     test_foreign_lt4_clusters_reproduce_saved_corpus_ledger()
     test_foreign_lt4_saved_corpus_rank_divergence_pin()
-    print("38 check3 tests passed")
+    print("39 check3 tests passed")
