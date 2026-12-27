@@ -2210,6 +2210,181 @@ def test_malformed_check4_doc_type_counted_not_guessed():
         set_pcb_doc(123)))["coverage"][key] == 1
 
 
+def test_malformed_check4_layer_type_counted_not_guessed():
+    # Round OU: LAYER layerType is a classification gate, not a
+    # label (casefold top/bottom/signal/inner* decides FILL/POLY
+    # pour candidacy and _is_copper_source_layer). A malformed
+    # non-string previously str()-coerced silently and
+    # reclassified a copper layer as non-copper undisclosed.
+    # Now counted once per consumed LAYER record (resolved
+    # layer_id non-empty), fallback "" (classification outcome
+    # unchanged: no non-string coerces to a copper type).
+    key = "malformed_check4_layer_type_inputs"
+    lines = PCB.read_text(encoding="utf-8").splitlines()
+
+    def build(mutate_layer):
+        out = []
+        for line in lines:
+            if "||" in line:
+                head_s, body_s = line.split("||", 1)
+                try:
+                    head = json.loads(head_s)
+                    body = json.loads(body_s.rstrip("|"))
+                except ValueError:
+                    head, body = {}, {}
+                if head.get("type") == "LAYER":
+                    body = dict(body)
+                    mutate_layer(body)
+                    line = (json.dumps(head) + "||"
+                            + json.dumps(body) + "|")
+            out.append(line)
+        path = (Path(tempfile.mkdtemp(prefix="geotruth-check4-"))
+                / "mut.epcb2")
+        path.write_text("\n".join(out), encoding="utf-8")
+        return path
+
+    def set_layer1(value):
+        def mutate(body):
+            if body.get("layerId") == 1:
+                if value == "__MISSING__":
+                    body.pop("layerType", None)
+                else:
+                    body["layerType"] = value
+        return build(mutate)
+
+    # Fixture: 169 LAYER records, all layerType strings, stored
+    # layers 90 (duplicate ids overwrite). Base count 0.
+    base = load_pcb(PCB)
+    assert base.malformed_check4_layer_type_inputs == 0
+    assert len(base.layers) == 90
+    assert base.layers["1"]["layerType"] == "TOP"
+
+    # Legal strings verbatim, uncounted: copper and non-copper.
+    for legal in ("TOP", "BOTTOM", "SIGNAL", "INNER1", "top",
+                  "TOP_SILK", "CUSTOM"):
+        model = load_pcb(set_layer1(legal))
+        assert model.malformed_check4_layer_type_inputs == 0, legal
+        assert model.layers["1"]["layerType"] == legal, legal
+
+    # None/missing/"" are unset, uncounted (missing defaulted ""
+    # before, None coerced to "None"; both already non-copper).
+    # This is the reference state malformed variants must match.
+    unset = None
+    for value in (None, "", "__MISSING__"):
+        model = load_pcb(set_layer1(value))
+        assert model.malformed_check4_layer_type_inputs == 0, value
+        assert model.layers["1"]["layerType"] == "", value
+        if unset is None:
+            unset = model
+        assert model.layers == unset.layers, value
+
+    # Malformed layerType on the TOP layer: counted once,
+    # fallback "", every stored layer identical to unset
+    # (copper layer reclassified non-copper, now disclosed).
+    for bad in (123, True, 1.5, ["TOP"], {"x": 1}, float("nan"),
+                0, False, []):
+        model = load_pcb(set_layer1(bad))
+        assert model.malformed_check4_layer_type_inputs == 1, bad
+        assert model.layers == unset.layers, bad
+
+    # Per-record counting: all 169 consumed LAYER records
+    # malformed counts 169, even though duplicate ids overwrite
+    # down to 90 stored layers.
+    model = load_pcb(build(
+        lambda body: body.__setitem__("layerType", 123)))
+    assert model.malformed_check4_layer_type_inputs == 169
+    assert len(model.layers) == 90
+    assert all(info["layerType"] == ""
+               for info in model.layers.values())
+
+    # Synthetic pour candidacy: legal copper type admits the
+    # FILL candidate; malformed matches legal non-copper
+    # (candidate skipped) but is counted.
+    ring = [[0, 0, "L", 10, 0, "L", 10, 10, "L", 0, 10, "L", 0, 0]]
+
+    def synth(records):
+        path = (Path(tempfile.mkdtemp(prefix="geotruth-check4-"))
+                / "synth.epcb2")
+        path.write_text("\n".join(
+            json.dumps(head) + "||" + json.dumps(body) + "|"
+            for head, body in records), encoding="utf-8")
+        return load_pcb(path)
+
+    def layer_rec(body, head=None):
+        return (head or {"type": "LAYER"}, body)
+
+    def fill_model(layer_type):
+        return synth([
+            ({"type": "DOCHEAD"}, {"docType": "PCB"}),
+            layer_rec({"layerId": 1, "layerType": layer_type,
+                       "layerName": "Top Layer"}),
+            ({"type": "FILL"},
+             {"layerId": 1, "netName": "GND", "path": ring}),
+        ])
+
+    for legal in ("TOP", "BOTTOM", "SIGNAL", "INNER1"):
+        model = fill_model(legal)
+        assert len(model.pours) == 1, legal
+        assert model.malformed_check4_layer_type_inputs == 0, legal
+    non_copper = fill_model("TOP_SILK")
+    assert not non_copper.pours
+    assert non_copper.pour_uncovered_count == 0
+    assert non_copper.malformed_check4_layer_type_inputs == 0
+    for bad in (123, ["TOP"], True):
+        model = fill_model(bad)
+        assert not model.pours, bad
+        assert model.pour_uncovered_count == 0, bad
+        assert model.malformed_check4_layer_type_inputs == 1, bad
+
+    # Unconsumed LAYER records are uncounted: no resolved
+    # layer_id (missing body layerId and head id without a
+    # second part, or malformed layerId falling back to "")
+    # means layerType is never stored or read.
+    model = synth([layer_rec({"layerType": 123,
+                              "layerName": "X"})])
+    assert model.layers == {}
+    assert model.malformed_check4_layer_type_inputs == 0
+    model = synth([layer_rec({"layerId": "junk",
+                              "layerType": 123})])
+    assert model.layers == {}
+    assert model.malformed_check4_layer_id_inputs == 1
+    assert model.malformed_check4_layer_type_inputs == 0
+    # Consumed via head-id fallback despite missing body
+    # layerId: malformed layerType counts.
+    model = synth([layer_rec(
+        {"layerType": 123, "layerName": "X"},
+        head={"type": "LAYER", "id": '["LAYER",7]'})])
+    assert model.layers["7"]["layerType"] == ""
+    assert model.malformed_check4_layer_type_inputs == 1
+    # Duplicate layer_id: each consumed record counts, last
+    # write wins for the stored value.
+    model = synth([
+        layer_rec({"layerId": 1, "layerType": 123,
+                   "layerName": "Top Layer"}),
+        layer_rec({"layerId": 1, "layerType": "TOP",
+                   "layerName": "Top Layer"}),
+    ])
+    assert model.malformed_check4_layer_type_inputs == 1
+    assert model.layers["1"]["layerType"] == "TOP"
+    model = synth([
+        layer_rec({"layerId": 1, "layerType": "TOP",
+                   "layerName": "Top Layer"}),
+        layer_rec({"layerId": 1, "layerType": 123,
+                   "layerName": "Top Layer"}),
+    ])
+    assert model.malformed_check4_layer_type_inputs == 1
+    assert model.layers["1"]["layerType"] == ""
+
+    # coverage key absent on clean input, nonzero-only on
+    # mutations; cli delegates to check_production, same count.
+    clean = check_production(str(PRODUCTION), str(PCB))
+    assert key not in clean["coverage"], clean["coverage"]
+    dirty = check_production(str(PRODUCTION), str(set_layer1(123)))
+    assert dirty["coverage"][key] == 1, dirty["coverage"]
+    assert cli.check4(str(PRODUCTION), str(
+        set_layer1(123)))["coverage"][key] == 1
+
+
 if __name__ == "__main__":
     _tests = [
         fn for name, fn in sorted(globals().items())
