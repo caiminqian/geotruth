@@ -54,7 +54,8 @@ def _add_malformed_transform_keys(result: dict,
                 "malformed_line_width_inputs",
                 "malformed_path_token_inputs",
                 "malformed_layer_id_inputs",
-                "malformed_check3_pad_num_inputs"):
+                "malformed_check3_pad_num_inputs",
+                "malformed_check3_padnet_number_inputs"):
         if stats.get(key):
             result[key] = stats[key]
     return result
@@ -100,7 +101,8 @@ def check3(path: str, min_spacing: float = DEFAULT_MIN_SPACING,
              "malformed_line_width_inputs": 0,
              "malformed_path_token_inputs": 0,
              "malformed_layer_id_inputs": 0,
-             "malformed_check3_pad_num_inputs": 0}
+             "malformed_check3_pad_num_inputs": 0,
+             "malformed_check3_padnet_number_inputs": 0}
     elements = load_elements(p)
     # stats 只传 check_spacing 一处：本函数对同一文件加载两次，
     # 两处都传会把同一畸形值双计。
