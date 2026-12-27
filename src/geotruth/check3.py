@@ -1553,6 +1553,47 @@ def _pad_net_net(value: object,
     return ""
 
 
+def _net_name(value: object,
+              stats: dict[str, int] | None = None) -> str:
+    """LINE/VIA/POLY/POUR/FILL body ``netName`` 严格判定
+    （Round PM）。
+
+    同一字段三处读点（LINE、VIA、POLY/POUR/FILL 共用
+    一支）此前均为 ``str(body.get("netName") or "")``，
+    后接 ``if not net: continue``：真值畸形 int ``123``
+    -> ``"123"``、bool ``True`` -> ``"True"``、list
+    ``["NET1"]`` -> ``"['NET1']"`` 可误连字面同名的真实
+    网络进间距判定，假值畸形 ``0``/``False``/``[]`` 则
+    塌缩为 ``""`` 使元素被丢弃，均无披露。现三类共用
+    本 helper 与一个计数键：只认字符串原样返回（含
+    ``""``，不 strip）；``None``/缺失视为未设，返回
+    既有默认 ``""`` 不计数（元素如今日被跳过，与
+    check4 Round OS ``_net_name``、本模块 Round PL
+    ``_pad_net_net`` 同口径）。在场但非字符串的畸形值
+    （含 ``0``/``False``）逐取用记录计数
+    （``malformed_check3_net_name_inputs``）并回退
+    ``""``，不猜网络名；回退使元素被 ``if not net``
+    跳过，不进几何。计数在 ``netName`` 读取处、下游
+    几何门之前：三类读点均在 PCB 文档门之后，故非
+    PCB 文档的记录不读不计数；合法网名但随后被下游门
+    丢弃（退化 LINE、非正 VIA 直径、非铜层 POLY）的
+    记录已取用本字段——合法值本就不计数，畸形值则在
+    到达下游门之前已计数并跳过。下游畸形计数
+    （LINE 端点/线宽、VIA 直径/中心、POLY 层/路径）
+    只对合法非空网名的记录可达：畸形网名同记录的
+    下游畸形字段不读不计数。重复记录逐条计数（元素
+    去重不撤销取用）。
+    """
+    if isinstance(value, str):
+        return value
+    if value is None:
+        return ""
+    if stats is not None:
+        stats["malformed_check3_net_name_inputs"] = \
+            stats.get("malformed_check3_net_name_inputs", 0) + 1
+    return ""
+
+
 def _pad_polygon(center: Point, width: float, height: float,
                  angle_deg: float) -> tuple[Point, ...]:
     """把焊盘外形近似成以中心点旋转 ``angle_deg`` 的矩形（逆时针为正）。"""
@@ -2016,7 +2057,7 @@ def _load_elements(path: str | Path,
                     ))
             continue
         if kind == "LINE":
-            net = str(body.get("netName") or "")
+            net = _net_name(body.get("netName"), stats)
             if not net:
                 continue
             a = (_line_endpoint(body.get("startX"), stats),
@@ -2036,7 +2077,7 @@ def _load_elements(path: str | Path,
                                     str(rec.head.get("id", "")), "LINE", layers,
                                     width))
         elif kind == "VIA":
-            net = str(body.get("netName") or "")
+            net = _net_name(body.get("netName"), stats)
             if not net:
                 continue
             diameter = _via_diameter(body.get("viaDiameter"), stats)
@@ -2050,7 +2091,7 @@ def _load_elements(path: str | Path,
             elements.append(Circle(net, center, diameter / 2.0, None,
                                    str(rec.head.get("id", "")), "VIA", layers))
         elif kind in ("POLY", "POUR", "FILL"):
-            net = str(body.get("netName") or "")
+            net = _net_name(body.get("netName"), stats)
             if not net:
                 continue
             # layerId 是 POLY/POUR/FILL 的入场门（非铜层即丢弃）：
