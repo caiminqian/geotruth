@@ -717,6 +717,26 @@ class PcbModel:
     # 记录同样取用计数；畸形跳过时 num/layerId 等
     # 字段未取用不计。
     malformed_check4_pad_id_inputs: int = 0
+    # 畸形 COMPONENT head/body id 计数（Round PF，queue H
+    # seed step 25）：COMPONENT 记录 id 是 components_raw
+    # 的字典键，随后与 ATTR parentId（Designator 归属，
+    # Round OZ 起只认字符串）及 PAD_NET 器件段 parts[1]
+    # （Round PA 起只认字符串）连接键对表。此前
+    # str(rec.head.get("id", body.get("id", "")))
+    # 静默强制：int 123 -> "123" 可误连 ATTR/PAD_NET
+    # 对 "123" 的连接；None head id -> "None" 阻断 body
+    # 回退（.get 只在键缺失时才落 body）。现合法 =
+    # 字符串原样；head id 缺失/None 视为未设、落
+    # body id（body id 自身按同规则判定：缺失/None
+    # 未设不计数，在场畸形计数）；在场但畸形的 head
+    # id 逐取用 PCB COMPONENT 记录计一次
+    # （malformed_check4_component_id_inputs）并回退 ""
+    # （记录跳过，如空 id 既有行为），不从不同命名
+    # 空间的 body id 猜身份。COMPONENT 分支有
+    # doc_type == "PCB" 门（既有语义不变），非 PCB
+    # 文档/DOCHEAD 前的记录未取用不计数；畸形跳过时
+    # x/y/angle/mirror 等字段未取用不计。
+    malformed_check4_component_id_inputs: int = 0
     # 单环弧边源浇铜精确面积/周长/质心（Round NK/NL，只披露）。
     arc_pour_probes: list[ArcPourProbe] = field(default_factory=list)
 
@@ -1147,6 +1167,45 @@ def _pad_id(value: object,
     if stats is not None:
         stats["malformed_check4_pad_id_inputs"] = \
             stats.get("malformed_check4_pad_id_inputs", 0) + 1
+    return ""
+
+
+def _component_id(value: object,
+                  stats: dict[str, int] | None = None) -> str:
+    """``COMPONENT`` head/body id 严格判定（Round PF）。
+
+    COMPONENT 记录 id 是 ``components_raw`` 的字典键，
+    随后与 ``ATTR`` parentId（Designator 归属，Round OZ
+    起只认字符串）及 ``PAD_NET`` 器件段 ``parts[1]``
+    （Round PA 起只认字符串）连接键对表。此前
+    ``str(rec.head.get("id", body.get("id", "")))``
+    静默强制：``123`` -> ``"123"`` 可误连 ATTR/PAD_NET
+    对 ``"123"`` 的连接，``True``/``["c1"]`` 等亦成
+    互异键；``None`` head id -> ``"None"`` 阻断 body
+    回退（``.get`` 只在 head 键缺失时落 body）。
+    现只认字符串原样返回；``None``/缺失视为未设，
+    返回 ``""`` 不计数（与既有 ``malformed_*_inputs``
+    统一口径一致，且 ``"None"`` 只是 ``str()`` 伪影）。
+    在场但非字符串的畸形值逐取用 PCB COMPONENT 记录
+    计数（``malformed_check4_component_id_inputs``）并
+    回退 ``""``——记录跳过（如空 id 既有行为），不猜
+    回身份；head 畸形时不读 body id（不同命名空间，
+    不猜）。调用方决定 fallback 链：head id 在场且
+    非 ``None`` 时只判 head（畸形计 head 一次，
+    body 不读不计）；head 缺失/``None`` 时才判
+    body id（畸形计 body 一次，双异常不双计）。
+    COMPONENT 分支有 ``doc_type == "PCB"`` 门（既有
+    语义不变），非 PCB 文档/DOCHEAD 前的记录未取用
+    不计数；同 component id 后写覆盖时先写记录已取用
+    仍计数，后写者胜。
+    """
+    if isinstance(value, str):
+        return value
+    if value is None:
+        return ""
+    if stats is not None:
+        stats["malformed_check4_component_id_inputs"] = \
+            stats.get("malformed_check4_component_id_inputs", 0) + 1
     return ""
 
 
@@ -1772,6 +1831,7 @@ def load_pcb(path: str | Path) -> PcbModel:
         "malformed_check4_pad_net_number_inputs": 0,
         "malformed_check4_layer_head_id_inputs": 0,
         "malformed_check4_pad_id_inputs": 0,
+        "malformed_check4_component_id_inputs": 0,
     }
     designator_attrs: dict[str, str] = {}
     layers: dict[str, dict[str, str]] = {}
@@ -1817,7 +1877,16 @@ def load_pcb(path: str | Path) -> PcbModel:
                             body.get("value"), transform_stats))
             continue
         if kind == "COMPONENT" and doc_type == "PCB":
-            component_id = str(rec.head.get("id", body.get("id", "")))
+            # head id 在场且非 None 时只判 head（畸形
+            # 计 head 一次、不读 body id，Round PF）；
+            # head 缺失/None 视为未设，落 body id（自
+            # 身按同规则判定）。
+            if "id" in rec.head and rec.head.get("id") is not None:
+                component_id = _component_id(rec.head.get("id"),
+                                             transform_stats)
+            else:
+                component_id = _component_id(body.get("id"),
+                                             transform_stats)
             if not component_id:
                 continue
             x = _component_position(body.get("x"), transform_stats)
@@ -2110,6 +2179,9 @@ def load_pcb(path: str | Path) -> PcbModel:
         malformed_check4_pad_id_inputs=(
             transform_stats[
                 "malformed_check4_pad_id_inputs"]),
+        malformed_check4_component_id_inputs=(
+            transform_stats[
+                "malformed_check4_component_id_inputs"]),
         arc_pour_probes=arc_pour_probes,
     )
 # ---------------------------------------------------------------------------
@@ -5076,7 +5148,8 @@ def _coverage(package: dict, bom_info: dict | None,
             malformed_check4_pad_net_pad_id_inputs: int = 0,
             malformed_check4_pad_net_number_inputs: int = 0,
             malformed_check4_layer_head_id_inputs: int = 0,
-            malformed_check4_pad_id_inputs: int = 0
+            malformed_check4_pad_id_inputs: int = 0,
+            malformed_check4_component_id_inputs: int = 0
             ) -> dict[str, object]:
     coverage: dict[str, object] = {
         "bom": "by Designator set" if bom_info is not None else "not present",
@@ -5483,6 +5556,11 @@ def _coverage(package: dict, bom_info: dict | None,
     if malformed_check4_pad_id_inputs:
         coverage["malformed_check4_pad_id_inputs"] = (
             malformed_check4_pad_id_inputs)
+    # 畸形 COMPONENT head/body id（Round PF）：同上，
+    # 非零才出现。
+    if malformed_check4_component_id_inputs:
+        coverage["malformed_check4_component_id_inputs"] = (
+            malformed_check4_component_id_inputs)
     return coverage
 
 
@@ -6235,6 +6313,8 @@ def check_production(
                 model.malformed_check4_layer_head_id_inputs),
             malformed_check4_pad_id_inputs=(
                 model.malformed_check4_pad_id_inputs),
+            malformed_check4_component_id_inputs=(
+                model.malformed_check4_component_id_inputs),
         ),
         "not_covered": not_covered,
         "summary": summary,
