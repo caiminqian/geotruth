@@ -1820,6 +1820,153 @@ def test_malformed_check4_line_fields_counted_not_guessed():
     assert keys[0] not in dirty["coverage"], dirty["coverage"]
 
 
+def test_malformed_check4_layer_id_counted_not_guessed():
+    key = "malformed_check4_layer_id_inputs"
+    lines = PCB.read_text(encoding="utf-8").splitlines()
+
+    def build(changes, synthetic=None):
+        out = []
+        done = set()
+        for line in lines:
+            if "||" in line and synthetic is None:
+                head_s, body_s = line.split("||", 1)
+                try:
+                    head = json.loads(head_s)
+                    body = json.loads(body_s.rstrip("|"))
+                except ValueError:
+                    head, body = {}, {}
+                kind = head.get("type")
+                for target, value, drop, match in changes:
+                    hit = kind == target and target not in done
+                    if hit and match is not None:
+                        hit = body.get("layerId") == match
+                    if hit:
+                        body = dict(body)
+                        if drop:
+                            body.pop("layerId", None)
+                        else:
+                            body["layerId"] = value
+                        line = (json.dumps(head) + "||"
+                                + json.dumps(body) + "|")
+                        done.add(target)
+                        break
+            out.append(line)
+        if synthetic is not None:
+            out = [
+                json.dumps({"type": "DOCHEAD"}) + "||"
+                + json.dumps({"docType": "PCB"}) + "|",
+                json.dumps({"type": "LAYER"}) + "||"
+                + json.dumps({"layerId": 1, "layerType": "TOP",
+                              "layerName": "Top"}) + "|",
+                json.dumps({"type": "FILL"}) + "||"
+                + json.dumps(synthetic) + "|",
+            ]
+        path = (Path(tempfile.mkdtemp(prefix="geotruth-check4-"))
+                / "mut.epcb2")
+        path.write_text("\n".join(out), encoding="utf-8")
+        return path
+
+    def mutate(target, value, drop=False, match=None, all_records=False):
+        changes = [(target, value, drop, match)]
+        if all_records:
+            out = []
+            for line in lines:
+                if "||" in line:
+                    head_s, body_s = line.split("||", 1)
+                    try:
+                        head = json.loads(head_s)
+                        body = json.loads(body_s.rstrip("|"))
+                    except ValueError:
+                        head, body = {}, {}
+                    if head.get("type") == target and (
+                            match is None or body.get("layerId") == match):
+                        body = dict(body)
+                        if drop:
+                            body.pop("layerId", None)
+                        else:
+                            body["layerId"] = value
+                        line = (json.dumps(head) + "||"
+                                + json.dumps(body) + "|")
+                out.append(line)
+            path = (Path(tempfile.mkdtemp(prefix="geotruth-check4-"))
+                    / "mut.epcb2")
+            path.write_text("\n".join(out), encoding="utf-8")
+            return path
+        return build(changes)
+
+    base = load_pcb(PCB)
+    assert base.malformed_check4_layer_id_inputs == 0
+
+    # LINE: all 7 records malformed -> count 7, fallback unset "" (same
+    # as legal None), records still enter. Missing layerId key is a
+    # tombstone: dropped, uncounted.
+    line_none = load_pcb(mutate("LINE", None, all_records=True))
+    assert line_none.malformed_check4_layer_id_inputs == 0
+    assert len(line_none.lines) == 7
+    for bad in ("1000", True, "junk", float("nan")):
+        model = load_pcb(mutate("LINE", bad, all_records=True))
+        assert model.lines == line_none.lines, bad
+        assert model.malformed_check4_layer_id_inputs == 7, bad
+    model = load_pcb(mutate("LINE", None, drop=True))
+    assert len(model.lines) == 6
+    assert model.malformed_check4_layer_id_inputs == 0
+
+    # PAD: all 4 definitions malformed -> count 4, label "" same as
+    # legal None/missing; record still enters pads.
+    pad_none = load_pcb(mutate("PAD", None, all_records=True))
+    assert pad_none.malformed_check4_layer_id_inputs == 0
+    for bad in ("1000", True, "junk", float("nan")):
+        model = load_pcb(mutate("PAD", bad, all_records=True))
+        assert model.pads == pad_none.pads, bad
+        assert model.malformed_check4_layer_id_inputs == 4, bad
+    model = load_pcb(mutate("PAD", None, drop=True, all_records=True))
+    assert model.pads == pad_none.pads
+    assert model.malformed_check4_layer_id_inputs == 0
+
+    # LAYER: malformed body layerId counts 1 and falls back to existing
+    # head-id chain (layer 1 unchanged); missing/None and legal integral
+    # float 1.0 are uncounted and layer table identical.
+    for bad in ("1000", True, "junk", float("nan")):
+        model = load_pcb(mutate("LAYER", bad, match=1))
+        assert model.layers == base.layers, bad
+        assert model.malformed_check4_layer_id_inputs == 1, bad
+    for value, drop in ((None, False), (None, True), (1.0, False)):
+        model = load_pcb(mutate("LAYER", value, drop=drop, match=1))
+        assert model.layers == base.layers, (value, drop)
+        assert model.malformed_check4_layer_id_inputs == 0
+
+    # Synthetic PCB FILL: legal 1 enters pours; malformed counts 1 and
+    # falls back to unset "" (uncovered, same as None/missing). Missing
+    # path means layerId is not consumed -> uncounted.
+    ring = [[0, 0, "L", 10, 0, "L", 10, 10, "L", 0, 10, "L", 0, 0]]
+    legal = load_pcb(build(None, {"layerId": 1, "netName": "",
+                                  "path": ring}))
+    assert [p.layer_id for p in legal.pours] == ["1"]
+    assert legal.malformed_check4_layer_id_inputs == 0
+    unset = load_pcb(build(None, {"layerId": None, "netName": "",
+                                  "path": ring}))
+    assert not unset.pours and unset.pour_uncovered_count == 1
+    assert unset.malformed_check4_layer_id_inputs == 0
+    for bad in ("1000", True, "junk", float("nan")):
+        model = load_pcb(build(None, {"layerId": bad, "netName": "",
+                                      "path": ring}))
+        assert not model.pours and model.pour_uncovered_count == 1, bad
+        assert model.malformed_check4_layer_id_inputs == 1, bad
+    noconsume = load_pcb(build(None, {"layerId": "junk", "netName": ""}))
+    assert noconsume.pour_uncovered_count == 1
+    assert noconsume.malformed_check4_layer_id_inputs == 0
+
+    # coverage key absent on clean input, nonzero-only on mutations;
+    # cli delegates to check_production and carries the same count.
+    clean = check_production(str(PRODUCTION), str(PCB))
+    assert key not in clean["coverage"], clean["coverage"]
+    dirty = check_production(
+        str(PRODUCTION), str(mutate("LINE", "1000", all_records=True)))
+    assert dirty["coverage"][key] == 7, dirty["coverage"]
+    assert cli.check4(str(PRODUCTION), str(
+        mutate("LINE", "1000", all_records=True)))["coverage"][key] == 7
+
+
 if __name__ == "__main__":
     _tests = [
         fn for name, fn in sorted(globals().items())
