@@ -561,6 +561,14 @@ class PcbModel:
     # 两处都只是标签（LINE 发现文案、PourSource 存储），不是
     # 入模门控，故只计实际取用记录。
     malformed_check4_net_name_inputs: int = 0
+    # 畸形 DOCHEAD docType 计数（Round OT，queue H seed step 13）：
+    # docType 是整文档值门控（=="PCB" 才准入 COMPONENT/PAD_NET/
+    # VIA/LINE/ARC/CARC/POUR/FILL/POLY），此前 str() 静默强制后
+    # 非字符串值使该文档全部 PCB 记录无披露地失效。畸形时计数
+    # 披露、回退 ""（门控结果不变：无非字符串 JSON 值 str()
+    # 强制为 "PCB"）；None/缺失视为未设不计数。逐 DOCHEAD
+    # 记录计数，多文档文件各自判定。
+    malformed_check4_doc_type_inputs: int = 0
     # 单环弧边源浇铜精确面积/周长/质心（Round NK/NL，只披露）。
     arc_pour_probes: list[ArcPourProbe] = field(default_factory=list)
 
@@ -924,6 +932,32 @@ def _net_name(value: object,
     return ""
 
 
+def _doc_type(value: object,
+              stats: dict[str, int] | None = None) -> str:
+    """``DOCHEAD docType`` 严格判定（Round OT）。
+
+    文档类型在语料中恒为字符串（PCB/FOOTPRINT/SYMBOL/DEVICE），
+    且是整文档值门控：``doc_type == "PCB"`` 才准入 COMPONENT/
+    PAD_NET/VIA/LINE/ARC/CARC/POUR/FILL/POLY 记录（LAYER/ATTR/
+    PAD 不受门控）。此前 ``str(body.get("docType", ""))`` 把
+    ``123``/``True``/``["PCB"]`` 静默强制为互异非 PCB 标签，
+    该文档全部 PCB 记录无披露地失效。现只认字符串原样返回；
+    非字符串畸形值逐 DOCHEAD 记录计数
+    （``malformed_check4_doc_type_inputs``）并回退 ``""``——
+    无非字符串 JSON 值 ``str()`` 强制为 ``"PCB"``，故门控
+    结果与此前逐字一致，只加披露。``None``/缺失视为未设，
+    返回 ``""`` 不计数（与既有 ``malformed_*_inputs`` 口径
+    一致：缺失此前默认 ``""``，``None`` 此前强制为 ``"None"``，
+    两者同为非 PCB 未设，无语义可区分）。
+    """
+    if value is None or isinstance(value, str):
+        return value or ""
+    if stats is not None:
+        stats["malformed_check4_doc_type_inputs"] = \
+            stats.get("malformed_check4_doc_type_inputs", 0) + 1
+    return ""
+
+
 def _transform_mirror(value: object,
                       stats: dict[str, int] | None = None) -> bool:
     """镜像只认 JSON 布尔 ``true``（与参照表严格 bool 同口径）。
@@ -1197,6 +1231,7 @@ def load_pcb(path: str | Path) -> PcbModel:
         "malformed_check4_line_width_inputs": 0,
         "malformed_check4_layer_id_inputs": 0,
         "malformed_check4_net_name_inputs": 0,
+        "malformed_check4_doc_type_inputs": 0,
     }
     designator_attrs: dict[str, str] = {}
     layers: dict[str, dict[str, str]] = {}
@@ -1206,7 +1241,7 @@ def load_pcb(path: str | Path) -> PcbModel:
         kind = rec.type
         body = rec.body
         if kind == "DOCHEAD":
-            doc_type = str(body.get("docType", ""))
+            doc_type = _doc_type(body.get("docType"), transform_stats)
             continue
         if kind == "LAYER":
             parts = _json_id(rec.head.get("id"))
@@ -1481,6 +1516,8 @@ def load_pcb(path: str | Path) -> PcbModel:
             transform_stats["malformed_check4_layer_id_inputs"]),
         malformed_check4_net_name_inputs=(
             transform_stats["malformed_check4_net_name_inputs"]),
+        malformed_check4_doc_type_inputs=(
+            transform_stats["malformed_check4_doc_type_inputs"]),
         arc_pour_probes=arc_pour_probes,
     )
 # ---------------------------------------------------------------------------
@@ -4435,7 +4472,8 @@ def _coverage(package: dict, bom_info: dict | None,
             malformed_check4_line_endpoint_inputs: int = 0,
             malformed_check4_line_width_inputs: int = 0,
             malformed_check4_layer_id_inputs: int = 0,
-            malformed_check4_net_name_inputs: int = 0) -> dict[str, object]:
+            malformed_check4_net_name_inputs: int = 0,
+            malformed_check4_doc_type_inputs: int = 0) -> dict[str, object]:
     coverage: dict[str, object] = {
         "bom": "by Designator set" if bom_info is not None else "not present",
         "pick_and_place": "by Designator set + Mid X/Mid Y" if pnp_info is not None else "not present",
@@ -4788,6 +4826,10 @@ def _coverage(package: dict, bom_info: dict | None,
     if malformed_check4_net_name_inputs:
         coverage["malformed_check4_net_name_inputs"] = (
             malformed_check4_net_name_inputs)
+    # 畸形 DOCHEAD docType（Round OT）：同上，非零才出现。
+    if malformed_check4_doc_type_inputs:
+        coverage["malformed_check4_doc_type_inputs"] = (
+            malformed_check4_doc_type_inputs)
     return coverage
 
 
@@ -5516,6 +5558,8 @@ def check_production(
                 model.malformed_check4_layer_id_inputs),
             malformed_check4_net_name_inputs=(
                 model.malformed_check4_net_name_inputs),
+            malformed_check4_doc_type_inputs=(
+                model.malformed_check4_doc_type_inputs),
         ),
         "not_covered": not_covered,
         "summary": summary,
