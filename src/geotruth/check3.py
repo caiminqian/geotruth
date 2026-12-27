@@ -1229,6 +1229,19 @@ def _component_position(value: object,
     return _transform_angle(value, stats, "malformed_position_inputs")
 
 
+def _pad_center(value: object,
+                stats: dict[str, int] | None = None) -> float:
+    """PAD 中心 centerX/centerY 与变换角同口径严格判定（Round OH）。
+
+    此前走 ``_float`` 静默回退：``"1000"`` 被当 1000、``True`` 被当
+    1、垃圾值静默变 0，均无披露（残余静默 ``_float`` 字段第一族）。
+    计数键独立（``malformed_pad_center_inputs``，按坐标逐个计），
+    避免与旋转/镜像/padAngle/器件位置混口径；回退值仍为既有默认
+    0.0，``None`` 视为未设不计数。
+    """
+    return _transform_angle(value, stats, "malformed_pad_center_inputs")
+
+
 def _transform_mirror(value: object,
                       stats: dict[str, int] | None = None) -> bool:
     """镜像只认 JSON 布尔 ``true``（与参照表严格 bool 同口径）。
@@ -1639,8 +1652,8 @@ def _load_elements(path: str | Path,
             if layer_id == 0:
                 layer_id = None
             pad = _PadDef(
-                center_x=_float(body.get("centerX")),
-                center_y=_float(body.get("centerY")),
+                center_x=_pad_center(body.get("centerX"), stats),
+                center_y=_pad_center(body.get("centerY"), stats),
                 width=width,
                 height=height,
                 # Only ``padAngle`` is the pad's own rotation. Real source
