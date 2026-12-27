@@ -254,6 +254,33 @@
   元件逐个消费逐个计数；同记录其余门决定值是否
   在场：key 畸形（PR 计数）/parentId 畸形（QC 计数）/
   ``value: None`` 时值不存入，本站即未设、不另计数。
+- 原理图 ``Symbol`` 型号属性形态（Round QI 钉住）：
+  ``key == "Symbol"`` 且 ``partId`` 在场时只认字符串
+  （沿 ``_as_text`` 去首尾空白、空串/纯空白 ->
+  ``None``，合法字符串除既有 strip 外逐字保留），
+  此前 ``_as_text`` 把非字符串经 ``str()`` 强制成
+  字面型号（``123`` -> ``"123"``、``["X"]`` ->
+  ``"['X']"``、``0`` -> ``"0"``、``[]`` -> ``"[]"``）
+  写入 ``symbol_models``/``symbol_models_by_doc``
+  伪造型号身份并覆盖先前合法条目，``True``/``False``
+  则被静默吞为不存入。value 缺失/显式 ``None``/
+  ``""``/纯空白同为未设不计数、不存入、不清先前
+  合法条目（本站不受 parent 门控、只存真值结果，
+  未设形态按本站重导）；在场但非字符串的畸形值
+  （含 ``0``/``False``/``[]`` 与此前被吞的 bool）
+  不猜型号，只计数披露（``coverage`` 非零才带
+  ``malformed_check2_symbol_model_inputs``）并回退
+  ``None`` 不存入，与未设同形：畸形在合法之后保留
+  合法条目，型号解析落到回退链其余环节
+  （``symbol_models[partId]`` 另一合法条目或
+  ``_component_model(partId)``）。计数按进入分支的
+  ATTR 记录（PR/QC 先例，本站在记录时读值写两
+  字典）：每记录一次、两字典同写不双计、条目从未
+  被查照常计数；``partId`` 缺失/``None`` 分支不
+  进入不计数，``partId`` 畸形非 ``None`` 时字典键
+  ``str(partId)`` 强制转换延后、value 独立判定；
+  同记录原始值另存 ``attrs[parent]["Symbol"]`` 作
+  QE 查表键，两站独立计数。
 - 不把焊盘几何图形与引用表联结；引脚功能/极性判断只使用编号、名称与网络名。
 - 两焊脚器件的两个焊盘同接同一网络时单独报 ``PIN_NET_COLLAPSE``（HARD）；
   这是网络落点本身的旁路，不依赖功能名或极性，也不会用于对称电阻
@@ -1000,6 +1027,70 @@ def _schematic_global_net_name(value: object,
     return None
 
 
+def _schematic_symbol_model(value: object,
+                            stats: dict[str, int] | None = None
+                            ) -> str | None:
+    """原理图 ``Symbol`` 型号属性值严格判定（Round QI）。
+
+    ``_load_schematic`` 的 ATTR 分支在 ``key == "Symbol"``
+    且 ``partId`` 在场（非 ``None``）时读本站返回值，真值
+    才写入 ``symbol_models[str(partId)]`` 与（有当前 doc
+    uuid 时）``symbol_models_by_doc[current_doc_uuid]``；
+    实例化时型号按 by-doc 查表、``symbol_models[partId]``、
+    ``_component_model(partId)`` 回退链解析，型号串是与
+    参照表 join 的身份。此分支不受 parent 门控：parent
+    缺失/空/畸形都不影响本站读值（畸形 parent 另由 QC
+    计数），同记录原始值另按通用门存入
+    ``attrs[parent]["Symbol"]`` 作 QE 查表键，两站独立
+    计数、互不吞没。此前无门控直接
+    ``_as_text(body.get("value"))``：非字符串经 ``str()``
+    强制转换，畸形 ``123``/``["X"]``/``0``/``[]`` 变
+    ``"123"``/``"['X']"``/``"0"``/``"[]"``（``str()`` 后
+    皆真值、照常存入）伪造型号身份，合法在先时还会
+    覆盖合法条目；bool 则被 ``_as_text`` 静默吞为
+    ``None``（不存入），均无披露。现只认字符串（沿
+    ``_as_text`` 去首尾空白、空串/纯空白 -> ``None``，
+    与 QF/QG/QH 同口径）：合法字符串除既有 strip 外
+    逐字保留（``" MODEL "`` -> ``"MODEL"``，合法
+    ``"123"``/``"None"`` 是普通型号），行为逐字节不变。
+    未设形态须按本站重导：value 缺失与显式 ``None``
+    在 ``body.get`` 处不可区分，``""``/纯空白经
+    ``_as_text`` 同归 ``None``，四者同为未设不计数、
+    不存入、且不清除先前合法条目。在场但非字符串的
+    畸形值（含 ``0``/``False``/``[]`` 与此前被吞的
+    bool）计数一次
+    （``malformed_check2_symbol_model_inputs``，动态键
+    非零才出现）并回退 ``None`` 不存入，不猜型号：
+    与未设同形，故畸形在合法之后保留合法条目（此前
+    伪造字面量会覆盖之），合法在畸形之后照常存入；
+    型号解析随之落到回退链其余环节（另一合法条目或
+    ``_component_model(partId)``）。bool 的产出结果不变
+    （此前已是不存入），只新增计数。计数单位是进入
+    本分支的 ATTR 记录（PR/QC 先例）：本站在记录时
+    读值并写两个字典，消费端查表无从知道条目来自
+    哪条记录，故每记录只计一次（两字典同写不双计，
+    无 doc uuid 只写一字典也计一次），条目从未被查
+    （孤儿 partId、被后写合法覆盖、doc uuid 无人引用）
+    照常计数，两条畸形记录计两次。``partId`` 缺失/
+    ``None`` 时分支不进入、值不读不计数（该记录不是
+    型号记录，如元件侧 Symbol 查表键记录）；``partId``
+    畸形但非 ``None``（``0``/``False``/``[]``/``""``）
+    照常进入，字典键 ``str(partId)`` 的强制转换是
+    延后轮次，本站只独立判定 value。key 畸形（PR
+    计数、回退 ``""``）时不等于 ``"Symbol"``，本站
+    不计数。PCB 加载器不读此分支，只有原理图一键；
+    同一文件同时作两参数时只计原理图侧记录。
+    """
+    if isinstance(value, str):
+        return _as_text(value)
+    if value is None:
+        return None
+    if stats is not None:
+        stats["malformed_check2_symbol_model_inputs"] = \
+            stats.get("malformed_check2_symbol_model_inputs", 0) + 1
+    return None
+
+
 def _load_schematic(path: str | Path,
                     stats: dict[str, int] | None = None
                     ) -> list[_SchematicComponent]:
@@ -1024,7 +1115,7 @@ def _load_schematic(path: str | Path,
                 attrs.setdefault(parent, {})[key] = body["value"]
             symbol_part = body.get("partId")
             if key == "Symbol" and symbol_part is not None:
-                value = _as_text(body.get("value"))
+                value = _schematic_symbol_model(body.get("value"), stats)
                 if value:
                     symbol_models[str(symbol_part)] = value
                     if current_doc_uuid:
