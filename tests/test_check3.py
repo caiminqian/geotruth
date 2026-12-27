@@ -4378,6 +4378,382 @@ def test_malformed_check3_doc_uuid_counted_not_guessed():
     assert out[key] == 2, out
 
 
+def test_malformed_check3_attr_value_counted_not_guessed():
+    # Round PV (queue H step 41): PCB ATTR
+    # Footprint value is the link target of the
+    # footprint join PU just pinned on the bucket side
+    # (component_footprints[parent] -> FOOTPRINT uuid
+    # bucket; _resolve_pad_link resolves within that
+    # bucket). The old
+    # str(body.get("value") or "").strip() coerced
+    # silently: truthy malformed 123 coerced to "123",
+    # fabricating a join to a legal string uuid bucket
+    # literally named "123"; ["fp1"] coerced to
+    # "['fp1']", never hit, link silently never formed;
+    # truthy malformed also overwrote an existing legal
+    # link with junk; falsy malformed 0/False/[] and
+    # null/missing collapsed to "" via or (no link
+    # stored, existing preserved). Now, mirroring
+    # PL-PS: legal = string verbatim (caller strip
+    # unchanged, " fp1 " still hits; stripped
+    # empty/whitespace no link, uncounted);
+    # None/missing unset -> "", uncounted (PL-PQ
+    # None-unset; fixture ATTR values are all strings);
+    # present-malformed (incl. 0/False/[]) counted once
+    # per consumed gated ATTR record on the dynamic key
+    # malformed_check3_attr_value_inputs, fallback "",
+    # never guessed. Fallback "" = no link stored and
+    # existing link preserved (if value: skips). The
+    # read is gated by doc_type == "PCB", truthy
+    # parentId, and PQ-strict footprint key hit; a
+    # malformed value under a non-footprint key or
+    # empty/missing parent is never read and must not
+    # count; malformed key pre-empts the value read.
+    # Duplicates count per record, last nonempty legal
+    # value wins. Dismantling the fabricated "123" join
+    # can drop ambiguous pads (the same disclosed cost
+    # as PU); unique pads still resolve globally, and
+    # preserving an existing link against a malformed
+    # record restores copper today's truthy overwrite
+    # can drop.
+    key = "malformed_check3_attr_value_inputs"
+    missing = object()
+
+    def attr(value=missing, attr_key="Footprint",
+             parent="c1"):
+        body = {}
+        if parent is not missing:
+            body["parentId"] = parent
+        if attr_key is not missing:
+            body["key"] = attr_key
+        if value is not missing:
+            body["value"] = value
+        return ({"type": "ATTR"}, body)
+
+    def board(attrs, pre_attrs=(),
+              buckets=(("fp1", 0), ("fp2", 100))):
+        # Two footprints both define pad p1 at different
+        # geometry: only a bucket hit from the ATTR value
+        # disambiguates; without a link the pad id is
+        # ambiguous and dropped (or, with one bucket,
+        # rescued globally).
+        records = []
+        for uuid, cx in buckets:
+            records += [
+                ({"type": "DOCHEAD"},
+                 {"docType": "FOOTPRINT", "uuid": uuid}),
+                ({"type": "PAD", "id": "p1"},
+                 {"centerX": cx, "centerY": 50, "layerId": 1,
+                  "plated": True, "num": "1",
+                  "defaultPad": {"width": 10, "height": 10,
+                                 "padType": "RECT"}}),
+            ]
+        records += list(pre_attrs)
+        records += [
+            ({"type": "DOCHEAD"}, {"docType": "PCB"}),
+            ({"type": "LAYER", "id": '["LAYER",1]'},
+             {"layerType": "TOP"}),
+            ({"type": "COMPONENT", "id": "c1"},
+             {"x": 0, "y": 0}),
+            *attrs,
+            ({"type": "PAD_NET",
+              "id": json.dumps(["PAD_NET", "c1", "1",
+                                "p1"])},
+             {"padNet": "NET2"}),
+        ]
+        return _write_tmp([_join(head, body)
+                           for head, body in records])
+
+    def signature(path, stats=None):
+        return _geometry_signature(path, stats)
+
+    def xs(path, stats=None):
+        st = _fresh_stats() if stats is None else stats
+        els = load_elements(path, st)
+        assert all(e.kind == "PAD" and e.net == "NET2"
+                   for e in els), els
+        return [min(p[0] for p in e.points)
+                for e in els], st
+
+    unique_buckets = (("fp1", 0),)
+    unique_ref = signature(board([attr("fp1")],
+                                 buckets=unique_buckets),
+                           _fresh_stats())
+    assert len(unique_ref) == 1 and "PAD" in unique_ref[0], \
+        unique_ref
+    # Legal strings verbatim with existing strip
+    # unchanged: "fp1", padded/tabbed " fp1 " all link
+    # fp1 (min_x -5); "fp2" links fp2 (min_x 95); all
+    # three footprint key names gate the same read.
+    for legal in ("fp1", " fp1 ", "\tfp1\n"):
+        stats = _fresh_stats()
+        geom, _ = xs(board([attr(legal)]), stats)
+        assert geom and geom[0] < 10, (legal, geom)
+        assert key not in stats, (legal, stats)
+    for legal_key in ("footprint", "FootprintUUID",
+                      " FootPrintId\t"):
+        stats = _fresh_stats()
+        geom, _ = xs(board([attr("fp1", attr_key=legal_key)]),
+                     stats)
+        assert geom and geom[0] < 10, (legal_key, geom)
+        assert key not in stats, (legal_key, stats)
+    stats = _fresh_stats()
+    geom, _ = xs(board([attr("fp2")]), stats)
+    assert geom and geom[0] > 90, geom
+    assert key not in stats, stats
+    # Legal empty/whitespace strings: strip yields "",
+    # no link stored (ambiguous drops), uncounted.
+    for legal in ("", "   ", "\t\n"):
+        stats = _fresh_stats()
+        geom, _ = xs(board([attr(legal)]), stats)
+        assert geom == [], (legal, geom)
+        assert key not in stats, (legal, stats)
+    # None/missing unset: no link, uncounted --
+    # geometry identical to legal "" in both the
+    # ambiguous (dropped) and unique (global rescue)
+    # boards.
+    legal_empty_unique = signature(board([attr("")],
+                                         buckets=unique_buckets),
+                                   _fresh_stats())
+    for unset in (None, missing):
+        stats = _fresh_stats()
+        geom, _ = xs(board([attr(unset)]), stats)
+        assert geom == [], (unset, geom)
+        assert key not in stats, (unset, stats)
+        stats = _fresh_stats()
+        assert signature(
+            board([attr(unset)], buckets=unique_buckets),
+            stats) == legal_empty_unique, unset
+        assert key not in stats, (unset, stats)
+    # Present-malformed, truthy and falsy alike:
+    # counted once, fallback "" -- no link (ambiguous
+    # drops, identical to legal ""/unset), unique
+    # board rescued globally (identical to legal),
+    # never coerced into a named bucket.
+    for bad in (123, ["fp1"], True, 1.5, {"v": "fp1"},
+                0, False, [], {}):
+        stats = _fresh_stats()
+        geom, _ = xs(board([attr(bad)]), stats)
+        assert geom == [], (bad, geom)
+        assert stats[key] == 1, (bad, stats)
+        stats = _fresh_stats()
+        assert signature(
+            board([attr(bad)], buckets=unique_buckets),
+            stats) == unique_ref, bad
+        assert stats[key] == 1, (bad, stats)
+    # Fabricated literal join dismantled: a legal
+    # string uuid "123" (or "['fp1']") is a real
+    # bucket and a legal string value still joins it,
+    # but the coerced int 123 / list ["fp1"] now
+    # falls back "" (no link) and under ambiguity
+    # misses, counted.
+    for bad, literal in ((123, "123"),
+                         (["fp1"], "['fp1']")):
+        buckets = ((literal, 0), ("fp2", 100))
+        stats = _fresh_stats()
+        geom, _ = xs(board([attr(literal)], buckets=buckets),
+                     stats)
+        assert geom and geom[0] < 10, (literal, geom)
+        assert key not in stats, (literal, stats)
+        stats = _fresh_stats()
+        geom, _ = xs(board([attr(bad)], buckets=buckets),
+                     stats)
+        assert geom == [], (bad, geom)
+        assert stats[key] == 1, (bad, stats)
+    # Existing link preserved: a later malformed record
+    # (truthy or falsy) is counted but never overwrites
+    # the link with junk or "", so fp1 still resolves;
+    # a later unset/legal-empty string is skipped and
+    # uncounted. (Before the fix truthy malformed
+    # overwrote fp1 and dropped the pad.)
+    for bad in (123, ["fp2"], 0, False, [], {"v": "fp2"}):
+        stats = _fresh_stats()
+        geom, _ = xs(board([attr("fp1"), attr(bad)]),
+                     stats)
+        assert geom and geom[0] < 10, (bad, geom)
+        assert stats[key] == 1, (bad, stats)
+    for unset in (None, missing, "", "   "):
+        stats = _fresh_stats()
+        geom, _ = xs(board([attr("fp1"), attr(unset)]),
+                     stats)
+        assert geom and geom[0] < 10, (unset, geom)
+        assert key not in stats, (unset, stats)
+    # Duplicates count per consumed gated record;
+    # last nonempty legal value wins; malformed before
+    # a legal record still counts and the later legal
+    # record forms (or replaces) the link.
+    stats = _fresh_stats()
+    geom, _ = xs(board([attr("fp1"), attr("fp2")]), stats)
+    assert geom and geom[0] > 90, geom
+    assert key not in stats, stats
+    stats = _fresh_stats()
+    geom, _ = xs(board([attr("fp2"), attr("fp1")]), stats)
+    assert geom and geom[0] < 10, geom
+    assert key not in stats, stats
+    stats = _fresh_stats()
+    geom, _ = xs(board([attr(123), attr("fp1")]), stats)
+    assert geom and geom[0] < 10, geom
+    assert stats[key] == 1, stats
+    stats = _fresh_stats()
+    geom, _ = xs(board([attr("fp1"), attr(123),
+                        attr("fp2")]), stats)
+    assert geom and geom[0] > 90, geom
+    assert stats[key] == 1, stats
+    stats = _fresh_stats()
+    geom, _ = xs(board([attr(123), attr(0)]), stats)
+    assert geom == [], geom
+    assert stats[key] == 2, stats
+    stats = _fresh_stats()
+    geom, _ = xs(board([attr("fp1"), attr(123),
+                        attr(0), attr("fp2")]), stats)
+    assert geom and geom[0] > 90, geom
+    assert stats[key] == 2, stats
+    # Gating: non-footprint key, empty/missing parent,
+    # and non-PCB documents never read value, so a
+    # malformed value there never counts and records
+    # no link; a legal value under those gates also
+    # never links. Whitespace/case legal key still
+    # gates the read; malformed key pre-empts it (PQ
+    # counts the key, PV counts nothing). A truthy
+    # non-empty parent still gates the read even if
+    # no such component exists.
+    for non_key in ("Symbol", "Designator",
+                    "FootprintX", "foot print", ""):
+        stats = _fresh_stats()
+        geom, _ = xs(board([attr(123, attr_key=non_key)]),
+                     stats)
+        assert geom == [], (non_key, geom)
+        assert key not in stats, (non_key, stats)
+        stats = _fresh_stats()
+        geom, _ = xs(board([attr("fp1", attr_key=non_key)]),
+                     stats)
+        assert geom == [], (non_key, geom)
+        assert key not in stats, (non_key, stats)
+    for parent in ("", missing):
+        stats = _fresh_stats()
+        geom, _ = xs(board([attr(123, parent=parent)]), stats)
+        assert geom == [], (parent, geom)
+        assert key not in stats, (parent, stats)
+        stats = _fresh_stats()
+        geom, _ = xs(board([attr("fp1", parent=parent)]),
+                     stats)
+        assert geom == [], (parent, geom)
+        assert key not in stats, (parent, stats)
+    for doc in ("FOOTPRINT", "SYMBOL", "DEVICE", ""):
+        pre = [({"type": "DOCHEAD"}, {"docType": doc}),
+               attr(123), attr("fp1")]
+        stats = _fresh_stats()
+        geom, _ = xs(board([attr("")], pre_attrs=pre),
+                     stats)
+        assert geom == [], (doc, geom)
+        assert key not in stats, (doc, stats)
+    stats = _fresh_stats()
+    geom, _ = xs(board([attr(123, attr_key=123)]), stats)
+    assert geom == [], geom
+    assert stats["malformed_check3_attr_key_inputs"] == 1
+    assert key not in stats, stats
+    stats = _fresh_stats()
+    geom, _ = xs(board([attr(123,
+                             attr_key=" Footprint ")]), stats)
+    assert geom == [], geom
+    assert stats[key] == 1, stats
+    stats = _fresh_stats()
+    geom, _ = xs(board([attr(123, parent="ghost")]), stats)
+    assert geom == [], geom
+    assert stats[key] == 1, stats
+    # Real fixture: 29 ATTR records, only the 7 in the
+    # PCB doc are consumed and only the 2 Footprint
+    # keyed ones read value (both legal strings
+    # matching FOOTPRINT uuids); the 4 pad ids are
+    # globally unique. Mutating all 29 / the 7 PCB / the
+    # 2 footprint values to malformed counts exactly 2
+    # on the dynamic key with geometry identical to
+    # clean; None uncounted with the same geometry;
+    # legal "" uncounted.
+    def mutate_attr_values(value, scope):
+        hits = 0
+        doc = None
+        out = []
+        for line_ in _read_lines():
+            h, b = _split(line_)
+            if h.get("type") == "DOCHEAD":
+                doc = b.get("docType")
+            if h.get("type") == "ATTR":
+                take = (scope == "all"
+                        or (scope == "pcb" and doc == "PCB")
+                        or (scope == "footprint"
+                            and doc == "PCB"
+                            and str(b.get("key") or "")
+                            .strip().lower() in (
+                                "footprint", "footprintuuid",
+                                "footprintid")))
+                if take:
+                    b = dict(b, value=value)
+                    line_ = _join(h, b)
+                    hits += 1
+            out.append(line_)
+        expected = {"all": 29, "pcb": 7,
+                    "footprint": 2}[scope]
+        assert hits == expected, (scope, hits)
+        return out
+
+    clean = signature(FIXTURE, _fresh_stats())
+    for scope in ("all", "pcb", "footprint"):
+        for bad in (123, ["fp1"], 0):
+            stats = _fresh_stats()
+            assert signature(
+                _write_tmp(mutate_attr_values(bad, scope)),
+                stats) == clean, (scope, bad)
+            assert stats[key] == 2, (scope, bad, stats)
+        stats = _fresh_stats()
+        assert signature(
+            _write_tmp(mutate_attr_values(None, scope)),
+            stats) == clean, scope
+        assert key not in stats, (scope, stats)
+        stats = _fresh_stats()
+        assert signature(
+            _write_tmp(mutate_attr_values("", scope)),
+            stats) == clean, scope
+        assert key not in stats, (scope, stats)
+    distinct = []
+    seen = 0
+    doc = None
+    for line_ in _read_lines():
+        h, b = _split(line_)
+        if h.get("type") == "DOCHEAD":
+            doc = b.get("docType")
+        if h.get("type") == "ATTR" and doc == "PCB" and \
+                str(b.get("key") or "").strip().lower() in (
+                    "footprint", "footprintuuid",
+                    "footprintid"):
+            seen += 1
+            b = dict(b, value=100 + seen)
+            line_ = _join(h, b)
+        distinct.append(line_)
+    assert seen == 2, seen
+    stats = _fresh_stats()
+    assert signature(_write_tmp(distinct), stats) == clean
+    assert stats[key] == 2, stats
+    # cli dynamic key nonzero only, no double count
+    # (cli loads the file twice but passes stats
+    # once); clean fixture has no key.
+    from geotruth import cli
+    assert key not in cli.check3(str(FIXTURE))
+    out = cli.check3(str(board([attr(123), attr(0)])))
+    assert out[key] == 2, out
+    out = cli.check3(str(board([attr(123), attr("fp1")])))
+    assert out[key] == 1, out
+    out = cli.check3(str(_write_tmp(mutate_attr_values(
+        123, "all"))))
+    assert out[key] == 2, out
+    out = cli.check3(str(_write_tmp(mutate_attr_values(
+        123, "footprint"))))
+    assert out[key] == 2, out
+    out = cli.check3(str(board([attr(123,
+                                     attr_key="Symbol")])))
+    assert key not in out, out
+
+
 def _lt4_finding(kind_a, prim_a, net_a, center_a, kind_b, prim_b, net_b,
                  center_b, clearance, disposition="foreign_net_hard"):
     return types.SimpleNamespace(detail={
@@ -4654,10 +5030,11 @@ if __name__ == "__main__":
     test_malformed_check3_attr_key_counted_not_guessed()
     test_malformed_check3_pad_plated_counted_not_guessed()
     test_malformed_check3_doc_uuid_counted_not_guessed()
+    test_malformed_check3_attr_value_counted_not_guessed()
     test_foreign_lt4_clusters_group_by_shared_element_hub()
     test_foreign_lt4_hub_verdict_duplicate_outranks_single_hub()
     test_foreign_lt4_duplicate_excess_sources_split_without_dedup()
     test_foreign_lt4_clusters_zero_case_leaves_result_untouched()
     test_foreign_lt4_clusters_reproduce_saved_corpus_ledger()
     test_foreign_lt4_saved_corpus_rank_divergence_pin()
-    print("47 check3 tests passed")
+    print("48 check3 tests passed")
