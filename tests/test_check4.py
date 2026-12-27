@@ -1593,6 +1593,64 @@ def test_malformed_check4_pad_fields_counted_not_guessed():
     assert [dirty["coverage"][k] for k in keys] == [8, 8, 8], dirty["coverage"]
 
 
+def test_malformed_check4_position_inputs_counted_not_guessed():
+    # Round ON（queue H seed step 7）：check4 load_pcb 的 COMPONENT
+    # x/y 此前走 _float 静默回退，"1000" 被当 1000、True 被当 1、
+    # 垃圾值静默变 0，均无披露。现严格判定、按坐标逐个计；回退
+    # 仍为既有默认 0.0，None 视为未设不计数；合法值几何不变。
+    key = "malformed_check4_position_inputs"
+
+    def mutate(value, strip_id=False):
+        hits = 0
+        out = []
+        for line in PCB.read_text(encoding="utf-8").splitlines():
+            if "||" in line:
+                head_s, body_s = line.split("||", 1)
+                try:
+                    head = json.loads(head_s)
+                    body = json.loads(body_s.rstrip("|"))
+                except ValueError:
+                    head, body = {}, {}
+                if head.get("type") == "COMPONENT":
+                    hits += 1
+                    body = dict(body)
+                    body["x"] = value
+                    body["y"] = value
+                    if strip_id:
+                        head = {k: v for k, v in head.items() if k != "id"}
+                        body.pop("id", None)
+                    line = json.dumps(head) + "||" + json.dumps(body) + "|"
+            out.append(line)
+        assert hits == 2, f"fixture 中 COMPONENT 数应为 2，实际 {hits}"
+        path = Path(tempfile.mkdtemp(prefix="geotruth-check4-")) / "mut.epcb2"
+        path.write_text("\n".join(out), encoding="utf-8")
+        return path
+
+    def signature(model):
+        return (sorted(c.center_mil for c in model.components.values()),
+                [p.center_mil for p in model.pads])
+
+    zero = load_pcb(mutate(0))
+    assert getattr(zero, key) == 0
+    for bad in ("1000", True, "junk", float("nan")):
+        model = load_pcb(mutate(bad))
+        assert signature(model) == signature(zero), bad
+        # 2 个 COMPONENT × x/y 两坐标 = 4。
+        assert getattr(model, key) == 4, (bad, model)
+    # None 视为未设：不计数，几何同合法零值。
+    model = load_pcb(mutate(None))
+    assert signature(model) == signature(zero)
+    assert getattr(model, key) == 0, model
+    # 无 component_id 的 COMPONENT 不进模型，不计数。
+    model = load_pcb(mutate("junk", strip_id=True))
+    assert getattr(model, key) == 0, model
+    # coverage 非零才出现该键；干净输入无此键。
+    clean = check_production(str(PRODUCTION), str(PCB))
+    assert key not in clean["coverage"], clean["coverage"]
+    dirty = check_production(str(PRODUCTION), str(mutate("1000")))
+    assert dirty["coverage"][key] == 4, dirty["coverage"]
+
+
 if __name__ == "__main__":
     _tests = [
         fn for name, fn in sorted(globals().items())
