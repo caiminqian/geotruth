@@ -3252,6 +3252,218 @@ def test_malformed_check3_layer_type_counted_not_guessed():
     assert out[key] == 60, out
 
 
+def test_malformed_check3_doc_type_counted_not_guessed():
+    # Round PO (queue H step 34): DOCHEAD body docType is
+    # the master gate in _load_elements -- only "PCB"
+    # reaches LAYER/LINE/VIA/POLY and COMPONENT/ATTR, only
+    # "FOOTPRINT" buckets PAD definitions under doc_uuid.
+    # The old str(body.get("docType", "")) coerced silently
+    # (no or): 123 -> "123", explicit null -> "None",
+    # ["PCB"] -> "['PCB']" -- the whole document gated
+    # out or its pads fell into the anonymous bucket,
+    # uncounted, downstream counters silent because
+    # nothing was consumed. No JSON non-string coerces to
+    # "PCB"/"FOOTPRINT", so malformed can only subtract
+    # consumption, never fabricate it: disclosure-only,
+    # dirty geometry unchanged. Now, mirroring PL/PM/PN:
+    # legal = string verbatim (no strip); None/missing
+    # unset ("", uncounted; today's "None" is equally
+    # non-PCB/non-FOOTPRINT, geometry unchanged);
+    # present-malformed (incl. 0/False) counted once per
+    # consumed DOCHEAD record on the dynamic key
+    # malformed_check3_doc_type_inputs, fallback "".
+    # uuid is read only when doc_type == "FOOTPRINT", so
+    # malformed docType pre-empts the uuid read; repeated
+    # DOCHEAD count per record, doc state last-wins.
+    key = "malformed_check3_doc_type_inputs"
+    missing = object()
+
+    def dochead(doc, uuid=missing):
+        body = {}
+        if doc is not missing:
+            body["docType"] = doc
+        if uuid is not missing:
+            body["uuid"] = uuid
+        return ({"type": "DOCHEAD"}, body)
+
+    def line(rid="l1", y=0):
+        return ({"type": "LINE", "id": rid},
+                {"netName": "NET1", "layerId": 1,
+                 "startX": 0, "startY": y, "endX": 10,
+                 "endY": y, "width": 1})
+
+    layer = ({"type": "LAYER", "id": '["LAYER",1]'},
+             {"layerType": "TOP"})
+
+    def synth(records):
+        return _write_tmp([_join(head, body)
+                           for head, body in records])
+
+    def kinds(path, stats):
+        return [(e.kind, e.net)
+                for e in load_elements(path, stats)]
+
+    def gated(doc):
+        return synth([dochead(doc), layer, line()])
+
+    # Legal "PCB" verbatim: LINE consumed, uncounted.
+    # Other legal strings verbatim (incl. "" and
+    # unstripped " PCB"): document gated out, uncounted,
+    # exactly as today.
+    stats = _fresh_stats()
+    assert kinds(gated("PCB"), stats) == [("LINE", "NET1")]
+    assert key not in stats, stats
+    for legal in ("FOOTPRINT", "SYMBOL", "DEVICE", "",
+                  " PCB", "pcb"):
+        stats = _fresh_stats()
+        assert kinds(gated(legal), stats) == [], legal
+        assert key not in stats, (legal, stats)
+    # None/missing unset: "" gated out, uncounted --
+    # geometry identical to the legal "" case (today's
+    # "None" coercion gated identically).
+    for unset in (None, missing):
+        stats = _fresh_stats()
+        assert kinds(gated(unset), stats) == [], unset
+        assert key not in stats, (unset, stats)
+    # Present-malformed incl. falsy 0/False/[]: counted
+    # once, fallback "" gated out -- geometry identical
+    # to the legal "" case, never guessed into PCB.
+    for bad in (123, 0, True, False, 1.5, ["PCB"], [],
+                {"t": "PCB"}):
+        stats = _fresh_stats()
+        assert kinds(gated(bad), stats) == [], bad
+        assert stats[key] == 1, (bad, stats)
+    # Downstream counters stay silent under a malformed
+    # gate: malformed layerType/netName/width records in
+    # the gated document are never consumed; only the
+    # docType itself counts.
+    stats = _fresh_stats()
+    dirty_line = ({"type": "LINE", "id": "l9"},
+                  {"netName": 123, "layerId": 1,
+                   "startX": 0, "startY": 0, "endX": 10,
+                   "endY": 0, "width": "junk"})
+    bad_layer = ({"type": "LAYER", "id": '["LAYER",1]'},
+                 {"layerType": 123})
+    assert kinds(synth([dochead(123), bad_layer,
+                        dirty_line]), stats) == []
+    assert stats[key] == 1, stats
+    for downstream in ("malformed_check3_layer_type_inputs",
+                       "malformed_check3_net_name_inputs",
+                       "malformed_line_width_inputs"):
+        assert downstream not in stats, (downstream, stats)
+    # Duplicates count per consumed DOCHEAD record; doc
+    # state is last-wins both ways.
+    stats = _fresh_stats()
+    assert kinds(synth([dochead(123), dochead(0), layer,
+                        line()]), stats) == []
+    assert stats[key] == 2, stats
+    stats = _fresh_stats()
+    assert kinds(synth([dochead("PCB"), dochead(123),
+                        layer, line()]), stats) == []
+    assert stats[key] == 1, stats
+    # Recovery: a malformed DOCHEAD followed by a legal
+    # PCB DOCHEAD recovers consumption for the later
+    # document only; the earlier LINE stays gated out.
+    stats = _fresh_stats()
+    assert kinds(synth([dochead(["PCB"]), layer,
+                        line("early", 0), dochead("PCB"),
+                        layer, line("late", 50)]),
+                 stats) == [("LINE", "NET1")]
+    assert stats[key] == 1, stats
+    # FOOTPRINT bucket / uuid pre-emption: PAD p1 under
+    # the probed DOCHEAD (uuid fp1) at x=0, then an
+    # anonymous same-id PAD at x=100, then a PCB
+    # component linked to fp1. Legal FOOTPRINT buckets
+    # the first pad under fp1 and it wins; malformed
+    # docType never reads uuid, the pad falls into the
+    # anonymous bucket and is overwritten by the x=100
+    # pad -- geometry identical to the ""/None cases.
+    def bucket(doc):
+        pad = lambda x: ({"type": "PAD", "id": "p1"},
+                         {"centerX": x, "centerY": 50,
+                          "layerId": 1, "plated": True,
+                          "num": "1",
+                          "defaultPad": {"width": 10,
+                                         "height": 10,
+                                         "padType": "RECT"}})
+        return synth([
+            dochead(doc, uuid="fp1"), pad(0),
+            dochead("SYMBOL"), pad(100),
+            dochead("PCB"), layer,
+            ({"type": "COMPONENT", "id": "c1"},
+             {"x": 0, "y": 0}),
+            ({"type": "ATTR"},
+             {"parentId": "c1", "key": "Footprint",
+              "value": "fp1"}),
+            ({"type": "PAD_NET",
+              "id": json.dumps(["PAD_NET", "c1", "1",
+                                "p1"])},
+             {"padNet": "NET2"}),
+        ])
+
+    def pad_min_x(path, stats):
+        els = load_elements(path, stats)
+        assert [(e.kind, e.net) for e in els] == \
+            [("PAD", "NET2")], els
+        return min(p[0] for p in els[0].points)
+
+    stats = _fresh_stats()
+    assert pad_min_x(bucket("FOOTPRINT"), stats) < 10
+    assert key not in stats, stats
+    stats = _fresh_stats()
+    anon = _geometry_signature(bucket(""), stats)
+    assert key not in stats, stats
+    assert pad_min_x(bucket(""), _fresh_stats()) > 90
+    for unset in (None, missing):
+        stats = _fresh_stats()
+        assert _geometry_signature(bucket(unset),
+                                   stats) == anon, unset
+        assert key not in stats, (unset, stats)
+    for bad in (123, 0, False, ["FOOTPRINT"]):
+        stats = _fresh_stats()
+        assert _geometry_signature(bucket(bad),
+                                   stats) == anon, bad
+        assert stats[key] == 1, (bad, stats)
+    # Real fixture: 7 DOCHEAD (2 SYMBOL, 2 FOOTPRINT,
+    # 2 DEVICE, 1 PCB), all legal. Mutating every
+    # docType to 123 counts 7; geometry identical to the
+    # "" fallback mutation and to the None mutation
+    # (None uncounted).
+    def mutate_types(value):
+        hits = 0
+        out = []
+        for line_ in _read_lines():
+            head, body = _split(line_)
+            if head.get("type") == "DOCHEAD":
+                body = dict(body, docType=value)
+                line_ = _join(head, body)
+                hits += 1
+            out.append(line_)
+        assert hits == 7, f"fixture DOCHEAD count {hits}"
+        return out
+
+    stats = _fresh_stats()
+    dirty = _geometry_signature(_write_tmp(mutate_types(123)),
+                                stats)
+    assert stats[key] == 7, stats
+    assert dirty == _geometry_signature(
+        _write_tmp(mutate_types(""))), dirty
+    stats = _fresh_stats()
+    assert _geometry_signature(_write_tmp(mutate_types(None)),
+                               stats) == dirty
+    assert key not in stats, stats
+    # cli dynamic key nonzero only, no double count (cli
+    # loads the file twice but passes stats once); clean
+    # fixture has no key.
+    from geotruth import cli
+    assert key not in cli.check3(str(FIXTURE))
+    out = cli.check3(str(synth([dochead(123), dochead(0),
+                                layer, line()])))
+    assert out[key] == 2, out
+    out = cli.check3(str(_write_tmp(mutate_types(123))))
+    assert out[key] == 7, out
+
+
 def _lt4_finding(kind_a, prim_a, net_a, center_a, kind_b, prim_b, net_b,
                  center_b, clearance, disposition="foreign_net_hard"):
     return types.SimpleNamespace(detail={
@@ -3523,10 +3735,11 @@ if __name__ == "__main__":
     test_malformed_check3_padnet_pad_net_counted_not_guessed()
     test_malformed_check3_net_name_counted_not_guessed()
     test_malformed_check3_layer_type_counted_not_guessed()
+    test_malformed_check3_doc_type_counted_not_guessed()
     test_foreign_lt4_clusters_group_by_shared_element_hub()
     test_foreign_lt4_hub_verdict_duplicate_outranks_single_hub()
     test_foreign_lt4_duplicate_excess_sources_split_without_dedup()
     test_foreign_lt4_clusters_zero_case_leaves_result_untouched()
     test_foreign_lt4_clusters_reproduce_saved_corpus_ledger()
     test_foreign_lt4_saved_corpus_rank_divergence_pin()
-    print("42 check3 tests passed")
+    print("43 check3 tests passed")
