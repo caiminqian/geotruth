@@ -1777,6 +1777,54 @@ def _pad_plated(value: object,
     return True
 
 
+def _doc_uuid(value: object,
+              stats: dict[str, int] | None = None) -> str:
+    """DOCHEAD body ``uuid`` 严格判定（Round PU）。
+
+    仅 ``doc_type == "FOOTPRINT"`` 时取用：返回值是该
+    文档 PAD 定义的分桶键（``footprint_pads[doc_uuid]``），
+    也是 PCB ATTR Footprint ``value`` 链接的 join 目标。
+    此前 ``str(body.get("uuid") or "")`` 静默强制：真值
+    畸形 ``123``/``["fp1"]`` 落入 ``"123"``/``"['fp1']"``
+    桶，合法 ATTR ``value`` 永不命中（除非导出方另写
+    同字面字符串、伪造 join 并在同 id 歧义时消歧）；
+    焊盘 id 全局唯一时仍被 ``_resolve_pad_link`` 的全局
+    唯一回退救回，歧义时则整块铜面静默消失。假值畸形
+    ``0``/``False``/``[]`` 与显式 ``null``/缺失经 ``or``
+    同落匿名桶 ``""``，后果相同、亦无披露。现与
+    Round PL-PS 同口径：只认字符串原样返回（不 strip，
+    ``" fp1 "`` 仍不命中已 strip 的 ATTR value，与今日
+    一致；``""`` 是合法匿名桶）；``None``/缺失同为未设，
+    返回 ``""`` 不计数（与 PL-PQ 的 ``None`` 未设口径
+    一致，fixture 的 DOCHEAD uuid 全为字符串、无未设
+    形态可循）。在场但非字符串的畸形值（含 ``0``/
+    ``False``）逐取用 FOOTPRINT DOCHEAD 记录计数
+    （``malformed_check3_doc_uuid_inputs``）并回退 ``""``
+    匿名桶，不猜 uuid、不按真值/强制结果分桶。回退
+    方向须明说：匿名桶焊盘 id 全局唯一时照常解析，
+    故唯一焊盘几何与今日一致、仅新增计数；但不同畸形
+    值（及畸形与未设/``""``）的文档自此并入同一匿名
+    桶，同 id 后写覆盖，原本两桶歧义而消失的焊盘可
+    变为全局唯一而恢复铜面——多报可见 finding 的间距
+    安全侧（同 PT 的回退论证）；反之字面量伪造 join
+    （``uuid=123`` 对 ATTR ``"123"``）被拆除，歧义时
+    该焊盘不再消歧、铜面可消失，这是拆除强制伪造的
+    已披露代价，计数使导出方 bug 可见。非 FOOTPRINT
+    文档（含畸形 ``docType`` 回退 ``""``，PO 已计数）
+    不读 uuid、不计数；重复 DOCHEAD 逐条计数、档状态
+    后写覆盖，先前文档已分桶的焊盘保留原桶，后写
+    畸形头不撤销先前合法分桶。
+    """
+    if isinstance(value, str):
+        return value
+    if value is None:
+        return ""
+    if stats is not None:
+        stats["malformed_check3_doc_uuid_inputs"] = \
+            stats.get("malformed_check3_doc_uuid_inputs", 0) + 1
+    return ""
+
+
 def _pad_polygon(center: Point, width: float, height: float,
                  angle_deg: float) -> tuple[Point, ...]:
     """把焊盘外形近似成以中心点旋转 ``angle_deg`` 的矩形（逆时针为正）。"""
@@ -2121,7 +2169,8 @@ def _load_elements(path: str | Path,
         body = rec.body
         if kind == "DOCHEAD":
             doc_type = _doc_type(body.get("docType"), stats)
-            doc_uuid = str(body.get("uuid") or "") if doc_type == "FOOTPRINT" else ""
+            doc_uuid = _doc_uuid(body.get("uuid"), stats) \
+                if doc_type == "FOOTPRINT" else ""
             continue
         if kind == "COMPONENT" and doc_type == "PCB":
             component_id = str(rec.head.get("id", body.get("id", "")))
