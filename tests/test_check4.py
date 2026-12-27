@@ -3952,6 +3952,265 @@ def test_malformed_check4_pad_net_pad_id_counted_not_guessed():
         set_gnd_pad(123)))["coverage"][key] == 1
 
 
+def test_malformed_check4_pad_net_number_counted_not_guessed():
+    # Round PC: PAD_NET head-id number segment parts[2]
+    # is the link number: PadSource.number = number or
+    # PAD num, so a non-empty link number decides pad
+    # discovery/labels and an empty one falls back to
+    # the PAD record's num. A malformed non-string
+    # segment previously str()-coerced silently into a
+    # distinct pad number (123 -> "123"; no or "" here,
+    # so 0/False/[]/None became "0"/"False"/"[]"/"None"),
+    # and the coerced value is always truthy, so it
+    # blocked the PAD num fallback. Now counted once per
+    # consumed PAD_NET record (PCB doc, head id >= 4
+    # parts), fallback "" -- the empty link number then
+    # falls back to PAD num via number or ..., pinned
+    # below. None segment is unset, uncounted ("None"
+    # was a str() artifact that blocked the fallback).
+    # Unlike PB pad-id, a malformed/None record stores
+    # under the same pad key, so it overwrites an
+    # earlier legal link for that pad (last write wins).
+    key = "malformed_check4_pad_net_number_inputs"
+    lines = PCB.read_text(encoding="utf-8").splitlines()
+
+    def build(mutate_parts):
+        out = []
+        for line in lines:
+            if "||" in line:
+                head_s, body_s = line.split("||", 1)
+                try:
+                    head = json.loads(head_s)
+                    body = json.loads(body_s.rstrip("|"))
+                except ValueError:
+                    head, body = {}, {}
+                if head.get("type") == "PAD_NET":
+                    parts = json.loads(head["id"])
+                    mutate_parts(parts, body)
+                    head = dict(head)
+                    head["id"] = json.dumps(parts)
+                    line = (json.dumps(head) + "||"
+                            + json.dumps(body) + "|")
+            out.append(line)
+        path = (Path(tempfile.mkdtemp(prefix="geotruth-check4-"))
+                / "mut.epcb2")
+        path.write_text("\n".join(out), encoding="utf-8")
+        return path
+
+    def set_gnd_number(value):
+        # GND record is D1 pad "2" (pad e15, PAD num "2",
+        # link number "2" in the fixture).
+        def mutate(parts, body):
+            if body.get("padNet") == "GND":
+                parts[2] = value
+        return build(mutate)
+
+    def state(model):
+        return (sorted(c.designator
+                       for c in model.components.values()),
+                sorted((pad.designator, pad.number, pad.net)
+                       for pad in model.pads))
+
+    # Fixture: 4 PAD_NET records, all string number
+    # segments, 4 pads. Base count 0.
+    base = load_pcb(PCB)
+    assert base.malformed_check4_pad_net_number_inputs == 0
+    assert state(base) == (
+        ["D1", "R1"],
+        [("D1", "1", "$1N1"), ("D1", "2", "GND"),
+         ("R1", "1", "VCC"), ("R1", "2", "$1N1")])
+
+    # Legal distinct number verbatim, uncounted: it
+    # wins over the PAD num fallback.
+    model = load_pcb(set_gnd_number("9"))
+    assert model.malformed_check4_pad_net_number_inputs == 0
+    assert state(model) == (
+        ["D1", "R1"],
+        [("D1", "1", "$1N1"), ("D1", "9", "GND"),
+         ("R1", "1", "VCC"), ("R1", "2", "$1N1")])
+
+    # ""/None are unset, uncounted: empty link number
+    # falls back to PAD num "2", state identical to
+    # base. Reference for malformed.
+    for value in ("", None):
+        model = load_pcb(set_gnd_number(value))
+        assert model.malformed_check4_pad_net_number_inputs == 0, value
+        assert state(model) == state(base), value
+
+    # Malformed segment on the GND record: counted
+    # once, fallback "" -> PAD num "2", state identical
+    # to base/unset (no distinct coerced pad number,
+    # fallback no longer blocked).
+    for bad in (123, True, 1.5, ["2"], {"x": 1},
+                float("nan"), 0, False, []):
+        model = load_pcb(set_gnd_number(bad))
+        assert model.malformed_check4_pad_net_number_inputs == 1, bad
+        assert state(model) == state(base), bad
+
+    # Per-record counting: all 4 consumed PAD_NET
+    # records malformed counts 4; every pad falls back
+    # to its PAD num, which equals the fixture link
+    # number, so state is unchanged.
+    def all_bad(parts, body):
+        parts[2] = 123
+    model = load_pcb(build(all_bad))
+    assert model.malformed_check4_pad_net_number_inputs == 4
+    assert state(model) == state(base)
+
+    def synth(records):
+        path = (Path(tempfile.mkdtemp(prefix="geotruth-check4-"))
+                / "synth.epcb2")
+        path.write_text("\n".join(
+            json.dumps(head) + "||" + json.dumps(body) + "|"
+            for head, body in records), encoding="utf-8")
+        return load_pcb(path)
+
+    def pad_net_rec(num_seg, comp_seg="comp1", pad_seg="pad1",
+                    pad_net="GND", head_id=None):
+        if head_id is None:
+            head_id = json.dumps(
+                ["PAD_NET", comp_seg, num_seg, pad_seg])
+        head = {"type": "PAD_NET"}
+        if head_id is not False:
+            head["id"] = head_id
+        return (head, {"padNet": pad_net})
+
+    def board(pad_net_records, pad_num="7", pad_id="pad1",
+              comp_id="comp1", doc_type="PCB"):
+        # PAD num "7" deliberately differs from the link
+        # numbers below so the fallback is observable.
+        return synth([
+            ({"type": "DOCHEAD"}, {"docType": doc_type}),
+            ({"type": "COMPONENT", "id": comp_id},
+             {"x": 0, "y": 0}),
+            ({"type": "ATTR"},
+             {"key": "Designator", "parentId": comp_id,
+              "value": "R1"}),
+            ({"type": "PAD", "id": pad_id},
+             {"num": pad_num, "centerX": 0, "centerY": 0,
+              "defaultPad": {"width": 10, "height": 10},
+              "layerId": 1}),
+        ] + pad_net_records)
+
+    # Synthetic legal/unset/malformed on a linked pad:
+    # legal link number wins, ""/None/malformed fall
+    # back to PAD num "7" (malformed counted, None not).
+    for value, number, count in (("1", "1", 0), ("9", "9", 0),
+                                 ("", "7", 0), (None, "7", 0)):
+        model = board([pad_net_rec(value)])
+        assert state(model) == (
+            ["R1"], [("R1", number, "GND")]), value
+        assert model.malformed_check4_pad_net_number_inputs == count, value
+    for bad in (123, ["1"], {"x": 1}, True, 1.5, 0, False, []):
+        model = board([pad_net_rec(bad)])
+        assert state(model) == (["R1"], [("R1", "7", "GND")]), bad
+        assert model.malformed_check4_pad_net_number_inputs == 1, bad
+
+    # Fallback target itself empty/malformed: empty PAD
+    # num leaves number "" (pad still joins); malformed
+    # PAD num counts on its own counter (Round OY) and
+    # likewise leaves "" -- neither is guessed back.
+    model = board([pad_net_rec(123)], pad_num="")
+    assert state(model) == (["R1"], [("R1", "", "GND")])
+    assert model.malformed_check4_pad_net_number_inputs == 1
+    assert model.malformed_check4_pad_num_inputs == 0
+    model = board([pad_net_rec(None)], pad_num="")
+    assert state(model) == (["R1"], [("R1", "", "GND")])
+    assert model.malformed_check4_pad_net_number_inputs == 0
+    model = board([pad_net_rec(123)], pad_num=8)
+    assert state(model) == (["R1"], [("R1", "", "GND")])
+    assert model.malformed_check4_pad_net_number_inputs == 1
+    assert model.malformed_check4_pad_num_inputs == 1
+    # Legal link number still wins over a malformed PAD
+    # num; the num was consumed, so it still counts.
+    model = board([pad_net_rec("1")], pad_num=8)
+    assert state(model) == (["R1"], [("R1", "1", "GND")])
+    assert model.malformed_check4_pad_net_number_inputs == 0
+    assert model.malformed_check4_pad_num_inputs == 1
+
+    # Duplicates (overwrite, same pad key, last write
+    # wins): a malformed/None record overwrites an
+    # earlier legal link with the "" fallback, unlike
+    # PB pad-id. Each consumed record counts.
+    model = board([pad_net_rec("1"), pad_net_rec(123)])
+    assert model.malformed_check4_pad_net_number_inputs == 1
+    assert state(model) == (["R1"], [("R1", "7", "GND")])
+    model = board([pad_net_rec(123), pad_net_rec("1")])
+    assert model.malformed_check4_pad_net_number_inputs == 1
+    assert state(model) == (["R1"], [("R1", "1", "GND")])
+    model = board([pad_net_rec(123), pad_net_rec(456)])
+    assert model.malformed_check4_pad_net_number_inputs == 2
+    assert state(model) == (["R1"], [("R1", "7", "GND")])
+    model = board([pad_net_rec(None), pad_net_rec("1")])
+    assert model.malformed_check4_pad_net_number_inputs == 0
+    assert state(model) == (["R1"], [("R1", "1", "GND")])
+    model = board([pad_net_rec("1"), pad_net_rec(None)])
+    assert model.malformed_check4_pad_net_number_inputs == 0
+    assert state(model) == (["R1"], [("R1", "7", "GND")])
+
+    # Unconsumed PAD_NET records are uncounted: non-PCB
+    # doc, head id with < 4 parts, missing/malformed
+    # head id, before any PCB DOCHEAD.
+    model = board([pad_net_rec(123)], doc_type="FOOTPRINT")
+    assert model.pads == []
+    assert model.malformed_check4_pad_net_number_inputs == 0
+    for head_id in (json.dumps(["PAD_NET", "comp1", 123]),
+                    json.dumps(["PAD_NET", "comp1"]),
+                    False, "junk", "[not json"):
+        model = board([pad_net_rec(123, head_id=head_id)])
+        assert model.pads == [], head_id
+        assert model.malformed_check4_pad_net_number_inputs == 0, head_id
+    model = synth([pad_net_rec(123),
+                   ({"type": "DOCHEAD"}, {"docType": "PCB"})])
+    assert model.malformed_check4_pad_net_number_inputs == 0
+
+    # Consumed but unlinked (no PAD/component to join):
+    # the record was still read and stored, so it
+    # counts. Extra head-id parts (>= 5) still consume.
+    model = synth([({"type": "DOCHEAD"}, {"docType": "PCB"}),
+                   pad_net_rec(123)])
+    assert model.pads == []
+    assert model.malformed_check4_pad_net_number_inputs == 1
+    model = board([pad_net_rec(
+        123, head_id=json.dumps(
+            ["PAD_NET", "comp1", 123, "pad1", "extra"]))])
+    assert model.malformed_check4_pad_net_number_inputs == 1
+    assert state(model) == (["R1"], [("R1", "7", "GND")])
+    model = board([pad_net_rec(
+        "1", head_id=json.dumps(
+            ["PAD_NET", "comp1", "1", "pad1", "extra"]))])
+    assert model.malformed_check4_pad_net_number_inputs == 0
+    assert state(model) == (["R1"], [("R1", "1", "GND")])
+
+    # Double-malformed records: parts[1], parts[2],
+    # parts[3] and padNet are read independently on a
+    # consumed record, so each counter counts once.
+    model = board([pad_net_rec(123, comp_seg=456,
+                               pad_seg=789, pad_net=101112)])
+    assert model.malformed_check4_pad_net_number_inputs == 1
+    assert model.malformed_check4_pad_net_component_id_inputs == 1
+    assert model.malformed_check4_pad_net_pad_id_inputs == 1
+    assert model.malformed_check4_pad_net_inputs == 1
+    assert state(model) == (["R1"], [])
+    # Number + padNet malformed only: pad still joins,
+    # number falls back to PAD num, net falls back "".
+    model = board([pad_net_rec(123, pad_net=789)])
+    assert model.malformed_check4_pad_net_number_inputs == 1
+    assert model.malformed_check4_pad_net_inputs == 1
+    assert state(model) == (["R1"], [("R1", "7", "")])
+
+    # Coverage key absent on clean input, nonzero-only
+    # on mutations; cli delegates to check_production,
+    # same count.
+    clean = check_production(str(PRODUCTION), str(PCB))
+    assert key not in clean["coverage"], clean["coverage"]
+    dirty = check_production(str(PRODUCTION),
+                             str(set_gnd_number(123)))
+    assert dirty["coverage"][key] == 1, dirty["coverage"]
+    assert cli.check4(str(PRODUCTION), str(
+        set_gnd_number(123)))["coverage"][key] == 1
+
+
 if __name__ == "__main__":
     _tests = [
         fn for name, fn in sorted(globals().items())
