@@ -676,6 +676,28 @@ class PcbModel:
     # parts[1]/parts[3]/padNet 与本段同记录独立判定，
     # 双畸形时各计一次。
     malformed_check4_pad_net_number_inputs: int = 0
+    # 畸形 LAYER head-id 层号段计数（Round PD，queue H
+    # seed step 23）：parts[1] 是层定义字典键的回退来源
+    # （body layerId 未设/畸形时作 unset/fallback 传入
+    # _layer_id），决定 layers 键，进而铜层分类与
+    # Gerber 层映射。此前 str(parts[1]) 静默强制后
+    # 非整数段变成互异层键（"1" -> "1" 可误连真实层
+    # 1 并覆盖其定义；True/1.5/["1"]/None 亦成
+    # "True"/"1.5"/"['1']"/"None"；合法整数值 float
+    # 1.0 成互异键 "1.0"），无披露。合法口径随
+    # _layer_id（非 bool 整数或整数值有限 float，
+    # 规范化 str(int(...))，1.0 -> "1"）；畸形时计数
+    # 披露、回退 ""（层不存储，不覆盖真实层定义，
+    # 行为变化明示）；None 段/缺段视为未设不计数
+    # （"None" 只是 str() 伪影）。只计实际取用记录：
+    # body layerId 合法时 head 段未取用，畸形亦不计；
+    # body 未设/畸形时 head 段被取用才判定（body
+    # 畸形另计 malformed_check4_layer_id_inputs，
+    # 双畸形各计一次且层不存储，layerType/layerName
+    # 因层未存储未取用不计）。LAYER 分支无 doc_type
+    # 门（既有语义不变），非 PCB 文档/DOCHEAD 前的
+    # 记录同样取用计数。
+    malformed_check4_layer_head_id_inputs: int = 0
     # 单环弧边源浇铜精确面积/周长/质心（Round NK/NL，只披露）。
     arc_pour_probes: list[ArcPourProbe] = field(default_factory=list)
 
@@ -991,6 +1013,20 @@ def _line_width(value: object,
         value, stats, "malformed_check4_line_width_inputs")
 
 
+def _is_legal_layer_id(value: object) -> bool:
+    """层号合法口径（Round OR/PD 共用）：非 bool 整数，
+    或整数值有限 float。整数先行判定，任意大整数合法
+    （``math.isfinite`` 对超大 int 会溢出，不走 float
+    路径）；``None`` 不是合法层号（未设由调用方处理）。
+    """
+    if isinstance(value, bool):
+        return False
+    if isinstance(value, int):
+        return True
+    return isinstance(value, float) and math.isfinite(value) \
+        and int(value) == value
+
+
 def _layer_id(value: object,
               stats: dict[str, int] | None = None,
               unset: str = "",
@@ -1008,12 +1044,53 @@ def _layer_id(value: object,
     """
     if value is None:
         return unset
-    if isinstance(value, bool) or not isinstance(value, (int, float)) \
-            or not math.isfinite(value) or int(value) != value:
+    if not _is_legal_layer_id(value):
         if stats is not None:
             stats["malformed_check4_layer_id_inputs"] = \
                 stats.get("malformed_check4_layer_id_inputs", 0) + 1
         return fallback
+    return str(int(value))
+
+
+def _layer_head_id(value: object,
+                   stats: dict[str, int] | None = None) -> str:
+    """``LAYER`` head-id 层号段 ``parts[1]`` 严格判定
+    （Round PD）。
+
+    层号段在语料中恒为整数（``["LAYER", 1]``），是
+    body ``layerId`` 未设/畸形时层定义字典键的回退
+    来源（作 ``unset``/``fallback`` 传入 ``_layer_id``），
+    键决定铜层分类与 Gerber 层映射。此前
+    ``str(parts[1])`` 把 ``"1"`` 静默强制为 ``"1"``，
+    可误连真实层 1 并覆盖其定义；``True``/``1.5``/
+    ``["1"]``/``None`` 亦成互异层键 ``"True"``/
+    ``"1.5"``/``"['1']"``/``"None"``，合法整数值
+    float ``1.0`` 成互异键 ``"1.0"``，均无披露。现
+    合法口径随 ``_layer_id``（``_is_legal_layer_id``：
+    非 bool 整数或整数值有限 float，规范化
+    ``str(int(...))``，``1.0`` -> ``"1"``）；畸形段
+    逐取用记录计数
+    （``malformed_check4_layer_head_id_inputs``）并
+    回退 ``""``——分支跳过空层号，层不存储、不覆盖
+    真实层定义，是明示的行为变化，不猜回层号。
+    ``None`` 段/缺段（调用方传 ``None``）视为未设，
+    返回 ``""`` 不计数：与既有 ``malformed_*_inputs``
+    统一口径一致，且 ``"None"`` 只是 ``str()`` 伪影。
+    只对实际取用的记录调用：body ``layerId`` 合法时
+    head 段未取用，调用方不判定、不计数；body 未设/
+    畸形时才判定（body 畸形另计
+    ``malformed_check4_layer_id_inputs``，双畸形各
+    计一次）。LAYER 分支无 doc_type 门（既有语义），
+    非 PCB 文档/DOCHEAD 前记录同样取用计数。
+    """
+    if value is None:
+        return ""
+    if not _is_legal_layer_id(value):
+        if stats is not None:
+            stats["malformed_check4_layer_head_id_inputs"] = \
+                stats.get(
+                    "malformed_check4_layer_head_id_inputs", 0) + 1
+        return ""
     return str(int(value))
 
 
@@ -1637,6 +1714,7 @@ def load_pcb(path: str | Path) -> PcbModel:
         "malformed_check4_pad_net_component_id_inputs": 0,
         "malformed_check4_pad_net_pad_id_inputs": 0,
         "malformed_check4_pad_net_number_inputs": 0,
+        "malformed_check4_layer_head_id_inputs": 0,
     }
     designator_attrs: dict[str, str] = {}
     layers: dict[str, dict[str, str]] = {}
@@ -1650,7 +1728,15 @@ def load_pcb(path: str | Path) -> PcbModel:
             continue
         if kind == "LAYER":
             parts = _json_id(rec.head.get("id"))
-            head_layer = str(parts[1]) if len(parts) >= 2 else ""
+            # head 层号段只在 body layerId 未设/畸形时
+            # 实际取用（作 unset/fallback）；body 合法时
+            # 未取用，畸形亦不判定不计数（Round PD）。
+            if _is_legal_layer_id(body.get("layerId")):
+                head_layer = ""
+            else:
+                head_layer = _layer_head_id(
+                    parts[1] if len(parts) >= 2 else None,
+                    transform_stats)
             layer_id = _layer_id(
                 body.get("layerId"), transform_stats,
                 unset=head_layer, fallback=head_layer)
@@ -1952,6 +2038,9 @@ def load_pcb(path: str | Path) -> PcbModel:
         malformed_check4_pad_net_number_inputs=(
             transform_stats[
                 "malformed_check4_pad_net_number_inputs"]),
+        malformed_check4_layer_head_id_inputs=(
+            transform_stats[
+                "malformed_check4_layer_head_id_inputs"]),
         arc_pour_probes=arc_pour_probes,
     )
 # ---------------------------------------------------------------------------
@@ -4916,7 +5005,8 @@ def _coverage(package: dict, bom_info: dict | None,
             malformed_check4_attr_parent_id_inputs: int = 0,
             malformed_check4_pad_net_component_id_inputs: int = 0,
             malformed_check4_pad_net_pad_id_inputs: int = 0,
-            malformed_check4_pad_net_number_inputs: int = 0
+            malformed_check4_pad_net_number_inputs: int = 0,
+            malformed_check4_layer_head_id_inputs: int = 0
             ) -> dict[str, object]:
     coverage: dict[str, object] = {
         "bom": "by Designator set" if bom_info is not None else "not present",
@@ -5313,6 +5403,11 @@ def _coverage(package: dict, bom_info: dict | None,
     if malformed_check4_pad_net_number_inputs:
         coverage["malformed_check4_pad_net_number_inputs"] = (
             malformed_check4_pad_net_number_inputs)
+    # 畸形 LAYER head-id 层号段（Round PD）：同上，
+    # 非零才出现。
+    if malformed_check4_layer_head_id_inputs:
+        coverage["malformed_check4_layer_head_id_inputs"] = (
+            malformed_check4_layer_head_id_inputs)
     return coverage
 
 
@@ -6061,6 +6156,8 @@ def check_production(
                 model.malformed_check4_pad_net_pad_id_inputs),
             malformed_check4_pad_net_number_inputs=(
                 model.malformed_check4_pad_net_number_inputs),
+            malformed_check4_layer_head_id_inputs=(
+                model.malformed_check4_layer_head_id_inputs),
         ),
         "not_covered": not_covered,
         "summary": summary,
