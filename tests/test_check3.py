@@ -1587,6 +1587,77 @@ def test_malformed_pad_size_and_hole_counted_not_guessed():
     assert out["malformed_pad_hole_inputs"] == 8, out
 
 
+def test_malformed_via_center_and_diameter_counted_not_guessed():
+    # Round OJ（queue H seed step 3）：VIA centerX/centerY 与
+    # viaDiameter 此前走 _float 静默回退，"1000" 被当 1000、True
+    # 被当 1、垃圾值静默变 0（直径变 0 时 VIA 被跳过），均无披露。
+    # 现与变换角同口径严格判定；中心与直径计数键分开、按字段逐个
+    # 计；合法值几何不变。fixture 中 3 条 VIA 记录仅 1 条带
+    # netName 进几何，无 netName 的记录不计数。
+    def mutate_vias(center=..., diameter=...):
+        hits = 0
+        out = []
+        for line in _read_lines():
+            head, body = _split(line)
+            if head.get("type") == "VIA":
+                body = dict(body)
+                if center is not ...:
+                    body["centerX"] = center
+                    body["centerY"] = center
+                if diameter is not ...:
+                    body["viaDiameter"] = diameter
+                line = _join(head, body)
+                hits += 1
+            out.append(line)
+        assert hits == 3, f"fixture 中 VIA 记录应为 3，实际 {hits}"
+        return out
+
+    baseline = _geometry_signature(FIXTURE)
+    center_zero = _geometry_signature(_write_tmp(mutate_vias(center=0)))
+    diameter_zero = _geometry_signature(_write_tmp(mutate_vias(diameter=0)))
+    assert center_zero != baseline and len(center_zero) == 12
+    assert diameter_zero != baseline and len(diameter_zero) == 11
+    for bad in ("1000", True, "junk", float("nan")):
+        stats = _fresh_stats()
+        lines = mutate_vias(center=bad)
+        assert _geometry_signature(_write_tmp(lines), stats) == center_zero
+        # 仅 1 条带 netName 的 VIA × centerX/centerY 两字段 = 2。
+        assert stats["malformed_via_center_inputs"] == 2, (bad, stats)
+        assert "malformed_via_diameter_inputs" not in stats, (bad, stats)
+        stats = _fresh_stats()
+        lines = mutate_vias(diameter=bad)
+        assert _geometry_signature(_write_tmp(lines), stats) == diameter_zero
+        assert stats["malformed_via_diameter_inputs"] == 1, (bad, stats)
+        # 直径畸形回退 0 后 VIA 被跳过，中心不读、不计数。
+        assert "malformed_via_center_inputs" not in stats, (bad, stats)
+    # None 视为未设：不计数、不新增键，几何同合法零值。
+    stats = _fresh_stats()
+    lines = mutate_vias(center=None, diameter=None)
+    assert _geometry_signature(_write_tmp(lines), stats) == diameter_zero
+    assert "malformed_via_center_inputs" not in stats, stats
+    assert "malformed_via_diameter_inputs" not in stats, stats
+    # 对照：合法数值确实改变几何且不计数，证明字段被实际取用。
+    stats = _fresh_stats()
+    lines = mutate_vias(center=1000)
+    assert _geometry_signature(_write_tmp(lines), stats) != baseline
+    assert "malformed_via_center_inputs" not in stats, stats
+    stats = _fresh_stats()
+    lines = mutate_vias(diameter=1000)
+    assert _geometry_signature(_write_tmp(lines), stats) != baseline
+    assert "malformed_via_diameter_inputs" not in stats, stats
+    # cli 动态键非零才出现且不双计；干净输入无此二键。
+    from geotruth import cli
+    clean = cli.check3(str(FIXTURE))
+    assert "malformed_via_center_inputs" not in clean
+    assert "malformed_via_diameter_inputs" not in clean
+    lines = mutate_vias(center="1000")
+    out = cli.check3(str(_write_tmp(lines)))
+    assert out["malformed_via_center_inputs"] == 2, out
+    lines = mutate_vias(diameter="1000")
+    out = cli.check3(str(_write_tmp(lines)))
+    assert out["malformed_via_diameter_inputs"] == 1, out
+
+
 def _lt4_finding(kind_a, prim_a, net_a, center_a, kind_b, prim_b, net_b,
                  center_b, clearance, disposition="foreign_net_hard"):
     return types.SimpleNamespace(detail={
@@ -1847,10 +1918,11 @@ if __name__ == "__main__":
     test_malformed_position_counted_not_guessed()
     test_malformed_pad_center_counted_not_guessed()
     test_malformed_pad_size_and_hole_counted_not_guessed()
+    test_malformed_via_center_and_diameter_counted_not_guessed()
     test_foreign_lt4_clusters_group_by_shared_element_hub()
     test_foreign_lt4_hub_verdict_duplicate_outranks_single_hub()
     test_foreign_lt4_duplicate_excess_sources_split_without_dedup()
     test_foreign_lt4_clusters_zero_case_leaves_result_untouched()
     test_foreign_lt4_clusters_reproduce_saved_corpus_ledger()
     test_foreign_lt4_saved_corpus_rank_divergence_pin()
-    print("31 check3 tests passed")
+    print("32 check3 tests passed")
