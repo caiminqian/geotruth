@@ -1513,6 +1513,46 @@ def _pad_net_component_id(value: object,
     return ""
 
 
+def _pad_net_net(value: object,
+                 stats: dict[str, int] | None = None) -> str:
+    """``PAD_NET`` body ``padNet`` 严格判定（Round PL）。
+
+    网络名落 ``_PadLink.net``，是焊盘展开
+    （``_pad_element``）的网络标签，决定焊盘与异网元素
+    的间距归因。此前 ``str(body.get("padNet") or "")``
+    静默强制：真值畸形 int ``123`` -> ``"123"``、bool
+    ``True`` -> ``"True"``、list ``["NET1"]`` ->
+    ``"['NET1']"`` 可误连字面同名的真实网络，假值畸形
+    ``0``/``False``/``[]`` 则塌缩为 ``""``，均无披露。
+    现只认字符串原样返回（含 ``""``，不 strip）；
+    ``None``/缺失视为未设，返回既有默认 ``""`` 不计数
+    （与 check4 Round OW ``_pad_net`` 同口径）。在场但
+    非字符串的畸形值（含 ``0``/``False``）逐取用记录
+    计数（``malformed_check3_padnet_pad_net_inputs``）
+    并回退 ``""``，不猜网络名；回退的 ``""`` 使链接在
+    展开时被 ``if not link.net`` 跳过（与空/未设同
+    后果），焊盘不进几何。只对实际取用的记录判定：
+    PAD_NET 分支在 PCB 文档门、head id 段数 ``>= 4``、
+    ``pad_id`` 非空（Round PJ）三门之后才读本字段，
+    畸形/空/``None`` pad_id 使链接在本字段被读之前
+    丢弃，故同一记录的畸形 padNet 不计数——与 PJ 遮蔽
+    号段/元件段同方向。pad_id 合法非空时本字段与元件
+    段 ``parts[1]``（Round PK）、号段 ``parts[2]``
+    （Round PI）各自独立判定、互不遮蔽，三者可同记录
+    各计一次；元件查不到、焊盘解析不到的链接在读取时
+    已取用，仍计数。重复链接逐条计数（元素去重不撤销
+    取用）。
+    """
+    if isinstance(value, str):
+        return value
+    if value is None:
+        return ""
+    if stats is not None:
+        stats["malformed_check3_padnet_pad_net_inputs"] = \
+            stats.get("malformed_check3_padnet_pad_net_inputs", 0) + 1
+    return ""
+
+
 def _pad_polygon(center: Point, width: float, height: float,
                  angle_deg: float) -> tuple[Point, ...]:
     """把焊盘外形近似成以中心点旋转 ``angle_deg`` 的矩形（逆时针为正）。"""
@@ -1971,7 +2011,7 @@ def _load_elements(path: str | Path,
                         component_id=component_id,
                         number=_pad_net_number(parts[2], stats),
                         pad_id=pad_id,
-                        net=str(body.get("padNet") or ""),
+                        net=_pad_net_net(body.get("padNet"), stats),
                         footprint_id=component_footprints.get(component_id),
                     ))
             continue
