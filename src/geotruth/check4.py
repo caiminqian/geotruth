@@ -548,6 +548,11 @@ class PcbModel:
     # 记录（缺键墓碑不计），无 VIA holeDiameter 式丢弃例外。
     malformed_check4_line_endpoint_inputs: int = 0
     malformed_check4_line_width_inputs: int = 0
+    # 畸形 layerId 计数（Round OR，queue H seed step 11）：LAYER 定义、
+    # PAD 定义、入模 LINE 与 PCB POUR/FILL/POLY 候选的 layerId 此前
+    # 被 str() 静默接受为互异层标签，畸形时计数披露、回退各点既有
+    # 默认/回退链；None/缺失视为未设不计数，缺键/非 PCB 墓碑不计。
+    malformed_check4_layer_id_inputs: int = 0
     # 单环弧边源浇铜精确面积/周长/质心（Round NK/NL，只披露）。
     arc_pour_probes: list[ArcPourProbe] = field(default_factory=list)
 
@@ -863,6 +868,32 @@ def _line_width(value: object,
         value, stats, "malformed_check4_line_width_inputs")
 
 
+def _layer_id(value: object,
+              stats: dict[str, int] | None = None,
+              unset: str = "",
+              fallback: str = "") -> str:
+    """``layerId`` 严格判定（Round OR）。
+
+    层号在语料/层表中恒为整数（LAYER/PAD/LINE/POLY/FILL 均为 int），
+    故只认非 bool 整数或整数值有限 float（与 check3 Round OQ
+    ``_layer_id`` 同口径）；``"1000"``/``True``/``"junk"``/NaN/
+    小数此前被 ``str()`` 静默变成互异层标签，无披露。现畸形值
+    逐个计数（``malformed_check4_layer_id_inputs``）并回退调用方
+    既有默认/回退链；``None``/缺失视为未设，返回 ``unset`` 不计数。
+    合法值规范化为整数字符串（``1.0`` -> ``"1"``），与此前 int
+    语料的 ``str(int)`` 结果一致。只对实际取用的记录判定。
+    """
+    if value is None:
+        return unset
+    if isinstance(value, bool) or not isinstance(value, (int, float)) \
+            or not math.isfinite(value) or int(value) != value:
+        if stats is not None:
+            stats["malformed_check4_layer_id_inputs"] = \
+                stats.get("malformed_check4_layer_id_inputs", 0) + 1
+        return fallback
+    return str(int(value))
+
+
 def _transform_mirror(value: object,
                       stats: dict[str, int] | None = None) -> bool:
     """镜像只认 JSON 布尔 ``true``（与参照表严格 bool 同口径）。
@@ -1134,6 +1165,7 @@ def load_pcb(path: str | Path) -> PcbModel:
         "malformed_check4_via_hole_inputs": 0,
         "malformed_check4_line_endpoint_inputs": 0,
         "malformed_check4_line_width_inputs": 0,
+        "malformed_check4_layer_id_inputs": 0,
     }
     designator_attrs: dict[str, str] = {}
     layers: dict[str, dict[str, str]] = {}
@@ -1147,11 +1179,10 @@ def load_pcb(path: str | Path) -> PcbModel:
             continue
         if kind == "LAYER":
             parts = _json_id(rec.head.get("id"))
-            layer_id = str(
-                body.get("layerId")
-                if body.get("layerId") is not None
-                else (parts[1] if len(parts) >= 2 else "")
-            )
+            head_layer = str(parts[1]) if len(parts) >= 2 else ""
+            layer_id = _layer_id(
+                body.get("layerId"), transform_stats,
+                unset=head_layer, fallback=head_layer)
             if layer_id:
                 layers[layer_id] = {
                     "layerType": str(body.get("layerType", "")),
@@ -1209,7 +1240,8 @@ def load_pcb(path: str | Path) -> PcbModel:
                 "width": width_mil * 0.0254,
                 "height": height_mil * 0.0254,
                 "hole": hole_mm,
-                "layer_id": str(body.get("layerId", "")),
+                "layer_id": _layer_id(
+                    body.get("layerId"), transform_stats),
             }
             continue
         if kind == "PAD_NET" and doc_type == "PCB":
@@ -1240,7 +1272,8 @@ def load_pcb(path: str | Path) -> PcbModel:
                 continue
             lines.append(
                 TrackSource(
-                    layer_id=str(body.get("layerId")),
+                    layer_id=_layer_id(
+                        body.get("layerId"), transform_stats),
                     net=str(body.get("netName") or ""),
                     start_mm=(
                         _line_endpoint(body.get("startX"),
@@ -1275,7 +1308,8 @@ def load_pcb(path: str | Path) -> PcbModel:
                 pour_candidates.append(
                     (
                         kind,
-                        str(body.get("layerId")),
+                        _layer_id(
+                            body.get("layerId"), transform_stats),
                         str(body.get("netName") or ""),
                         body.get("path"),
                     )
@@ -1412,6 +1446,8 @@ def load_pcb(path: str | Path) -> PcbModel:
             transform_stats["malformed_check4_line_endpoint_inputs"]),
         malformed_check4_line_width_inputs=(
             transform_stats["malformed_check4_line_width_inputs"]),
+        malformed_check4_layer_id_inputs=(
+            transform_stats["malformed_check4_layer_id_inputs"]),
         arc_pour_probes=arc_pour_probes,
     )
 # ---------------------------------------------------------------------------
@@ -4364,7 +4400,8 @@ def _coverage(package: dict, bom_info: dict | None,
             malformed_check4_via_center_inputs: int = 0,
             malformed_check4_via_hole_inputs: int = 0,
             malformed_check4_line_endpoint_inputs: int = 0,
-            malformed_check4_line_width_inputs: int = 0) -> dict[str, object]:
+            malformed_check4_line_width_inputs: int = 0,
+            malformed_check4_layer_id_inputs: int = 0) -> dict[str, object]:
     coverage: dict[str, object] = {
         "bom": "by Designator set" if bom_info is not None else "not present",
         "pick_and_place": "by Designator set + Mid X/Mid Y" if pnp_info is not None else "not present",
@@ -4709,6 +4746,10 @@ def _coverage(package: dict, bom_info: dict | None,
     if malformed_check4_line_width_inputs:
         coverage["malformed_check4_line_width_inputs"] = (
             malformed_check4_line_width_inputs)
+    # 畸形 layerId（Round OR）：同上，非零才出现。
+    if malformed_check4_layer_id_inputs:
+        coverage["malformed_check4_layer_id_inputs"] = (
+            malformed_check4_layer_id_inputs)
     return coverage
 
 
@@ -5433,6 +5474,8 @@ def check_production(
                 model.malformed_check4_line_endpoint_inputs),
             malformed_check4_line_width_inputs=(
                 model.malformed_check4_line_width_inputs),
+            malformed_check4_layer_id_inputs=(
+                model.malformed_check4_layer_id_inputs),
         ),
         "not_covered": not_covered,
         "summary": summary,
