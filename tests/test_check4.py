@@ -2085,6 +2085,131 @@ def test_malformed_check4_net_name_counted_not_guessed():
         set_net(123)))["coverage"][key] == 7
 
 
+def test_malformed_check4_doc_type_counted_not_guessed():
+    # Round OT: DOCHEAD docType is a whole-document value gate
+    # (doc_type == "PCB" admits COMPONENT/PAD_NET/VIA/LINE/
+    # ARC/CARC/POUR/FILL/POLY; LAYER/ATTR/PAD ungated). A
+    # malformed non-string previously str()-coerced silently and
+    # disabled every PCB record in that document undisclosed.
+    # Now counted once per consumed DOCHEAD record, fallback ""
+    # (gate outcome unchanged: no non-string coerces to "PCB").
+    key = "malformed_check4_doc_type_inputs"
+    lines = PCB.read_text(encoding="utf-8").splitlines()
+
+    def build(mutate_dochead):
+        out = []
+        for line in lines:
+            if "||" in line:
+                head_s, body_s = line.split("||", 1)
+                try:
+                    head = json.loads(head_s)
+                    body = json.loads(body_s.rstrip("|"))
+                except ValueError:
+                    head, body = {}, {}
+                if head.get("type") == "DOCHEAD":
+                    body = dict(body)
+                    mutate_dochead(body)
+                    line = (json.dumps(head) + "||"
+                            + json.dumps(body) + "|")
+            out.append(line)
+        path = (Path(tempfile.mkdtemp(prefix="geotruth-check4-"))
+                / "mut.epcb2")
+        path.write_text("\n".join(out), encoding="utf-8")
+        return path
+
+    def set_pcb_doc(value):
+        def mutate(body):
+            if body.get("docType") == "PCB":
+                if value == "__MISSING__":
+                    body.pop("docType", None)
+                else:
+                    body["docType"] = value
+        return build(mutate)
+
+    def gated(model):
+        return (model.components, model.pads, model.vias,
+                model.lines, model.pours, model.holes)
+
+    # Fixture: 7 DOCHEADs (PCB/FOOTPRINT/SYMBOL/DEVICE, all
+    # strings) plus META records whose numeric docType is never
+    # read by check4. Base count 0, PCB records admitted.
+    base = load_pcb(PCB)
+    assert base.malformed_check4_doc_type_inputs == 0
+    assert len(base.lines) == 7 and len(base.components) == 2
+
+    # Legal non-PCB string: gate closed, uncounted; this is the
+    # reference state every malformed/unset variant must match.
+    non_pcb = load_pcb(set_pcb_doc("FOOTPRINT"))
+    assert non_pcb.malformed_check4_doc_type_inputs == 0
+    assert gated(non_pcb) == ({}, [], [], [], [], [])
+    assert non_pcb.layers == base.layers  # LAYER ungated
+
+    # Malformed PCB docType: counted once, gate outcome identical
+    # to legal non-PCB (records disabled, now disclosed).
+    for bad in (123, True, 1.5, ["PCB"], {"x": 1}, float("nan"),
+                0, False, []):
+        model = load_pcb(set_pcb_doc(bad))
+        assert model.malformed_check4_doc_type_inputs == 1, bad
+        assert gated(model) == gated(non_pcb), bad
+        assert model.layers == base.layers, bad
+
+    # None/missing/"" are unset, uncounted (missing defaulted ""
+    # before, None coerced to "None"; both already non-PCB).
+    for value in (None, "", "__MISSING__"):
+        model = load_pcb(set_pcb_doc(value))
+        assert model.malformed_check4_doc_type_inputs == 0, value
+        assert gated(model) == gated(non_pcb), value
+
+    # Per-record counting: all 7 DOCHEADs malformed counts 7,
+    # even though only one was the PCB document.
+    model = load_pcb(build(
+        lambda body: body.__setitem__("docType", 123)))
+    assert model.malformed_check4_doc_type_inputs == 7
+    assert gated(model) == gated(non_pcb)
+
+    # Multi-document synthetic: each DOCHEAD re-gates following
+    # records; malformed counts per record and never admits.
+    line_rec = ({"type": "LINE"},
+                {"layerId": 1, "netName": "GND", "startX": 0,
+                 "startY": 0, "endX": 100, "endY": 0, "width": 10})
+
+    def synth(records):
+        path = (Path(tempfile.mkdtemp(prefix="geotruth-check4-"))
+                / "synth.epcb2")
+        path.write_text("\n".join(
+            json.dumps(head) + "||" + json.dumps(body) + "|"
+            for head, body in records), encoding="utf-8")
+        return load_pcb(path)
+
+    def dochead(value):
+        return ({"type": "DOCHEAD"}, {"docType": value})
+
+    model = synth([dochead(123), line_rec,
+                   dochead("PCB"), line_rec])
+    assert model.malformed_check4_doc_type_inputs == 1
+    assert len(model.lines) == 1
+    model = synth([dochead("PCB"), line_rec,
+                   dochead(["PCB"]), line_rec])
+    assert model.malformed_check4_doc_type_inputs == 1
+    assert len(model.lines) == 1
+    model = synth([dochead(123), dochead(True), line_rec])
+    assert model.malformed_check4_doc_type_inputs == 2
+    assert not model.lines
+    model = synth([dochead("FOOTPRINT"), line_rec,
+                   dochead("PCB"), line_rec])
+    assert model.malformed_check4_doc_type_inputs == 0
+    assert len(model.lines) == 1
+
+    # coverage key absent on clean input, nonzero-only on
+    # mutations; cli delegates to check_production, same count.
+    clean = check_production(str(PRODUCTION), str(PCB))
+    assert key not in clean["coverage"], clean["coverage"]
+    dirty = check_production(str(PRODUCTION), str(set_pcb_doc(123)))
+    assert dirty["coverage"][key] == 1, dirty["coverage"]
+    assert cli.check4(str(PRODUCTION), str(
+        set_pcb_doc(123)))["coverage"][key] == 1
+
+
 if __name__ == "__main__":
     _tests = [
         fn for name, fn in sorted(globals().items())
