@@ -148,8 +148,23 @@
   此前真值畸形 ``123``/``["c1"]`` 经 ``str()`` 误连合法
   字符串 id 的同字面，假值畸形被 ``attrs`` 真值门挡下
   却落入 ``pin_attrs`` 的 ``"0"``/``"False"``/``"[]"``
-  桶，均无披露。PCB 侧 ATTR ``parentId`` 仍未披露
-  （后续轮次）。
+  桶，均无披露。
+- PCB ATTR ``parentId`` 形态（Round QD 钉住）：与原理图
+  侧同口径只认字符串原样（不 strip，兼作 ``attrs`` 键，
+  下游按 PCB COMPONENT id 查 Designator/DeviceName）；
+  缺失/``None`` 视为未设不计数，合法 ``""`` 被真值门
+  挡下永不存入（本侧无活的空桶，空 id COMPONENT 本就
+  被 QA 丢弃）。在场但非字符串的畸形值（含 ``0``/
+  ``False``/``[]``）不猜 parent，只计数披露
+  （``coverage`` 非零才带
+  ``malformed_check2_pcb_attr_parent_id_inputs``，与
+  原理图侧计数按 PS 先例拆分以便定位到文件）并回退
+  ``None``（不存、不建桶，与未设同形；回退 ``""`` 在
+  本侧虽同样被真值门挡下、存储结果相同，但会与合法
+  空串混同且偏离 QC 的收敛形态，故不用）；此前真值
+  畸形 ``123``/``["c1"]`` 经 ``str()`` 误连合法字符串
+  PCB COMPONENT id 的同字面、后写可覆盖合法链接，
+  假值畸形被真值门静默挡下，均无披露。
 - 不把焊盘几何图形与引用表联结；引脚功能/极性判断只使用编号、名称与网络名。
 - 两焊脚器件的两个焊盘同接同一网络时单独报 ``PIN_NET_COLLAPSE``（HARD）；
   这是网络落点本身的旁路，不依赖功能名或极性，也不会用于对称电阻
@@ -564,8 +579,11 @@ def _schematic_record_id(value: object,
 
 
 def _attr_parent_id(value: object,
-                    stats: dict[str, int] | None = None) -> str | None:
-    """原理图 ATTR body ``parentId`` 严格判定（Round QC）。
+                    stats: dict[str, int] | None = None,
+                    stats_key: str =
+                    "malformed_check2_attr_parent_id_inputs"
+                    ) -> str | None:
+    """ATTR body ``parentId`` 严格判定（原理图 QC、PCB QD）。
 
     ``_load_schematic`` 把返回值作两个 join 键：``attrs``
     键（COMPONENT id 的 Designator/Symbol/Global Net Name
@@ -597,9 +615,11 @@ def _attr_parent_id(value: object,
     （Pin Number 记录本就双存，拆键双计或任意归属），
     PR 原理图单键与 check3 的
     ``malformed_check3_attr_parent_id_inputs`` 单键同例；
-    PS 的拆分是按加载器/文件，本站 PCB 侧
-    ``parentId``（``_load_pcb_components``）尚未披露，
-    后续以 ``pcb_`` 键拆分定位。回退 ``None`` 即两分支
+    PS 的拆分是按加载器/文件，PCB 侧 ``parentId``
+    （``_load_pcb_components``，Round QD）以 ``pcb_`` 键
+    ``malformed_check2_pcb_attr_parent_id_inputs`` 拆分
+    定位（``stats_key``，与 ``_attr_key`` 同式共享本
+    helper）。回退 ``None`` 即两分支
     都不存、不建桶，与未设同形：回退 ``""`` 对
     ``pin_attrs`` 会伪造空 id PIN 的 join（该桶是活的），
     对 ``attrs`` 则造出原本不可达的 ``""`` 键、使空 id
@@ -613,14 +633,41 @@ def _attr_parent_id(value: object,
     文档类型门，ATTR 在任何 doc 下（乃至 DOCHEAD
     之前）逐条计数；重复记录逐条计数，畸形记录不存
     不覆盖、合法后写照常覆盖。
+
+    PCB 侧（Round QD）是同一判定的单分支镜像：
+    ``_load_pcb_components`` 只把返回值作 ``attrs`` 键
+    （PCB COMPONENT id 的 Designator/DeviceName 查表，
+    QA 两站的另一 join 半边），真值门
+    （``parent and key and value is not None``）后此前
+    ``str(parent)`` 静默强制：真值畸形 ``123``/``["c1"]``/
+    ``True``/``1.5`` 落入字面键，合法字符串 COMPONENT
+    id 同字面即可伪造位号/型号 join、后写可覆盖合法
+    同字面链接；假值畸形 ``0``/``False``/``[]``/``{}``
+    与合法 ``""`` 一样被真值门挡下、永不存入——本侧
+    没有 ``pin_attrs`` 式的第二分支，故无活的空桶
+    （空 id COMPONENT 本就被 QA 丢弃、不进
+    ``components``）。判定与计数口径与原理图侧逐项
+    相同（字符串原样不 strip、缺失/``None`` 未设不
+    计数、在场非字符串含假值逐 ATTR 记录计数一次、
+    key/value 门不门控计数、无文档类型门、重复逐条
+    计数、畸形不覆盖合法），只换 ``stats_key`` 拆分
+    定位到文件。回退仍取 ``None`` 而非 ``""``：本侧
+    ``""`` 虽同样被真值门挡下、存储结果与 ``None``
+    相同，但 ``""`` 是合法在场值（fixture 中确有），
+    回退 ``""`` 会把畸形与合法空串混同，且偏离 QC
+    已立的"畸形收敛到未设形态"；``None`` 与缺失/
+    ``None`` 未设同形、不建桶，是两侧一致的收敛
+    形态。同记录其余消费不变：COMPONENT body
+    ``attrs.DeviceName`` 优先于 ATTR DeviceName 的
+    既有遮蔽不查 parentId，畸形 parent 的
+    DeviceName ATTR 照常计数、遮蔽照常生效。
     """
     if isinstance(value, str):
         return value
     if value is None:
         return None
     if stats is not None:
-        stats["malformed_check2_attr_parent_id_inputs"] = \
-            stats.get("malformed_check2_attr_parent_id_inputs", 0) + 1
+        stats[stats_key] = stats.get(stats_key, 0) + 1
     return None
 
 
@@ -791,9 +838,14 @@ def _load_pcb_components(path: str | Path,
             # 也逐条计数（Round PS），与原理图侧同口径。
             key = _attr_key(body.get("key"), stats,
                             "malformed_check2_pcb_attr_key_inputs")
-            parent = body.get("parentId")
+            # parentId 与 key 同式先于 value 门读取：假值
+            # 畸形（0/False/[]）也逐条计数（Round QD），
+            # 与原理图侧同口径、计数按侧拆分。
+            parent = _attr_parent_id(
+                body.get("parentId"), stats,
+                "malformed_check2_pcb_attr_parent_id_inputs")
             if parent and key and body.get("value") is not None:
-                attrs.setdefault(str(parent), {})[key] = body["value"]
+                attrs.setdefault(parent, {})[key] = body["value"]
         elif rec.type == "COMPONENT":
             component_id = _pcb_record_id(
                 rec.head.get("id"), body.get("id"), stats,
@@ -1146,13 +1198,15 @@ def check_pin_mapping(schematic_path: str | Path, pcb_path: str | Path,
         reference_file = None
 
     # 畸形输入（rotation/angle/isMirror/PAD num/两侧 ATTR
-    # key/原理图 DOCHEAD uuid/PCB COMPONENT/PAD id）只计数
-    # 披露、不猜：非零才进 coverage 动态键，基线逐字节不变。
-    # PAD num、ATTR key、DOCHEAD uuid 与 PCB id 键分别由
-    # _pad_num/_attr_key/_doc_uuid/_pcb_record_id 懒创建，
-    # 零畸形时不出现；两侧文件各加载一次，ATTR key 计数按
-    # 侧拆分（原理图/PCB 各一键），同一文件作两参数时两侧
-    # 各计一次、单键内不双计；DOCHEAD uuid 只原理图侧消费
+    # key 与 parentId/原理图 DOCHEAD uuid/PCB COMPONENT/
+    # PAD id）只计数披露、不猜：非零才进 coverage 动态键，
+    # 基线逐字节不变。PAD num、ATTR key/parentId、DOCHEAD
+    # uuid 与 PCB id 键分别由 _pad_num/_attr_key/
+    # _attr_parent_id/_doc_uuid/_pcb_record_id 懒创建，
+    # 零畸形时不出现；两侧文件各加载一次，ATTR key 与
+    # parentId 计数均按侧拆分（原理图/PCB 各一键），同一
+    # 文件作两参数时两侧各计一次、单键内不双计；DOCHEAD
+    # uuid 只原理图侧消费
     # （PCB 侧不读）、PCB COMPONENT/PAD id 只 PCB 加载器
     # 消费，同一文件作两参数各只计一次。
     input_stats = {
@@ -1289,8 +1343,9 @@ def check_pin_mapping(schematic_path: str | Path, pcb_path: str | Path,
             # 动态键：畸形/缺失参照形态计数，非零才出现（基线逐字节不变）。
             **{key: value for key, value in reference_stats.items()
                if value},
-            # 动态键：畸形输入计数（变换/PAD num/ATTR key/
-            # DOCHEAD uuid/PCB COMPONENT/PAD id），非零才出现
+            # 动态键：畸形输入计数（变换/PAD num/两侧 ATTR
+            # key 与 parentId/DOCHEAD uuid/PCB COMPONENT/
+            # PAD id），非零才出现
             # （基线逐字节不变）。
             **{key: value for key, value in input_stats.items()
                if value},
