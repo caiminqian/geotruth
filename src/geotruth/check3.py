@@ -1433,6 +1433,45 @@ def _pad_net_number(value: object,
     return ""
 
 
+def _pad_net_pad_id(value: object,
+                    stats: dict[str, int] | None = None) -> str:
+    """``PAD_NET`` head-id 焊盘 id 段 ``parts[3]`` 严格判定（Round PJ）。
+
+    焊盘 id 段落 ``_PadLink.pad_id``，是 ``_resolve_pad_link``
+    的主连接键（封装图、未限定桶、全局唯一三路），且其非空
+    本身就是链接的取用门。此前 ``str(parts[3]) if
+    parts[3] is not None else ""`` 静默强制：int ``123`` ->
+    ``"123"`` 可误连 id 字面为 ``"123"`` 的焊盘，bool/list/
+    dict/float 亦成互异字符串（``"True"``、``"['123']"``），
+    ``0``/``False`` 更强制成真值串使本应跳过的链接被取用
+    并走按编号回退，均无披露。现只认字符串原样返回（含
+    ``""``，不 strip）；``None`` 视为未设，返回既有默认
+    ``""`` 不计数（与改前 ternary 的 ``""`` 一致）。在场但
+    非字符串的畸形段逐条计数
+    （``malformed_check3_padnet_pad_id_inputs``）并回退
+    ``""``，不猜 id；回退的 ``""`` 触发既有空 pad_id 门，
+    整条链接被丢弃——含按编号回退一并放弃（畸形 id 不再
+    靠合法焊盘号段挽救链接，取舍见 ROUND_PJ_REPORT）。
+    只对实际读到本段的记录判定：PAD_NET 分支在 PCB 文档
+    门（``doc_type != "PCB"`` 先行跳过）与 head id 段数
+    ``>= 4`` 两门之后才读本段（既有读序不变），被跳过
+    记录不计数；重复链接逐条计数（元素去重不撤销取用）。
+    本段先于焊盘号段 ``parts[2]``（Round PI）求值：畸形
+    pad_id 使链接在号段被读之前丢弃，故同一记录的畸形
+    号段不计数——与空/``None`` pad_id 记录的号段不计数
+    同口径（号段未被取用）；pad_id 合法非空时号段照常
+    独立判定。两计数器各管一段、每段至多计一次，不双计。
+    """
+    if isinstance(value, str):
+        return value
+    if value is None:
+        return ""
+    if stats is not None:
+        stats["malformed_check3_padnet_pad_id_inputs"] = \
+            stats.get("malformed_check3_padnet_pad_id_inputs", 0) + 1
+    return ""
+
+
 def _pad_polygon(center: Point, width: float, height: float,
                  angle_deg: float) -> tuple[Point, ...]:
     """把焊盘外形近似成以中心点旋转 ``angle_deg`` 的矩形（逆时针为正）。"""
@@ -1884,7 +1923,7 @@ def _load_elements(path: str | Path,
         if kind == "PAD_NET":
             parts = _json_id(rec.head.get("id"))
             if len(parts) >= 4:
-                pad_id = str(parts[3]) if parts[3] is not None else ""
+                pad_id = _pad_net_pad_id(parts[3], stats)
                 if pad_id:
                     pad_links.append(_PadLink(
                         component_id=str(parts[1]),
