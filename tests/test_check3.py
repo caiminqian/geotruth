@@ -1862,6 +1862,122 @@ def test_malformed_path_tokens_counted_not_guessed():
     assert out["malformed_path_token_inputs"] == 9, out
 
 
+def test_malformed_layer_id_counted_not_guessed():
+    # Round OQ（queue H seed step 10）：check3 layerId 此前走
+    # int(_float(...)) 静默回退："1000" 被当层 1000、True 被当层 1
+    # （铜层！）、1.5 截断为 1、垃圾值/NaN 静默变 0，均无披露。
+    # 现只认非 bool 整数或整数值有限 float，畸形逐个计数
+    # （malformed_layer_id_inputs）并回退各调用点既有默认，
+    # None/缺失未设计数。消费点：PAD 定义、LAYER body 回退、
+    # netted LINE（退化检查后）、netted POLY/POUR/FILL（入场门，
+    # 畸形被门丢弃仍计数）；无网名/退化/head refs 在场时不计数。
+    def mutate(types, value):
+        hits, out = 0, []
+        for line in _read_lines():
+            head, body = _split(line)
+            if head.get("type") in types:
+                body = dict(body)
+                if value is ...:
+                    body.pop("layerId", None)
+                else:
+                    body["layerId"] = value
+                line = _join(head, body)
+                hits += 1
+            out.append(line)
+        return hits, out
+
+    baseline = _geometry_signature(FIXTURE)
+    bads = ("1000", True, "junk", float("nan"), 1.5)
+    # LINE：18 条仅 7 条带 netName 进几何；畸形回退合法层 0。
+    line_zero = _geometry_signature(_write_tmp(mutate(("LINE",), 0)[1]))
+    assert line_zero != baseline and len(line_zero) == 12
+    for bad in bads:
+        hits, lines = mutate(("LINE",), bad)
+        assert hits == 18, hits
+        stats = _fresh_stats()
+        assert _geometry_signature(_write_tmp(lines), stats) == line_zero
+        assert stats["malformed_layer_id_inputs"] == 7, (bad, stats)
+    # PAD：4 条定义读取时即消费；畸形回退未设 None（同合法 None）。
+    pad_unset = _geometry_signature(_write_tmp(mutate(("PAD",), None)[1]))
+    assert pad_unset != baseline
+    for bad in bads:
+        hits, lines = mutate(("PAD",), bad)
+        assert hits == 4, hits
+        stats = _fresh_stats()
+        assert _geometry_signature(_write_tmp(lines), stats) == pad_unset
+        assert stats["malformed_layer_id_inputs"] == 4, (bad, stats)
+    # None/缺失未设不计数；合法整数与整数值 float 不计数、几何不变。
+    for types, value in ((("LINE",), None), (("LINE",), ...),
+                         (("PAD",), ...), (("LINE",), 1.0),
+                         (("PAD",), 1.0)):
+        stats = _fresh_stats()
+        sig = _geometry_signature(
+            _write_tmp(mutate(types, value)[1]), stats)
+        assert "malformed_layer_id_inputs" not in stats, (types, value)
+        if value == 1.0:
+            assert sig == baseline, (types, value)
+
+    # 合成记录：POUR 入场门、LAYER body 回退与 tombstone 语义。
+    def synth(layer_head, layer_body, records):
+        return [_join({"type": "DOCHEAD", "ticket": 1},
+                      {"docType": "PCB", "uuid": "u"}),
+                _join(layer_head, layer_body)] + records
+
+    def pour(net, layer):
+        return _join({"type": "POUR", "ticket": 3, "id": "p1"},
+                     {"netName": net, "layerId": layer,
+                      "path": [[0, 0, "L", 10, 0, "L", 10, 10]]})
+
+    def seg(net, layer, degenerate=False):
+        return _join({"type": "LINE", "ticket": 4, "id": "l1"},
+                     {"netName": net, "layerId": layer, "startX": 0,
+                      "startY": 0, "endX": 0 if degenerate else 10,
+                      "endY": 0, "width": 1})
+
+    refs_head = {"type": "LAYER", "ticket": 2, "id": '["LAYER",15]'}
+    for bad in bads:
+        # netted POUR 畸形 layerId 被铜层门丢弃，但仍计数。
+        stats = _fresh_stats()
+        sig = _geometry_signature(_write_tmp(synth(
+            refs_head, {"layerType": "TOP"}, [pour("A", bad)])), stats)
+        assert sig == [] and stats["malformed_layer_id_inputs"] == 1, bad
+        # LAYER 无 refs 时 body layerId 被取用：畸形回退 0，
+        # 铜层 15 未注册，POUR 15 随之不过门；计数恰 1。
+        stats = _fresh_stats()
+        sig = _geometry_signature(_write_tmp(synth(
+            {"type": "LAYER", "ticket": 2, "id": "x"},
+            {"layerType": "TOP", "layerId": bad}, [pour("A", 15)])), stats)
+        assert sig == [] and stats["malformed_layer_id_inputs"] == 1, bad
+    # tombstone 不计数：无网名 POUR/LINE、退化 netted LINE、
+    # head refs 在场时的 body layerId、LAYER body 缺失。
+    for lines in (
+            synth(refs_head, {"layerType": "TOP"}, [pour("", "junk")]),
+            synth(refs_head, {"layerType": "TOP"}, [seg("", "junk")]),
+            synth(refs_head, {"layerType": "TOP"},
+                  [seg("A", "junk", degenerate=True)]),
+            synth(refs_head, {"layerType": "TOP", "layerId": "junk"},
+                  [pour("A", 15)]),
+            synth({"type": "LAYER", "ticket": 2, "id": "x"},
+                  {"layerType": "TOP"}, [pour("A", 15)])):
+        stats = _fresh_stats()
+        _geometry_signature(_write_tmp(lines), stats)
+        assert "malformed_layer_id_inputs" not in stats, stats
+    # 合法对照：POUR 15.0 与 LAYER body 15 均进几何且不计数。
+    for lines in (
+            synth(refs_head, {"layerType": "TOP"}, [pour("A", 15.0)]),
+            synth({"type": "LAYER", "ticket": 2, "id": "x"},
+                  {"layerType": "TOP", "layerId": 15}, [pour("A", 15)])):
+        stats = _fresh_stats()
+        sig = _geometry_signature(_write_tmp(lines), stats)
+        assert len(sig) == 1, sig
+        assert "malformed_layer_id_inputs" not in stats, stats
+    # cli 动态键非零才出现且不双计；干净输入无此键。
+    from geotruth import cli
+    assert "malformed_layer_id_inputs" not in cli.check3(str(FIXTURE))
+    out = cli.check3(str(_write_tmp(mutate(("LINE",), "1000")[1])))
+    assert out["malformed_layer_id_inputs"] == 7, out
+
+
 def _lt4_finding(kind_a, prim_a, net_a, center_a, kind_b, prim_b, net_b,
                  center_b, clearance, disposition="foreign_net_hard"):
     return types.SimpleNamespace(detail={
@@ -2125,10 +2241,11 @@ if __name__ == "__main__":
     test_malformed_via_center_and_diameter_counted_not_guessed()
     test_malformed_line_endpoint_and_width_counted_not_guessed()
     test_malformed_path_tokens_counted_not_guessed()
+    test_malformed_layer_id_counted_not_guessed()
     test_foreign_lt4_clusters_group_by_shared_element_hub()
     test_foreign_lt4_hub_verdict_duplicate_outranks_single_hub()
     test_foreign_lt4_duplicate_excess_sources_split_without_dedup()
     test_foreign_lt4_clusters_zero_case_leaves_result_untouched()
     test_foreign_lt4_clusters_reproduce_saved_corpus_ledger()
     test_foreign_lt4_saved_corpus_rank_divergence_pin()
-    print("34 check3 tests passed")
+    print("35 check3 tests passed")
