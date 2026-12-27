@@ -1332,6 +1332,31 @@ def _polyline_token(value: object,
     return _transform_angle(value, stats, "malformed_path_token_inputs")
 
 
+def _layer_id(value: object,
+              stats: dict[str, int] | None = None,
+              unset: int | None = None,
+              fallback: int | None = 0) -> int | None:
+    """``layerId`` 严格判定（Round OQ）。
+
+    层号在语料/层表中恒为整数（与铜层集合、``MULTI``=12 比较），
+    故只认非 bool 整数或整数值有限 float（如 ``15.0``，与此前
+    ``int(_float(...))`` 结果一致）；``"1000"``/``True``/``1.5``
+    此前被静默猜成 1000/1/1（截断），垃圾值/NaN 静默变 0，均无
+    披露。现畸形值逐个计数（``malformed_layer_id_inputs``）并回退
+    调用方既有默认 ``fallback``；``None``/缺失视为未设，返回
+    ``unset`` 不计数。只对实际取用的记录判定（见各调用点读序）。
+    """
+    if value is None:
+        return unset
+    if isinstance(value, bool) or not isinstance(value, (int, float)) \
+            or not math.isfinite(value) or int(value) != value:
+        if stats is not None:
+            stats["malformed_layer_id_inputs"] = \
+                stats.get("malformed_layer_id_inputs", 0) + 1
+        return fallback
+    return int(value)
+
+
 def _transform_mirror(value: object,
                       stats: dict[str, int] | None = None) -> bool:
     """镜像只认 JSON 布尔 ``true``（与参照表严格 bool 同口径）。
@@ -1743,11 +1768,10 @@ def _load_elements(path: str | Path,
                 if hole.get("height") is not None:
                     hole_height = _pad_hole_size(hole.get("height"), stats)
                     hole_min_diameter = min(hole_min_diameter, hole_height)
-            raw_layer = body.get("layerId")
-            try:
-                layer_id = int(_float(raw_layer)) if raw_layer is not None else None
-            except (TypeError, ValueError):
-                layer_id = None
+            # PAD 定义在读取时即消费 layerId（与 center/size 同口径）；
+            # 畸形回退未设 None（此前垃圾值经 0 归一化亦为 None）。
+            layer_id = _layer_id(body.get("layerId"), stats,
+                                 unset=None, fallback=None)
             if layer_id == 0:
                 layer_id = None
             pad = _PadDef(
@@ -1785,10 +1809,14 @@ def _load_elements(path: str | Path,
             continue
         if kind == "LAYER":
             refs = _json_id(rec.head.get("id"))
+            # head refs 在场时 body layerId 不取用、亦不计数；仅回退
+            # 到 body 时才严格判定，畸形/未设均回退既有默认 0。
             try:
-                layer_id = int(refs[-1]) if refs else int(_float(body.get("layerId")))
+                layer_id = int(refs[-1]) if refs else _layer_id(
+                    body.get("layerId"), stats, unset=0, fallback=0)
             except (TypeError, ValueError, IndexError):
-                layer_id = int(_float(body.get("layerId")))
+                layer_id = _layer_id(body.get("layerId"), stats,
+                                     unset=0, fallback=0)
             layer_type = str(body.get("layerType") or "")
             layer_types[layer_id] = layer_type
             if layer_type in ("TOP", "BOTTOM", "SIGNAL"):
@@ -1815,11 +1843,13 @@ def _load_elements(path: str | Path,
                  _line_endpoint(body.get("startY"), stats))
             b = (_line_endpoint(body.get("endX"), stats),
                  _line_endpoint(body.get("endY"), stats))
-            raw_layer = body.get("layerId")
-            layer_i = (int(_float(raw_layer)) if raw_layer is not None
-                       else None)
             if a == b:
                 continue
+            # layerId 在退化检查之后才读（与 width 同口径）：退化
+            # LINE 不进几何，其 layerId 不读、亦不计数。畸形回退
+            # 既有垃圾值默认 0（非铜层），未设为 None。
+            layer_i = _layer_id(body.get("layerId"), stats,
+                                unset=None, fallback=0)
             layers = (layer_i,) if layer_i in copper_ids else ()
             width = _line_width(body.get("width"), stats)
             elements.append(Segment(net, a, b, layer_i,
@@ -1843,11 +1873,12 @@ def _load_elements(path: str | Path,
             net = str(body.get("netName") or "")
             if not net:
                 continue
-            raw_layer = body.get("layerId")
-            try:
-                layer_i = int(_float(raw_layer)) if raw_layer is not None else None
-            except (TypeError, ValueError):
-                layer_i = None
+            # layerId 是 POLY/POUR/FILL 的入场门（非铜层即丢弃）：
+            # 畸形回退既有垃圾值默认 0 被门丢弃，但仍计数披露
+            # （与 Round OO VIA holeDiameter 同口径）；无网名记录
+            # 在此之前已跳过，不计数。未设为 None，同样不过门。
+            layer_i = _layer_id(body.get("layerId"), stats,
+                                unset=None, fallback=0)
             # POUR 是声明铺铜意图的平面；FILL 只有带网络名且落在真实铜层时
             # 才把它当作铜皮。空网名的 FILL（多落在焊盘描画层 50/51）不是网络图元。
             if layer_i not in copper_ids:
