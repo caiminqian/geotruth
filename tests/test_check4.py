@@ -18,7 +18,10 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
-from geotruth.check4 import check_production, load_pcb, DEFAULT_TOLERANCE_MM
+from geotruth.check4 import (
+    check_production, load_pcb, DEFAULT_TOLERANCE_MM,
+    GerberLayer, _is_copper_source_layer, _map_copper_layer,
+)
 from geotruth import cli
 from geotruth.report_html import normalize_level
 
@@ -2383,6 +2386,203 @@ def test_malformed_check4_layer_type_counted_not_guessed():
     assert dirty["coverage"][key] == 1, dirty["coverage"]
     assert cli.check4(str(PRODUCTION), str(
         set_layer1(123)))["coverage"][key] == 1
+
+
+def test_malformed_check4_layer_name_counted_not_guessed():
+    # Round OV: LAYER layerName is not a pure label: SIGNAL
+    # layers need an inner-prefixed (normalized) layerName to
+    # count as copper (_is_copper_source_layer) and
+    # _map_copper_layer matches Gerber headers against it. A
+    # malformed non-string previously str()-coerced silently
+    # and broke copper classification/mapping undisclosed
+    # (list/dict wrappers like ["Inner1"] even classified/
+    # mapped by accident via normalization stripping
+    # punctuation). Now counted once per consumed LAYER
+    # record (resolved layer_id non-empty), fallback "".
+    key = "malformed_check4_layer_name_inputs"
+    lines = PCB.read_text(encoding="utf-8").splitlines()
+
+    def build(mutate_layer):
+        out = []
+        for line in lines:
+            if "||" in line:
+                head_s, body_s = line.split("||", 1)
+                try:
+                    head = json.loads(head_s)
+                    body = json.loads(body_s.rstrip("|"))
+                except ValueError:
+                    head, body = {}, {}
+                if head.get("type") == "LAYER":
+                    body = dict(body)
+                    mutate_layer(body)
+                    line = (json.dumps(head) + "||"
+                            + json.dumps(body) + "|")
+            out.append(line)
+        path = (Path(tempfile.mkdtemp(prefix="geotruth-check4-"))
+                / "mut.epcb2")
+        path.write_text("\n".join(out), encoding="utf-8")
+        return path
+
+    def set_layer1(value):
+        def mutate(body):
+            if body.get("layerId") == 1:
+                if value == "__MISSING__":
+                    body.pop("layerName", None)
+                else:
+                    body["layerName"] = value
+        return build(mutate)
+
+    # Fixture: 169 LAYER records, all layerName strings, stored
+    # layers 90 (duplicate ids overwrite). Base count 0; layer
+    # 15 is SIGNAL/Inner1 and classifies as copper.
+    base = load_pcb(PCB)
+    assert base.malformed_check4_layer_name_inputs == 0
+    assert len(base.layers) == 90
+    assert base.layers["1"]["layerName"] == "Top Layer"
+    assert base.layers["15"] == {"layerType": "SIGNAL",
+                                 "layerName": "Inner1"}
+    assert _is_copper_source_layer(base.layers["15"])
+
+    # Legal strings verbatim, uncounted, incl. inner-prefixed
+    # SIGNAL names and ordinary custom names.
+    for legal in ("Top Layer", "Bottom Layer", "Inner1",
+                  "Inner 2", "inner-3", "Custom Name", ""):
+        model = load_pcb(set_layer1(legal))
+        assert model.malformed_check4_layer_name_inputs == 0, legal
+        assert model.layers["1"]["layerName"] == legal, legal
+
+    # None/missing/"" are unset, uncounted (missing defaulted
+    # "" before, None coerced to "None"; both already
+    # non-copper/unmatched). Reference state for malformed.
+    unset = None
+    for value in (None, "", "__MISSING__"):
+        model = load_pcb(set_layer1(value))
+        assert model.malformed_check4_layer_name_inputs == 0, value
+        assert model.layers["1"]["layerName"] == "", value
+        if unset is None:
+            unset = model
+        assert model.layers == unset.layers, value
+
+    # Malformed layerName on the TOP layer: counted once,
+    # fallback "", every stored layer identical to unset
+    # (Gerber header match lost, now disclosed; the
+    # ["Top Layer"] wrapper no longer maps by accident).
+    for bad in (123, True, 1.5, ["Top Layer"], {"x": 1},
+                float("nan"), 0, False, []):
+        model = load_pcb(set_layer1(bad))
+        assert model.malformed_check4_layer_name_inputs == 1, bad
+        assert model.layers == unset.layers, bad
+
+    # Per-record counting: all 169 consumed LAYER records
+    # malformed counts 169, even though duplicate ids
+    # overwrite down to 90 stored layers.
+    model = load_pcb(build(
+        lambda body: body.__setitem__("layerName", 123)))
+    assert model.malformed_check4_layer_name_inputs == 169
+    assert len(model.layers) == 90
+    assert all(info["layerName"] == ""
+               for info in model.layers.values())
+
+    def synth(records):
+        path = (Path(tempfile.mkdtemp(prefix="geotruth-check4-"))
+                / "synth.epcb2")
+        path.write_text("\n".join(
+            json.dumps(head) + "||" + json.dumps(body) + "|"
+            for head, body in records), encoding="utf-8")
+        return load_pcb(path)
+
+    def layer_rec(body, head=None):
+        return (head or {"type": "LAYER"}, body)
+
+    # Synthetic SIGNAL copper classification: inner-prefixed
+    # legal names classify copper uncounted; legal non-inner
+    # names and malformed values do not, malformed counted.
+    for legal in ("Inner1", "Inner 2", "inner-3", "INNER4"):
+        model = synth([layer_rec(
+            {"layerId": 5, "layerType": "SIGNAL",
+             "layerName": legal})])
+        assert _is_copper_source_layer(model.layers["5"]), legal
+        assert model.malformed_check4_layer_name_inputs == 0, legal
+    for legal in ("Signal1", "Top Layer", ""):
+        model = synth([layer_rec(
+            {"layerId": 5, "layerType": "SIGNAL",
+             "layerName": legal})])
+        assert not _is_copper_source_layer(model.layers["5"]), legal
+        assert model.malformed_check4_layer_name_inputs == 0, legal
+    for bad in (123, ["Inner1"], True, {"Inner1": 1}):
+        model = synth([layer_rec(
+            {"layerId": 5, "layerType": "SIGNAL",
+             "layerName": bad})])
+        assert model.layers["5"]["layerName"] == "", bad
+        assert not _is_copper_source_layer(model.layers["5"]), bad
+        assert model.malformed_check4_layer_name_inputs == 1, bad
+
+    # Synthetic Gerber header mapping: legal "Top Layer"
+    # maps; malformed (incl. the ["Top Layer"] wrapper that
+    # previously mapped by accident) does not, but counts.
+    gerber = GerberLayer(
+        path="", display_name="", units="mm", decimal_places=6,
+        apertures={}, pad_strokes=(), pad_section_present=False,
+        layer_name="Top Layer")
+    model = synth([layer_rec(
+        {"layerId": 1, "layerType": "TOP",
+         "layerName": "Top Layer"})])
+    assert _map_copper_layer(model, gerber)[0] == "1"
+    assert model.malformed_check4_layer_name_inputs == 0
+    for bad in (123, ["Top Layer"], True):
+        model = synth([layer_rec(
+            {"layerId": 1, "layerType": "TOP",
+             "layerName": bad})])
+        assert _map_copper_layer(model, gerber)[0] is None, bad
+        assert model.malformed_check4_layer_name_inputs == 1, bad
+
+    # Unconsumed LAYER records are uncounted: no resolved
+    # layer_id means layerName is never stored or read.
+    model = synth([layer_rec({"layerType": "TOP",
+                              "layerName": 123})])
+    assert model.layers == {}
+    assert model.malformed_check4_layer_name_inputs == 0
+    model = synth([layer_rec({"layerId": "junk",
+                              "layerType": "TOP",
+                              "layerName": 123})])
+    assert model.layers == {}
+    assert model.malformed_check4_layer_id_inputs == 1
+    assert model.malformed_check4_layer_name_inputs == 0
+    # Consumed via head-id fallback despite missing body
+    # layerId: malformed layerName counts.
+    model = synth([layer_rec(
+        {"layerType": "TOP", "layerName": 123},
+        head={"type": "LAYER", "id": '["LAYER",7]'})])
+    assert model.layers["7"]["layerName"] == ""
+    assert model.malformed_check4_layer_name_inputs == 1
+    # Duplicate layer_id: each consumed record counts, last
+    # write wins for the stored value.
+    model = synth([
+        layer_rec({"layerId": 1, "layerType": "TOP",
+                   "layerName": 123}),
+        layer_rec({"layerId": 1, "layerType": "TOP",
+                   "layerName": "Top Layer"}),
+    ])
+    assert model.malformed_check4_layer_name_inputs == 1
+    assert model.layers["1"]["layerName"] == "Top Layer"
+    model = synth([
+        layer_rec({"layerId": 1, "layerType": "TOP",
+                   "layerName": "Top Layer"}),
+        layer_rec({"layerId": 1, "layerType": "TOP",
+                   "layerName": 123}),
+    ])
+    assert model.malformed_check4_layer_name_inputs == 1
+    assert model.layers["1"]["layerName"] == ""
+
+    # coverage key absent on clean input, nonzero-only on
+    # mutations; cli delegates to check_production, same count.
+    clean = check_production(str(PRODUCTION), str(PCB))
+    assert key not in clean["coverage"], clean["coverage"]
+    dirty = check_production(str(PRODUCTION), str(set_layer1(123)))
+    assert dirty["coverage"][key] == 1, dirty["coverage"]
+    assert cli.check4(str(PRODUCTION), str(
+        set_layer1(123)))["coverage"][key] == 1
+
 
 
 if __name__ == "__main__":
