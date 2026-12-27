@@ -1505,6 +1505,88 @@ def test_malformed_pad_center_counted_not_guessed():
     assert out["malformed_pad_center_inputs"] == 8, out
 
 
+def test_malformed_pad_size_and_hole_counted_not_guessed():
+    # Round OI（queue H seed step 2）：PAD defaultPad width/height 与
+    # hole width/height 此前走 _float 静默回退，"1000" 被当 1000、
+    # True 被当 1、垃圾值静默变 0（外形变 0 时焊盘消失），均无披露。
+    # 现与变换角同口径严格判定；外形与钻孔计数键分开、按字段逐个
+    # 计；合法值几何不变。回退几何参照为合法 0。
+    def mutate_pads(size=..., hole=...):
+        hits = 0
+        out = []
+        for line in _read_lines():
+            head, body = _split(line)
+            if head.get("type") == "PAD":
+                body = dict(body)
+                if size is not ...:
+                    default_pad = dict(body.get("defaultPad") or {})
+                    default_pad["width"] = size
+                    default_pad["height"] = size
+                    body["defaultPad"] = default_pad
+                if hole is not ...:
+                    body["hole"] = {"holeType": "ROUND",
+                                    "width": hole, "height": hole}
+                line = _join(head, body)
+                hits += 1
+            out.append(line)
+        assert hits == 4, f"fixture 中 PAD 数应为 4，实际 {hits}"
+        return out
+
+    baseline = _geometry_signature(FIXTURE)
+    size_zero = _geometry_signature(_write_tmp(mutate_pads(size=0)))
+    hole_zero = _geometry_signature(_write_tmp(mutate_pads(hole=0)))
+    assert size_zero != baseline and len(size_zero) == 8
+    assert hole_zero == baseline
+    for bad in ("1000", True, "junk", float("nan")):
+        stats = _fresh_stats()
+        lines = mutate_pads(size=bad)
+        assert _geometry_signature(_write_tmp(lines), stats) == size_zero
+        # 4 个 PAD × width/height 两字段 = 8；钻孔键不新增。
+        assert stats["malformed_pad_size_inputs"] == 8, (bad, stats)
+        assert "malformed_pad_hole_inputs" not in stats, (bad, stats)
+        stats = _fresh_stats()
+        lines = mutate_pads(hole=bad)
+        assert _geometry_signature(_write_tmp(lines), stats) == hole_zero
+        assert stats["malformed_pad_hole_inputs"] == 8, (bad, stats)
+        assert "malformed_pad_size_inputs" not in stats, (bad, stats)
+    # None 视为未设：不计数、不新增键，几何同合法零值。
+    stats = _fresh_stats()
+    lines = mutate_pads(size=None, hole=None)
+    assert _geometry_signature(_write_tmp(lines), stats) == size_zero
+    assert "malformed_pad_size_inputs" not in stats, stats
+    assert "malformed_pad_hole_inputs" not in stats, stats
+    # hole width 未设时 height 不读：畸形 height 不计数、几何不变。
+    stats = _fresh_stats()
+    lines = []
+    for line in _read_lines():
+        head, body = _split(line)
+        if head.get("type") == "PAD":
+            body = dict(body, hole={"width": None, "height": "junk"})
+            line = _join(head, body)
+        lines.append(line)
+    assert _geometry_signature(_write_tmp(lines), stats) == baseline
+    assert "malformed_pad_hole_inputs" not in stats, stats
+    # 对照：合法数值确实改变几何且不计数，证明字段被实际取用。
+    stats = _fresh_stats()
+    lines = mutate_pads(size=1000)
+    assert _geometry_signature(_write_tmp(lines), stats) != baseline
+    assert "malformed_pad_size_inputs" not in stats, stats
+    stats = _fresh_stats()
+    lines = mutate_pads(hole=1000)
+    holed = _geometry_signature(_write_tmp(lines), stats)
+    assert holed != baseline and len(holed) == 8
+    assert "malformed_pad_hole_inputs" not in stats, stats
+    # cli 动态键非零才出现且不双计；干净输入无此二键。
+    from geotruth import cli
+    clean = cli.check3(str(FIXTURE))
+    assert "malformed_pad_size_inputs" not in clean
+    assert "malformed_pad_hole_inputs" not in clean
+    lines = mutate_pads(size="1000", hole="1000")
+    out = cli.check3(str(_write_tmp(lines)))
+    assert out["malformed_pad_size_inputs"] == 8, out
+    assert out["malformed_pad_hole_inputs"] == 8, out
+
+
 def _lt4_finding(kind_a, prim_a, net_a, center_a, kind_b, prim_b, net_b,
                  center_b, clearance, disposition="foreign_net_hard"):
     return types.SimpleNamespace(detail={
@@ -1764,10 +1846,11 @@ if __name__ == "__main__":
     test_malformed_pad_angle_counted_not_guessed()
     test_malformed_position_counted_not_guessed()
     test_malformed_pad_center_counted_not_guessed()
+    test_malformed_pad_size_and_hole_counted_not_guessed()
     test_foreign_lt4_clusters_group_by_shared_element_hub()
     test_foreign_lt4_hub_verdict_duplicate_outranks_single_hub()
     test_foreign_lt4_duplicate_excess_sources_split_without_dedup()
     test_foreign_lt4_clusters_zero_case_leaves_result_untouched()
     test_foreign_lt4_clusters_reproduce_saved_corpus_ledger()
     test_foreign_lt4_saved_corpus_rank_divergence_pin()
-    print("30 check3 tests passed")
+    print("31 check3 tests passed")
