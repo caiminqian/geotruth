@@ -1816,6 +1816,184 @@ def test_malformed_check2_pad_num_counted_not_guessed():
     assert dirty["coverage"][key] == 1, dirty["coverage"]
 
 
+def test_malformed_check2_attr_key_counted_not_guessed():
+    # Round PR：原理图 ATTR key 只认字符串原样（与 Symbol/
+    # Pin Number/Pin Name 精确比较，兼作属性字典键）；缺失/None
+    # 未设不计数；在场非字符串（含 0/False/[]）逐取用记录计数
+    # 并回退 ""，不猜键名、不覆盖合法同名属性。
+    key = "malformed_check2_attr_key_inputs"
+
+    def rec(type_, id_, body):
+        return _join({"type": type_, "id": id_}, body)
+
+    def attr(id_, body):
+        return rec("ATTR", id_, body)
+
+    def build(symbol_key="Symbol", pin_number_key="Pin Number",
+              pin_name_key="Pin Name", doc="SYMBOL", pre=False,
+              symbol_body=None, extra=()):
+        if symbol_body is None:
+            symbol_body = {"parentId": "sym1", "partId": "PART.1",
+                           "key": symbol_key, "value": "MODELX"}
+        symbol_attr = attr("a1", symbol_body)
+        lines = [symbol_attr] if pre else []
+        lines.append(rec("DOCHEAD", "d1",
+                         {"docType": doc, "uuid": "doc1"}))
+        if not pre:
+            lines.append(symbol_attr)
+        lines += [
+            rec("PIN", "pin1", {"partId": "PART.1", "x": 0, "y": 0}),
+            attr("a2", {"parentId": "pin1", "partId": "PART.1",
+                        "key": pin_number_key, "value": "1"}),
+            attr("a3", {"parentId": "pin1", "partId": "PART.1",
+                        "key": pin_name_key, "value": "A"}),
+            rec("COMPONENT", "comp1",
+                {"partId": "PART.1", "x": 10, "y": 10}),
+            attr("a4", {"parentId": "comp1", "key": "Designator",
+                        "value": "R1"}),
+        ] + list(extra)
+        stats = {}
+        comp = _load_schematic(_write_tmp(lines, ".esch2"), stats)[0]
+        return comp, stats.get(key, 0)
+
+    def shape(comp):
+        return (comp.model, comp.designator,
+                [(p.number, p.name) for p in comp.pins])
+
+    # 合法字符串原样精确比较：仅 "Symbol" 命中，带空白/小写/
+    # 近似名均不命中且不计数（无 strip/lower）。
+    comp, count = build()
+    assert shape(comp) == ("MODELX", "R1", [("1", "A")]) and count == 0
+    for legal in (" Symbol ", "symbol", "SymbolX", "", "Designator"):
+        comp, count = build(symbol_key=legal)
+        assert shape(comp) == ("PART", "R1", [("1", "A")]), legal
+        assert count == 0, legal
+
+    # 缺失/None 未设不计数，与合法 "" 同形。
+    for body in ({"parentId": "sym1", "partId": "PART.1",
+                  "value": "MODELX"},
+                 {"parentId": "sym1", "partId": "PART.1",
+                  "key": None, "value": "MODELX"}):
+        comp, count = build(symbol_body=body)
+        assert shape(comp) == ("PART", "R1", [("1", "A")]) and count == 0
+    comp, count = build(pin_number_key=None)
+    assert shape(comp) == ("MODELX", "R1", [(None, "A")]) and count == 0
+
+    # 畸形在场值：逐条计数 1、回退 ""、链接丢失但其余不变。
+    for bad in (123, 0, True, False, 1.5, ["Symbol"], [],
+                {"k": "Symbol"}):
+        comp, count = build(symbol_key=bad)
+        assert shape(comp) == ("PART", "R1", [("1", "A")]), bad
+        assert count == 1, bad
+    for bad in (123, ["Pin Number"], 0, False, []):
+        comp, count = build(pin_number_key=bad)
+        assert shape(comp) == ("MODELX", "R1", [(None, "A")]), bad
+        assert count == 1, bad
+    comp, count = build(pin_name_key=["Pin Name"])
+    assert shape(comp) == ("MODELX", "R1", [("1", None)]) and count == 1
+    comp, count = build(pin_number_key=123, pin_name_key=0)
+    assert shape(comp) == ("MODELX", "R1", [(None, None)]) and count == 2
+
+    # 消费者门不门控 key 读取：parent/partId/value 缺失时畸形
+    # 仍计数；合法侧各门行为钉住（Symbol 分支不要求 parent，
+    # Pin 分支缺 partId 时经 attrs 回退仍读到编号）。
+    for body in ({"partId": "PART.1", "key": 123, "value": "MODELX"},
+                 {"parentId": "", "partId": "PART.1", "key": 123,
+                  "value": "MODELX"},
+                 {"parentId": "sym1", "key": 123, "value": "MODELX"},
+                 {"parentId": "sym1", "partId": "PART.1", "key": 123},
+                 {"parentId": "sym1", "partId": "PART.1", "key": 123,
+                  "value": None}):
+        comp, count = build(symbol_body=body)
+        assert comp.model == "PART" and count == 1, body
+    comp, count = build(symbol_body={"partId": "PART.1", "key": "Symbol",
+                                     "value": "MODELX"})
+    assert comp.model == "MODELX" and count == 0
+    for body in ({"parentId": "sym1", "key": "Symbol", "value": "MODELX"},
+                 {"parentId": "sym1", "partId": None, "key": "Symbol",
+                  "value": "MODELX"},
+                 {"parentId": "sym1", "partId": "PART.1", "key": "Symbol"},
+                 {"parentId": "sym1", "partId": "PART.1", "key": "Symbol",
+                  "value": None},
+                 {"parentId": "sym1", "partId": "PART.1", "key": "Symbol",
+                  "value": ""}):
+        comp, count = build(symbol_body=body)
+        assert comp.model == "PART" and count == 0, body
+    comp, count = build(extra=[
+        attr("a5", {"parentId": "pin1", "key": "Pin Number",
+                    "value": "9"})])
+    assert comp.pins[0].number == "1" and count == 0  # pin_attrs 先命中
+
+    # 无文档类型门：任何 doc 头下（乃至 DOCHEAD 之前）ATTR
+    # 都被取用，合法链接、畸形计数。
+    for doc in ("FOOTPRINT", "SCH_PAGE", "PCB", ""):
+        comp, count = build(doc=doc)
+        assert comp.model == "MODELX" and count == 0, doc
+        comp, count = build(symbol_key=123, doc=doc)
+        assert comp.model == "PART" and count == 1, doc
+    comp, count = build(pre=True)
+    assert comp.model == "MODELX" and count == 0
+    comp, count = build(symbol_key=["Symbol"], pre=True)
+    assert comp.model == "PART" and count == 1
+
+    # 重复逐条计数、链接后写覆盖、畸形不撤销/不覆盖合法属性：
+    # "" 回退不进属性字典，Designator/Pin Number/Symbol 均保住。
+    evil_symbol = attr("a9", {"parentId": "sym1", "partId": "PART.1",
+                              "key": 123, "value": "EVIL"})
+    comp, count = build(extra=[evil_symbol])
+    assert comp.model == "MODELX" and count == 1
+    comp, count = build(symbol_key=123, extra=[
+        attr("a9", {"parentId": "sym1", "partId": "PART.1",
+                    "key": "Symbol", "value": "MODELX"})])
+    assert comp.model == "MODELX" and count == 1
+    comp, count = build(symbol_key=123, extra=[evil_symbol])
+    assert comp.model == "PART" and count == 2
+    comp, count = build(extra=[
+        attr("a9", {"parentId": "sym1", "partId": "PART.1",
+                    "key": "Symbol", "value": "MODEL2"})])
+    assert comp.model == "MODEL2" and count == 0
+    comp, count = build(extra=[
+        attr("a9", {"parentId": "comp1", "key": 123, "value": "EVIL"}),
+        attr("a10", {"parentId": "pin1", "partId": "PART.1",
+                     "key": ["Pin Number"], "value": "9"})])
+    assert shape(comp) == ("MODELX", "R1", [("1", "A")]) and count == 2
+
+    # 真实 fixture：原理图 233 条 ATTR（SYMBOL 67/FOOTPRINT 6/
+    # SCH_PAGE 160，含 42 条 key=None）全部畸形 -> 计数 233
+    # 且只计一次；None/"" 变异不计数；三者输出除计数与路径外
+    # 逐字相同（纯披露）。
+    lines = SCHEMATIC.read_text(encoding="utf-8").splitlines()
+
+    def mutate_all(value):
+        out, hits = [], 0
+        for line in lines:
+            head, body = _split_line(line)
+            if head.get("type") == "ATTR":
+                line = _join(head, dict(body, key=value))
+                hits += 1
+            out.append(line)
+        assert hits == 233, hits
+        return _write_tmp(out, ".esch2")
+
+    def normalized(result):
+        result = json.loads(json.dumps(result))
+        result.pop("schematic")
+        result["coverage"].pop(key, None)
+        return result
+
+    dirty_path = mutate_all(123)
+    dirty = check_pin_mapping(dirty_path, PCB, references=[])
+    assert dirty["coverage"][key] == 233, dirty["coverage"]
+    for unset in (None, ""):
+        result = check_pin_mapping(mutate_all(unset), PCB, references=[])
+        assert key not in result["coverage"], unset
+        assert normalized(result) == normalized(dirty), unset
+
+    # cli check2 直通 coverage：干净无键，畸形计数 233 不双计。
+    assert key not in cli.check2(str(SCHEMATIC), str(PCB))["coverage"]
+    assert cli.check2(str(dirty_path), str(PCB))["coverage"][key] == 233
+
+
 if __name__ == "__main__":
     test_baseline_is_handoff_clean()
     test_duplicate_designator_is_reported_not_silently_skipped()
@@ -1842,4 +2020,5 @@ if __name__ == "__main__":
     test_malformed_transform_inputs_counted_not_guessed()
     test_malformed_pcb_transform_inputs_counted_not_guessed()
     test_malformed_check2_pad_num_counted_not_guessed()
-    print("25 check2 tests passed")
+    test_malformed_check2_attr_key_counted_not_guessed()
+    print("26 check2 tests passed")
