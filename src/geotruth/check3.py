@@ -1401,6 +1401,38 @@ def _pad_num(value: object,
     return ""
 
 
+def _pad_net_number(value: object,
+                    stats: dict[str, int] | None = None) -> str:
+    """``PAD_NET`` head-id 焊盘号段 ``parts[2]`` 严格判定（Round PI）。
+
+    焊盘号段落 ``_PadLink.number``，是 PAD_NET 按编号回退
+    解析（``_resolve_pad_link`` by_number）的连接键，与
+    Round PG 的 PAD ``num`` 互为两侧。此前
+    ``str(parts[2]) if parts[2] is not None else ""`` 静默
+    强制：int ``1`` -> ``"1"`` 可误连合法焊盘号 ``"1"``，
+    bool/list/dict/float 亦成互异字符串，均无披露。现只认
+    字符串原样返回（含 ``""``，不 strip）；``None`` 视为
+    未设，返回既有默认 ``""`` 不计数（与改前 ternary 的
+    ``""`` 一致）。在场但非字符串的畸形段逐取用 PAD_NET
+    记录计数（``malformed_check3_padnet_number_inputs``）
+    并回退 ``""``，不猜编号。只对实际取用的记录判定：
+    PAD_NET 分支在 PCB 文档门（``doc_type != "PCB"`` 先行
+    跳过）、head id 段数 ``>= 4``、``pad_id`` 非空三门之后
+    才读本段（既有读序不变），被跳过记录不计数；重复链接
+    逐条计数（元素去重不撤销取用）；空 ``padNet``、元件
+    不存在、pad_id 命中（编号未被回退解析取用）的链接在
+    读取时已取用，仍计数，与 Round PG/PH 的取用口径一致。
+    """
+    if isinstance(value, str):
+        return value
+    if value is None:
+        return ""
+    if stats is not None:
+        stats["malformed_check3_padnet_number_inputs"] = \
+            stats.get("malformed_check3_padnet_number_inputs", 0) + 1
+    return ""
+
+
 def _pad_polygon(center: Point, width: float, height: float,
                  angle_deg: float) -> tuple[Point, ...]:
     """把焊盘外形近似成以中心点旋转 ``angle_deg`` 的矩形（逆时针为正）。"""
@@ -1856,7 +1888,7 @@ def _load_elements(path: str | Path,
                 if pad_id:
                     pad_links.append(_PadLink(
                         component_id=str(parts[1]),
-                        number=str(parts[2]) if parts[2] is not None else "",
+                        number=_pad_net_number(parts[2], stats),
                         pad_id=pad_id,
                         net=str(body.get("padNet") or ""),
                         footprint_id=component_footprints.get(str(parts[1])),
