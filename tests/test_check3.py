@@ -1450,6 +1450,61 @@ def test_malformed_position_counted_not_guessed():
     assert out["malformed_position_inputs"] == 4, out
 
 
+def test_malformed_pad_center_counted_not_guessed():
+    # Round OH（queue H seed step 1）：PAD centerX/centerY 此前走
+    # _float 静默回退，"1000" 被当 1000、True 被当 1、垃圾值静默变
+    # 0，均无披露。现与变换角同口径严格判定，计数键独立、按坐标
+    # 逐个计；合法值几何不变。回退几何参照为合法 centerX=0/
+    # centerY=0（基线中心非零）。
+    def mutate_pads(**changes):
+        hits = 0
+        out = []
+        for line in _read_lines():
+            head, body = _split(line)
+            if head.get("type") == "PAD":
+                body = dict(body)
+                body.update(changes)
+                line = _join(head, body)
+                hits += 1
+            out.append(line)
+        assert hits == 4, f"fixture 中 PAD 数应为 4，实际 {hits}"
+        return out
+
+    baseline = _geometry_signature(FIXTURE)
+    zero = _geometry_signature(
+        _write_tmp(mutate_pads(centerX=0, centerY=0)))
+    assert zero != baseline
+    for bad in ("1000", True, "junk", float("nan")):
+        stats = _fresh_stats()
+        lines = mutate_pads(centerX=bad, centerY=bad)
+        assert _geometry_signature(_write_tmp(lines), stats) == zero
+        # 4 个 PAD × centerX/centerY 两坐标 = 8。
+        assert stats["malformed_pad_center_inputs"] == 8, (bad, stats)
+        assert stats["malformed_rotation_inputs"] == 0, (bad, stats)
+    # 只畸形一个坐标时按坐标计：centerX 畸形、centerY 合法原值 → 4。
+    stats = _fresh_stats()
+    lines = mutate_pads(centerX="junk")
+    _geometry_signature(_write_tmp(lines), stats)
+    assert stats["malformed_pad_center_inputs"] == 4, stats
+    # None 视为未设：不计数、不新增键，几何同合法零中心。
+    stats = _fresh_stats()
+    lines = mutate_pads(centerX=None, centerY=None)
+    assert _geometry_signature(_write_tmp(lines), stats) == zero
+    assert "malformed_pad_center_inputs" not in stats, stats
+    # 对照：合法数值中心确实改变几何且不计数，证明字段被实际取用。
+    stats = _fresh_stats()
+    lines = mutate_pads(centerX=1000, centerY=-1000)
+    moved = _geometry_signature(_write_tmp(lines), stats)
+    assert moved != baseline and moved != zero
+    assert "malformed_pad_center_inputs" not in stats, stats
+    # cli 动态键非零才出现且不双计；干净输入无此键。
+    from geotruth import cli
+    assert "malformed_pad_center_inputs" not in cli.check3(str(FIXTURE))
+    lines = mutate_pads(centerX="1000", centerY="-1000")
+    out = cli.check3(str(_write_tmp(lines)))
+    assert out["malformed_pad_center_inputs"] == 8, out
+
+
 def _lt4_finding(kind_a, prim_a, net_a, center_a, kind_b, prim_b, net_b,
                  center_b, clearance, disposition="foreign_net_hard"):
     return types.SimpleNamespace(detail={
@@ -1708,10 +1763,11 @@ if __name__ == "__main__":
     test_cli_check3_dynamic_malformed_keys_nonzero_only()
     test_malformed_pad_angle_counted_not_guessed()
     test_malformed_position_counted_not_guessed()
+    test_malformed_pad_center_counted_not_guessed()
     test_foreign_lt4_clusters_group_by_shared_element_hub()
     test_foreign_lt4_hub_verdict_duplicate_outranks_single_hub()
     test_foreign_lt4_duplicate_excess_sources_split_without_dedup()
     test_foreign_lt4_clusters_zero_case_leaves_result_untouched()
     test_foreign_lt4_clusters_reproduce_saved_corpus_ledger()
     test_foreign_lt4_saved_corpus_rank_divergence_pin()
-    print("29 check3 tests passed")
+    print("30 check3 tests passed")
