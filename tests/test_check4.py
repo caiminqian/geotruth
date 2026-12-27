@@ -1651,6 +1651,85 @@ def test_malformed_check4_position_inputs_counted_not_guessed():
     assert dirty["coverage"][key] == 4, dirty["coverage"]
 
 
+
+def test_malformed_check4_via_fields_counted_not_guessed():
+    # Round OO（queue H seed step 8）：check4 load_pcb 的 VIA
+    # holeDiameter/centerX/centerY 此前走 _float 静默回退，"1000"
+    # 被当 1000、True 被当 1、垃圾值静默变 0，均无披露。现严格
+    # 判定、中心/孔径分键计数；回退仍为既有默认 0.0，None 视为
+    # 未设不计数。holeDiameter 是入模门控：畸形回退 0 后整条
+    # 丢弃但计数；center 仅在记录实际入模时计数。
+    keys = ("malformed_check4_via_center_inputs",
+            "malformed_check4_via_hole_inputs")
+
+    def mutate(center=..., hole=...):
+        hits = 0
+        out = []
+        for line in PCB.read_text(encoding="utf-8").splitlines():
+            if "||" in line:
+                head_s, body_s = line.split("||", 1)
+                try:
+                    head = json.loads(head_s)
+                    body = json.loads(body_s.rstrip("|"))
+                except ValueError:
+                    head, body = {}, {}
+                if head.get("type") == "VIA":
+                    hits += 1
+                    body = dict(body)
+                    if center is not ...:
+                        body["centerX"] = center
+                        body["centerY"] = center
+                    if hole is not ...:
+                        body["holeDiameter"] = hole
+                    line = json.dumps(head) + "||" + json.dumps(body) + "|"
+            out.append(line)
+        assert hits == 1, f"fixture 中 VIA 数应为 1，实际 {hits}"
+        path = Path(tempfile.mkdtemp(prefix="geotruth-check4-")) / "mut.epcb2"
+        path.write_text("\n".join(out), encoding="utf-8")
+        return path
+
+    def counts(model):
+        return [getattr(model, k) for k in keys]
+
+    # 合法零中心：几何锚点（孔径原值 20 mil = 0.508 mm）。
+    zero_center = load_pcb(mutate(center=0))
+    assert zero_center.vias == [((0.0, 0.0), 0.508)], zero_center.vias
+    assert counts(zero_center) == [0, 0]
+    # 合法零孔径：既有 <=0 过滤整条丢弃，不计数。
+    zero_hole = load_pcb(mutate(hole=0))
+    assert zero_hole.vias == [] and counts(zero_hole) == [0, 0]
+    for bad in ("1000", True, "junk", float("nan")):
+        # 中心畸形（孔径合法）：回退 0.0 入模，按坐标计 2。
+        model = load_pcb(mutate(center=bad))
+        assert model.vias == zero_center.vias, bad
+        assert counts(model) == [2, 0], (bad, model)
+        # 孔径畸形：回退 0.0 整条丢弃（同合法零孔径），计 1；
+        # 中心未读、不计数。
+        model = load_pcb(mutate(hole=bad))
+        assert model.vias == zero_hole.vias, bad
+        assert counts(model) == [0, 1], (bad, model)
+        # 全字段畸形：孔径门控先行，中心不计数。
+        model = load_pcb(mutate(center=bad, hole=bad))
+        assert model.vias == [] and counts(model) == [0, 1], (bad, model)
+    # None 视为未设：不计数，几何同合法零值。
+    model = load_pcb(mutate(center=None))
+    assert model.vias == zero_center.vias and counts(model) == [0, 0]
+    model = load_pcb(mutate(hole=None))
+    assert model.vias == [] and counts(model) == [0, 0]
+    # 合法孔径 <=0 时记录不入模，畸形中心不计数。
+    model = load_pcb(mutate(center="junk", hole=0))
+    assert model.vias == [] and counts(model) == [0, 0], model
+    # coverage 非零才出现两键；干净输入无此键。
+    clean = check_production(str(PRODUCTION), str(PCB))
+    assert all(k not in clean["coverage"] for k in keys), clean["coverage"]
+    dirty = check_production(str(PRODUCTION), str(mutate(center="1000")))
+    assert dirty["coverage"][keys[0]] == 2, dirty["coverage"]
+    assert keys[1] not in dirty["coverage"], dirty["coverage"]
+    dirty = check_production(str(PRODUCTION), str(mutate(hole="1000")))
+    assert dirty["coverage"][keys[1]] == 1, dirty["coverage"]
+    assert keys[0] not in dirty["coverage"], dirty["coverage"]
+
+
 if __name__ == "__main__":
     _tests = [
         fn for name, fn in sorted(globals().items())
