@@ -3901,6 +3901,190 @@ def test_malformed_check2_pcb_designator_counted_not_guessed():
     assert sch_key not in dirty_cli
 
 
+def test_malformed_check2_global_net_name_counted_not_guessed():
+    # Round QH: 原理图网络标号 Global Net Name 属性值
+    # 只认字符串（沿 _as_text strip、空串/纯空白 ->
+    # None，合法字符串除既有 strip 外逐字保留）；缺失/
+    # None/""/纯空白未设不计数；在场非字符串（含
+    # 0/False/[] 与此前被 _as_text 静默吞为 None 的
+    # bool）逐被消费的实例化元件计数并回退 None 无
+    # 标号：被标线段因标号集为空而不入 wire_net、
+    # 其下引脚 net 为 None，不猜网名、无回退链。
+    key = "malformed_check2_global_net_name_inputs"
+
+    def rec(type_, id_, body):
+        return _join({"type": type_, "id": id_}, body)
+
+    comp_body = {"x": 0, "y": 0, "partId": "P1",
+                 "rotation": 0, "isMirror": False}
+
+    def build(value, marker="set", parent="c1", net_key="Global Net Name",
+              comp_id="c1", body=None, extra=(), pre=()):
+        lines = [
+            rec("COMPONENT", comp_id,
+                comp_body if body is None else body),
+            rec("PIN", "p1", {"x": 0, "y": 0, "partId": "P1",
+                              "rotation": 0}),
+            rec("ATTR", "pn1", {"parentId": "p1",
+                                "key": "Pin Number", "value": "1"}),
+            rec("LINE", "l1", {"startX": -10, "startY": 0,
+                               "endX": 10, "endY": 0}),
+        ]
+        lines += list(pre)
+        if marker == "set":
+            lines.append(rec("ATTR", "a1", {"parentId": parent,
+                                            "key": net_key,
+                                            "value": value}))
+        lines += list(extra)
+        stats = {}
+        comps = _load_schematic(_write_tmp(lines, ".esch2"), stats)
+        return [[pin.net for pin in c.pins] for c in comps], stats
+
+    # 合法字符串：除既有 strip 外逐字保留，原行为
+    # 逐字节不变（非法字面 "123"/"None" 是普通网名）。
+    assert build("GND") == ([["GND"]], {})
+    assert build(" GND ") == ([["GND"]], {})
+    assert build(" vcc ") == ([["vcc"]], {})
+    assert build("123") == ([["123"]], {})
+    assert build("None") == ([["None"]], {})
+
+    # 缺失/显式 None/""/纯空白同为未设，不计数、无
+    # 标号（本就被 _as_text 统一为 None）。
+    assert build(None, marker="missing") == ([[None]], {})
+    for unset in (None, "", "   "):
+        assert build(unset) == ([[None]], {}), unset
+
+    # 在场畸形：真/假均计数 1、回退 None 无标号，被
+    # 标线段无网、引脚 net 为 None（此前 123/0/
+    # ["GND"]/1.5/[]/{} 经 str() 变字面网名被线段与
+    # 引脚采用，True/False 被静默吞为无标号且无披露）。
+    for bad in (123, 0, ["GND"], True, False, 1.5, [], {}):
+        assert build(bad) == ([[None]], {key: 1}), bad
+
+    # 同一线段上另有合法标号时：畸形标号不再参与
+    # 标号集，线段取唯一合法网名（此前伪造字面量
+    # 与合法标号并存成多标号 -> 线段无网，畸形可
+    # 遮蔽真实网身份）；两合法标号仍不猜（无网）。
+    other = [
+        rec("COMPONENT", "c2", dict(comp_body, x=5, partId="P2")),
+        rec("ATTR", "a2", {"parentId": "c2",
+                           "key": "Global Net Name", "value": "VCC"}),
+    ]
+    assert build(123, extra=other) == ([["VCC"], []], {key: 1})
+    assert build("GND", extra=other) == ([[None], []], {})
+
+    # 计数单位是被消费的实例化元件（net-label pass
+    # 逐元件读一次）：孤儿 parent 零消费；被 x/y/
+    # partId 门挡下的元件未实例化零消费；同 id 重复
+    # 元件各自实例化、逐个消费逐个计数。
+    assert build(123, parent="ghost") == ([[None]], {})
+    for bad_body in ({"x": 0, "partId": "P1"},
+                     {"y": 0, "partId": "P1"},
+                     {"x": 0, "y": 0},
+                     {"x": 0, "y": 0, "partId": ""},
+                     {"x": 0, "y": 0, "partId": 0}):
+        assert build(123, body=bad_body) == ([], {}), bad_body
+    dup = [rec("COMPONENT", "c1", comp_body)]
+    assert build(123, extra=dup) == ([[None], [None]], {key: 2})
+    assert build("GND", extra=dup) == ([["GND"], ["GND"]], {})
+
+    # 属性字典后写覆盖决定消费值：畸形被合法覆盖
+    # 不计数且取合法网名，合法被畸形覆盖计 1 且
+    # 无网名，两畸形只消费最后一条计 1。
+    bad_attr = [rec("ATTR", "a0", {"parentId": "c1",
+                                   "key": "Global Net Name",
+                                   "value": 123})]
+    good_attr = [rec("ATTR", "a0", {"parentId": "c1",
+                                    "key": "Global Net Name",
+                                    "value": "VCC"})]
+    assert build("GND", pre=bad_attr) == ([["GND"]], {})
+    assert build(123, pre=good_attr) == ([[None]], {key: 1})
+    assert build(0, pre=bad_attr) == ([[None]], {key: 1})
+
+    # 同记录其余门决定值是否在场：key 畸形（PR）
+    # /parentId 畸形（QC）/value 为 None 时值不存入，
+    # 本站即未设不另计数；合法空 parentId 被真值门
+    # 挡下；元件 id 畸形（QB 回退 ""）时属性字典
+    # 无 "" 键，同样未设。各计数互不吞没。
+    assert build(123, net_key=123) == \
+        ([[None]], {"malformed_check2_attr_key_inputs": 1})
+    assert build(123, parent=123) == \
+        ([[None]], {"malformed_check2_attr_parent_id_inputs": 1})
+    assert build(123, parent="") == ([[None]], {})
+    assert build(123, comp_id=123) == \
+        ([[None]], {"malformed_check2_component_id_inputs": 1})
+
+    # 真实 fixture：6 条 COMPONENT 记录（其中 7a69... 一条
+    # body 空、被 x/y/partId 门挡下）实例化 5 个元件，
+    # 4 条 Global Net Name ATTR 中仅 2 条 parent 为实例化
+    # 元件（d28a/f9dd 合法字符串 VCC/GND），另 2 条 parent
+    # 为 PART id pid8a0e77bacb214e 非元件 id（孤儿）。
+    # 被消费 2 条改 123 -> 计数 2，与 None/"" 变异
+    # 除计数外逐字相同；全部 4 条改 123 仍只计 2
+    # （孤儿不消费），钉住按消费而非按 ATTR 记录
+    # 计数。同一畸形文件同时作两参数时 PCB 加载器
+    # 不读此属性，只有原理图侧计 2。cli check2 直通
+    # coverage：干净无键，畸形带本站键 2。
+    lines = SCHEMATIC.read_text(encoding="utf-8").splitlines()
+    component_ids = set()
+    for line in lines:
+        head, body = _split_line(line)
+        if head.get("type") == "COMPONENT" and head.get("id"):
+            component_ids.add(head.get("id"))
+    assert len(component_ids) == 6, component_ids
+
+    def mutate(value, scope):
+        out, hits = [], 0
+        for line in lines:
+            head, body = _split_line(line)
+            if head.get("type") == "ATTR" \
+                    and body.get("key") == "Global Net Name" \
+                    and (scope == "all"
+                         or (body.get("parentId") in component_ids
+                             and isinstance(body.get("value"), str))):
+                line = _join(head, dict(body, value=value))
+                hits += 1
+            out.append(line)
+        return out, hits
+
+    def normalized(result):
+        result = json.loads(json.dumps(result))
+        result.pop("schematic")
+        result.pop("pcb")
+        result["coverage"].pop(key, None)
+        return result
+
+    dirty_lines, hits = mutate(123, "legal-consumed")
+    assert hits == 2, hits
+    dirty_sch = _write_tmp(dirty_lines, ".esch2")
+    dirty = check_pin_mapping(dirty_sch, PCB, references=[])
+    assert dirty["coverage"][key] == 2, dirty["coverage"]
+    assert dirty["coverage"]["physical_components_matched"] == 2
+    clean = check_pin_mapping(SCHEMATIC, PCB, references=[])
+    assert key not in clean["coverage"]
+    assert clean["coverage"]["physical_components_matched"] == 2
+    for unset in (None, ""):
+        result = check_pin_mapping(
+            _write_tmp(mutate(unset, "legal-consumed")[0], ".esch2"),
+            PCB, references=[])
+        assert key not in result["coverage"], unset
+        assert normalized(result) == normalized(dirty), unset
+
+    all_lines, all_hits = mutate(123, "all")
+    assert all_hits == 4, all_hits
+    all_dirty = check_pin_mapping(
+        _write_tmp(all_lines, ".esch2"), PCB, references=[])
+    assert all_dirty["coverage"][key] == 2, all_dirty["coverage"]
+    assert normalized(all_dirty) == normalized(dirty)
+
+    same = check_pin_mapping(dirty_sch, dirty_sch, references=[])
+    assert same["coverage"][key] == 2, same["coverage"]
+
+    assert key not in cli.check2(str(SCHEMATIC), str(PCB))["coverage"]
+    dirty_cli = cli.check2(str(dirty_sch), str(PCB))["coverage"]
+    assert dirty_cli[key] == 2, dirty_cli
+
+
 if __name__ == "__main__":
     test_baseline_is_handoff_clean()
     test_duplicate_designator_is_reported_not_silently_skipped()
@@ -3937,4 +4121,5 @@ if __name__ == "__main__":
     test_malformed_check2_symbol_lookup_counted_not_guessed()
     test_malformed_check2_designator_counted_not_guessed()
     test_malformed_check2_pcb_designator_counted_not_guessed()
-    print("35 check2 tests passed")
+    test_malformed_check2_global_net_name_counted_not_guessed()
+    print("36 check2 tests passed")
