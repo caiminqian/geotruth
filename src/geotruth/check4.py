@@ -660,6 +660,22 @@ class PcbModel:
     # 后写覆盖时先写已取用仍计数；padNet 与本段同记录
     # 独立判定，双畸形时各计一次。
     malformed_check4_pad_net_pad_id_inputs: int = 0
+    # 畸形 PAD_NET head-id 焊盘号段计数（Round PC，queue H
+    # seed step 22）：parts[2] 是焊盘链接号，成为
+    # PadSource.number（number or PAD num 回退），决定
+    # 焊盘发现/标签归因。此前 str(parts[2]) 静默强制后
+    # 非字符串段变成互异焊盘号（123 -> "123"；此处无
+    # or ""，0/False/None 亦成 "0"/"False"/"None"，且
+    # 真值强制结果阻断 PAD num 回退），无披露。畸形时
+    # 计数披露、回退 ""（空链接号经 number or ... 回退
+    # PAD num，行为变化明示）；None 段视为未设不计数
+    # （"None" 只是 str() 伪影，与空段同为未设，此前
+    # 却阻断回退）。只计实际取用记录（PCB 文档且 head
+    # id >= 4 段）；短 id/非 PCB 记录未取用，不计。
+    # 同焊盘后写覆盖先写时先写已取用仍计数，后写者胜；
+    # parts[1]/parts[3]/padNet 与本段同记录独立判定，
+    # 双畸形时各计一次。
+    malformed_check4_pad_net_number_inputs: int = 0
     # 单环弧边源浇铜精确面积/周长/质心（Round NK/NL，只披露）。
     arc_pour_probes: list[ArcPourProbe] = field(default_factory=list)
 
@@ -1303,6 +1319,41 @@ def _pad_net_pad_id(value: object,
     return ""
 
 
+def _pad_net_number(value: object,
+                    stats: dict[str, int] | None = None) -> str:
+    """``PAD_NET`` head-id 焊盘号段 ``parts[2]`` 严格判定（Round PC）。
+
+    焊盘号段在语料中恒为字符串（"1"/"2" 等），是焊盘
+    链接号：``PadSource.number = number or raw["number"]``，
+    非空时决定焊盘发现/标签归因，空时才回退 PAD ``num``。
+    此前 ``str(parts[2])`` 把 ``123``/``True``/``["1"]`` 静默
+    强制为互异焊盘号，且此处无 ``or ""`` 擦除，``0``/
+    ``False``/``[]`` 亦成 ``"0"``/``"False"``/``"[]"``——
+    强制结果恒真值，故畸形段一律阻断 PAD ``num`` 回退，
+    均无披露。现只认字符串原样返回；非字符串畸形段逐
+    取用记录计数
+    （``malformed_check4_pad_net_number_inputs``）并回退
+    ``""``——空链接号经 ``number or ...`` 回退 PAD
+    ``num``，是明示的行为变化，不猜回焊盘号。``None``
+    段视为未设，返回 ``""`` 不计数：与既有
+    ``malformed_*_inputs`` 统一口径一致，且 ``"None"``
+    只是 ``str()`` 伪影、不是真实焊盘号，与空段同为
+    未设（此前伪影真值阻断回退，行为变化仅此伪影
+    消失）。只对实际取用的 PAD_NET 记录判定（PCB 文档
+    且 head id >= 4 段才调用；非 PCB/短 id/head id 缺失
+    或不可解析的记录不计）；同焊盘后写覆盖时先写记录
+    已取用仍计数，后写者胜。``parts[1]``/``parts[3]``/
+    ``padNet`` 与本段同记录独立判定，双畸形时各计一次。
+    """
+    if value is None or isinstance(value, str):
+        return value or ""
+    if stats is not None:
+        stats["malformed_check4_pad_net_number_inputs"] = \
+            stats.get(
+                "malformed_check4_pad_net_number_inputs", 0) + 1
+    return ""
+
+
 def _transform_mirror(value: object,
                       stats: dict[str, int] | None = None) -> bool:
     """镜像只认 JSON 布尔 ``true``（与参照表严格 bool 同口径）。
@@ -1585,6 +1636,7 @@ def load_pcb(path: str | Path) -> PcbModel:
         "malformed_check4_attr_parent_id_inputs": 0,
         "malformed_check4_pad_net_component_id_inputs": 0,
         "malformed_check4_pad_net_pad_id_inputs": 0,
+        "malformed_check4_pad_net_number_inputs": 0,
     }
     designator_attrs: dict[str, str] = {}
     layers: dict[str, dict[str, str]] = {}
@@ -1676,7 +1728,7 @@ def load_pcb(path: str | Path) -> PcbModel:
                 pad_id = _pad_net_pad_id(parts[3], transform_stats)
                 pad_nets[pad_id] = (
                     _pad_net_component_id(parts[1], transform_stats),
-                    str(parts[2]),
+                    _pad_net_number(parts[2], transform_stats),
                     _pad_net(body.get("padNet"), transform_stats),
                 )
             continue
@@ -1897,6 +1949,9 @@ def load_pcb(path: str | Path) -> PcbModel:
         malformed_check4_pad_net_pad_id_inputs=(
             transform_stats[
                 "malformed_check4_pad_net_pad_id_inputs"]),
+        malformed_check4_pad_net_number_inputs=(
+            transform_stats[
+                "malformed_check4_pad_net_number_inputs"]),
         arc_pour_probes=arc_pour_probes,
     )
 # ---------------------------------------------------------------------------
@@ -4860,7 +4915,8 @@ def _coverage(package: dict, bom_info: dict | None,
             malformed_check4_pad_num_inputs: int = 0,
             malformed_check4_attr_parent_id_inputs: int = 0,
             malformed_check4_pad_net_component_id_inputs: int = 0,
-            malformed_check4_pad_net_pad_id_inputs: int = 0
+            malformed_check4_pad_net_pad_id_inputs: int = 0,
+            malformed_check4_pad_net_number_inputs: int = 0
             ) -> dict[str, object]:
     coverage: dict[str, object] = {
         "bom": "by Designator set" if bom_info is not None else "not present",
@@ -5252,6 +5308,11 @@ def _coverage(package: dict, bom_info: dict | None,
     if malformed_check4_pad_net_pad_id_inputs:
         coverage["malformed_check4_pad_net_pad_id_inputs"] = (
             malformed_check4_pad_net_pad_id_inputs)
+    # 畸形 PAD_NET head-id 焊盘号段（Round PC）：同上，
+    # 非零才出现。
+    if malformed_check4_pad_net_number_inputs:
+        coverage["malformed_check4_pad_net_number_inputs"] = (
+            malformed_check4_pad_net_number_inputs)
     return coverage
 
 
@@ -5998,6 +6059,8 @@ def check_production(
                 model.malformed_check4_pad_net_component_id_inputs),
             malformed_check4_pad_net_pad_id_inputs=(
                 model.malformed_check4_pad_net_pad_id_inputs),
+            malformed_check4_pad_net_number_inputs=(
+                model.malformed_check4_pad_net_number_inputs),
         ),
         "not_covered": not_covered,
         "summary": summary,
