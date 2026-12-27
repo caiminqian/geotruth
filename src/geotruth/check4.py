@@ -596,6 +596,17 @@ class PcbModel:
     # ""）。只计实际取用记录（PCB 文档且 head id >= 4 段），
     # 逐记录计数、后写覆盖不免计。
     malformed_check4_pad_net_inputs: int = 0
+    # 畸形 ATTR Designator value 计数（Round OX，queue H seed
+    # step 17）：Designator value 是器件位号，决定 BOM/PnP
+    # 对账连接与焊盘归因。此前 str(... or "") 静默强制后
+    # 非字符串值变成互异位号（falsy 值静默变空、器件随
+    # if not designator 门整条丢弃），无披露。畸形时计数
+    # 披露、回退 ""（真值畸形由此也丢器件，行为变化明示）；
+    # None/缺失视为未设不计数（此前两者同为 ""）。只计实际
+    # 取用记录（parentId 非空且 key == "Designator"，ATTR
+    # 无 doc 门控），逐记录计数、setdefault 丢弃的重复记录
+    # 已取用仍计数。
+    malformed_check4_designator_value_inputs: int = 0
     # 单环弧边源浇铜精确面积/周长/质心（Round NK/NL，只披露）。
     arc_pour_probes: list[ArcPourProbe] = field(default_factory=list)
 
@@ -1069,6 +1080,36 @@ def _pad_net(value: object,
     return ""
 
 
+def _designator_value(value: object,
+                      stats: dict[str, int] | None = None) -> str:
+    """``ATTR Designator value`` 严格判定（Round OX）。
+
+    位号在语料中恒为字符串（R1/D1/R?/LED? 等），是器件
+    身份：决定 BOM/PnP 对账连接与焊盘归因，且空位号使
+    器件被 ``if not designator`` 门整条丢弃。此前
+    ``str(body.get("value") or "")`` 把 ``123``/``True``/
+    ``["R1"]`` 静默强制为互异位号，``0``/``False``/``[]``
+    静默变空并丢器件，均无披露。现只认字符串原样返回；
+    非字符串畸形值逐取用记录计数
+    （``malformed_check4_designator_value_inputs``）并回退
+    ``""``——真值畸形由此从互异位号变为丢器件，是明示
+    的行为变化，不猜回位号。``None``/缺失视为未设，返回
+    ``""`` 不计数（与既有 ``malformed_*_inputs`` 口径一致，
+    且此处更强：``or ""`` 使两者此前同为 ``""`` 并同样
+    丢器件，无语义可区分）。只对实际取用的 ATTR 记录判定
+    （``parentId`` 非空且 ``key == "Designator"`` 才调用；
+    ATTR 无 doc 门控，非 PCB 文档/DOCHEAD 前的记录同样
+    取用；``setdefault`` 丢弃的同 parent 重复记录已取用，
+    仍计数，先写者胜）。
+    """
+    if value is None or isinstance(value, str):
+        return value or ""
+    if stats is not None:
+        stats["malformed_check4_designator_value_inputs"] = \
+            stats.get("malformed_check4_designator_value_inputs", 0) + 1
+    return ""
+
+
 def _transform_mirror(value: object,
                       stats: dict[str, int] | None = None) -> bool:
     """镜像只认 JSON 布尔 ``true``（与参照表严格 bool 同口径）。
@@ -1346,6 +1387,7 @@ def load_pcb(path: str | Path) -> PcbModel:
         "malformed_check4_layer_type_inputs": 0,
         "malformed_check4_layer_name_inputs": 0,
         "malformed_check4_pad_net_inputs": 0,
+        "malformed_check4_designator_value_inputs": 0,
     }
     designator_attrs: dict[str, str] = {}
     layers: dict[str, dict[str, str]] = {}
@@ -1375,7 +1417,9 @@ def load_pcb(path: str | Path) -> PcbModel:
             key = str(body.get("key", ""))
             parent = str(body.get("parentId") or "")
             if parent and key == "Designator":
-                designator_attrs.setdefault(parent, str(body.get("value") or ""))
+                designator_attrs.setdefault(
+                    parent,
+                    _designator_value(body.get("value"), transform_stats))
             continue
         if kind == "COMPONENT" and doc_type == "PCB":
             component_id = str(rec.head.get("id", body.get("id", "")))
@@ -1640,6 +1684,8 @@ def load_pcb(path: str | Path) -> PcbModel:
             transform_stats["malformed_check4_layer_name_inputs"]),
         malformed_check4_pad_net_inputs=(
             transform_stats["malformed_check4_pad_net_inputs"]),
+        malformed_check4_designator_value_inputs=(
+            transform_stats["malformed_check4_designator_value_inputs"]),
         arc_pour_probes=arc_pour_probes,
     )
 # ---------------------------------------------------------------------------
@@ -4598,7 +4644,9 @@ def _coverage(package: dict, bom_info: dict | None,
             malformed_check4_doc_type_inputs: int = 0,
             malformed_check4_layer_type_inputs: int = 0,
             malformed_check4_layer_name_inputs: int = 0,
-            malformed_check4_pad_net_inputs: int = 0) -> dict[str, object]:
+            malformed_check4_pad_net_inputs: int = 0,
+            malformed_check4_designator_value_inputs: int = 0
+            ) -> dict[str, object]:
     coverage: dict[str, object] = {
         "bom": "by Designator set" if bom_info is not None else "not present",
         "pick_and_place": "by Designator set + Mid X/Mid Y" if pnp_info is not None else "not present",
@@ -4967,6 +5015,10 @@ def _coverage(package: dict, bom_info: dict | None,
     if malformed_check4_pad_net_inputs:
         coverage["malformed_check4_pad_net_inputs"] = (
             malformed_check4_pad_net_inputs)
+    # 畸形 ATTR Designator value（Round OX）：同上，非零才出现。
+    if malformed_check4_designator_value_inputs:
+        coverage["malformed_check4_designator_value_inputs"] = (
+            malformed_check4_designator_value_inputs)
     return coverage
 
 
@@ -5703,6 +5755,8 @@ def check_production(
                 model.malformed_check4_layer_name_inputs),
             malformed_check4_pad_net_inputs=(
                 model.malformed_check4_pad_net_inputs),
+            malformed_check4_designator_value_inputs=(
+                model.malformed_check4_designator_value_inputs),
         ),
         "not_covered": not_covered,
         "summary": summary,
