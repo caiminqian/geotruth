@@ -1374,6 +1374,33 @@ def _transform_mirror(value: object,
     return False
 
 
+def _pad_num(value: object,
+             stats: dict[str, int] | None = None) -> str:
+    """PAD body ``num`` 严格判定（Round PG）。
+
+    焊盘编号落 ``_PadDef.number``，是 PAD_NET 按编号回退
+    解析（``_resolve_pad_link`` by_number）的连接键。此前
+    ``str(body.get("num", ""))`` 静默强制：int ``1`` ->
+    ``"1"`` 可误连 PAD_NET 编号 ``"1"``，bool/list/dict
+    亦成互异字符串；``None`` -> ``"None"``，与缺失/``""``
+    的 ``""`` 不一致，均无披露。现只认字符串原样返回
+    （含 ``""``）；缺失/``None`` 视为未设，返回既有默认
+    ``""`` 不计数。在场但非字符串的畸形值逐取用 PAD
+    记录计数（``malformed_check3_pad_num_inputs``）并回退
+    ``""``，不猜编号。PAD 分支在 primitive_id 为空时
+    先行跳过（既有读序不变），被跳过记录的 ``num`` 未
+    取用不计数；同 id 后写覆盖时先写记录已取用仍计数。
+    """
+    if isinstance(value, str):
+        return value
+    if value is None:
+        return ""
+    if stats is not None:
+        stats["malformed_check3_pad_num_inputs"] = \
+            stats.get("malformed_check3_pad_num_inputs", 0) + 1
+    return ""
+
+
 def _pad_polygon(center: Point, width: float, height: float,
                  angle_deg: float) -> tuple[Point, ...]:
     """把焊盘外形近似成以中心点旋转 ``angle_deg`` 的矩形（逆时针为正）。"""
@@ -1790,7 +1817,7 @@ def _load_elements(path: str | Path,
                 # makes them collide. Keep the absolute pad angle only.
                 angle=_pad_angle(body.get("padAngle"), stats),
                 layer=layer_id,
-                number=str(body.get("num", "")),
+                number=_pad_num(body.get("num"), stats),
                 plated=bool(body.get("plated", True)),
                 hole_diameter=hole_diameter,
                 hole_min_diameter=hole_min_diameter,
