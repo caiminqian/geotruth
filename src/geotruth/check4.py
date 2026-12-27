@@ -553,6 +553,14 @@ class PcbModel:
     # 被 str() 静默接受为互异层标签，畸形时计数披露、回退各点既有
     # 默认/回退链；None/缺失视为未设不计数，缺键/非 PCB 墓碑不计。
     malformed_check4_layer_id_inputs: int = 0
+    # 畸形 netName 计数（Round OS，queue H seed step 12）：入模
+    # LINE 与 PCB POUR/FILL/POLY 候选的 netName 此前被
+    # str(... or "") 静默接受为互异网络标签（或 falsy 值静默变
+    # 空），畸形时计数披露、回退既有默认 ""；None/缺失视为
+    # 未设不计数，非 PCB/缺键墓碑/未取用候选不计。netName 在
+    # 两处都只是标签（LINE 发现文案、PourSource 存储），不是
+    # 入模门控，故只计实际取用记录。
+    malformed_check4_net_name_inputs: int = 0
     # 单环弧边源浇铜精确面积/周长/质心（Round NK/NL，只披露）。
     arc_pour_probes: list[ArcPourProbe] = field(default_factory=list)
 
@@ -894,6 +902,28 @@ def _layer_id(value: object,
     return str(int(value))
 
 
+def _net_name(value: object,
+              stats: dict[str, int] | None = None) -> str:
+    """``netName`` 严格判定（Round OS）。
+
+    网络名在语料中恒为字符串（LINE/POUR/FILL/POLY 均为 str，
+    含空串未命名网），故只认字符串原样返回；``123``/``True``/
+    ``["GND"]``/NaN 此前被 ``str(... or "")`` 静默变成互异网络
+    标签，``0``/``False``/``[]`` 静默变空，均无披露。现非字符串
+    畸形值逐个计数（``malformed_check4_net_name_inputs``）并回退
+    既有默认 ``""``（与合法未设同值）；``None``/缺失视为未设，
+    返回 ``""`` 不计数。只对实际取用的记录判定：LINE 须先过
+    键齐全入模门，POUR/FILL/POLY 须 layerId 非 None 且 path
+    在场（否则 netName 未取用）。
+    """
+    if value is None or isinstance(value, str):
+        return value or ""
+    if stats is not None:
+        stats["malformed_check4_net_name_inputs"] = \
+            stats.get("malformed_check4_net_name_inputs", 0) + 1
+    return ""
+
+
 def _transform_mirror(value: object,
                       stats: dict[str, int] | None = None) -> bool:
     """镜像只认 JSON 布尔 ``true``（与参照表严格 bool 同口径）。
@@ -1166,6 +1196,7 @@ def load_pcb(path: str | Path) -> PcbModel:
         "malformed_check4_line_endpoint_inputs": 0,
         "malformed_check4_line_width_inputs": 0,
         "malformed_check4_layer_id_inputs": 0,
+        "malformed_check4_net_name_inputs": 0,
     }
     designator_attrs: dict[str, str] = {}
     layers: dict[str, dict[str, str]] = {}
@@ -1274,7 +1305,7 @@ def load_pcb(path: str | Path) -> PcbModel:
                 TrackSource(
                     layer_id=_layer_id(
                         body.get("layerId"), transform_stats),
-                    net=str(body.get("netName") or ""),
+                    net=_net_name(body.get("netName"), transform_stats),
                     start_mm=(
                         _line_endpoint(body.get("startX"),
                                        transform_stats) * 0.0254,
@@ -1310,7 +1341,7 @@ def load_pcb(path: str | Path) -> PcbModel:
                         kind,
                         _layer_id(
                             body.get("layerId"), transform_stats),
-                        str(body.get("netName") or ""),
+                        _net_name(body.get("netName"), transform_stats),
                         body.get("path"),
                     )
                 )
@@ -1448,6 +1479,8 @@ def load_pcb(path: str | Path) -> PcbModel:
             transform_stats["malformed_check4_line_width_inputs"]),
         malformed_check4_layer_id_inputs=(
             transform_stats["malformed_check4_layer_id_inputs"]),
+        malformed_check4_net_name_inputs=(
+            transform_stats["malformed_check4_net_name_inputs"]),
         arc_pour_probes=arc_pour_probes,
     )
 # ---------------------------------------------------------------------------
@@ -4401,7 +4434,8 @@ def _coverage(package: dict, bom_info: dict | None,
             malformed_check4_via_hole_inputs: int = 0,
             malformed_check4_line_endpoint_inputs: int = 0,
             malformed_check4_line_width_inputs: int = 0,
-            malformed_check4_layer_id_inputs: int = 0) -> dict[str, object]:
+            malformed_check4_layer_id_inputs: int = 0,
+            malformed_check4_net_name_inputs: int = 0) -> dict[str, object]:
     coverage: dict[str, object] = {
         "bom": "by Designator set" if bom_info is not None else "not present",
         "pick_and_place": "by Designator set + Mid X/Mid Y" if pnp_info is not None else "not present",
@@ -4750,6 +4784,10 @@ def _coverage(package: dict, bom_info: dict | None,
     if malformed_check4_layer_id_inputs:
         coverage["malformed_check4_layer_id_inputs"] = (
             malformed_check4_layer_id_inputs)
+    # 畸形 netName（Round OS）：同上，非零才出现。
+    if malformed_check4_net_name_inputs:
+        coverage["malformed_check4_net_name_inputs"] = (
+            malformed_check4_net_name_inputs)
     return coverage
 
 
@@ -5476,6 +5514,8 @@ def check_production(
                 model.malformed_check4_line_width_inputs),
             malformed_check4_layer_id_inputs=(
                 model.malformed_check4_layer_id_inputs),
+            malformed_check4_net_name_inputs=(
+                model.malformed_check4_net_name_inputs),
         ),
         "not_covered": not_covered,
         "summary": summary,
