@@ -78,6 +78,16 @@
   披露（``coverage`` 非零才带 ``malformed_check2_pad_num_inputs``）
   并回退 ``None``；此前 int ``2`` 经 ``str()`` 误连编号 ``"2"``、
   bool 被静默吞掉，均无披露。
+- 原理图 ATTR ``key`` 形态（Round PR 钉住）：只认字符串原样
+  （与 ``"Symbol"``/``"Pin Number"``/``"Pin Name"`` 精确比较，
+  不 strip/lower，兼作属性字典键）；缺失/``None`` 视为未设
+  不计数。在场但非字符串（含 ``0``/``False``/``[]``）不猜键名，
+  只计数披露（``coverage`` 非零才带
+  ``malformed_check2_attr_key_inputs``）并回退 ``""``（不进
+  属性字典、不覆盖合法同名属性）；此前 ``123``/``["Symbol"]``
+  经 ``str()`` 静默强制后永不命中，符号/引脚链接静默丢失。
+  本计数只覆盖原理图加载器；PCB 侧 ATTR ``key`` 读取不在本轮
+  范围（见 ROUND_PR_REPORT.md 的 PS 提案）。
 - 不把焊盘几何图形与引用表联结；引脚功能/极性判断只使用编号、名称与网络名。
 - 两焊脚器件的两个焊盘同接同一网络时单独报 ``PIN_NET_COLLAPSE``（HARD）；
   这是网络落点本身的旁路，不依赖功能名或极性，也不会用于对称电阻
@@ -291,6 +301,43 @@ def _pad_num(value: object,
     return None
 
 
+def _attr_key(value: object,
+              stats: dict[str, int] | None = None) -> str:
+    """原理图 ATTR body ``key`` 严格判定（Round PR）。
+
+    ``_load_schematic`` 把 ``key`` 与 ``"Symbol"``（符号型号
+    链接）、``"Pin Number"``/``"Pin Name"``（引脚属性链接）
+    精确比较，并兼作属性字典键（下游按 ``Designator``/
+    ``Symbol``/``Global Net Name``/引脚键查表）。此前
+    ``str(body.get("key") or "")`` 静默强制：int ``123`` ->
+    ``"123"``、list ``["Symbol"]`` -> ``"['Symbol']"``，永不
+    命中，符号/引脚链接静默丢失，均无披露；假值 ``0``/
+    ``False``/``[]`` 经 ``or`` 同样落 ``""``。无 JSON 非
+    字符串能强制成上述键名，故畸形只能减链接、不能造链接，
+    本修复纯披露、脏输出不变。现与 Round PL-PQ 同口径：
+    只认字符串原样返回（既有精确比较不变，``" Symbol "``
+    仍不命中）；``None``/缺失视为未设，返回 ``""`` 不计数。
+    在场但非字符串的畸形值（含 ``0``/``False``/``[]``）逐
+    取用 ATTR 记录计数（``malformed_check2_attr_key_inputs``，
+    动态键非零才出现）并回退 ``""``，不猜键名；``""`` 不进
+    属性字典，故畸形记录不覆盖合法同名属性。ATTR 在任何
+    文档类型（乃至 DOCHEAD 之前）都被取用、无 PCB 门，
+    ``key`` 先于各消费者分支的 ``parentId``/``partId``/
+    ``value`` 门读取，故这些门不门控计数；重复记录逐条
+    计数、链接后写覆盖，畸形记录不撤销既有链接。本计数
+    只覆盖原理图加载器，PCB 侧 ATTR ``key`` 读取未在本轮
+    范围内。
+    """
+    if isinstance(value, str):
+        return value
+    if value is None:
+        return ""
+    if stats is not None:
+        stats["malformed_check2_attr_key_inputs"] = \
+            stats.get("malformed_check2_attr_key_inputs", 0) + 1
+    return ""
+
+
 def _load_schematic(path: str | Path,
                     stats: dict[str, int] | None = None
                     ) -> list[_SchematicComponent]:
@@ -309,7 +356,7 @@ def _load_schematic(path: str | Path,
             current_doc_uuid = _as_text(body.get("uuid"))
             continue
         if rec.type == "ATTR":
-            key = str(body.get("key") or "")
+            key = _attr_key(body.get("key"), stats)
             parent = body.get("parentId")
             if parent and key and body.get("value") is not None:
                 attrs.setdefault(str(parent), {})[key] = body["value"]
@@ -798,9 +845,10 @@ def check_pin_mapping(schematic_path: str | Path, pcb_path: str | Path,
                 source_refs.append(reference)
         reference_file = None
 
-    # 畸形输入（rotation/angle/isMirror/PAD num）只计数披露、不猜：
-    # 非零才进 coverage 动态键，基线逐字节不变。PAD num 键由
-    # _pad_num 懒创建，零畸形时不出现。
+    # 畸形输入（rotation/angle/isMirror/PAD num/原理图 ATTR key）
+    # 只计数披露、不猜：非零才进 coverage 动态键，基线逐字节
+    # 不变。PAD num 与 ATTR key 键分别由 _pad_num/_attr_key
+    # 懒创建，零畸形时不出现；原理图文件只加载一次，不双计。
     input_stats = {
         "malformed_rotation_inputs": 0,
         "malformed_mirror_inputs": 0,
@@ -935,7 +983,7 @@ def check_pin_mapping(schematic_path: str | Path, pcb_path: str | Path,
             # 动态键：畸形/缺失参照形态计数，非零才出现（基线逐字节不变）。
             **{key: value for key, value in reference_stats.items()
                if value},
-            # 动态键：畸形输入计数（变换/PAD num），非零才出现
+            # 动态键：畸形输入计数（变换/PAD num/ATTR key），非零才出现
             # （基线逐字节不变）。
             **{key: value for key, value in input_stats.items()
                if value},
