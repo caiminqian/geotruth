@@ -1472,6 +1472,47 @@ def _pad_net_pad_id(value: object,
     return ""
 
 
+def _pad_net_component_id(value: object,
+                          stats: dict[str, int] | None = None) -> str:
+    """``PAD_NET`` head-id 元件 id 段 ``parts[1]`` 严格判定（Round PK）。
+
+    元件 id 段落 ``_PadLink.component_id``，是
+    ``_resolve_pad_link`` 的元件连接键（查不到元件整条链接
+    不解析），且同值还查 ``component_footprints`` 取封装
+    id。此前两处读点各写 ``str(parts[1])`` 静默强制，且
+    无 ``None`` ternary：int ``123`` -> ``"123"`` 可误连
+    id 字面为 ``"123"`` 的元件（并拉其封装图），``None``
+    -> ``"None"`` 可误连 id 字面为 ``"None"`` 的元件，
+    bool/list/dict/float 亦成互异字符串，均无披露。现只认
+    字符串原样返回（含 ``""``，不 strip）；``None`` 视为
+    未设，返回 ``""`` 不计数（与 Round PI/PJ 相邻段同
+    口径；相对改前 ``"None"`` 是已披露的行为变化）。在场
+    但非字符串的畸形段逐取用记录计数
+    （``malformed_check3_padnet_component_id_inputs``）并
+    回退 ``""``，不猜 id；回退的 ``""`` 查不到元件，
+    ``_resolve_pad_link`` 直接返回 ``None``——链接仍进
+    ``pad_links``（取用口径不变），但焊盘 id 连接与按编号
+    回退一并放弃（取舍见 ROUND_PK_REPORT）。只对实际读到
+    本段的记录判定：PAD_NET 分支在 PCB 文档门、head id
+    段数 ``>= 4``、``pad_id`` 非空（Round PJ）三门之后才
+    读本段，畸形/空/``None`` pad_id 使链接在本段被读
+    之前丢弃，故同一记录的畸形元件段不计数——与 PJ 遮蔽
+    号段同方向；pad_id 合法非空时本段与号段 ``parts[2]``
+    （Round PI）各自独立判定、互不遮蔽（本段畸形不丢
+    链接，号段照常读）。本段只求值一次，``component_id``
+    与封装查找共用同一严格值，不双计；重复链接逐条计数
+    （元素去重不撤销取用）。
+    """
+    if isinstance(value, str):
+        return value
+    if value is None:
+        return ""
+    if stats is not None:
+        stats["malformed_check3_padnet_component_id_inputs"] = \
+            stats.get("malformed_check3_padnet_component_id_inputs", 0) + 1
+    return ""
+
+
 def _pad_polygon(center: Point, width: float, height: float,
                  angle_deg: float) -> tuple[Point, ...]:
     """把焊盘外形近似成以中心点旋转 ``angle_deg`` 的矩形（逆时针为正）。"""
@@ -1925,12 +1966,13 @@ def _load_elements(path: str | Path,
             if len(parts) >= 4:
                 pad_id = _pad_net_pad_id(parts[3], stats)
                 if pad_id:
+                    component_id = _pad_net_component_id(parts[1], stats)
                     pad_links.append(_PadLink(
-                        component_id=str(parts[1]),
+                        component_id=component_id,
                         number=_pad_net_number(parts[2], stats),
                         pad_id=pad_id,
                         net=str(body.get("padNet") or ""),
-                        footprint_id=component_footprints.get(str(parts[1])),
+                        footprint_id=component_footprints.get(component_id),
                     ))
             continue
         if kind == "LINE":
