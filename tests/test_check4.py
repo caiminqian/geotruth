@@ -26,6 +26,7 @@ from geotruth.check4 import (
     _parse_step_repeat_params, parse_gerber, _layer_id,
     _parse_drill_text, _aperture_size_mm, parse_pick_and_place,
     _gerber_multi_ring_arc_region_metrics,
+    _component_position, _line_endpoint,
 )
 from geotruth import cli
 from geotruth.report_html import normalize_level
@@ -5361,7 +5362,9 @@ def test_candidate_point_tolerance_pnp_numeric_sites_reject_non_finite():
             "t.gbr",
         )
         points = list(getattr(layer, attr))
-        assert points == [(1e308, 1.0)], (section, points)
+        # Round RR：基点/SR 步距 1e308 入口钳制，整行不记录
+        # （此前基点保留、仅展开 inf 被滤）。
+        assert points == [], (section, points)
         assert not any(
             key.startswith("step_repeat_expanded")
             for key in layer.unreconciled_counts
@@ -5470,19 +5473,20 @@ def test_step_repeat_drawn_region_expansion_reject_non_finite():
         "G04 Track Start*\nG54D13*\nG01X0Y0D02*\nG01X200000Y0D01*\n"
         "G04 Track End*\n"
     )
-    # 偏移本身溢出（2*1e308=inf）：第 3 实例整段不记录，
-    # 第 2 实例（1e308 有限）照常入账；bbox/finding 无 inf。
+    # Round RR：SR 步距 1e308 入口钳制为畸形块，不展开、
+    # 基段保留、实例数不入账（此前第 2 实例 1e308 入账、
+    # 第 3 实例 inf 整段不记录）；RI inf 守卫退为纵深防御。
     layer = parse_gerber(
         head + f"%SRX3Y1I{big}J0*%\n" + track_body + "%SR*%\nM02*\n",
         "t.gbr",
     )
     assert [(seg.start, seg.end) for seg in layer.drawn_track_segments] == [
         ((0.0, 0.0), (2.0, 0.0)),
-        ((1e308, 0.0), (1e308, 0.0)),
     ], layer.drawn_track_segments
-    assert layer.step_repeat_expanded_track_segment_count == 1
-    assert layer.step_repeat_instance_count == 3
-    assert _top_layer_summary(layer)["bbox_mm"] == [0.0, 0.0, 1e308, 0.0]
+    assert layer.step_repeat_expanded_track_segment_count == 0
+    assert layer.step_repeat_instance_count == 0
+    assert layer.unreconciled_counts["step_repeat_malformed_blocks"] == 1
+    assert _top_layer_summary(layer)["bbox_mm"] == [0.0, 0.0, 2.0, 0.0]
     model = PcbModel(
         path="probe.epcb2", components={}, pads=[], holes=[],
         lines=[TrackSource("1", "N1", (0.0, 0.0), (2.0, 0.0), 0.254)],
@@ -5492,7 +5496,7 @@ def test_step_repeat_drawn_region_expansion_reject_non_finite():
     )
     assert findings == [], findings
     assert notes["extra_count"] == 0, notes
-    # 单端点溢出（start inf、end 有限）整段不记录。
+    # 单端点超界（start 1e308）整行不记录、段不成立。
     layer = parse_gerber(
         head + f"%SRX2Y1I{big}J0*%\n"
         "G04 Track Start*\nG54D13*\n"
@@ -5500,13 +5504,11 @@ def test_step_repeat_drawn_region_expansion_reject_non_finite():
         "G04 Track End*\n%SR*%\nM02*\n",
         "t.gbr",
     )
-    assert [(seg.start, seg.end) for seg in layer.drawn_track_segments] == [
-        ((1e308, 1.0), (1.0, 1.0))
-    ], layer.drawn_track_segments
+    assert list(layer.drawn_track_segments) == [], layer.drawn_track_segments
     assert layer.step_repeat_expanded_track_segment_count == 0
     assert "step_repeat_expanded_track_segments" not in (
         layer.unreconciled_counts)
-    # 同实例混合：有限段保留、溢出段丢弃，逐段判。
+    # 同实例混合：有限段保留、超界段丢弃，逐段判。
     layer = parse_gerber(
         head + f"%SRX2Y1I{big}J0*%\n"
         "G04 Track Start*\nG54D13*\nG01X0Y0D02*\nG01X200000Y0D01*\n"
@@ -5516,10 +5518,8 @@ def test_step_repeat_drawn_region_expansion_reject_non_finite():
     )
     assert [(seg.start, seg.end) for seg in layer.drawn_track_segments] == [
         ((0.0, 0.0), (2.0, 0.0)),
-        ((1e308, 0.0), (1e308, 1.0)),
-        ((1e308, 0.0), (1e308, 0.0)),
     ], layer.drawn_track_segments
-    assert layer.step_repeat_expanded_track_segment_count == 1
+    assert layer.step_repeat_expanded_track_segment_count == 0
     # 弧段同口径；center_offset 为相对圆心、原样保留 pin。
     layer = parse_gerber(
         head + f"%SRX3Y1I{big}J0*%\n"
@@ -5527,12 +5527,12 @@ def test_step_repeat_drawn_region_expansion_reject_non_finite():
         "G03X200000Y0I100000J0D01*\nG04 Track End*\n%SR*%\nM02*\n",
         "t.gbr",
     )
-    assert len(layer.drawn_track_segments) == 2
+    assert len(layer.drawn_track_segments) == 1
     assert all(
         seg.arc and seg.center_offset == (1.0, 0.0)
         for seg in layer.drawn_track_segments
     ), layer.drawn_track_segments
-    assert layer.step_repeat_expanded_track_segment_count == 1
+    assert layer.step_repeat_expanded_track_segment_count == 0
     # 正常 drawn 展开不受影响。
     layer = parse_gerber(
         head + "%SRX2Y1I300000J0*%\n" + track_body + "%SR*%\nM02*\n",
@@ -5548,16 +5548,15 @@ def test_step_repeat_drawn_region_expansion_reject_non_finite():
         "G36*\nG01X0Y0D02*\nG01X500000Y0D01*\nG01X500000Y500000D01*\n"
         "G01X0Y500000D01*\nG01X0Y0D01*\nG37*\n"
     )
-    # region 偏移溢出：整 region 不记录，region_count 与展开
-    # 计数随实际入账（2 而非 3），pour 计数无 inf 环。
+    # region SR 步距超界：畸形块不展开，基环保留入账 1。
     layer = parse_gerber(
         head + f"%SRX3Y1I{big}J0*%\n" + ring + "%SR*%\nM02*\n",
         "t.gbr",
     )
-    assert len(layer.regions) == 2, layer.regions
-    assert layer.region_count == 2
-    assert layer.step_repeat_expanded_region_count == 1
-    assert layer.step_repeat_instance_count == 3
+    assert len(layer.regions) == 1, layer.regions
+    assert layer.region_count == 1
+    assert layer.step_repeat_expanded_region_count == 0
+    assert layer.step_repeat_instance_count == 0
     pour = PcbModel(
         path="probe.epcb2", components={}, pads=[], holes=[],
         pours=[PourSource(
@@ -5566,10 +5565,10 @@ def test_step_repeat_drawn_region_expansion_reject_non_finite():
     notes = _match_pour_regions(
         pour, [(layer, "1", "TOP:Top Layer")], 0.01
     )
-    assert notes["gerber_region_count"] == 2, notes
-    assert notes["matched_count"] == 1, notes
-    # 环点部分溢出（部分 inf、部分有限）整 region 不记录，
-    # 不保留残环。
+    # 基环与源浇铜精确匹配、零差零披露，notes 为 None。
+    assert notes is None, notes
+    # 环点部分超界：超界行整行不记录，有效轴 modal 照常
+    # 更新（RF 口径），残环按 modal 点入账 1（既有口径）。
     big_ring = (
         f"G36*\nG01X{big}Y0D02*\nG01X{big}Y500000D01*\n"
         "G01X0Y500000D01*\nG01X0Y0D01*\n"
@@ -5582,16 +5581,16 @@ def test_step_repeat_drawn_region_expansion_reject_non_finite():
     assert len(layer.regions) == 1, layer.regions
     assert layer.region_count == 1
     assert layer.step_repeat_expanded_region_count == 0
-    # 同实例混合 region：有限环保留、溢出环丢弃，逐个判。
+    # 同实例混合 region：有限环与残环各入账 1，不展开。
     layer = parse_gerber(
         head + f"%SRX2Y1I{big}J0*%\n" + ring + big_ring + "%SR*%\nM02*\n",
         "t.gbr",
     )
-    assert len(layer.regions) == 3, layer.regions
-    assert layer.region_count == 3
-    assert layer.step_repeat_expanded_region_count == 1
+    assert len(layer.regions) == 2, layer.regions
+    assert layer.region_count == 2
+    assert layer.step_repeat_expanded_region_count == 0
     # 正常 region 展开不受影响；clear region 不展开 pin
-    # （溢出步距下亦无 inf clear 环、未展开计数不变）。
+    # （超界步距畸形块下 clear 环保留、未展开计数不增）。
     layer = parse_gerber(
         head + "%SRX2Y2I1000000J1000000*%\n" + ring + "%SR*%\nM02*\n",
         "t.gbr",
@@ -5606,15 +5605,15 @@ def test_step_repeat_drawn_region_expansion_reject_non_finite():
     )
     assert len(layer.clear_regions) == 1
     assert layer.region_count == 1
-    assert layer.step_repeat_unexpanded_clear_primitive_count == 1
-    # RH 已守卫两路对偏移本身溢出同样有效 pin。
+    assert layer.step_repeat_unexpanded_clear_primitive_count == 0
+    # RH 两路对超界步距同口径：基点保留、不展开。
     for section, attr in (("Pad", "pad_endpoints"), ("Via", "via_points")):
         layer = parse_gerber(
             head + f"G04 {section} Start*\n%SRX3Y1I{big}J0*%\n"
             "X0Y100000D03*\n%SR*%\nM02*\n",
             "t.gbr",
         )
-        assert list(getattr(layer, attr)) == [(0.0, 1.0), (1e308, 1.0)], (
+        assert list(getattr(layer, attr)) == [(0.0, 1.0)], (
             section, getattr(layer, attr))
 
 
@@ -5819,6 +5818,27 @@ def test_rq_repeated_axis_and_incomplete_exponent_degrade_whole():
         "X0Y0D02*\nG02X100000Y0I1eJ0D01*\nM02*\n", "t.gbr")
     assert [seg.center_offset for seg in layer.drawn_track_segments] \
         == [None]
+
+
+def test_rr_check4_huge_finite_coordinate_bound_clamp():
+    # Round RR（step 89）：check4 源几何 wrapper 与文本坐标
+    # 站点同阈值 1e9 钳制；改前 1e308 原样进几何。含界合法，
+    # 超界计数回退/沿用既有降级，不猜坐标。
+    stats = {}
+    assert _pad_center(1e9, stats) == 1e9
+    assert _pad_center(1e308, stats) == 0.0
+    assert _component_position(-1e308, stats) == 0.0
+    assert _line_endpoint(1e308, stats) == 0.0
+    assert stats == {"malformed_check4_pad_center_inputs": 1,
+                     "malformed_check4_position_inputs": 1,
+                     "malformed_check4_line_endpoint_inputs": 1}, stats
+    assert _decode_axis("1000000000.0", 6) == 1e9
+    assert _decode_axis("1e308", 6) is None
+    assert _parse_length_mm("5mm") == 5.0
+    assert _parse_length_mm("1e308mm") is None
+    points = _parse_drill_text(
+        "METRIC\nT1C1e308\nT1\nX1e308Y2\nX3Y4\n", "x")
+    assert [(p.x, p.y, p.diameter) for p in points] == [(3.0, 4.0, None)]
 
 
 if __name__ == "__main__":
