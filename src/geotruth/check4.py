@@ -2605,10 +2605,12 @@ def parse_gerber(text: str, path: str) -> GerberLayer:
                                     offset_x = repeat_x * step_i
                                     offset_y = repeat_y * step_j
                                     # 有限基点/步距展开仍可溢出 inf
-                                    # （1e308+1e308，Round RH）：非有限
-                                    # 展开端点/via 点整点不记录，不猜
+                                    # （1e308+1e308，或偏移本身
+                                    # 2*1e308，Round RH/RI）：非有限
+                                    # 展开端点/via 点整点、drawn 段
+                                    # 整段、region 整环不记录，不猜
                                     # 坐标（同 RF/RG 口径），计数随
-                                    # 实际入账点数。
+                                    # 实际入账数。
                                     step_repeat_expanded_endpoints.extend(
                                         point
                                         for point in (
@@ -2659,6 +2661,24 @@ def parse_gerber(text: str, path: str) -> GerberLayer:
                                             ),
                                         )
                                         for seg in base_drawn
+                                        # 任一端点展开溢出 inf/nan
+                                        # 时整段不记录（Round RI）：
+                                        # inf 段否则进 track 匹配、
+                                        # EXTRA finding 与 bbox。
+                                        # center_offset 为相对圆心、
+                                        # 不随平移溢出，原样保留。
+                                        if math.isfinite(
+                                            seg.start[0] + offset_x
+                                        )
+                                        and math.isfinite(
+                                            seg.start[1] + offset_y
+                                        )
+                                        and math.isfinite(
+                                            seg.end[0] + offset_x
+                                        )
+                                        and math.isfinite(
+                                            seg.end[1] + offset_y
+                                        )
                                     ]
                                     drawn_track_segments.extend(
                                         expanded_drawn
@@ -2671,7 +2691,13 @@ def parse_gerber(text: str, path: str) -> GerberLayer:
                                     # 为相对圆心、原样保留，面积/
                                     # 周长不变、质心精确平移；
                                     # arc/unclosed 标记保留，复制
-                                    # 后仍按既有降级口径披露。
+                                    # 后仍按既有降级口径披露。任一
+                                    # 环点展开溢出 inf/nan 时整
+                                    # region 不记录（Round RI）：
+                                    # inf 环否则进 pour 匹配与
+                                    # region 计数；不保留残环
+                                    # 猜几何。region_count 与展开
+                                    # 计数随实际入账数。
                                     expanded_regions = [
                                         GerberRegion(
                                             rings=tuple(
@@ -2694,6 +2720,16 @@ def parse_gerber(text: str, path: str) -> GerberLayer:
                                             unclosed=region.unclosed,
                                         )
                                         for region in base_regions
+                                        if all(
+                                            math.isfinite(
+                                                point[0] + offset_x
+                                            )
+                                            and math.isfinite(
+                                                point[1] + offset_y
+                                            )
+                                            for ring in region.rings
+                                            for point in ring
+                                        )
                                     ]
                                     regions.extend(expanded_regions)
                                     region_count += len(
