@@ -1627,7 +1627,9 @@ def test_malformed_via_center_and_diameter_counted_not_guessed():
     for bad in ("1000", True, "junk", float("nan")):
         stats = _fresh_stats()
         lines = mutate_vias(center=bad)
-        assert _geometry_signature(_write_tmp(lines), stats) == center_zero
+        # Round RU：中心畸形整 via 跳过（同直径畸形几何），
+        # 非回退零中心保留。
+        assert _geometry_signature(_write_tmp(lines), stats) == diameter_zero
         # 仅 1 条带 netName 的 VIA × centerX/centerY 两字段 = 2。
         assert stats["malformed_via_center_inputs"] == 2, (bad, stats)
         assert "malformed_via_diameter_inputs" not in stats, (bad, stats)
@@ -6152,7 +6154,8 @@ def test_rn_check3_float_sites_overflow_and_overlong_strings():
     _geometry_signature(_write_tmp(lines), stats)
     assert stats["malformed_line_endpoint_inputs"] == 7, stats
     # VIA：直径超大 int 回退 0 后该 VIA 跳过（同垃圾直径口径）；
-    # centerX 回退 0 保留。fixture 仅 1 条 netted VIA。
+    # centerX 超大 int 整 via 跳过（Round RU，非回退 0 保留）。
+    # fixture 仅 1 条 netted VIA。
     stats = _fresh_stats()
     hits, lines = mutate(("VIA",), "viaDiameter", huge, netted=True)
     assert hits == 1, hits
@@ -6161,7 +6164,8 @@ def test_rn_check3_float_sites_overflow_and_overlong_strings():
     assert stats["malformed_via_diameter_inputs"] == 1, stats
     stats = _fresh_stats()
     hits, lines = mutate(("VIA",), "centerX", huge, netted=True)
-    _geometry_signature(_write_tmp(lines), stats)
+    assert len(_geometry_signature(_write_tmp(lines), stats)) == \
+        len(baseline) - 1
     assert stats["malformed_via_center_inputs"] == 1, stats
     # 合成记录：POUR layerId 超大 int 被铜层门丢弃仍计数；
     # path token 超大 int 回退 0 计数 1；LAYER body layerId
@@ -6366,6 +6370,54 @@ def test_rt_malformed_pad_center_skips_pad_template_shared():
     assert stats == {"malformed_pad_center_inputs": 5}, stats
 
 
+def test_ru_malformed_via_center_skips_via():
+    # Round RU（step 92）：VIA 中心回退 0.0 搬原点合成量化——
+    # 改前双过孔合成（A 网 (1000,1000)、B 网原点，直径 40）
+    # A 中心畸形（junk/1e308）几何同合法零中心，造 1 条假
+    # FOREIGN_NET_SHORT；仅 centerX 畸形搬到 (0,1000)。
+    # 现已计数畸形/超界整 via 跳过：假 SHORT 消除、计数逐
+    # 坐标不变；None 未设仍回退 0.0 不计数（既有口径）。
+    from geotruth import cli
+
+    def synth(cx, cy):
+        records = [
+            ({"type": "DOCHEAD"}, {"docType": "PCB"}),
+            ({"type": "LAYER"}, {"layerId": 1, "layerType": "TOP"}),
+            ({"type": "VIA", "id": "v1"},
+             {"netName": "A", "centerX": cx, "centerY": cy,
+              "viaDiameter": 40}),
+            ({"type": "VIA", "id": "v2"},
+             {"netName": "B", "centerX": 0, "centerY": 0,
+              "viaDiameter": 40}),
+        ]
+        return _write_tmp([_join(h, b) for h, b in records])
+
+    assert check_spacing(synth(1000, 1000)) == []
+    for cx, cy, count in (("junk", 1e308, 2), ("junk", 1000, 1),
+                          (1000, float("inf"), 1)):
+        stats = _fresh_stats()
+        path = synth(cx, cy)
+        els = load_elements(path, stats)
+        assert [(e.center, e.net) for e in els] == [((0.0, 0.0), "B")]
+        assert stats["malformed_via_center_inputs"] == count, stats
+        assert check_spacing(path) == []
+        out = cli.check3(str(path))
+        assert out["malformed_via_center_inputs"] == count, out
+        assert out["findings"] == [], out
+    # None 未设：回退 0.0 不计数（几何同合法零中心）。
+    stats = _fresh_stats()
+    assert len(load_elements(synth(None, None), stats)) == 2
+    assert "malformed_via_center_inputs" not in stats, stats
+    # helper 直调：None 未设 0.0 不计数；含界合法；畸形/超界 None。
+    stats = {}
+    assert check3_mod._via_center(None, stats) == 0.0
+    assert check3_mod._via_center(1e9, stats) == 1e9
+    assert stats == {}, stats
+    for bad in ("1000", True, float("nan"), 10 ** 400, -1e308):
+        assert check3_mod._via_center(bad, stats) is None, bad
+    assert stats == {"malformed_via_center_inputs": 5}, stats
+
+
 if __name__ == "__main__":
     test_clean_fixture_has_no_foreign_net_short()
     test_clean_fixture_models_expected_elements()
@@ -6426,4 +6478,5 @@ if __name__ == "__main__":
     test_rr_angle_bound_prevents_double_angle_overflow()
     test_rs_malformed_component_position_skips_device()
     test_rt_malformed_pad_center_skips_pad_template_shared()
-    print("59 check3 tests passed")
+    test_ru_malformed_via_center_skips_via()
+    print("60 check3 tests passed")
