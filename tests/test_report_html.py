@@ -457,6 +457,130 @@ def test_cli_usage_lists_report():
         assert "geotruth report <file.epcb2> -o out.html" in err.getvalue()
 
 
+def _write_board_records(directory: Path, recs) -> Path:
+    lines = []
+    for head, body in recs:
+        lines.append(json.dumps(head, ensure_ascii=False) + "||" +
+                     json.dumps(body, ensure_ascii=False) + "|")
+    path = directory / "probe.epcb2"
+    path.write_text("\n".join(lines), encoding="utf-8")
+    return path
+
+
+def test_qy_board_numeric_inputs_counted_not_guessed():
+    # Round QY：report_html collect_board 三处 try 内 float() 站点
+    # （LAYER/POLY layerId、LINE width）严格有限判定：有限数字与
+    # 数字字符串合法接受；bool/缺失/None/容器/非数字串/NaN/inf/
+    # 溢出大整数计数披露并回退或跳过；空 body 墓碑跳过不计数。
+    layer_key = "malformed_report_layer_id_inputs"
+    width_key = "malformed_report_line_width_inputs"
+    doc = ({"type": "DOCHEAD"}, {"docType": "PCB"})
+
+    def collect(recs):
+        with _tempdir() as tmp:
+            path = _write_board_records(tmp, recs)
+            st = {}
+            board = collect_board(path, elements=[], stats=st)
+            return board, st
+
+    # 合法输入：int/float/数字字符串保持接受，不计数。
+    board, st = collect(
+        [doc] +
+        [({"type": "LAYER", "id": f"L{i}"}, body) for i, body in enumerate([
+            {"layerId": 3, "layerName": "Three"},
+            {"layerId": 4.9, "layerName": "Four"},
+            {"layerId": "5", "layerName": "Five"},
+            {"layerId": "6.7", "layerName": "Six"},
+        ])] +
+        [({"type": "LINE", "id": "w1"}, {"width": 10}),
+         ({"type": "LINE", "id": "w2"}, {"width": "2.5"}),
+         ({"type": "LINE", "id": "w3"}, {"width": 3.5})] +
+        [({"type": "POLY", "id": "p1"},
+          {"layerId": 11, "path": [0, 0, "L", 0, 10, 10, 10, 10, 0, 0, 0],
+           "polyType": "BOARD_OUTLINE"}),
+         ({"type": "POLY", "id": "p2"},
+          {"layerId": "11", "path": [0, 0, "L", 0, 20, 20, 20, 20, 0, 0, 0],
+           "polyType": "BOARD_OUTLINE"})])
+    assert board["layer_names"][3] == "Three"
+    assert board["layer_names"][6] == "Six"
+    assert board["line_widths"] == {"w1": 10.0, "w2": 2.5, "w3": 3.5}
+    assert board["outline"] is not None
+    assert st == {}, st
+
+    # 空 body 墓碑：跳过不计数（LAYER/LINE/POLY）。
+    board, st = collect([
+        doc,
+        ({"type": "LAYER", "id": "x"}, {}),
+        ({"type": "LINE", "id": "w1"}, {}),
+        ({"type": "POLY", "id": "p1"}, {}),
+    ])
+    assert board["layer_names"] == {} and board["line_widths"] == {}
+    assert board["outline"] is None and st == {}, (board, st)
+
+    # 畸形 layerId：LAYER/POLY 均计数一次并跳过。
+    bad_nums = [None, True, False, [], {}, "abc", "", "nan", "inf",
+                "-inf", 10 ** 400]
+    for bad in bad_nums:
+        board, st = collect([doc,
+            ({"type": "LAYER", "id": "L1"},
+             {"layerId": bad, "layerName": "Bad"})])
+        assert board["layer_names"] == {}, (bad, board["layer_names"])
+        assert st == {layer_key: 1}, (bad, st)
+
+        board, st = collect([doc,
+            ({"type": "POLY", "id": "p1"},
+             {"layerId": bad, "path": [0, 0, "L", 0, 10, 10, 10, 10, 0, 0, 0],
+              "polyType": "BOARD_OUTLINE"})])
+        assert board["outline"] is None, (bad, board["outline"])
+        assert st == {layer_key: 1}, (bad, st)
+
+    # 非空 body 但缺失 layerId / width：计入畸形（与 QX 缺失坐标一致）。
+    board, st = collect([doc,
+        ({"type": "LAYER", "id": "L1"}, {"layerName": "NoId"}),
+        ({"type": "POLY", "id": "p1"},
+         {"path": [0, 0, "L", 0, 10, 10, 10, 10, 0, 0, 0],
+          "polyType": "BOARD_OUTLINE"})])
+    assert board["layer_names"] == {} and board["outline"] is None
+    assert st == {layer_key: 2}, st
+
+    # 畸形 width：LINE 计数一次，回退 0.0（不入 line_widths）。
+    for bad in bad_nums:
+        board, st = collect([doc,
+            ({"type": "LINE", "id": "w1"}, {"width": bad})])
+        assert board["line_widths"] == {}, (bad, board["line_widths"])
+        assert st == {width_key: 1}, (bad, st)
+    board, st = collect([doc, ({"type": "LINE", "id": "w1"}, {"other": 1})])
+    assert board["line_widths"] == {} and st == {width_key: 1}, st
+
+    # 多条混合逐条计数，合法记录保留；stats 缺省不抛错。
+    recs = [
+        doc,
+        ({"type": "LAYER", "id": "L1"}, {"layerId": 1, "layerName": "Ok"}),
+        ({"type": "LAYER", "id": "L2"}, {"layerId": True}),
+        ({"type": "LINE", "id": "w1"}, {"width": "inf"}),
+        ({"type": "LINE", "id": "w2"}, {"width": 5}),
+        ({"type": "POLY", "id": "p1"},
+         {"layerId": 10 ** 400, "polyType": "BOARD_OUTLINE"}),
+    ]
+    board, st = collect(recs)
+    assert board["layer_names"] == {1: "Ok"}
+    assert board["line_widths"] == {"w2": 5.0}
+    assert st == {layer_key: 2, width_key: 1}, st
+    with _tempdir() as tmp:
+        path = _write_board_records(tmp, recs)
+        board = collect_board(path, elements=[])
+        assert board["line_widths"] == {"w2": 5.0}
+
+    # build_report 管线：零畸形不出现动态键；非零才带计数键。
+    result, _ = build_report(DEMO)
+    assert layer_key not in result and width_key not in result
+    with _tempdir() as tmp:
+        path = _write_board_records(tmp, recs)
+        bad_result, _ = build_report(path)
+        assert bad_result.get(layer_key) == 2, bad_result.keys()
+        assert bad_result.get(width_key) == 1, bad_result.keys()
+
+
 if __name__ == "__main__":
     import traceback
 
