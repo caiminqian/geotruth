@@ -317,13 +317,17 @@ def _line_group(value: object,
 
 
 def _line_endpoint_coordinate(value: object) -> float | None:
-    """LINE 端点坐标严格判定（Round QT，与 check2 Round QS 同口径）。
+    """LINE 端点 / PIN / COMPONENT 坐标严格判定（Round QT/QW，与 check2 Round QS 同口径）。
 
     合法：有限 JSON 数字（int/float，排除 bool）与可 ``float()``
     解析为有限数的字符串（数字字符串为既有合法接受行为，保持不变）。
     缺失/``None``/bool/list/dict/非数字串/NaN/inf/溢出大整数返回
     ``None``，由 LINE 分支整条跳过并计数一次
-    ``malformed_check1_line_endpoint_inputs``。
+    ``malformed_check1_line_endpoint_inputs``；PIN/COMPONENT 坐标
+    （Round QW）复用同一判定，整条记录跳过并逐记录计数
+    ``malformed_check1_pin_coordinate_inputs`` /
+    ``malformed_check1_component_coordinate_inputs``（空 body 墓碑
+    跳过不计数）。
     """
     if isinstance(value, bool):
         return None
@@ -413,19 +417,44 @@ def _load(path: str | Path,
             if pid and key and b.get("value") is not None:
                 attrs.setdefault(pid, {})[key] = b["value"]
         elif rec.type == "PIN":
-            if "x" in b and "y" in b:
-                part_id = _pin_part_id(b.get("partId"), stats)
-                if part_id:
-                    pin_templates.setdefault(part_id, []).append(
-                        (float(b["x"]), float(b["y"])))
+            if not b:
+                # 空 body 是删除墓碑：跳过不计数（Round QW）。
+                continue
+            # x/y 严格有限判定先于 partId 读取（Round QW，镜像
+            # QT/QV）：缺失/None/bool/容器/非数字串/NaN/inf/溢出
+            # 大整数整条跳过并逐记录计数一次。
+            x = _line_endpoint_coordinate(b.get("x"))
+            y = _line_endpoint_coordinate(b.get("y"))
+            if x is None or y is None:
+                if stats is not None:
+                    stats["malformed_check1_pin_coordinate_inputs"] = \
+                        stats.get(
+                            "malformed_check1_pin_coordinate_inputs", 0) + 1
+                continue
+            part_id = _pin_part_id(b.get("partId"), stats)
+            if part_id:
+                pin_templates.setdefault(part_id, []).append((x, y))
         elif rec.type == "COMPONENT":
             # ATTR 与 COMPONENT 在文件中的先后不保证，实例化推迟到读完后
-            if "x" in b and "y" in b:
-                part_id = _component_part_id(b.get("partId"), stats)
-                if part_id:
-                    head_id = _component_head_id(
-                        rec.head.get("id"), stats)
-                    raw_components.append((head_id, part_id, b))
+            if not b:
+                # 空 body 是删除墓碑：跳过不计数（Round QW）。
+                continue
+            # x/y 严格有限判定先于 partId/head id 读取（Round QW，
+            # 镜像 QT/QV）：畸形整条跳过并逐记录计数一次。
+            x = _line_endpoint_coordinate(b.get("x"))
+            y = _line_endpoint_coordinate(b.get("y"))
+            if x is None or y is None:
+                if stats is not None:
+                    stats["malformed_check1_component_coordinate_inputs"] = \
+                        stats.get(
+                            "malformed_check1_component_coordinate_inputs",
+                            0) + 1
+                continue
+            part_id = _component_part_id(b.get("partId"), stats)
+            if part_id:
+                head_id = _component_head_id(
+                    rec.head.get("id"), stats)
+                raw_components.append((head_id, part_id, x, y, b))
         elif rec.type == "LINE":
             wire_id = _line_group(b.get("lineGroup"), stats)
             start_x = _line_endpoint_coordinate(b.get("startX"))
@@ -445,12 +474,12 @@ def _load(path: str | Path,
                 b=(end_x, end_y),
             ))
     instances: list[_Instance] = []
-    for inst_id, part_id, b in raw_components:
+    for inst_id, part_id, x, y, b in raw_components:
         a = attrs.get(inst_id, {})
         instances.append(_Instance(
             inst_id=inst_id,
             part_id=part_id,
-            x=float(b["x"]), y=float(b["y"]),
+            x=x, y=y,
             rotation=_transform_angle(b.get("rotation", 0.0), stats),
             mirror=_transform_mirror(b.get("isMirror", False), stats),
             designator=_designator(a.get("Designator"), stats),
