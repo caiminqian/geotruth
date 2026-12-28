@@ -1164,6 +1164,17 @@ def test_ro_extract_float_sites_overflow_and_overlong_strings():
     json.dumps(scanned)
 
 
+def test_rp_coordinate_bound_entry_clamp():
+    # Round RP（step 87，RO 选项 (a)）：超大有限坐标入口钳制。
+    # 改前 1e308 被接受，_transform 相加溢出 inf 进 JSON、
+    # 叉积 inf-inf=nan 使 point_on_segment 误判附着（合成证明）。
+    f = check1_mod._line_endpoint_coordinate
+    assert f(1e9) == 1e9 and f(-1e9) == -1e9  # 边界含界合法
+    assert f("1e9") == 1e9
+    for bad in (1e9 + 1, -(1e9 + 1), 1e308, -1e308, "1e308"):
+        assert f(bad) is None, bad
+
+
 if __name__ == "__main__":
     test_good_fixture_zero_findings()
     test_missing_vcc_stub_flag_unattached()
@@ -1189,4 +1200,5 @@ if __name__ == "__main__":
     test_qx_placement_coordinate_inputs_counted_not_guessed()
     test_rl_check1_float_sites_overflow_and_overlong_strings()
     test_ro_extract_float_sites_overflow_and_overlong_strings()
-    print("24 check1 tests passed")
+    test_rp_coordinate_bound_entry_clamp()
+    print("25 check1 tests passed")
