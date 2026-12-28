@@ -803,7 +803,12 @@ def _parse_length_mm(value: object) -> float | None:
     match = re.search(r"[-+]?(?:\d+(?:\.\d*)?|\.\d+)", text.replace(",", "."))
     if not match:
         return None
-    number = float(match.group(0))
+    try:
+        number = float(match.group(0))
+    except OverflowError:
+        return None
+    if not math.isfinite(number):
+        return None
     tail = text[match.end():].lower()
     if "mil" in tail:
         return number * 0.0254
@@ -1650,11 +1655,9 @@ def _parse_source_pour_ring(raw: object) -> tuple[Point, ...] | None:
             index += 1
             continue
         if (
-            not isinstance(token, (int, float))
-            or isinstance(token, bool)
+            not _is_number(token)
             or index + 1 >= len(tokens)
-            or not isinstance(tokens[index + 1], (int, float))
-            or isinstance(tokens[index + 1], bool)
+            or not _is_number(tokens[index + 1])
         ):
             return None
         points.append(
@@ -1687,11 +1690,12 @@ def _count_source_arc_segments(raw: object) -> int:
 
 
 def _is_number(token: object) -> bool:
-    return (
-        isinstance(token, (int, float))
-        and not isinstance(token, bool)
-        and math.isfinite(float(token))
-    )
+    if not isinstance(token, (int, float)) or isinstance(token, bool):
+        return False
+    try:
+        return math.isfinite(float(token))
+    except OverflowError:
+        return False
 
 
 def _arc_segment_correction(
