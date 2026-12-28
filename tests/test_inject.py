@@ -482,6 +482,150 @@ def test_package_drift_cases_copy_full_package_and_mutate_one_file():
         _cleanup([workspace])
 
 
+_QZ_FIELD_SHAPES = [
+    ("bool", True),
+    ("none", None),
+    ("non_numeric_str", "abc"),
+    ("nan_str", "NaN"),
+    ("inf_str", "inf"),
+    ("neg_inf_str", "-inf"),
+    ("nan_float", float("nan")),
+    ("inf_float", float("inf")),
+    ("huge_int", 10**400),
+    ("list", []),
+    ("dict", {}),
+]
+
+
+def _synthetic_line(record_id: str, record_type: str, body: dict) -> str:
+    return inject._join_record_line(
+        {"id": record_id, "type": record_type}, body)
+
+
+def _expect_field_value_error(function, field: str) -> None:
+    try:
+        function()
+    except ValueError as exc:
+        assert field in str(exc), (field, str(exc))
+    else:
+        raise AssertionError(f"expected ValueError naming {field}")
+
+
+def test_qz_finite_number_accepts_only_finite_numbers():
+    for value in (0, 3, -7, 4.9, "5.5", " 6 "):
+        assert inject._finite_number(value, "probe") == float(value)
+    assert inject._finite_number("4.9", "layerId") == 4.9
+    for name, value in _QZ_FIELD_SHAPES:
+        _expect_field_value_error(
+            lambda value=value, name=name:
+                inject._finite_number(value, f"field_{name}"),
+            f"field_{name}")
+
+
+def test_qz_line_record_numeric_inputs_reject_malformed():
+    valid_lines = [
+        _synthetic_line("1", "LINE", {
+            "netName": "N", "layerId": "6.7",
+            "startX": "5.5", "startY": 0, "endX": -3.0, "endY": "2"}),
+        _synthetic_line("2", "LINE", {
+            "netName": "M", "layerId": 1,
+            "startX": 0, "startY": 0, "endX": 5, "endY": 0}),
+        _synthetic_line("3", "LINE", {}),
+    ]
+    records = inject._line_record_objects(valid_lines)
+    assert len(records) == 2
+    assert records[0]["start"] == [5.5, 0.0]
+    assert records[0]["end"] == [-3.0, 2.0]
+    assert records[0]["layer"] == 6
+    for field in ("startX", "startY", "endX", "endY", "layerId"):
+        base = {"netName": "N", "layerId": 1,
+                "startX": 0, "startY": 0, "endX": 5, "endY": 0}
+        good_other = _synthetic_line("2", "LINE", {
+            "netName": "M", "layerId": 1,
+            "startX": 0, "startY": 0, "endX": 5, "endY": 0})
+        missing_body = dict(base)
+        missing_body.pop(field)
+        missing_lines = [
+            _synthetic_line("1", "LINE", missing_body), good_other]
+        _expect_field_value_error(
+            lambda lines=missing_lines: inject._line_record_objects(lines),
+            field)
+        for name, value in _QZ_FIELD_SHAPES:
+            bad_body = dict(base, **{field: value})
+            bad_lines = [_synthetic_line("1", "LINE", bad_body), good_other]
+            _expect_field_value_error(
+                lambda lines=bad_lines: inject._line_record_objects(lines),
+                field)
+
+
+def test_qz_via_record_numeric_inputs_reject_malformed():
+    valid_lines = [
+        _synthetic_line("1", "VIA", {
+            "holeDiameter": "10", "centerX": "2.5", "centerY": 3}),
+        _synthetic_line("2", "VIA", {}),
+        _synthetic_line("3", "VIA", {
+            "holeDiameter": 0, "centerX": 0, "centerY": 0}),
+    ]
+    records = inject._via_records(valid_lines)
+    assert len(records) == 1
+    assert records[0]["center"] == [2.5, 3.0]
+    base = {"holeDiameter": 10, "centerX": 0, "centerY": 0}
+    for field in ("holeDiameter", "centerX", "centerY"):
+        missing_body = dict(base)
+        missing_body.pop(field)
+        _expect_field_value_error(
+            lambda body=missing_body:
+                inject._via_records([_synthetic_line("1", "VIA", body)]),
+            field)
+        for name, value in _QZ_FIELD_SHAPES:
+            bad_body = dict(base, **{field: value})
+            _expect_field_value_error(
+                lambda body=bad_body:
+                    inject._via_records([_synthetic_line("1", "VIA", body)]),
+                field)
+
+
+def test_qz_open_circuit_endpoint_inputs_reject_malformed():
+    workspace = _workspace()
+    try:
+        valid_bodies = {
+            inject.DEMO_LINE_IDS["vcc_stub"]: {
+                "startX": "1.5", "startY": 2, "endX": 3, "endY": 4},
+            inject.DEMO_LINE_IDS["main_wire"]: {
+                "startX": 320, "startY": 300, "endX": 320, "endY": 300},
+            inject.DEMO_LINE_IDS["gnd_stub"]: {
+                "startX": 520, "startY": 300, "endX": 520, "endY": 300},
+        }
+        lines = [_synthetic_line(line_id, "LINE", body)
+                 for line_id, body in valid_bodies.items()]
+        assert len(inject._inject_open_circuit(workspace, lines)) == 5
+        for field in ("startX", "startY", "endX", "endY"):
+            missing = dict(valid_bodies[inject.DEMO_LINE_IDS["vcc_stub"]])
+            missing.pop(field)
+            missing_lines = [_synthetic_line(
+                inject.DEMO_LINE_IDS["vcc_stub"], "LINE", missing)] + lines[1:]
+            _expect_field_value_error(
+                lambda ls=missing_lines:
+                    inject._inject_open_circuit(workspace, ls),
+                field)
+            for name, value in _QZ_FIELD_SHAPES:
+                bad = dict(valid_bodies[inject.DEMO_LINE_IDS["vcc_stub"]],
+                           **{field: value})
+                bad_lines = [_synthetic_line(
+                    inject.DEMO_LINE_IDS["vcc_stub"], "LINE", bad)] + lines[1:]
+                _expect_field_value_error(
+                    lambda ls=bad_lines:
+                        inject._inject_open_circuit(workspace, ls),
+                    field)
+        empty_lines = [_synthetic_line(
+            inject.DEMO_LINE_IDS["vcc_stub"], "LINE", {})] + lines[1:]
+        _expect_field_value_error(
+            lambda: inject._inject_open_circuit(workspace, empty_lines),
+            "startX")
+    finally:
+        _cleanup([workspace])
+
+
 if __name__ == "__main__":
     import traceback
 
