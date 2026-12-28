@@ -22,7 +22,8 @@ from geotruth.check4 import (
     check_production, load_pcb, DEFAULT_TOLERANCE_MM,
     GerberLayer, _float, _is_copper_source_layer, _map_copper_layer,
     _parse_length_mm, _parse_source_pour_ring, _parse_source_arc_pour_probe,
-    _is_number,
+    _is_number, _decode_axis, _pad_center, _pad_size, _pad_hole_size,
+    _parse_step_repeat_params, parse_gerber,
 )
 from geotruth import cli
 from geotruth.report_html import normalize_level
@@ -5239,6 +5240,50 @@ def test_gerber_numeric_sites_reject_non_finite_and_overflow():
         assert _parse_source_arc_pour_probe(arc) is None
         arc_pt = [[0, 0, "L", bad, 0, "ARC", 90, 0, 2, "L", 0, 2, "L", 0, 0]]
         assert _parse_source_arc_pour_probe(arc_pt) is None
+
+
+def test_pad_and_string_numeric_sites_reject_non_finite_and_overflow():
+    # Round RF（queue H step 77）：PAD local/width/height/hole 直调
+    # float() 的入参已由 _pad_center/_pad_size/_pad_hole_size 严格
+    # 守卫（inf/nan/bool/数值字符串计数回退 0.0），唯超大 int 在
+    # 守卫内 math.isfinite 处未捕获 OverflowError；字符串数值
+    # _decode_axis 对超长数字串静默得 inf 并进入 Gerber 几何。
+    for helper, key in (
+        (_pad_center, "malformed_check4_pad_center_inputs"),
+        (_pad_size, "malformed_check4_pad_size_inputs"),
+        (_pad_hole_size, "malformed_check4_pad_hole_inputs"),
+    ):
+        for bad in (float("inf"), float("nan"), True, "1000", 10 ** 400):
+            stats = {}
+            assert helper(bad, stats) == 0.0, (helper, bad)
+            assert stats == {key: 1}, (helper, bad, stats)
+        stats = {}
+        assert helper(1.5, stats) == 1.5 and stats == {}
+        assert helper(None, stats) == 0.0 and stats == {}
+    # _decode_axis：带/不带小数点的超长数字串均拒，正常值不变。
+    assert _decode_axis("9" * 400 + ".0", 5) is None
+    assert _decode_axis("9" * 400, 5) is None
+    assert _decode_axis("-" + "9" * 400 + ".0", 5) is None
+    assert _decode_axis("123456", 5) == 1.23456
+    assert _decode_axis("1.5", 5) == 1.5
+    assert _decode_axis("-2.5", 5) == -2.5
+    # step-repeat 沿用既有畸形降级 None；正常参数不变。
+    huge = "9" * 400 + ".0"
+    assert _parse_step_repeat_params(
+        f"%SRX2Y2I{huge}J100000*%", 5, "mm") is None
+    assert _parse_step_repeat_params(
+        "%SRX2Y2I100000J100000*%", 5, "mm") == (2, 2, 1.0, 1.0)
+    # 非有限坐标行不进 pad 几何、也不拿 modal 旧轴拼点；
+    # 后续正常行照常记录。
+    layer = parse_gerber(
+        "%FSLAX25Y25*%\n%MOMM*%\nG04 Pad Start*\n"
+        "X100000Y100000D03*\n"
+        f"X{huge}Y200000D03*\n"
+        "X300000Y300000D03*\nM02*\n",
+        "t.gbr",
+    )
+    points = [p for stroke in layer.pad_strokes for p in stroke.points]
+    assert points == [1.0, 1.0, 3.0, 3.0], points
 
 
 if __name__ == "__main__":
