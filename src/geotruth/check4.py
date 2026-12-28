@@ -2671,7 +2671,7 @@ def parse_gerber(text: str, path: str) -> GerberLayer:
     # 字母代码起、体内无 "%"、余段块首门同上者一律拆行，
     # 同行与分行等价；命令语义（旋转/极性/偏移/镜像）
     # 仍不应用，与分行既有口径一致、不因拆行新增猜测。
-    # %AM/%TF/%TA/%TD 排除在泛化外，保 RZ 的体内 "%"
+    # %AM/%TF/%TA/%TD/%TO 排除在泛化外（Round SC），体内 "%"
     # 歧义门不被绕过。单字母/空代码不拆，维持披露。
     # 多行 %AM 宏体（Round SA）：宏定义跨物理行时此前无
     # 状态机，注释图元/变量赋值行含 X/Y/D/G 字样被当
@@ -2745,16 +2745,28 @@ def parse_gerber(text: str, path: str) -> GerberLayer:
             if remainder and re.match(r"[%GXYDMIJ*]", remainder):
                 logical_lines.insert(line_index, remainder)
             continue
-        if (
-            re.match(r"%AM[^*\s]+\*", line)
-            and "*%" not in line
-            and any(
-                "*%" in later
-                for later in logical_lines[line_index:]
-            )
-        ):
-            swallow_until = "AM"
-            continue
+        if re.match(r"%AM[^*\s]+\*", line) and "*%" not in line:
+            # 前瞻限定（Round SC，SA 交叉残留）：此前 any()
+            # 扫全部后续行，未闭合 %AM 后文任意无关 "*%"
+            # （如 %ADD 定义行）即进吞噬、中间真命令整段
+            # 误吞。现逐行前瞻：首个块首门行（% G X Y D
+            # M I J 起的真命令）出现在 "*%" 之前即判无
+            # 闭合不进状态；宏体行以图元码数字/$ 变量起，
+            # 不触发门。终结行本身以门字起（如 %ADD..*%）
+            # 同判真命令、不作宏终结。
+            am_closed = False
+            for later in logical_lines[line_index:]:
+                stripped = later.strip()
+                if not stripped:
+                    continue
+                if re.match(r"[%GXYDMIJ]", stripped):
+                    break
+                if "*%" in stripped:
+                    am_closed = True
+                    break
+            if am_closed:
+                swallow_until = "AM"
+                continue
         ab_open = re.match(r"%ABD(\d+)\*%(.*)$", line)
         if ab_open:
             # 开行余段连同开块 token 一并深度扫描（Round
@@ -2789,7 +2801,10 @@ def parse_gerber(text: str, path: str) -> GerberLayer:
             ab_depth = 0
             # 无闭合：不进状态，落回下方前缀拆行/旧口径；
             # 已入表条目保留（定义本身成立）。
-        if re.match(r"%AM[^*\s]+\*", line) and "*%" in line:
+        if (
+            re.match(r"%AM[^*\s]+\*", line)
+            or re.match(r"%T[AFDO](?:\.|\*)", line)
+        ) and "*%" in line:
             # 单行 %AM 体内含 "%"（Round SB）：注释图元含
             # 百分号时 RZ [^%]* 门使同行余段整吞（分行
             # 正常）。宏体终结符是 "*%" 对，逐个扫描其
@@ -2797,7 +2812,10 @@ def parse_gerber(text: str, path: str) -> GerberLayer:
             # 终结：注释内 "*%" 后为续文（非块首）不误
             # 拆；注释内 "*%" 后恰为块首字样与真终结+
             # 余段不可区分，按终结口径（规范上即终结）。
-            # %TF/%TA/%TD 属性值歧义门不变。
+            # %TF/%TA/%TD/%TO 属性值含 "%" 同法扫描
+            # （Round SC）：此前整吞余段，属性值 "*%" 后
+            # 续文非块首不误拆、后真终结救回；%TO 与
+            # 其余属性同口径，不再走未知前缀泛化。
             for end in (m.start() for m in re.finditer(
                     r"\*%", line)):
                 remainder = line[end + 2:].strip()
@@ -2814,7 +2832,7 @@ def parse_gerber(text: str, path: str) -> GerberLayer:
         )
         if prefix is None:
             prefix = re.match(
-                r"(%(?:T[AFD](?:\.[^%]*)?|AM[^%]*)\*%)"
+                r"(%(?:T[AFDO](?:\.[^%]*)?|AM[^%]*)\*%)"
                 r"(\s*[%GXYDMIJ*].*)$",
                 line,
             )
@@ -2824,9 +2842,9 @@ def parse_gerber(text: str, path: str) -> GerberLayer:
         if prefix is None:
             # Round SA 未知扩展命令泛化拆行（见上方注释）：
             # 两字母代码、体内无 "%"、余段块首门；%AM 与
-            # %TF/%TA/%TD 排除，保 RZ 歧义门。
+            # %TF/%TA/%TD/%TO 排除，走上方扫描拆行。
             prefix = re.match(
-                r"(%(?!(?:AM|T[AFD]))[A-Za-z]{2}[^%]*\*%)"
+                r"(%(?!(?:AM|T[AFDO]))[A-Za-z]{2}[^%]*\*%)"
                 r"(\s*[%GXYDMIJ*].*)$",
                 line,
             )
@@ -3650,10 +3668,17 @@ def _parse_drill_text(text: str, source: str) -> list[DrillPoint]:
         code = raw_line.split(";", 1)[0]
         for m in tool_re.finditer(code):
             try:
+                code = int(m.group(1))
+            except ValueError:
+                continue
+            try:
                 diameter = float(m.group(2))
             except ValueError:
                 # 不完整指数（"T1C1e"，Round RQ）：整段捕获后
                 # float 失败，不入工具表降级，不截断尾数。
+                # 重定义为畸形移除既有条目（Round SC），与
+                # SB 非正移除同口径，不沿用旧直径猜测。
+                tools.pop(code, None)
                 continue
             if not metric:
                 # 英制直径与坐标同换算（Round RT）：此前直径原样
@@ -3663,11 +3688,10 @@ def _parse_drill_text(text: str, source: str) -> list[DrillPoint]:
                 diameter /= 25.4
             if not math.isfinite(diameter) \
                     or abs(diameter) > _COORDINATE_BOUND:
-                # 超大有限直径（T1C1e308，Round RR）不入工具表。
-                continue
-            try:
-                code = int(m.group(1))
-            except ValueError:
+                # 超大有限直径（T1C1e308，Round RR）/inf
+                # （T1C1e999）不入工具表；重定义为畸形移除
+                # 既有条目（Round SC），同上。
+                tools.pop(code, None)
                 continue
             if diameter <= 0:
                 # 非正直径不入工具表（Round SB）：此前 T1C0/
