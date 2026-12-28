@@ -6195,7 +6195,7 @@ def test_rn_check3_float_sites_overflow_and_overlong_strings():
 
 def test_rp_coordinate_bound_entry_clamp():
     # Round RP（step 87）：坐标/几何量 helper 传 bound=1e9，
-    # 超界计数回退 0.0；角度站点不钳制、行为不变。
+    # 超界计数回退 0.0。角度站点 Round RR 起同钳制（见下）。
     stats = {}
     assert check3_mod._pad_center(1e9, stats) == 1e9
     assert check3_mod._pad_center(1e308, stats) == 0.0
@@ -6207,6 +6207,20 @@ def test_rp_coordinate_bound_entry_clamp():
                      "malformed_line_endpoint_inputs": 1,
                      "malformed_path_token_inputs": 1}, stats
     assert check3_mod._transform_angle(1e308, stats) == 1e308
+    # 无 bound 直调仍不钳制；生产角度站点传 bound（RR 测试）。
+
+
+def test_rr_angle_bound_prevents_double_angle_overflow():
+    # Round RR（step 89）：comp.angle+pad.angle 双角各 1e308
+    # 相加溢出 inf，cos(radians(inf)) 抛 ValueError 中断整批；
+    # 角度站点传 bound=1e9，超界计数回退 0.0，含界合法。
+    stats = {}
+    assert check3_mod._pad_angle(1e9, stats) == 1e9
+    assert check3_mod._pad_angle(1e308, stats) == 0.0
+    assert check3_mod._transform_angle(
+        -1e308, stats, bound=check3_mod._COORDINATE_BOUND) == 0.0
+    assert stats == {"malformed_pad_angle_inputs": 1,
+                     "malformed_rotation_inputs": 1}, stats
 
 
 if __name__ == "__main__":
@@ -6266,4 +6280,5 @@ if __name__ == "__main__":
     test_malformed_component_huge_int_counted_not_dropped()
     test_rn_check3_float_sites_overflow_and_overlong_strings()
     test_rp_coordinate_bound_entry_clamp()
-    print("56 check3 tests passed")
+    test_rr_angle_bound_prevents_double_angle_overflow()
+    print("57 check3 tests passed")
