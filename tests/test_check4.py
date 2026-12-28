@@ -6865,6 +6865,100 @@ def test_sd_drill_nonnumeric_ab_unclosed_and_am_gate():
     ).via_points == ((1.0, 2.0),)
 
 
+def test_se_am_unclosed_drill_params_and_blank_first_line():
+    # Round SE（step 102）之一：%AM 未闭合披露计数。
+    # 改前判无闭合零披露；现与 %AB 同口径逐块计数进
+    # unreconciled_counts 动态键 unclosed_macro_blocks，
+    # 闭合/单行闭合不计，两未闭合计 2，真命令救援
+    # 口径不变（%ADD 入表、坐标入账）。
+    def via(body):
+        return parse_gerber(
+            "%FSLAX25Y25*%\nG04 Via Start*\n" + body
+            + "G04 Via End*\nM02*\n", "se.gtl")
+
+    for body, vias, count in (
+        ("%AMFOO*\n0 comment*\n", (), 1),
+        ("%AMFOO*\n0 comment*\n%ADD10C,1.0*%\n"
+         "X100000Y200000D03*\n", ((1.0, 2.0),), 1),
+        ("%AMFOO*\n0 a*\n%AMBAR*\n0 b*\n%ADD10C,1.0*%\n"
+         "X100000Y200000D03*\n", ((1.0, 2.0),), 2),
+        ("%AMFOO*\n0 comment*\n1,1,1,0,0,0*%\n"
+         "X100000Y200000D03*\n", ((1.0, 2.0),), 0),
+        ("%AMFOO*0 comment*%\nX100000Y200000D03*\n",
+         ((1.0, 2.0),), 0),
+        # 之三：次行起真命令形态宏体行泄漏披露评估。
+        # G04 真命令形态触发门、注释几何泄漏幻影 via
+        # (3,4) 口径不变（不可区分不猜），但计数 1 使
+        # 泄漏可归因；首行真坐标+次行真命令同计。
+        ("%AMFOO*\n0 comment*\nG04 note*\n"
+         "0 X300000Y400000D03*\n1,1,1,0,0,0*%\n"
+         "X100000Y200000D03*\n", ((3.0, 4.0), (1.0, 2.0)), 1),
+        ("%AMFOO*\nX300000Y400000D03*\n"
+         "X100000Y200000D03*\n", ((3.0, 4.0), (1.0, 2.0)), 1),
+    ):
+        layer = via(body)
+        assert layer.via_points == vias, body
+        assert layer.unreconciled_counts == (
+            {"unclosed_macro_blocks": count} if count else {}
+        ), body
+    assert via(
+        "%AMFOO*\n0 comment*\n%ADD10C,1.0*%\n"
+        "X100000Y200000D03*\n"
+    ).apertures == {10: {"shape": "C", "raw": "1.0"}}
+
+    # 追加（SD 交叉验证）：%AM 后空行/纯空白行不消耗
+    # 首行豁免。改前 offset==0 被空行消耗，闭合宏首行
+    # 坐标触发门、泄漏幻影 via (3,4)；现首个非空体行
+    # 豁免，体内坐标吞噬、计数 0。空行后 %ADD 救援
+    # 与计数不变。
+    for blank in ("\n", "   \n\t\n"):
+        layer = via(
+            "%AMFOO*\n" + blank
+            + "X300000Y400000D03*\n1,1,1,0,0,0*%\n"
+            "X100000Y200000D03*\n")
+        assert layer.via_points == ((1.0, 2.0),), blank
+        assert layer.unreconciled_counts == {}, blank
+    layer = via(
+        "%AMFOO*\n\n%ADD10C,1.0*%\nX100000Y200000D03*\n")
+    assert layer.via_points == ((1.0, 2.0),)
+    assert layer.unreconciled_counts == {
+        "unclosed_macro_blocks": 1}
+
+    # 之二：钻孔工具其余参数畸形边界。改前尾随垃圾/
+    # F/S 畸形全忽略直径入表，C 前参数序不入表、畸形
+    # 前参重定义沿用旧条目；现 C 前/后参数须字母+有限
+    # 数值，畸形与畸形直径同口径移除 diameter=None。
+    for text, diameter in (
+        ("METRIC\nT1C0.5F00S00\nT1\nX1Y2\n", 0.5),
+        ("METRIC\nT1C0.5 F00 S00\nT1\nX1Y2\n", 0.5),
+        ("METRIC\nT1F00S00C0.5\nT1\nX1Y2\n", 0.5),
+        ("METRIC\nT1C0.5H2\nT1\nX1Y2\n", 0.5),
+        ("METRIC\nT1C0.5Z-0.1\nT1\nX1Y2\n", 0.5),
+        ("METRIC\nT1C0.5S-1\nT1\nX1Y2\n", 0.5),
+        ("METRIC\nT1C0.5Fabc\nT1\nX1Y2\n", None),
+        ("METRIC\nT1C0.5F\nT1\nX1Y2\n", None),
+        ("METRIC\nT1C0.5F1e\nT1\nX1Y2\n", None),
+        ("METRIC\nT1C0.5F1e999\nT1\nX1Y2\n", None),
+        ("METRIC\nT1C0.5XYZ\nT1\nX1Y2\n", None),
+        ("METRIC\nT1C0.5.5\nT1\nX1Y2\n", None),
+        ("METRIC\nT1C0.5F00S00GARBAGE\nT1\nX1Y2\n", None),
+        ("METRIC\nT1C0.5 GARBAGE\nT1\nX1Y2\n", None),
+        ("METRIC\nT1FabcC0.5\nT1\nX1Y2\n", None),
+        ("METRIC\nT1C0.9\nT1C0.5XYZ\nT1\nX1Y2\n", None),
+        ("METRIC\nT1C0.9\nT1FabcC0.5\nT1\nX1Y2\n", None),
+        ("METRIC\nT1C0.9\nT1F00S00C0.5\nT1\nX1Y2\n", 0.5),
+    ):
+        points = _parse_drill_text(text, "se.drl")
+        assert len(points) == 1, text
+        assert points[0].diameter == diameter, text
+    # 同行多定义空格/连写逐个处理。
+    for text in ("METRIC\nT1C0.5F00S00 T2C0.6\n",
+                 "METRIC\nT1C0.5T2C0.6\n"):
+        points = _parse_drill_text(
+            text + "T1\nX1Y2\nT2\nX3Y4\n", "se.drl")
+        assert [p.diameter for p in points] == [0.5, 0.6], text
+
+
 if __name__ == "__main__":
     _tests = [
         fn for name, fn in sorted(globals().items())
