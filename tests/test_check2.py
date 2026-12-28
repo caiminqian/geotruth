@@ -25,6 +25,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
 from geotruth.check2 import (_load_pcb_components, _load_schematic,
                              check_pin_mapping)
+from geotruth import check2 as check2_mod
 from geotruth import cli
 
 
@@ -5928,6 +5929,92 @@ def test_malformed_check2_pcb_pad_component_coordinate_counted():
     assert result["coverage"][comp_key] == 1, result["coverage"]
 
 
+def test_rm_check2_float_sites_overflow_and_overlong_strings():
+    # Round RM：check2 全部 float() 站点审计。rotation/angle 超大
+    # int（±10**400）的 math.isfinite/float 均抛 OverflowError，
+    # 此前原理图 PIN/COMPONENT 与 PCB angle 三调用方未捕获中断
+    # 整批；现与 check1 RL 同款按畸形计数回退 0.0。坐标数值/
+    # 字符串两站点（QS/QU/QV）已守卫：补 pin 此前未覆盖的负超大
+    # int、"±1e999" 与超长数字串（float 静默溢出 inf）。
+    for bad_angle in (10 ** 400, -(10 ** 400)):
+        comps, stats = _qr_load([
+            _qr_rec("COMPONENT", "c1",
+                    {"x": 0, "y": 0, "partId": "P.1",
+                     "rotation": bad_angle}),
+            _qr_rec("PIN", "p1", {"x": 0, "y": 0, "partId": "P.1"}),
+        ])
+        assert comps[0].rotation == 0.0, comps
+        assert stats == {"malformed_rotation_inputs": 1}, stats
+        comps, stats = _qr_load([
+            _qr_rec("COMPONENT", "c1",
+                    {"x": 0, "y": 0, "partId": "P.1"}),
+            _qr_rec("PIN", "p1",
+                    {"x": 0, "y": 0, "partId": "P.1",
+                     "rotation": bad_angle}),
+        ])
+        assert comps[0].pins[0].rotation == 0.0, comps
+        assert stats == {"malformed_rotation_inputs": 1}, stats
+        for field in ("angle", "rotation"):
+            stats = {}
+            pcb_comps = _load_pcb_components(_write_tmp([
+                _qr_rec("COMPONENT", "c1",
+                        {"x": 0, "y": 0, field: bad_angle}),
+            ], ".epcb2"), stats)
+            assert pcb_comps[0].angle == 0.0, pcb_comps
+            assert stats == {"malformed_rotation_inputs": 1}, stats
+    # 端到端：coverage 动态键透传，cli.check2 同口径、不抛错。
+    sch = _write_tmp([
+        _qr_rec("COMPONENT", "c1",
+                {"x": 0, "y": 0, "partId": "P.1",
+                 "rotation": 10 ** 400}),
+        _qr_rec("ATTR", "a1", {"parentId": "c1",
+                               "key": "Designator", "value": "R1"}),
+    ], ".esch2")
+    pcb = _write_tmp([_qr_rec("COMPONENT", "c1", {"x": 0, "y": 0})],
+                     ".epcb2")
+    result = check_pin_mapping(sch, pcb, references=[])
+    assert result["coverage"]["malformed_rotation_inputs"] == 1, \
+        result["coverage"]
+    assert cli.check2(str(sch), str(pcb))["coverage"].get(
+        "malformed_rotation_inputs") == 1
+    # 有界安全：超大有限角（1e308 / 10**308）照常接受、不计数。
+    for ok_angle in (1e308, 10 ** 308, -90):
+        stats = {}
+        assert check2_mod._transform_angle(ok_angle, stats) == \
+            float(ok_angle)
+        assert stats == {}, (ok_angle, stats)
+    # 坐标两站点：负超大 int 与溢出字符串一律 None（调用方跳过计数）。
+    for bad_coord in (-(10 ** 400), "1e999", "-1e999",
+                      "9" * 5000, "1" + "0" * 5000):
+        assert check2_mod._line_endpoint_coordinate(bad_coord) \
+            is None, repr(bad_coord)[:30]
+    # 原理图三调用方：LINE 超长串、PIN "1e999"、COMPONENT 负
+    # 超大 int 各跳过计数一次。
+    _, stats = _qr_load([
+        _qr_rec("LINE", "l1",
+                {"startX": "9" * 5000, "startY": 0,
+                 "endX": 10, "endY": 0}),
+        _qr_rec("PIN", "p1", {"x": "1e999", "y": 0, "partId": "P.1"}),
+        _qr_rec("COMPONENT", "c1",
+                {"x": -(10 ** 400), "y": 0, "partId": "P.1"}),
+    ])
+    assert stats == {
+        "malformed_check2_line_endpoint_inputs": 1,
+        "malformed_check2_pin_coordinate_inputs": 1,
+        "malformed_check2_component_coordinate_inputs": 1}, stats
+    # PCB 两调用方：PAD "-1e999"、COMPONENT 超长串各跳过计数一次。
+    stats = {}
+    pcb_comps = _load_pcb_components(_write_tmp([
+        _qr_rec("PAD", "pad1",
+                {"centerX": "-1e999", "centerY": 0, "num": "1"}),
+        _qr_rec("COMPONENT", "c1", {"x": "9" * 5000, "y": 0}),
+    ], ".epcb2"), stats)
+    assert pcb_comps == [], pcb_comps
+    assert stats == {
+        "malformed_check2_pad_coordinate_inputs": 1,
+        "malformed_check2_pcb_component_coordinate_inputs": 1}, stats
+
+
 if __name__ == "__main__":
     test_baseline_is_handoff_clean()
     test_duplicate_designator_is_reported_not_silently_skipped()
@@ -5978,4 +6065,5 @@ if __name__ == "__main__":
     test_malformed_check2_line_endpoint_counted_not_guessed()
     test_malformed_check2_pin_component_coordinate_counted_not_guessed()
     test_malformed_check2_pcb_pad_component_coordinate_counted()
-    print("49 check2 tests passed")
+    test_rm_check2_float_sites_overflow_and_overlong_strings()
+    print("50 check2 tests passed")
