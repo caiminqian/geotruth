@@ -7633,6 +7633,166 @@ def test_sk_drill_repeat_slot_tail_and_comment_chains():
     ).apertures == {10: {"shape": "C", "raw": "1.0"}}
 
 
+def test_sl_drill_g04_tool_repeat_and_comment_chain_rescue():
+    # Round SL（step 109）之一：钻孔 G04 注释与工具
+    # 定义/选择行组合、R 中段畸形与 G93 中段口径，
+    # 加 SK 交叉验证三窄残留。改前注释内 T1C9.9 入表
+    # 覆盖真直径、定义行尾 G04 重定义、空格 G04 尾段
+    # 移除条目、G04 METRIC 触发公制回退、T2G04note
+    # 连写选择移除 T2 条目致下一点直径 None；T 后
+    # G90/G91/G93 被当工具参数吞；R 中段垃圾空格形态
+    # 重复照常执行与无空格不一致；R 后 G85 整段不认
+    # 重复点丢失。现 G04 注释先剥（单位/工具表/坐标
+    # 同口径），T 后 G 码单独认，R 中段畸形重复不猜，
+    # R+G85 两端点整组逐轮同偏移与 G85+R 等价。
+    # G040/G04X 边界 pin：G04 后随数字非注释（其后
+    # 定义照常入表），G04X 为注释至行尾。
+    for text, points in (
+        ("METRIC\nG04 note T1C9.9\nT1\nX1Y1\n",
+         [(1.0, 1.0, None)]),
+        ("METRIC\nT1C0.5G04 note T1C9.9\nT1\nX1Y1\n",
+         [(1.0, 1.0, 0.5)]),
+        ("METRIC\nT1C0.5 G04 note\nT1\nX1Y1\n",
+         [(1.0, 1.0, 0.5)]),
+        ("METRIC\nT1C0.5F00G04 note T1C9.9\nT1\nX1Y1\n",
+         [(1.0, 1.0, 0.5)]),
+        ("G04 METRIC\nT1C0.5\nT1\nX1Y1\n",
+         [(1.0 / 25.4, 1.0 / 25.4, 0.5 / 25.4)]),
+        ("METRIC\nT1C0.5\nT2C0.9\nT1\nX1Y1\n"
+         "T2G04note\nX2Y2\n",
+         [(1.0, 1.0, 0.5), (2.0, 2.0, 0.9)]),
+        ("METRIC\nT1C0.5\nT2C0.9\nT1\n"
+         "X1Y1T2G04note\nX2Y2\n",
+         [(1.0, 1.0, 0.5), (2.0, 2.0, 0.9)]),
+        ("METRIC\nT1C0.5\nT1G93X10Y10\nX30Y30\n",
+         [(20.0, 20.0, 0.5)]),
+        ("METRIC\nT1C0.5\nX10Y10\nT1G91X1Y1\nX1Y1\n",
+         [(10.0, 10.0, None), (11.0, 11.0, 0.5),
+          (12.0, 12.0, 0.5)]),
+        ("METRIC\nT1C0.5\nG91X10Y10\nT1G90X30Y30\n",
+         [(10.0, 10.0, None), (30.0, 30.0, 0.5)]),
+        ("METRIC\nT1C0.5\nX10Y10\nT1G93\nX30Y30\n",
+         [(10.0, 10.0, None), (20.0, 20.0, 0.5)]),
+        ("METRIC\nT1C0.5\nT1\nX10Y10 ZZ R2X5Y0\n"
+         "X30Y30\n",
+         [(10.0, 10.0, 0.5), (30.0, 30.0, 0.5)]),
+        ("METRIC\nT1C0.5\nT1\nX10Y10G93R2X5Y0\n"
+         "X30Y30\n",
+         [(10.0, 10.0, 0.5), (15.0, 10.0, 0.5),
+          (20.0, 10.0, 0.5), (10.0, 20.0, 0.5)]),
+        ("METRIC\nT1C0.5\nT1\nX10Y10\nG93R2X5Y0\n"
+         "X30Y30\n",
+         [(10.0, 10.0, 0.5), (20.0, 20.0, 0.5)]),
+        ("METRIC\nT1C0.5\nT1\nX1Y1R2X2Y0G85X3Y3\n",
+         [(1.0, 1.0, 0.5), (3.0, 3.0, 0.5),
+          (3.0, 1.0, 0.5), (5.0, 3.0, 0.5),
+          (5.0, 1.0, 0.5), (7.0, 3.0, 0.5)]),
+        ("METRIC\nT1C0.5\nT1\nX1Y1G85X3Y3R2X2Y0\n",
+         [(1.0, 1.0, 0.5), (3.0, 3.0, 0.5),
+          (3.0, 1.0, 0.5), (5.0, 3.0, 0.5),
+          (5.0, 1.0, 0.5), (7.0, 3.0, 0.5)]),
+        ("METRIC\nT1C0.5\nT2C0.9\nT1\n"
+         "X1Y1R2X2Y0G85X3Y3T2\nX9Y9\n",
+         [(1.0, 1.0, 0.5), (3.0, 3.0, 0.5),
+          (3.0, 1.0, 0.5), (5.0, 3.0, 0.5),
+          (5.0, 1.0, 0.5), (7.0, 3.0, 0.5),
+          (9.0, 9.0, 0.9)]),
+        ("METRIC\nT1C0.5\nT1\nX1Y1R2X2Y0G85X3X4\n"
+         "X9Y9\n",
+         [(9.0, 9.0, 0.5)]),
+        ("METRIC\nT1C0.5\nT1\nG040 note T1C9.9\n"
+         "X1Y1\n",
+         [(1.0, 1.0, 9.9)]),
+        ("METRIC\nT1C0.5\nT1\nG04X9Y9\nX1Y1\n",
+         [(1.0, 1.0, 0.5)]),
+        ("METRIC\nT1C0.5\nT1\nX1Y1G04X9Y9\nX2Y2\n",
+         [(1.0, 1.0, 0.5), (2.0, 2.0, 0.5)]),
+    ):
+        parsed = _parse_drill_text(text, "sl.drl")
+        assert [(p.x, p.y, p.diameter) for p in parsed] \
+            == points, text
+
+    # 之二：%AM 注释链后 % 救援与同行注释链豁免。
+    # 改前注释链同行 %ADD/%LP 被当宏终结吞、未闭合
+    # 零计数（开行同行注释链+% 命令同）。现注释链
+    # 余段为 % 扩展命令者判未闭合救援入表/生效，
+    # 同行注释链后坐标行豁免不变，真终结余段坐标
+    # 不误计。之三：%AB 闭合余段注释链后 % 命令与
+    # 嵌套空格注释深度。改前嵌套块前导空格 0 注释
+    # 在深度前瞻不剥、假开 token 计深度致误判未
+    # 闭合泄漏模板几何；现段首空白 0 注释同剥，
+    # 余段注释链后 %ADD/%LP/%AM 照常救援。
+    def via(body):
+        return parse_gerber(
+            "%FSLAX25Y25*%\nG04 Via Start*\n" + body
+            + "G04 Via End*\nM02*\n", "sl.gtl")
+
+    for body, vias, counts in (
+        ("%AMFOO*\nG04 note*0 note*%ADD10C,1.0*%\n"
+         "X100000Y200000D03*\n",
+         ((1.0, 2.0),), {"unclosed_macro_blocks": 1}),
+        ("%AMFOO*\n0 note*%ADD10C,1.0*%\n"
+         "X100000Y200000D03*\n",
+         ((1.0, 2.0),), {"unclosed_macro_blocks": 1}),
+        ("%AMFOO*G04 note*0 note*%ADD10C,1.0*%\n"
+         "X100000Y200000D03*\n",
+         ((1.0, 2.0),), {"unclosed_macro_blocks": 1}),
+        ("%AMFOO*\nG04 note*0 note*%LPC*%\n"
+         "X100000Y200000D03*\n%LPD*%\n"
+         "X300000Y400000D03*\n",
+         ((3.0, 4.0),),
+         {"clear_primitives": 1,
+          "unclosed_macro_blocks": 1}),
+        ("%AMFOO*G04 note*0 note*\n"
+         "X300000Y400000D03*\n1,1,1,0,0,0*%\n"
+         "X100000Y200000D03*\n", ((1.0, 2.0),), {}),
+        ("%AMFOO*0 note*G04 note*\n"
+         "X300000Y400000D03*\n1,1,1,0,0,0*%\n"
+         "X100000Y200000D03*\n", ((1.0, 2.0),), {}),
+        ("%AMFOO*G04 note*0 note*1,1,1,0,0,0*%"
+         "X100000Y200000D03*\n", ((1.0, 2.0),), {}),
+        ("%ABD10*%\nX300000Y400000D03*\n"
+         "%AB*%G04 note*0 note*%ADD11C,1.0*%\n"
+         "X100000Y200000D03*\n", ((1.0, 2.0),), {}),
+        ("%ABD10*%\nX300000Y400000D03*\n"
+         "%AB*% 0 note*G04 note*%ADD11C,1.0*%\n"
+         "X100000Y200000D03*\n", ((1.0, 2.0),), {}),
+        ("%ABD10*%\n%ABD11*%\n"
+         " 0 note %ABD12*% fake*\n"
+         "X300000Y400000D03*\n%AB*%\n"
+         "X500000Y600000D03*\n%AB*%\n"
+         "X100000Y200000D03*\n", ((1.0, 2.0),), {}),
+        ("%ABD10*%\n%ABD11*%\n"
+         " 0 note %AB*% fake*\n"
+         "X300000Y400000D03*\n%AB*%\n"
+         "X500000Y600000D03*\n%AB*%\n"
+         "X100000Y200000D03*\n", ((1.0, 2.0),), {}),
+    ):
+        layer = via(body)
+        assert layer.via_points == vias, body
+        assert layer.unreconciled_counts == counts, body
+    assert via(
+        "%AMFOO*\nG04 note*0 note*%ADD10C,1.0*%\n"
+        "X100000Y200000D03*\n"
+    ).apertures == {10: {"shape": "C", "raw": "1.0"}}
+    assert via(
+        "%ABD10*%\nX300000Y400000D03*\n"
+        "%AB*%G04 note*0 note*%ADD11C,1.0*%\n"
+        "X100000Y200000D03*\n"
+    ).apertures == {
+        10: {"shape": "AB", "raw": ""},
+        11: {"shape": "C", "raw": "1.0"}}
+    assert via(
+        "%ABD10*%\n%ABD11*%\n"
+        " 0 note %ABD12*% fake*\n"
+        "X300000Y400000D03*\n%AB*%\n"
+        "X500000Y600000D03*\n%AB*%\n"
+        "X100000Y200000D03*\n"
+    ).apertures == {
+        10: {"shape": "AB", "raw": ""},
+        11: {"shape": "AB", "raw": ""}}
+
+
 if __name__ == "__main__":
     _tests = [
         fn for name, fn in sorted(globals().items())
