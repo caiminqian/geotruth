@@ -760,6 +760,107 @@ def test_qp_scan_dynamic_key_and_check1_unaffected():
     assert "malformed_placement_part_id_inputs" not in sc_ok, sc_ok.keys()
 
 
+def test_qt_line_endpoint_inputs_counted_not_guessed():
+    # Round QT：check1 LINE 端点只认有限数字（int/float 非 bool）与可
+    # float() 为有限数的数字字符串；缺失/None/bool/容器/非数字串/
+    # NaN/inf/溢出大整数整条 LINE 跳过一次并计数，线段不入几何。
+    key = "malformed_check1_line_endpoint_inputs"
+
+    def probe(body, extra=()):
+        rec = ({"type": "LINE", "id": "l1"}, body)
+        st = {}
+        _, segs, _ = check1_mod._load(
+            _write_records([rec, *extra]), st)
+        return [(s.wire_id, s.a, s.b) for s in segs], st
+
+    # 合法输入：int/float/数字字符串保持接受（不计数、线段保留）。
+    for legal, want in (
+        ({"startX": 0, "startY": 0, "endX": 10, "endY": 0},
+         [("", (0.0, 0.0), (10.0, 0.0))]),
+        ({"startX": 0.0, "startY": 0.0, "endX": 10.5, "endY": 0.0},
+         [("", (0.0, 0.0), (10.5, 0.0))]),
+        ({"startX": "0", "startY": "0", "endX": "10", "endY": "0"},
+         [("", (0.0, 0.0), (10.0, 0.0))]),
+        ({"startX": "0.0", "startY": "0.0", "endX": "10.5",
+          "endY": "0.0"},
+         [("", (0.0, 0.0), (10.5, 0.0))]),
+        ({"startX": 0, "startY": 0, "endX": 10, "endY": 0,
+          "lineGroup": " g1 "},
+         [(" g1 ", (0.0, 0.0), (10.0, 0.0))]),
+    ):
+        segs, st = probe(legal)
+        assert segs == want, (legal, segs)
+        assert key not in st, (legal, st)
+
+    # 退化线段 start == end：保持 check1 现状（仍入几何、不计数）。
+    segs, st = probe({"startX": 5, "startY": 0,
+                      "endX": 5, "endY": 0})
+    assert segs == [("", (5.0, 0.0), (5.0, 0.0))], segs
+    assert key not in st, st
+
+    # 畸形端点：整条 LINE 跳过并逐记录计数一次；多端点同时畸形
+    # 也只计一次；bool 明确拒绝（True/False 均计数）。
+    bads = [
+        {},
+        {"startX": 0, "startY": 0, "endX": 10},  # 缺 endY
+        {"startX": None, "startY": 0, "endX": 10, "endY": 0},
+        {"startX": 0, "startY": None, "endX": 10, "endY": 0},
+        {"startX": [0], "startY": 0, "endX": 10, "endY": 0},
+        {"startX": {"a": 1}, "startY": 0, "endX": 10, "endY": 0},
+        {"startX": "abc", "startY": 0, "endX": 10, "endY": 0},
+        {"startX": "", "startY": 0, "endX": 10, "endY": 0},
+        {"startX": True, "startY": 0, "endX": 10, "endY": 0},
+        {"startX": False, "startY": 0, "endX": 10, "endY": 0},
+        {"startX": "nan", "startY": 0, "endX": 10, "endY": 0},
+        {"startX": "inf", "startY": 0, "endX": 10, "endY": 0},
+        {"startX": "-inf", "startY": 0, "endX": 10, "endY": 0},
+        {"startX": "Infinity", "startY": 0, "endX": 10, "endY": 0},
+        {"startX": float("nan"), "startY": 0, "endX": 10, "endY": 0},
+        {"startX": float("inf"), "startY": 0, "endX": 10, "endY": 0},
+        {"startX": float("-inf"), "startY": 0, "endX": 10, "endY": 0},
+        {"startX": 10 ** 400, "startY": 0, "endX": 10, "endY": 0},
+        {"startX": None, "startY": None, "endX": None, "endY": None},
+    ]
+    for bad in bads:
+        segs, st = probe(bad)
+        assert segs == [] and st == {key: 1}, (bad, segs, st)
+
+    # 多条畸形 LINE 逐条计数（l2 不参与几何，l1 仍解码）。
+    segs, st = probe(
+        {"startX": 0, "startY": 0, "endX": 10, "endY": 0},
+        extra=(({"type": "LINE", "id": "l2"},
+                {"startX": None, "startY": 0,
+                 "endX": 10, "endY": 0}),),
+    )
+    assert segs == [("", (0.0, 0.0), (10.0, 0.0))], segs
+    assert st == {key: 1}, st
+    segs, st = probe(
+        {"startX": "x", "startY": 0, "endX": 10, "endY": 0},
+        extra=(({"type": "LINE", "id": "l2"},
+                {"startX": 0, "startY": 0, "endX": [], "endY": 0}),),
+    )
+    assert segs == [] and st == {key: 2}, (segs, st)
+
+    # 畸形端点上的 lineGroup 仍按原读序读取计数；端点跳过后线段不入几何。
+    segs, st = probe({"startX": None, "startY": 0,
+                      "endX": 10, "endY": 0, "lineGroup": 33})
+    assert segs == [], segs
+    assert st == {"malformed_check1_line_group_inputs": 1,
+                  key: 1}, st
+
+    # cli.check1：零畸形不出现动态键；畸形记录非零才带计数键。
+    baseline = cli.check1(str(FIXTURE))
+    assert key not in baseline, baseline.keys()
+    tmp = _write_records([
+        ({"type": "LINE", "id": "l1"},
+         {"startX": None, "startY": 0, "endX": 10, "endY": 0}),
+        ({"type": "LINE", "id": "l2"},
+         {"startX": 0, "startY": 0, "endX": "abc", "endY": 0}),
+    ])
+    result = cli.check1(str(tmp))
+    assert result.get(key) == 2, result
+
+
 if __name__ == "__main__":
     test_good_fixture_zero_findings()
     test_missing_vcc_stub_flag_unattached()
@@ -780,4 +881,5 @@ if __name__ == "__main__":
     test_qo_cli_dynamic_keys_and_scan_unaffected()
     test_qp_placement_part_id_strict_coercion()
     test_qp_scan_dynamic_key_and_check1_unaffected()
-    print("19 check1 tests passed")
+    test_qt_line_endpoint_inputs_counted_not_guessed()
+    print("20 check1 tests passed")
