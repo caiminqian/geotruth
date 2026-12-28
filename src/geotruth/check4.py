@@ -2737,13 +2737,63 @@ def parse_gerber(text: str, path: str) -> GerberLayer:
         # %AB*%/%ABDnn*% 字样此前被当真闭/开 token，
         # 误闭外层泄漏模板几何、误开嵌套计未闭合。
         # 注释段不参与 token 扫描，注释后余段照常。
-        index = segment.find("G04")
-        if index < 0:
-            return segment
-        star = segment.find("*", index)
-        if star < 0:
-            return segment[:index]
-        return segment[:index] + segment[star + 1:]
+        # 同行多段注释逐段剥（Round SG）：此前只剥首段，
+        # 开行/吞噬行第二段注释内假闭 token 误闭外层
+        # 泄漏模板几何、假开 token 计未闭合且光圈入表。
+        while True:
+            index = segment.find("G04")
+            if index < 0:
+                return segment
+            star = segment.find("*", index)
+            if star < 0:
+                return segment[:index]
+            segment = segment[:index] + segment[star + 1:]
+
+    def find_am_terminator(segment: str, start: int = 0) -> int:
+        # %AM 真终结 "*%" 定位（Round SG）：吞噬/前瞻/
+        # 单行扫描此前裸 find "*%"，体内 G04 注释或
+        # 0 注释图元含 "*%" 时误终结——注释后体行
+        # 泄漏为板上几何、次行起 G04 更先触发门计
+        # 未闭合。注释段至其首个 "*" 不参与终结判定
+        # （与 %AB G04 口径一致），注释后真终结照常；
+        # 无 "*" 收尾的注释段后无终结。G04 须在段首/
+        # "*" 后（宏名内字样不误剥），0 注释图元须
+        # 段首/"*" 后且后随空白（规范形态）。
+        index = start
+        while index < len(segment):
+            comment_end = -1
+            if segment.startswith("G04", index) and (
+                    index == 0 or segment[index - 1] in "*% \t"):
+                comment_end = segment.find("*", index + 3)
+            elif segment[index] == "0" and (
+                    index == 0 or segment[index - 1] == "*") \
+                    and index + 1 < len(segment) \
+                    and segment[index + 1] in " \t":
+                comment_end = segment.find("*", index + 1)
+            if comment_end >= 0:
+                # 注释段首个 "*" 即 "*%" 且余段过块首门
+                # /行尾者为真终结（注释图元无独立 "*" 分
+                # 隔、直接以 "*%" 收宏，如 0 note*%X..）；
+                # 余段续文者为注释内 "*%"，跳过继续。
+                if segment.startswith("*%", comment_end):
+                    remainder = segment[comment_end + 2:].strip()
+                    if not remainder or re.match(
+                            r"[%GXYDMIJ*]", remainder):
+                        return comment_end
+                index = comment_end + 1
+                continue
+            if segment.startswith("G04", index) and (
+                    index == 0 or segment[index - 1] in "*% \t"):
+                return -1
+            if segment[index] == "0" and (
+                    index == 0 or segment[index - 1] == "*") \
+                    and index + 1 < len(segment) \
+                    and segment[index + 1] in " \t":
+                return -1
+            if segment.startswith("*%", index):
+                return index
+            index += 1
+        return -1
 
     def scan_ab_tokens(segment: str, depth: int) -> tuple[int, str | None]:
         # 逐个扫描 %ABDnn*% 开块 / %AB*% 闭块 token 调整
@@ -2771,7 +2821,7 @@ def parse_gerber(text: str, path: str) -> GerberLayer:
         if not line:
             continue
         if swallow_until == "AM":
-            end = line.find("*%")
+            end = find_am_terminator(line)
             if end < 0:
                 continue
             swallow_until = None
@@ -2794,10 +2844,22 @@ def parse_gerber(text: str, path: str) -> GerberLayer:
         # 幻影 via、未闭合零计数。现名段放宽至任意非
         # "*%" 字符（含空格/符号/空名），无 * 整行同走
         # 前瞻+计数口径；符号名（-/./_/$）此前已认。
+        # 名段含 "%"（Round SG）：%AMFOO%BAR* 此前名段
+        # [^*%] 截断不进前瞻，闭合宏首行坐标泄漏幻影
+        # via、未闭合零计数、单行余段整吞。现名段放宽
+        # 至任意非 "*" 字符（"%" 不再截断）；无 *+同行
+        # 真命令余段（%AMFOO%BAR%X..）仍走下方裸余段
+        # 救援，不进前瞻防重复计数。开行无真终结以
+        # find_am_terminator 判：同行 G04/0 注释内 "*%"
+        # 不算终结、仍进前瞻吞噬（见 SG 注释段口径）。
+        am_bare_remainder = re.match(
+            r"%AM[^*]*?%((?:%[A-Za-z]{2}|[GDM]\d"
+            r"|[XYIJ][+-]?(?:\d|\.\d)|\*).*)$", line)
         if (
-            re.match(r"%AM[^*%]*\*", line)
-            or re.match(r"%AM[^*%]*%?$", line)
-        ) and "*%" not in line:
+            re.match(r"%AM[^*]*\*", line)
+            or re.match(r"%AM[^*]*$", line)
+        ) and find_am_terminator(line) < 0 \
+                and not am_bare_remainder:
             # 前瞻限定（Round SC，SA 交叉残留）：此前 any()
             # 扫全部后续行，未闭合 %AM 后文任意无关 "*%"
             # （如 %ADD 定义行）即进吞噬、中间真命令整段
@@ -2823,9 +2885,17 @@ def parse_gerber(text: str, path: str) -> GerberLayer:
             # 首个非空体行判（Round SE，SD 交叉验证）：
             # 此前 offset==0，%AM 后空行/纯空白行消耗
             # 豁免，闭合宏首行坐标触发门判无闭合、体内
-            # 坐标泄漏幻影 via；现空行不消耗豁免。
+            # 坐标泄漏幻影 via；现空行不消耗豁免。开行
+            # 同行体段消耗豁免（Round SG）：%AMFOO*1,..*
+            # 后次行坐标字样此前仍享首行豁免整吞，与
+            # 分行形态（图元行后坐标行触发门计未闭合）
+            # 不一致；现开行 "*" 后有非空体段即视为首
+            # 体行已现，次行同分行口径判门。开行无体段
+            # （%AMFOO* 整行）豁免仍给首个非空体行。
             am_closed = False
-            am_first_body_line = True
+            am_open = re.match(r"%AM[^*]*\*(.*)$", line)
+            am_first_body_line = not (
+                am_open and am_open.group(1).strip())
             for later in logical_lines[line_index:]:
                 stripped = later.strip()
                 if not stripped:
@@ -2834,7 +2904,18 @@ def parse_gerber(text: str, path: str) -> GerberLayer:
                 am_first_body_line = False
                 if is_first_body_line and not re.match(
                         r"%[A-Za-z]{2}", stripped):
-                    if "*%" in stripped:
+                    if find_am_terminator(stripped) >= 0:
+                        am_closed = True
+                        break
+                    continue
+                # 体内 G04 注释含 "*%"（Round SG）：注释
+                # 内 "*%" 不是终结、G04 行本身不触发门
+                # 继续前瞻，注释后同行真终结判闭合；无
+                # "*%" 的 G04 次行门与计数口径不变（SF
+                # pin：与未闭合后真注释不可区分不猜）。
+                if stripped.startswith("G04") \
+                        and "*%" in stripped:
+                    if find_am_terminator(stripped) >= 0:
                         am_closed = True
                         break
                     continue
@@ -2844,7 +2925,7 @@ def parse_gerber(text: str, path: str) -> GerberLayer:
                     stripped,
                 ):
                     break
-                if "*%" in stripped:
+                if find_am_terminator(stripped) >= 0:
                     am_closed = True
                     break
             if am_closed:
@@ -2856,13 +2937,14 @@ def parse_gerber(text: str, path: str) -> GerberLayer:
             # ——泄漏的幻影几何由此可归因，不另设键猜测
             # 区分真未闭合与误判。
             unclosed_macro_block_count += 1
-        am_bare_remainder = re.match(
-            r"%AM[^*%]*%([%GXYDMIJ*].*)$", line)
         if am_bare_remainder:
             # 无 * 开行+同行余段（Round SF）：%AMFOO%X..
             # 此前名段吞余段至其 *、判未闭合且余段真
             # 坐标整吞。现计未闭合一、余段过块首门插回
-            # 救援，与未闭合后真命令救援同口径。
+            # 救援，与未闭合后真命令救援同口径。余段须
+            # 成真命令形态（Round SG）：名段含 "%" 时
+            # %BAR 类名续段不误作余段救援，%X 数值/
+            # %GDM 数字/% 两字母才救援（见上方定义）。
             unclosed_macro_block_count += 1
             logical_lines.insert(
                 line_index, am_bare_remainder.group(1).strip())
@@ -2915,7 +2997,7 @@ def parse_gerber(text: str, path: str) -> GerberLayer:
             # 无闭合：不进状态，落回下方前缀拆行/旧口径；
             # 已入表条目保留（定义本身成立）。
         if (
-            re.match(r"%AM[^*%]*\*", line)
+            re.match(r"%AM[^*]*\*", line)
             or re.match(r"%T[AFDO](?:\.|\*)", line)
         ) and "*%" in line:
             # 单行 %AM 体内含 "%"（Round SB）：注释图元含
@@ -2929,8 +3011,20 @@ def parse_gerber(text: str, path: str) -> GerberLayer:
             # （Round SC）：此前整吞余段，属性值 "*%" 后
             # 续文非块首不误拆、后真终结救回；%TO 与
             # 其余属性同口径，不再走未知前缀泛化。
-            for end in (m.start() for m in re.finditer(
-                    r"\*%", line)):
+            # %AM 候选终结经 find_am_terminator 过滤
+            # （Round SG）：名段含 "%" 与同行 G04/0 注释
+            # 内 "*%" 不作候选，注释后真终结救回余段；
+            # 属性行无注释段口径，仍逐个扫描。
+            if line.startswith("%AM"):
+                ends = []
+                pos = find_am_terminator(line)
+                while pos >= 0:
+                    ends.append(pos)
+                    pos = find_am_terminator(line, pos + 2)
+            else:
+                ends = [m.start() for m in re.finditer(
+                    r"\*%", line)]
+            for end in ends:
                 remainder = line[end + 2:].strip()
                 if not remainder or re.match(
                         r"[%GXYDMIJ*]", remainder):
@@ -3816,7 +3910,11 @@ def _parse_drill_text(text: str, source: str) -> list[DrillPoint]:
         r"(?:[eE][+-]?\d+)?\s*)*"
         r"(?:[XY][+-]?(?:\d+(?:\.\d*)?|\.\d+)"
         r"(?:[eE][+-]?\d*)?\s*){0,2}(?:\s|$))"
-        r"(?:[A-Za-z][^\s]*|\.[^\s]*)",
+        # 多工具连写选择（Round SG）：T1T2/T1F00T2 的
+        # 后一 T 编号此前被当畸形垃圾尾移除前一工具
+        # 条目；现 T 编号起不作垃圾（选择序列口径见
+        # 下方选择解析），T 后非数字仍畸形移除。
+        r"(?:(?![Tt]\d)[A-Za-z][^\s]*|\.[^\s]*)",
         re.IGNORECASE,
     )
     # 超长数字串 float() 静默得 inf、超长编号 int() 抛 ValueError
@@ -3833,6 +3931,18 @@ def _parse_drill_text(text: str, source: str) -> list[DrillPoint]:
             try:
                 tool_code = int(m.group(1) or m.group(7))
             except ValueError:
+                continue
+            if m.group(7) is not None and re.fullmatch(
+                    r"T\d+(?:\s*[A-BD-SU-Z][+-]?"
+                    r"(?:\d+(?:\.\d*)?|\.\d+)"
+                    r"(?:[eE][+-]?\d+)?)*\s*"
+                    r"(?:T\d+(?:\s*[A-BD-SU-Z][+-]?"
+                    r"(?:\d+(?:\.\d*)?|\.\d+)"
+                    r"(?:[eE][+-]?\d+)?)*\s*)+",
+                    m.group(0), re.IGNORECASE):
+                # 合法多工具选择序列（Round SG）整段被
+                # 第二式误作畸形重定义时不移除条目，
+                # 如 T1F00T2；单工具畸形尾仍移除。
                 continue
             if m.group(7) is not None or m.group(5) or m.group(6) \
                     or not all(
@@ -3908,14 +4018,25 @@ def _parse_drill_text(text: str, source: str) -> list[DrillPoint]:
         # 当前工具，与分行等价），合法参数/连写坐标
         # 切换，畸形选择降级 current=None 不沿用旧
         # 直径；坐标后选择延至下一点。
+        # 多工具连写与 G 码前缀选择（Round SG）：此前
+        # T1T2/T1 T2 选择序列参数校验不过降级 None
+        # （且 T1T2 工具表侧移除 T1 条目，见 tool_re），
+        # G90T1/G05T1 前缀连写 \bT 不匹配不切换、沿用
+        # 旧直径。现行首可带 G 码前缀（G90/G05 等，
+        # 可连写/空格），其后工具选择序列逐个校验
+        # 参数（字母+有限数值，C 定义段不作选择），
+        # 以末个工具为准与分行逐个选择等价；序列中
+        # 任一段畸形整行降级 None 不沿用。坐标后选择
+        # 序列（含 G 前缀/连写）延至下一点，同 SF 口径。
         pending_tool: int | None = None
         has_pending_tool = False
-        start_tool = re.match(r"T(\d+)(.*)$", value, re.IGNORECASE)
+        start_tool = re.match(
+            r"(?:G\d+\s*)*(T\d+.*)$", value, re.IGNORECASE)
         if start_tool and not re.match(
-                r"(?:\s*[A-BD-SU-Z][+-]?(?:\d+(?:\.\d*)?"
+                r"T\d+(?:\s*[A-BD-SU-Z][+-]?(?:\d+(?:\.\d*)?"
                 r"|\.\d+)(?:[eE][+-]?\d+)?)*\s*C",
-                start_tool.group(2), re.IGNORECASE):
-            rest = start_tool.group(2)
+                start_tool.group(1), re.IGNORECASE):
+            rest = start_tool.group(1)
             rest_coord = re.search(
                 r"X\s*[+-]?(?:\d+(?:\.\d*)?|\.\d+)"
                 r"(?:[eE][+-]?\d*)?\s*Y\s*"
@@ -3924,22 +4045,49 @@ def _parse_drill_text(text: str, source: str) -> list[DrillPoint]:
                 rest, re.IGNORECASE)
             pre = rest[:rest_coord.start()] if rest_coord else rest
             valid_params = re.fullmatch(
-                r"(?:\s*[A-BD-SU-Z][+-]?(?:\d+(?:\.\d*)?"
-                r"|\.\d+)(?:[eE][+-]?\d+)?)*\s*",
+                r"(?:T\d+(?:\s*[A-BD-SU-Z][+-]?"
+                r"(?:\d+(?:\.\d*)?|\.\d+)"
+                r"(?:[eE][+-]?\d+)?)*\s*)+",
                 pre, re.IGNORECASE) and all(
                     math.isfinite(float(param))
                     for param in re.findall(
-                        r"[A-Za-z]([+-]?(?:\d+(?:\.\d*)?"
-                        r"|\.\d+)(?:[eE][+-]?\d+)?)", pre))
+                        r"[A-BD-SU-Z]([+-]?(?:\d+(?:\.\d*)?"
+                        r"|\.\d+)(?:[eE][+-]?\d+)?)",
+                        pre, re.IGNORECASE))
             try:
                 current_tool = (
-                    int(start_tool.group(1)) if valid_params
-                    else None)
-            except ValueError:
+                    int(re.findall(r"T(\d+)", pre,
+                                   re.IGNORECASE)[-1])
+                    if valid_params else None)
+            except (ValueError, IndexError):
                 current_tool = None
         elif not start_tool:
+            # 非行首选择：坐标前裸 T（既有口径）或坐标
+            # 后选择序列 pending。坐标后尾段须为可选
+            # G 前缀+工具序列（参数同校验），畸形尾段
+            # 不猜、不切换。
             tm = re.search(r"\bT(\d+)\b", value, re.IGNORECASE)
-            if tm:
+            tail = value[cm.end():] if cm else ""
+            tail_tool = re.fullmatch(
+                r"\s*(?:G\d+\s*)*"
+                r"((?:T\d+(?:\s*[A-BD-SU-Z][+-]?"
+                r"(?:\d+(?:\.\d*)?|\.\d+)"
+                r"(?:[eE][+-]?\d+)?)*\s*)+)",
+                tail, re.IGNORECASE) if tail.strip() else None
+            if tail_tool and all(
+                    math.isfinite(float(param))
+                    for param in re.findall(
+                        r"[A-BD-SU-Z]([+-]?(?:\d+(?:\.\d*)?"
+                        r"|\.\d+)(?:[eE][+-]?\d+)?)",
+                        tail_tool.group(1), re.IGNORECASE)):
+                try:
+                    pending_tool = int(re.findall(
+                        r"T(\d+)", tail_tool.group(1),
+                        re.IGNORECASE)[-1])
+                except ValueError:
+                    pending_tool = None
+                has_pending_tool = True
+            elif tm:
                 try:
                     selected = int(tm.group(1))
                 except ValueError:
