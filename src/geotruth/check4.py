@@ -350,6 +350,13 @@ class GerberLayer:
     # 恒等形态（IR0/IPPOS/MIA0B0/OF A0B0）与纯命名
     # %IN/%LN 无几何影响，不计数。零计数 schema 不变。
     unapplied_deprecated_command_count: int = 0
+    # 未闭合 %AB 光圈块计数（Round SD）：开块光圈已入表
+    # （定义本身成立，flash 判 unknown_aperture_shape），
+    # 但块未闭合时不进吞噬、块内几何按旧口径进板上
+    # 几何——此前无任何披露，幻影图元无从归因。现逐块
+    # 计数进 unreconciled_counts 动态披露；闭合块不计。
+    # 零计数 schema 不变。
+    unclosed_aperture_block_count: int = 0
 
     @staticmethod
     def _is_outline_stroke(stroke: _Stroke) -> bool:
@@ -405,6 +412,9 @@ class GerberLayer:
             "outline_strokes": self.outline_stroke_count,
             "unapplied_deprecated_commands": (
                 self.unapplied_deprecated_command_count
+            ),
+            "unclosed_aperture_blocks": (
+                self.unclosed_aperture_block_count
             ),
         }
         return {key: value for key, value in counts.items() if value}
@@ -2604,6 +2614,7 @@ def parse_gerber(text: str, path: str) -> GerberLayer:
     ] = []
     polarity_clear = False
     unapplied_deprecated_command_count = 0
+    unclosed_aperture_block_count = 0
     in_region = False
     arc_bbox_points: list[Point] = []
     interpolation = 1  # G01 直线 / G02 顺时针弧 / G03 逆时针弧（modal）
@@ -2703,6 +2714,10 @@ def parse_gerber(text: str, path: str) -> GerberLayer:
     # region/%LP 同为模板内容一并吞噬，不进板上状态。
     swallow_until: str | None = None
     ab_depth = 0
+    # 未闭合 %AB 计数防重（Round SD）：首个失败开块按
+    # 后文最终深度一次计全部未闭合块，其中后文开块已
+    # 计入者（extra）其后逐个失败时不再重复计。
+    ab_counted_extra = 0
 
     def scan_ab_tokens(segment: str, depth: int) -> tuple[int, str | None]:
         # 逐个扫描 %ABDnn*% 开块 / %AB*% 闭块 token 调整
@@ -2753,13 +2768,38 @@ def parse_gerber(text: str, path: str) -> GerberLayer:
             # M I J 起的真命令）出现在 "*%" 之前即判无
             # 闭合不进状态；宏体行以图元码数字/$ 变量起，
             # 不触发门。终结行本身以门字起（如 %ADD..*%）
-            # 同判真命令、不作宏终结。
+            # 同判真命令、不作宏终结。门字须成真命令形态
+            # （Round SD）：此前 Xnote/Dnote/Gnote 类非规范
+            # 宏体行单字母即触发门、判无闭合，后续注释内
+            # 几何字样泄漏为幻影 via；现 % 两字母/G/D/M
+            # 后随数字、X/Y/I/J 后随数值才触发。G04/X 数值
+            # 类真命令形态宏体行与未闭合后真命令不可区分，
+            # 仍触发门（量化边界，见 SD 报告）。首个体行
+            # 豁免门判定（Round SD 追加，SC 交叉验证）：
+            # 闭合宏首行即坐标字样（X..Y..D03）亦吞噬不
+            # 入账、块后坐标正常；首行含 "*%" 判闭合（SA
+            # 注释行闭合+余段口径不变），首行 % 扩展命令
+            # 仍触发门（未闭合后 %ADD 救援不变），未闭合
+            # 后首行真坐标、次行真命令仍判无闭合（SC pin
+            # 不变）。注 line_index 读行后已自增，原切片
+            # 本不含当前行，豁免对象是首个体行。
             am_closed = False
-            for later in logical_lines[line_index:]:
+            for offset, later in enumerate(
+                    logical_lines[line_index:]):
                 stripped = later.strip()
                 if not stripped:
                     continue
-                if re.match(r"[%GXYDMIJ]", stripped):
+                if offset == 0 and not re.match(
+                        r"%[A-Za-z]{2}", stripped):
+                    if "*%" in stripped:
+                        am_closed = True
+                        break
+                    continue
+                if re.match(
+                    r"(?:%[A-Za-z]{2}|[GDM]\d"
+                    r"|[XYIJ][+-]?(?:\d|\.\d))",
+                    stripped,
+                ):
                     break
                 if "*%" in stripped:
                     am_closed = True
@@ -2798,6 +2838,18 @@ def parse_gerber(text: str, path: str) -> GerberLayer:
             if later_depth == 0:
                 swallow_until = "AB"
                 continue
+            # 无闭合计数披露（Round SD）：光圈已入表、flash
+            # 判 unknown（定义成立），块内几何按旧口径进
+            # 板上几何；此前零披露。按最终深度计未闭合块
+            # 数，后文开块已计入者防重（见 ab_counted_
+            # extra）。同行多开后文少闭合时深度即净未闭合。
+            if ab_counted_extra > 0:
+                ab_counted_extra -= 1
+            else:
+                unclosed_aperture_block_count += later_depth
+                # 本次失败事件占其一，其余已计数块对应后文
+                # 失败事件（含同行多开经拆行重处理者）防重。
+                ab_counted_extra = max(0, later_depth - 1)
             ab_depth = 0
             # 无闭合：不进状态，落回下方前缀拆行/旧口径；
             # 已入表条目保留（定义本身成立）。
@@ -3592,6 +3644,9 @@ def parse_gerber(text: str, path: str) -> GerberLayer:
         unapplied_deprecated_command_count=(
             unapplied_deprecated_command_count
         ),
+        unclosed_aperture_block_count=(
+            unclosed_aperture_block_count
+        ),
     )
 # ---------------------------------------------------------------------------
 # Gerber 输出包选择 / 钻孔
@@ -3653,8 +3708,16 @@ def _parse_drill_text(text: str, source: str) -> list[DrillPoint]:
     tool_re = re.compile(
         # 指数段整段捕获（Round RO）：此前 "T1C1e999" 直径
         # 截断为 1.0 进 DrillPoint；现 inf 不入工具表降级。
-        r"\bT(\d+)\s*C\s*([+-]?(?:\d+(?:\.\d*)?|\.\d+)"
-        r"(?:[eE][+-]?\d*)?)", re.IGNORECASE
+        # 非数值直径同匹配（Round SD）：此前 "T1Cabc"/
+        # "T1C"/"T1C." 不匹配正则、重定义沿用旧条目，与
+        # SC 畸形（inf/超界/不完整指数）移除口径不一致；
+        # 现 C 后非数值起者捕获组为空，统一移除降级。
+        # 合法 Excellon 工具定义 C 后必为直径数值，工具
+        # 选择行 "T1" 无 C 不匹配、不误移除；同行多定义
+        # 按出现顺序处理。注释段已剥离，不参与。
+        r"\bT(\d+)\s*C\s*(?:([+-]?(?:\d+(?:\.\d*)?|\.\d+)"
+        r"(?:[eE][+-]?\d*)?)|(?![+-]?(?:\d|\.\d)))",
+        re.IGNORECASE,
     )
     # 超长数字串 float() 静默得 inf、超长编号 int() 抛 ValueError
     # （Round RG）：非有限直径不入工具表（后续 diameter=None 既有
@@ -3668,8 +3731,14 @@ def _parse_drill_text(text: str, source: str) -> list[DrillPoint]:
         code = raw_line.split(";", 1)[0]
         for m in tool_re.finditer(code):
             try:
-                code = int(m.group(1))
+                tool_code = int(m.group(1))
             except ValueError:
+                continue
+            if m.group(2) is None:
+                # 非数值直径（Round SD，见 tool_re 注释）：
+                # 移除既有条目 diameter=None 降级，不沿用
+                # 旧直径；其后正直径重定义恢复。
+                tools.pop(tool_code, None)
                 continue
             try:
                 diameter = float(m.group(2))
@@ -3678,7 +3747,7 @@ def _parse_drill_text(text: str, source: str) -> list[DrillPoint]:
                 # float 失败，不入工具表降级，不截断尾数。
                 # 重定义为畸形移除既有条目（Round SC），与
                 # SB 非正移除同口径，不沿用旧直径猜测。
-                tools.pop(code, None)
+                tools.pop(tool_code, None)
                 continue
             if not metric:
                 # 英制直径与坐标同换算（Round RT）：此前直径原样
@@ -3691,7 +3760,7 @@ def _parse_drill_text(text: str, source: str) -> list[DrillPoint]:
                 # 超大有限直径（T1C1e308，Round RR）/inf
                 # （T1C1e999）不入工具表；重定义为畸形移除
                 # 既有条目（Round SC），同上。
-                tools.pop(code, None)
+                tools.pop(tool_code, None)
                 continue
             if diameter <= 0:
                 # 非正直径不入工具表（Round SB）：此前 T1C0/
@@ -3699,9 +3768,9 @@ def _parse_drill_text(text: str, source: str) -> list[DrillPoint]:
                 # summary。重定义为非正时移除既有条目，
                 # 后续点 diameter=None 既有降级披露，不
                 # 沿用旧直径猜测。
-                tools.pop(code, None)
+                tools.pop(tool_code, None)
             else:
-                tools[code] = diameter
+                tools[tool_code] = diameter
     points: list[DrillPoint] = []
     current_tool: int | None = None
     for line in text.splitlines():
