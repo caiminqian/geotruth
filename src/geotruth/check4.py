@@ -357,6 +357,15 @@ class GerberLayer:
     # 计数进 unreconciled_counts 动态披露；闭合块不计。
     # 零计数 schema 不变。
     unclosed_aperture_block_count: int = 0
+    # 未闭合 %AM 宏块计数（Round SE）：开行前瞻判无闭合
+    # 时不进吞噬、其后行按旧逐行口径解析（真命令救援
+    # 口径不变），但此前零披露——真未闭合与次行起真
+    # 命令形态宏体行误判（SD 量化边界，注释几何泄漏
+    # 幻影图元）皆无从归因。现与 %AB 同口径逐块计数
+    # 进 unreconciled_counts 动态披露；闭合宏不计。计数
+    # 为「判无闭合」口径：两类不可区分，一并披露不猜。
+    # 零计数 schema 不变。
+    unclosed_macro_block_count: int = 0
 
     @staticmethod
     def _is_outline_stroke(stroke: _Stroke) -> bool:
@@ -415,6 +424,9 @@ class GerberLayer:
             ),
             "unclosed_aperture_blocks": (
                 self.unclosed_aperture_block_count
+            ),
+            "unclosed_macro_blocks": (
+                self.unclosed_macro_block_count
             ),
         }
         return {key: value for key, value in counts.items() if value}
@@ -2615,6 +2627,7 @@ def parse_gerber(text: str, path: str) -> GerberLayer:
     polarity_clear = False
     unapplied_deprecated_command_count = 0
     unclosed_aperture_block_count = 0
+    unclosed_macro_block_count = 0
     in_region = False
     arc_bbox_points: list[Point] = []
     interpolation = 1  # G01 直线 / G02 顺时针弧 / G03 逆时针弧（modal）
@@ -2782,14 +2795,20 @@ def parse_gerber(text: str, path: str) -> GerberLayer:
             # 仍触发门（未闭合后 %ADD 救援不变），未闭合
             # 后首行真坐标、次行真命令仍判无闭合（SC pin
             # 不变）。注 line_index 读行后已自增，原切片
-            # 本不含当前行，豁免对象是首个体行。
+            # 本不含当前行，豁免对象是首个体行。豁免按
+            # 首个非空体行判（Round SE，SD 交叉验证）：
+            # 此前 offset==0，%AM 后空行/纯空白行消耗
+            # 豁免，闭合宏首行坐标触发门判无闭合、体内
+            # 坐标泄漏幻影 via；现空行不消耗豁免。
             am_closed = False
-            for offset, later in enumerate(
-                    logical_lines[line_index:]):
+            am_first_body_line = True
+            for later in logical_lines[line_index:]:
                 stripped = later.strip()
                 if not stripped:
                     continue
-                if offset == 0 and not re.match(
+                is_first_body_line = am_first_body_line
+                am_first_body_line = False
+                if is_first_body_line and not re.match(
                         r"%[A-Za-z]{2}", stripped):
                     if "*%" in stripped:
                         am_closed = True
@@ -2807,6 +2826,12 @@ def parse_gerber(text: str, path: str) -> GerberLayer:
             if am_closed:
                 swallow_until = "AM"
                 continue
+            # 判无闭合计数披露（Round SE，见字段注释）：
+            # 不进吞噬、落回旧逐行口径（真命令救援不变），
+            # 逐开行计一。次行起真命令形态宏体行误判同计
+            # ——泄漏的幻影几何由此可归因，不另设键猜测
+            # 区分真未闭合与误判。
+            unclosed_macro_block_count += 1
         ab_open = re.match(r"%ABD(\d+)\*%(.*)$", line)
         if ab_open:
             # 开行余段连同开块 token 一并深度扫描（Round
@@ -3647,6 +3672,9 @@ def parse_gerber(text: str, path: str) -> GerberLayer:
         unclosed_aperture_block_count=(
             unclosed_aperture_block_count
         ),
+        unclosed_macro_block_count=(
+            unclosed_macro_block_count
+        ),
     )
 # ---------------------------------------------------------------------------
 # Gerber 输出包选择 / 钻孔
@@ -3715,8 +3743,27 @@ def _parse_drill_text(text: str, source: str) -> list[DrillPoint]:
         # 合法 Excellon 工具定义 C 后必为直径数值，工具
         # 选择行 "T1" 无 C 不匹配、不误移除；同行多定义
         # 按出现顺序处理。注释段已剥离，不参与。
-        r"\bT(\d+)\s*C\s*(?:([+-]?(?:\d+(?:\.\d*)?|\.\d+)"
-        r"(?:[eE][+-]?\d*)?)|(?![+-]?(?:\d|\.\d)))",
+        # 其余参数边界（Round SE）：此前直径后尾随垃圾
+        # （T1C0.5XYZ/.5/Fabc/F/S-1 的 F 无数值）与 F/S
+        # 畸形（F1e/F1e999）全被忽略、直径照常入表，
+        # C 前参数序（T1F00S00C0.5）不匹配不入表、畸形
+        # 前参重定义（T1FabcC0.5）沿用旧条目。现 C 前/
+        # 后参数须为字母+有限数值序列（F 进给/S 转速等，
+        # 不消费其值、只验形态；负值如 Z 深度不判），
+        # 尾随垃圾/畸形参数与畸形直径同口径移除降级；
+        # 参数字母排除 C（直径标记）与 T（下一定义起，
+        # 连写同行多定义 T1C0.5T2C0.6 逐个处理）。
+        r"(?<![A-Za-z])T(\d+)\s*"
+        r"((?:[A-BD-SU-Z][+-]?(?:\d+(?:\.\d*)?|\.\d+)"
+        r"(?:[eE][+-]?\d+)?(?![0-9.])\s*)*)"
+        r"C\s*(?:([+-]?(?:\d+(?:\.\d*)?|\.\d+)"
+        r"(?:[eE][+-]?\d*)?)(?![0-9.])"
+        r"|(?![+-]?(?:\d|\.\d)))"
+        r"((?:\s*[A-SU-Z][+-]?(?:\d+(?:\.\d*)?|\.\d+)"
+        r"(?:[eE][+-]?\d+)?(?![0-9.]))*)"
+        r"((?:(?![Tt]\d)[^\s]+)?)"
+        r"(?:\s+(?![Tt]\d)([A-Za-z][^\s]*))?"
+        r"|(?<![A-Za-z])T(\d+)[A-Za-z][^\s]*?[Cc][^\s]*",
         re.IGNORECASE,
     )
     # 超长数字串 float() 静默得 inf、超长编号 int() 抛 ValueError
@@ -3731,17 +3778,31 @@ def _parse_drill_text(text: str, source: str) -> list[DrillPoint]:
         code = raw_line.split(";", 1)[0]
         for m in tool_re.finditer(code):
             try:
-                tool_code = int(m.group(1))
+                tool_code = int(m.group(1) or m.group(7))
             except ValueError:
                 continue
-            if m.group(2) is None:
+            if m.group(7) is not None or m.group(5) or m.group(6) \
+                    or not all(
+                        math.isfinite(float(value))
+                        for value in re.findall(
+                            r"[A-Za-z]([+-]?(?:\d+(?:\.\d*)?"
+                            r"|\.\d+)(?:[eE][+-]?\d+)?)",
+                            (m.group(2) or "") + (m.group(4) or ""),
+                        )
+                    ):
+                # 畸形其余参数/尾随垃圾（Round SE，见
+                # tool_re 注释）：移除既有条目降级，不沿用
+                # 旧直径、不把畸形定义直径入表。
+                tools.pop(tool_code, None)
+                continue
+            if m.group(3) is None:
                 # 非数值直径（Round SD，见 tool_re 注释）：
                 # 移除既有条目 diameter=None 降级，不沿用
                 # 旧直径；其后正直径重定义恢复。
                 tools.pop(tool_code, None)
                 continue
             try:
-                diameter = float(m.group(2))
+                diameter = float(m.group(3))
             except ValueError:
                 # 不完整指数（"T1C1e"，Round RQ）：整段捕获后
                 # float 失败，不入工具表降级，不截断尾数。
