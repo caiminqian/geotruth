@@ -19,6 +19,7 @@
 from __future__ import annotations
 
 import json
+import math
 import os
 import urllib.error
 import urllib.request
@@ -284,7 +285,13 @@ class BohriumAttributionModel:
         self._api_key = key
         self.base_url = (base_url or load_bohrium_base_url()).rstrip("/")
         self.model = str(model or DEFAULT_BOHRIUM_MODEL)
-        self.timeout = float(timeout)
+        try:
+            timeout_value = float(timeout)
+        except OverflowError as exc:
+            raise AttributionModelConfigError("invalid timeout") from exc
+        if not math.isfinite(timeout_value):
+            raise AttributionModelConfigError("invalid timeout")
+        self.timeout = timeout_value
         self.max_tokens = int(max_tokens)
         self._opener = opener
         self.tree_source = f"bohrium-model:{self.model}"
