@@ -43,6 +43,15 @@ def _add_malformed_transform_keys(result: dict,
     # 畸形变换输入只计数披露、不猜几何：非零才带动态键，
     # 零畸形输出与严格化前逐字节一致。
     for key in ("malformed_rotation_inputs", "malformed_mirror_inputs",
+                "malformed_placement_part_id_inputs",
+                "malformed_check1_attr_parent_id_inputs",
+                "malformed_check1_attr_key_inputs",
+                "malformed_check1_pin_part_id_inputs",
+                "malformed_check1_component_head_id_inputs",
+                "malformed_check1_component_part_id_inputs",
+                "malformed_check1_line_group_inputs",
+                "malformed_check1_designator_inputs",
+                "malformed_check1_global_net_name_inputs",
                 "malformed_pad_angle_inputs",
                 "malformed_position_inputs",
                 "malformed_pad_center_inputs",
@@ -80,7 +89,8 @@ def _add_malformed_transform_keys(result: dict,
 
 def scan(path: str) -> dict:
     p = Path(path)
-    stats = {"malformed_rotation_inputs": 0, "malformed_mirror_inputs": 0}
+    stats = {"malformed_rotation_inputs": 0, "malformed_mirror_inputs": 0,
+             "malformed_placement_part_id_inputs": 0}
     result = {
         "file": str(p),
         "inventory": inventory(p),
@@ -91,7 +101,15 @@ def scan(path: str) -> dict:
 
 def check1(path: str) -> dict:
     p = Path(path)
-    stats = {"malformed_rotation_inputs": 0, "malformed_mirror_inputs": 0}
+    stats = {"malformed_rotation_inputs": 0, "malformed_mirror_inputs": 0,
+             "malformed_check1_attr_parent_id_inputs": 0,
+             "malformed_check1_attr_key_inputs": 0,
+             "malformed_check1_pin_part_id_inputs": 0,
+             "malformed_check1_component_head_id_inputs": 0,
+             "malformed_check1_component_part_id_inputs": 0,
+             "malformed_check1_line_group_inputs": 0,
+             "malformed_check1_designator_inputs": 0,
+             "malformed_check1_global_net_name_inputs": 0}
     result = {
         "file": str(p),
         "findings": [f.to_dict() for f in check_connectivity(p, stats)],
