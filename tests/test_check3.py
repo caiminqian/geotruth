@@ -20,7 +20,8 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
-from geotruth.check3 import (Circle, Polygon, Segment, check_spacing,
+from geotruth.check3 import (Circle, Polygon, Segment, _float,
+                             annotate_dispositions, check_spacing,
                              disclose_foreign_lt4_clusters,
                              foreign_lt4_cluster_ledger, load_elements,
                              scan_elements, summarize_spacing_bands)
@@ -5999,6 +6000,31 @@ def test_foreign_lt4_saved_corpus_rank_divergence_pin():
         "findings_rank": 2, "distinct_geometry_rank": 2}, top
 
 
+def test_float_rejects_bool_and_overflow():
+    assert _float(True) == 0.0
+    assert _float(False) == 0.0
+    assert _float(10 ** 400) == 0.0
+    assert _float("inf") == 0.0
+    assert _float(float("nan")) == 0.0
+    assert _float("2.5") == 2.5
+    assert _float(None) == 0.0
+    assert _float(True, 1.5) == 1.5
+
+
+def test_annotate_malformed_clearance_does_not_raise():
+    # clearance 内部唯一写入点是 round(d, 3)，但 annotate_dispositions
+    # 是公开边界：畸形 clearance 不得抛错、不得把 True 当 1.0。
+    for bad in (True, "x", 10 ** 400, float("inf")):
+        finding = types.SimpleNamespace(level="HARD", detail={
+            "kind_a": "POUR", "kind_b": "PAD", "clearance": bad})
+        annotate_dispositions([finding], [])
+        assert finding.detail["pour_outline_unresolved"] is True, bad
+    finding = types.SimpleNamespace(level="HARD", detail={
+        "kind_a": "POUR", "kind_b": "PAD", "clearance": 5.0})
+    annotate_dispositions([finding], [])
+    assert finding.detail["pour_outline_unresolved"] is False
+
+
 if __name__ == "__main__":
     test_clean_fixture_has_no_foreign_net_short()
     test_clean_fixture_models_expected_elements()
@@ -6051,4 +6077,6 @@ if __name__ == "__main__":
     test_foreign_lt4_clusters_zero_case_leaves_result_untouched()
     test_foreign_lt4_clusters_reproduce_saved_corpus_ledger()
     test_foreign_lt4_saved_corpus_rank_divergence_pin()
-    print("51 check3 tests passed")
+    test_float_rejects_bool_and_overflow()
+    test_annotate_malformed_clearance_does_not_raise()
+    print("53 check3 tests passed")
