@@ -2324,8 +2324,14 @@ def _section_after_comment(comment: str, current: str | None) -> str | None:
     return current
 
 
-def _decode_axis(raw: str, decimals: int) -> float | None:
-    """解码 Gerber 轴值；超长数字串溢出为 inf 时返回 None。
+def _decode_axis(
+    raw: str, decimals: int, scale: float = 1.0
+) -> float | None:
+    """解码 Gerber 轴值并按 scale 换算 mm；溢出 inf 时返回 None。
+
+    scale 为单位换算（inch 25.4 / mm 1.0，Round RV）：坐标、
+    弧 I/J、SR 步距统一在此缩放进 mm 几何，判界随之在换算后
+    mm 口径（含界 1e9mm 合法），与钻孔/aperture 口径统一。
 
     调用方正则只放行数字/小数点/指数段，inf/nan/bool 字面量
     进不来，但 ``float("9"*400 + ".0")`` 静默得 inf（Round RF
@@ -2356,9 +2362,12 @@ def _decode_axis(raw: str, decimals: int) -> float | None:
             )
     except (OverflowError, ValueError):
         return None
+    value *= scale
     if not math.isfinite(value) or abs(value) > _COORDINATE_BOUND:
         # 超大有限轴值（X1e308，Round RR）同阈值钳制，沿用
-        # 既有降级（坐标行不记录/IJ 缺失退弦/SR 畸形）。
+        # 既有降级（坐标行不记录/IJ 缺失退弦/SR 畸形）；英制
+        # 缩放后溢出 inf（1e308 inch）或超 1e9mm 同降级，
+        # 不再按原始单位放行误缩放几何（Round RV）。
         return None
     return -value if negative else value
 
@@ -2394,19 +2403,13 @@ def _parse_step_repeat_params(
     if repeats_x < 1 or repeats_y < 1:
         return None
     scale = 25.4 if units == "inch" else 1.0
-    decoded_i = _decode_axis(match.group(3), decimals)
-    decoded_j = _decode_axis(match.group(4), decimals)
-    if decoded_i is None or decoded_j is None:
-        return None
-    step_i = decoded_i * scale
-    step_j = decoded_j * scale
-    if not (math.isfinite(step_i) and math.isfinite(step_j)):
-        return None
-    if abs(step_i) > _COORDINATE_BOUND or abs(step_j) > _COORDINATE_BOUND:
-        # 步距缩放后 mm 判界（Round RU，与钻孔/aperture RT 口径
-        # 统一）：此前只判原始单位，英制 I=1e9 原始界内、缩放后
-        # 2.54e10mm 步距无界进展开偏移。含界 1e9mm 合法，超界
-        # 沿用既有畸形降级 None（只计数不猜）。
+    # 步距经 _decode_axis 缩放后 mm 判界（Round RU/RV，与钻孔/
+    # aperture RT 口径统一）：英制 I=1e9 原始界内、缩放后
+    # 2.54e10mm 超界畸形降级 None（只计数不猜）；含界 1e9mm
+    # 合法。
+    step_i = _decode_axis(match.group(3), decimals, scale)
+    step_j = _decode_axis(match.group(4), decimals, scale)
+    if step_i is None or step_j is None:
         return None
     if repeats_x > 1 and step_i <= 0:
         return None
@@ -3014,12 +3017,20 @@ def parse_gerber(text: str, path: str) -> GerberLayer:
             single_quadrant = g_match.group(1) == "74"
         # 弧线圆心偏移 I/J：两者都显式给出才采样，缺一即退回弦
         # 近似，不按 0 猜测（Round NE 边界口径）。
+        # 坐标/IJ 按本行当前单位缩放进 mm 几何（Round RV）：
+        # 此前 units 只记录、坐标/IJ 原始值进几何，英制几何
+        # 小 25.4 倍且与已缩放 aperture/SR 步距混口径（SR
+        # 展开点为未缩放基点+已缩放步距的混合值）；SR 基点
+        # 即块内坐标，随坐标一并缩放，无单独残留。modal
+        # last_x/last_y 存 mm，单位中途切换亦自洽。
+        unit_scale = 25.4 if units == "inch" else 1.0
         ij_values: dict[str, float] = {}
         for ij_match in re.finditer(
             r"([IJ])\s*([+-]?(?:\d+(?:\.\d*)?|\.\d+)"
             r"(?:[eE][+-]?\d*)?)", line
         ):
-            ij_decoded = _decode_axis(ij_match.group(2), decimals)
+            ij_decoded = _decode_axis(
+                ij_match.group(2), decimals, unit_scale)
             if ij_decoded is not None:
                 ij_values[ij_match.group(1)] = ij_decoded
         operation_match = re.search(
@@ -3149,7 +3160,7 @@ def parse_gerber(text: str, path: str) -> GerberLayer:
             r"([XY])\s*([+-]?(?:\d+(?:\.\d*)?|\.\d+)"
             r"(?:[eE][+-]?\d*)?)", line):
             axis = match.group(1)
-            value = _decode_axis(match.group(2), decimals)
+            value = _decode_axis(match.group(2), decimals, unit_scale)
             if value is None:
                 # 非有限/不完整指数坐标：整行不记录、不更新
                 # 该轴 modal 状态，不猜坐标（Round RF/RQ）。
