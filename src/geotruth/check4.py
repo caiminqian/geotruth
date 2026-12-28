@@ -800,7 +800,12 @@ def _parse_length_mm(value: object) -> float | None:
     text = str(value).strip().strip('"')
     if not text:
         return None
-    match = re.search(r"[-+]?(?:\d+(?:\.\d*)?|\.\d+)", text.replace(",", "."))
+    # 指数段须整段捕获（Round RO）：此前 "1e999" 只匹配尾数
+    # "1"、静默变 1.0mm 进 PnP 几何；现 float 得 inf 由下方
+    # 有限守卫降级 None，有限指数（"1e5"）按真值解析。
+    match = re.search(
+        r"[-+]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?",
+        text.replace(",", "."))
     if not match:
         return None
     try:
@@ -2266,18 +2271,21 @@ def _section_after_comment(comment: str, current: str | None) -> str | None:
 def _decode_axis(raw: str, decimals: int) -> float | None:
     """解码 Gerber 轴值；超长数字串溢出为 inf 时返回 None。
 
-    调用方正则只放行数字/小数点，inf/nan/bool 字面量进不来，
-    但 ``float("9"*400 + ".0")`` 静默得 inf（Round RF 实测曾进
-    pad_strokes 几何）。非有限一律 None，由调用方沿用既有
-    降级（step-repeat 畸形、I/J 缺失退弦、坐标行不记录），
-    不猜 0 坐标。正常值不变。
+    调用方正则只放行数字/小数点/指数段，inf/nan/bool 字面量
+    进不来，但 ``float("9"*400 + ".0")`` 静默得 inf（Round RF
+    实测曾进 pad_strokes 几何）；指数段此前被正则截断，
+    ``X1e999`` 只剩尾数 "1" 按 FS 小数位解成微小坐标进几何
+    （Round RO）。现指数同小数点记法整段 float 解析，溢出
+    inf 非有限一律 None，由调用方沿用既有降级（step-repeat
+    畸形、I/J 缺失退弦、坐标行不记录），不猜 0 坐标。
+    正常值不变。
     """
     text = raw.strip()
     negative = text.startswith("-")
     if text[:1] in ("+", "-"):
         text = text[1:]
     try:
-        if "." in text or decimals == 0:
+        if "." in text or "e" in text or "E" in text or decimals == 0:
             # decimals==0（%FSLAX40Y40*%）时 text[:-0] 为空串，
             # float("") 裸抛 ValueError（Round RJ 实测）：零小数
             # 位即整数单位，直接 float(text)，超长串溢出 inf
@@ -2299,8 +2307,8 @@ def _decode_axis(raw: str, decimals: int) -> float | None:
 
 _STEP_REPEAT_RE = re.compile(
     r"%SRX(\d+)Y(\d+)"
-    r"I([+-]?(?:\d+(?:\.\d*)?|\.\d+))"
-    r"J([+-]?(?:\d+(?:\.\d*)?|\.\d+))\*%$"
+    r"I([+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?)"
+    r"J([+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?)\*%$"
 )
 
 
@@ -2944,7 +2952,8 @@ def parse_gerber(text: str, path: str) -> GerberLayer:
         # 近似，不按 0 猜测（Round NE 边界口径）。
         ij_values: dict[str, float] = {}
         for ij_match in re.finditer(
-            r"([IJ])\s*([+-]?(?:\d+(?:\.\d*)?|\.\d+))", line
+            r"([IJ])\s*([+-]?(?:\d+(?:\.\d*)?|\.\d+)"
+            r"(?:[eE][+-]?\d+)?)", line
         ):
             ij_decoded = _decode_axis(ij_match.group(2), decimals)
             if ij_decoded is not None:
@@ -3066,7 +3075,9 @@ def parse_gerber(text: str, path: str) -> GerberLayer:
             current_points.append(point)
 
         coordinate_invalid = False
-        for match in re.finditer(r"([XY])\s*([+-]?(?:\d+(?:\.\d*)?|\.\d+))", line):
+        for match in re.finditer(
+            r"([XY])\s*([+-]?(?:\d+(?:\.\d*)?|\.\d+)"
+            r"(?:[eE][+-]?\d+)?)", line):
             axis = match.group(1)
             value = _decode_axis(match.group(2), decimals)
             if value is None:
@@ -3245,7 +3256,10 @@ def _zip_member_text(archive: zipfile.ZipFile, name: str) -> str:
 def _parse_drill_text(text: str, source: str) -> list[DrillPoint]:
     metric = "METRIC" in text.upper()
     tool_re = re.compile(
-        r"\bT(\d+)\s*C\s*([+-]?(?:\d+(?:\.\d*)?|\.\d+))", re.IGNORECASE
+        # 指数段整段捕获（Round RO）：此前 "T1C1e999" 直径
+        # 截断为 1.0 进 DrillPoint；现 inf 不入工具表降级。
+        r"\bT(\d+)\s*C\s*([+-]?(?:\d+(?:\.\d*)?|\.\d+)"
+        r"(?:[eE][+-]?\d+)?)", re.IGNORECASE
     )
     # 超长数字串 float() 静默得 inf、超长编号 int() 抛 ValueError
     # （Round RG）：非有限直径不入工具表（后续 diameter=None 既有
@@ -3272,8 +3286,9 @@ def _parse_drill_text(text: str, source: str) -> list[DrillPoint]:
             except ValueError:
                 current_tool = None
         cm = re.search(
-            r"X\s*([+-]?(?:\d+(?:\.\d*)?|\.\d+))\s*Y\s*"
-            r"([+-]?(?:\d+(?:\.\d*)?|\.\d+))",
+            r"X\s*([+-]?(?:\d+(?:\.\d*)?|\.\d+)"
+            r"(?:[eE][+-]?\d+)?)\s*Y\s*"
+            r"([+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?)",
             value,
         )
         if not cm:
