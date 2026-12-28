@@ -6284,7 +6284,8 @@ def test_rz_unknown_prefix_g04_and_add_macro_same_line():
     # 改前整行吞（via 空）。终结符是 "*%" 对：%AM 宏体
     # "*" 分隔图元、属性值含 "*" 皆不截断；体内含 "%"
     # 或余段数字开头时终结/续文歧义，不拆披露；其余
-    # 未知 % 前缀（%IR）不拆。计数对账：每例 via 逐一。
+    # 未知 % 前缀（%IR）RZ 时不拆、SA 已泛化（见
+    # test_sa）。计数对账：每例 via 逐一。
     def via(body):
         layer = parse_gerber(
             "%FSLAX25Y25*%\nG04 Via Start*\n" + body
@@ -6308,14 +6309,13 @@ def test_rz_unknown_prefix_g04_and_add_macro_same_line():
         "X100000Y200000D03*\n")
     assert layer.apertures == {10: {"shape": "Donut", "raw": "1.0"}}
     assert layer.via_points == ((1.0, 2.0),)
-    # 歧义/未知不拆披露：值含 "%"、宏注释含 "%"、余段
-    # 数字开头、%IR 未知前缀，整行吞既有口径。
+    # 歧义不拆披露：值含 "%"、宏注释含 "%"、余段数字
+    # 开头，整行吞既有口径（%IR 已随 SA 泛化拆行）。
     for body in (
         "%TF.Note,50%*%X100000Y200000D03*\n",
         "%AMM*0 50% coverage*1,1,2.0,0,0,0*%"
         "X100000Y200000D03*\n",
         "%TF.Note,a*%3 note*X100000Y200000D03*\n",
-        "%IR90*%X100000Y200000D03*\n",
     ):
         assert via(body).via_points == (), body
 
@@ -6362,22 +6362,216 @@ def test_rz_unknown_prefix_g04_and_add_macro_same_line():
 
     # 之四：ADD 宏形态前缀泛化拆行（RY 交叉残留）。改前
     # 无参宏/宏名含数字符号时正则不匹配、余段整吞而分行
-    # 正常。现只拆行救回余段，入表仍原分支判：宏形态
-    # 不入表与分行一致；无形状 %ADD10*% 不拆披露。
-    for body in (
-        "%ADD10MyMacro*%X100000Y200000D03*\n",
-        "%ADD10Rect1,2.0X3.0*%X100000Y200000D03*\n",
-        "%ADD10My_Macro-1,2.0*%X100000Y200000D03*\n",
-        "%ADD10C*%X100000Y200000D03*\n",
+    # 正常。RZ 只拆行、宏形态不入表；SA 入表泛化后宏
+    # 形态入表（见 test_sa），此处断言随之更新。无形状
+    # %ADD10*% RZ 不拆，SA 未知前缀泛化后余段入账、
+    # 仍不入表。
+    for body, shape, raw in (
+        ("%ADD10MyMacro*%X100000Y200000D03*\n", "MyMacro", ""),
+        ("%ADD10Rect1,2.0X3.0*%X100000Y200000D03*\n",
+         "Rect1", "2.0X3.0"),
+        ("%ADD10My_Macro-1,2.0*%X100000Y200000D03*\n",
+         "My_Macro-1", "2.0"),
+        ("%ADD10C*%X100000Y200000D03*\n", "C", ""),
     ):
         layer = via(body)
         assert layer.via_points == ((1.0, 2.0),), body
-        assert layer.apertures == {}, body
+        assert layer.apertures == {
+            10: {"shape": shape, "raw": raw}}, body
     layer = via(
         "%ADD10MyMacro*%%ADD11C,1.0*%X100000Y200000D03*\n")
-    assert layer.apertures == {11: {"shape": "C", "raw": "1.0"}}
+    assert layer.apertures == {
+        10: {"shape": "MyMacro", "raw": ""},
+        11: {"shape": "C", "raw": "1.0"}}
     assert layer.via_points == ((1.0, 2.0),)
-    assert via("%ADD10*%X100000Y200000D03*\n").via_points == ()
+    layer = via("%ADD10*%X100000Y200000D03*\n")
+    assert layer.via_points == ((1.0, 2.0),)
+    assert layer.apertures == {}
+
+
+def test_sa_multiline_macro_unknown_prefix_and_macro_add():
+    # Round SA（step 98）之一：多行 %AM 宏体。改前无状态
+    # 机：注释图元含坐标字样造幻影 via ((3,4),(1,2))、
+    # 变量赋值含 X/Y 数字同然、注释 G36 使 region_count
+    # =1、注释 D11 劫持 pad 光圈 10->11、注释单 X 污染
+    # modal 使 Y 单轴行得 (3,2)。现开行后吞至首个 "*%"，
+    # 闭合余段过块首门插回。计数对账：每例 via 逐一。
+    def via(body):
+        return parse_gerber(
+            "%FSLAX25Y25*%\nG04 Via Start*\n" + body
+            + "G04 Via End*\nM02*\n", "sa.gtl")
+
+    for body in (
+        # 正常多行宏：改前已正确，补 pin。
+        "%AMDonut*\n1,1,2.0,0,0,0*\n1,0,1.0,0,0,0*%\n"
+        "X100000Y200000D03*\n",
+        # 注释/变量/G36 字样全吞，只剩真坐标 1 点。
+        "%AMDonut*\n0 note X300000Y400000D03*\n"
+        "1,1,2.0,0,0,0*%\nX100000Y200000D03*\n",
+        "%AMBox*\n$1=X300000Y400000*\n21,1,1,1,0,0,0*%\n"
+        "X100000Y200000D03*\n",
+        "%AMBox*\n0 G36*\n21,1,1,1,0,0,0*%\n"
+        "X100000Y200000D03*\n",
+        # 开行同带图元、注释含 "%"（多行口径可判终结）。
+        "%AMDonut*1,1,2.0,0,0,0*\n0 X300000Y400000D03*\n"
+        "1,0,1.0,0,0,0*%\nX100000Y200000D03*\n",
+        "%AMDonut*\n0 50% coverage X300000Y400000D03*\n"
+        "1,1,2.0,0,0,0*%\nX100000Y200000D03*\n",
+        # 闭合行余段：坐标/ADD 链式救回；闭合前注释坐标
+        # 字样不入账。
+        "%AMDonut*\n1,1,2.0,0,0,0*\n1,0,1.0,0,0,0*%"
+        "X100000Y200000D03*\n",
+        "%AMM*\n0 X300000Y400000D03*%X100000Y200000D03*\n",
+        # 双宏连续：两段注释幻影皆吞。
+        "%AMA*\n0 X300000Y400000D03*\n1,1,1,0,0,0*%\n"
+        "%AMB*\n0 X500000Y600000D03*\n1,1,1,0,0,0*%\n"
+        "X100000Y200000D03*\n",
+    ):
+        layer = via(body)
+        assert layer.via_points == ((1.0, 2.0),), body
+        assert layer.region_count == 0, body
+    layer = via(
+        "%AMM*\n1,1,1,0,0,0*%%ADD10C,1.0*%"
+        "X100000Y200000D03*\n")
+    assert layer.apertures == {10: {"shape": "C", "raw": "1.0"}}
+    assert layer.via_points == ((1.0, 2.0),)
+    # 闭合余段 G04 节名先切区段再解析。
+    layer = via(
+        "%AMM*\n0 x*\n1,1,1,0,0,0*%G04 Pad Start*\n"
+        "D10*\nX100000Y200000D03*\nG04 Pad End*\n")
+    assert layer.via_points == ()
+    assert [(s.points, s.aperture)
+            for s in layer.pad_strokes] == [((1.0, 2.0), 10)]
+    # D 码劫持消除：pad 光圈保持 D10。
+    layer = parse_gerber(
+        "%FSLAX25Y25*%\n%ADD10C,1.0*%\n%ADD11C,2.0*%\n"
+        "G04 Pad Start*\nD10*\n%AMBox*\n0 D11*\n"
+        "21,1,1,1,0,0,0*%\nX100000Y200000D03*\n"
+        "G04 Pad End*\nM02*\n", "sa-pad.gtl")
+    assert [(s.points, s.aperture)
+            for s in layer.pad_strokes] == [((1.0, 2.0), 10)]
+    # modal 污染消除：宏内单 X 不继承，Y 单轴行无真
+    # last_x 时丢弃；有真前点时继承真值 (1,1)->(1,2)。
+    assert via(
+        "%AMDonut*\n0 X300000*\n1,1,2.0,0,0,0*%\n"
+        "Y200000D03*\n").via_points == ()
+    assert via(
+        "X100000Y100000D03*\n%AMM*\n0 X300000*\n"
+        "1,1,1,0,0,0*%\nY200000D03*\n"
+    ).via_points == ((1.0, 1.0), (1.0, 2.0))
+    # 闭合余段数字开头歧义不插回披露，后续真坐标入账。
+    assert via(
+        "%AMM*\n1,1,1,0,0,0*%3X100000Y200000D03*\n"
+        "X300000Y200000D03*\n").via_points == ((3.0, 2.0),)
+    # 无闭合 "*%" 不进状态：维持旧逐行口径，真坐标不
+    # 整段吞（畸形披露）。
+    assert via(
+        "%AMDonut*\n1,1,2.0,0,0,0*\n"
+        "X100000Y200000D03*\n").via_points == ((1.0, 2.0),)
+
+    # 之二：%AB 光圈块。改前块内模板几何计入 via
+    # ((3,4),(1,2))；现吞至 %AB*%、块光圈入表判
+    # unknown，闭合余段救回。同行开闭/开行余段为块
+    # 内容同吞；无闭合维持旧口径披露。
+    for body in (
+        "%ABD10*%\nX300000Y400000D03*\n%AB*%\n"
+        "X100000Y200000D03*\n",
+        "%ABD10*%X300000Y400000D03*%AB*%"
+        "X100000Y200000D03*\n",
+        "%ABD10*%X300000Y400000D03*\n"
+        "X500000Y600000D03*\n%AB*%X100000Y200000D03*\n",
+    ):
+        layer = via(body)
+        assert layer.via_points == ((1.0, 2.0),), body
+        assert layer.apertures == {
+            10: {"shape": "AB", "raw": ""}}, body
+        assert _aperture_size_mm(layer, 10) == (
+            None, "unknown_aperture_shape"), body
+    assert via(
+        "%ABD10*%\nX300000Y400000D03*\n"
+    ).via_points == ((3.0, 4.0),)
+
+    # 之三：未知/弃用 % 前缀+余段泛化拆行。改前同行
+    # 整吞 via 空、分行 (1,2)；现同行与分行等价。语义
+    # （IR 旋转/IP 极性/OF 偏移/MI 镜像）仍不应用，
+    # 与分行同口径。链式/G04 余段逐个拆。
+    for prefix in (
+        "%IR90*%", "%IPPOS*%", "%IPNEG*%", "%OFX0Y0*%",
+        "%INLayer1*%", "%LNTop*%", "%MIX0Y0*%", "%PD*%",
+        "%ZZfoo*%",
+    ):
+        assert via(
+            prefix + "X100000Y200000D03*\n"
+        ).via_points == ((1.0, 2.0),), prefix
+        assert via(
+            prefix + "\nX100000Y200000D03*\n"
+        ).via_points == ((1.0, 2.0),), prefix
+    assert via(
+        "%IR90*%%IPPOS*%X100000Y200000D03*\n"
+    ).via_points == ((1.0, 2.0),)
+    layer = via(
+        "%IR90*%G04 Pad Start*\nX100000Y200000D03*\n"
+        "G04 Pad End*\n")
+    assert layer.via_points == ()
+    assert [s.points for s in layer.pad_strokes] == [(1.0, 2.0)]
+    # 歧义不拆披露：余段数字开头、体内含 "%"、空代码；
+    # %TF/%AM 的 RZ 歧义门不被泛化绕过。
+    for body in (
+        "%IR90*%3X100000Y200000D03*\n",
+        "%ZZ50%*%X100000Y200000D03*\n",
+        "%*%X100000Y200000D03*\n",
+        "%TF.Note,50%*%X100000Y200000D03*\n",
+        "%AMM*0 50% coverage*1,1,2.0,0,0,0*%"
+        "X100000Y200000D03*\n",
+    ):
+        assert via(body).via_points == (), body
+
+    # 之四：宏 ADD 入表与下游口径。改前纯字母宏名入表
+    # 判 unknown_aperture_shape，宏无参/名含数字符号/
+    # 标准无参不入表与真未定义同判 undefined_aperture
+    # ——已定义报未定义、同物异判。现一律入表如实降级，
+    # 真未定义/未选光圈口径不变。计数对账：每例 via 1。
+    for add, shape, raw, reason in (
+        ("%ADD10Donut,1.0*%", "Donut", "1.0",
+         "unknown_aperture_shape"),
+        ("%ADD10MyMacro*%", "MyMacro", "",
+         "unknown_aperture_shape"),
+        ("%ADD10Rect1,2.0X3.0*%", "Rect1", "2.0X3.0",
+         "unknown_aperture_shape"),
+        ("%ADD10My_Macro-1,2.0*%", "My_Macro-1", "2.0",
+         "unknown_aperture_shape"),
+        ("%ADD10My.Macro,1*%", "My.Macro", "1",
+         "unknown_aperture_shape"),
+        ("%ADD10O,1.0X2.0*%", "O", "1.0X2.0",
+         "unknown_aperture_shape"),
+        ("%ADD10P,1.0X6*%", "P", "1.0X6",
+         "unknown_aperture_shape"),
+        ("%ADD10C*%", "C", "", "unparsable_aperture_params"),
+        ("%ADD10C,*%", "C", "", "unparsable_aperture_params"),
+        ("%ADD10R,1.0*%", "R", "1.0",
+         "unparsable_aperture_params"),
+    ):
+        layer = via(add + "\nX100000Y200000D03*\n")
+        assert layer.via_points == ((1.0, 2.0),), add
+        assert layer.apertures == {
+            10: {"shape": shape, "raw": raw}}, add
+        assert layer.aperture_units == {10: "mm"}, add
+        assert _aperture_size_mm(layer, 10) == (None, reason), add
+    layer = via("X100000Y200000D03*\n")
+    assert _aperture_size_mm(layer, 99) == (
+        None, "undefined_aperture")
+    assert _aperture_size_mm(layer, None) == (
+        None, "missing_aperture")
+    # 标准形状入表/尺寸口径不变；宏重定义为 C 后单位
+    # 表同步覆盖。
+    layer = via("%ADD10C,1.0X0.5*%\nX100000Y200000D03*\n")
+    assert _aperture_size_mm(layer, 10) == ((1.0, 1.0), "")
+    layer = parse_gerber(
+        "%MOMM*%\n%ADD10MyMacro*%\n%MOIN*%\n"
+        "%ADD10C,0.04*%\nM02*\n", "sa-redef.gtl")
+    assert layer.apertures == {10: {"shape": "C", "raw": "0.04"}}
+    assert layer.aperture_units == {10: "inch"}
+    assert _aperture_size_mm(layer, 10) == ((1.016, 1.016), "")
 
 
 if __name__ == "__main__":
