@@ -401,6 +401,29 @@
   焊盘网络喂 ``PIN_NET_COLLAPSE`` 相等比较（拆除伪造后不再
   因字面同串误报）、``POLARITY_NET_SUSPECT`` 网络分类（伪造
   字面可落电源/地类）、``pcb_pads`` 摘要 ``net``。
+- PAD_NET 头 id 段强制形态（Round QN 钉住）：``_load_pcb_components``
+  的 PAD_NET 分支此前以 ``str(link_parts[1])``（元件段）、
+  ``str(link_parts[2])``（号段，None 才回退 ``""``）与
+  ``str(link_parts[3])``（焊盘段，仅 strip 真值门）拼 join
+  键，非字符串 JSON 段静默成字符串：``123`` -> ``"123"``
+  可劫持合法 PAD/COMPONENT id，``True`` -> ``"True"``、
+  ``0`` -> ``"0"`` 被当合法号段存储，``[]`` -> ``"[]"``
+  通过门并造字面键。现三段各自只认字符串原样（不 strip，
+  焊盘段仍沿用 strip 真值门但键逐字保留）；``None`` 各段
+  视为未设回退 ``""`` 不计数（元件段相对改前 ``"None"``
+  为已披露变化）；在场非字符串按段独立计数并回退 ``""``：
+  焊盘段 ``malformed_check2_padnet_pad_id_inputs``、元件段
+  ``malformed_check2_padnet_component_id_inputs``、号段
+  ``malformed_check2_padnet_number_inputs``（动态键非零才
+  出现，沿 check3 PI/PJ/PK 分段先例与 QM ``padnet_pad_net``
+  命名）。读取序：结构门（``[`` 开头、合法 JSON list、段数
+  ``>= 4``）先行跳过不计数；焊盘段先判，畸形计一次回退
+  ``""`` 触发 strip 空门丢弃整条链接，同记录元件段/号段/
+  ``padNet`` 不读不计数（同 check3 PJ 遮蔽）；焊盘段合法
+  非空时元件段、号段与 ``padNet`` 各自独立判定、可同记录
+  各计一次。重复同焊盘段键后写覆盖先写已读仍计数；孤儿
+  链接（元件/焊盘不存在）照常计数。合法路径与零畸形输出
+  逐字节不变。
 - 不把焊盘几何图形与引用表联结；引脚功能/极性判断只使用编号、名称与网络名。
 - 两焊脚器件的两个焊盘同接同一网络时单独报 ``PIN_NET_COLLAPSE``（HARD）；
   这是网络落点本身的旁路，不依赖功能名或极性，也不会用于对称电阻
@@ -693,6 +716,100 @@ def _pcb_padnet_pad_net(value: object,
     if stats is not None:
         stats["malformed_check2_padnet_pad_net_inputs"] = \
             stats.get("malformed_check2_padnet_pad_net_inputs", 0) + 1
+    return ""
+
+
+def _pcb_padnet_link_pad_id(value: object,
+                            stats: dict[str, int] | None = None) -> str:
+    """PCB PAD_NET head-id 焊盘段 ``parts[3]`` 严格判定（Round QN）。
+
+    焊盘段落 ``pad_links`` 键，是 PAD_NET 链接挂到 PAD 的
+    join 目标（消费处 ``pad_links.get(pad_id)``），且其
+    strip 后非空本身是链接结构门。此前
+    ``str(link_parts[3])`` 静默强制：int ``123`` ->
+    ``"123"`` 可劫持合法 PAD id ``"123"`` 的网络，
+    ``[]`` -> ``"[]"`` 通过真值门并伪造字面键，bool/
+    dict/float 亦成互异字符串，均无披露。现只认字符串
+    原样返回（含 ``""``/纯空白，不 strip；既有门只看
+    ``strip()`` 真值，合法键除既有门控外逐字保留）；
+    ``None`` 视为未设，返回 ``""`` 不计数（与 check3
+    Round PJ 同口径）。在场但非字符串的畸形段逐条计数
+    （``malformed_check2_padnet_pad_id_inputs``，动态键
+    非零才出现）并回退 ``""``，不猜 id；回退 ``""``
+    触发既有 strip 空门，整条链接被跳过——同一记录的
+    元件段、号段与 ``padNet`` 均在本段之后才读，不计数
+    （与 check3 PJ 遮蔽其余段同方向）。
+    """
+    if isinstance(value, str):
+        return value
+    if value is None:
+        return ""
+    if stats is not None:
+        stats["malformed_check2_padnet_pad_id_inputs"] = \
+            stats.get("malformed_check2_padnet_pad_id_inputs", 0) + 1
+    return ""
+
+
+def _pcb_padnet_link_component_id(
+        value: object, stats: dict[str, int] | None = None) -> str:
+    """PCB PAD_NET head-id 元件段 ``parts[1]`` 严格判定（Round QN）。
+
+    元件段落 ``pad_links`` 元组首项，是消费处
+    ``link[0] != component_id`` 的归属比较键。此前
+    ``str(link_parts[1])`` 静默强制：int ``123`` ->
+    ``"123"``、``True`` -> ``"True"`` 可匹配合法
+    COMPONENT id 并把焊盘挂到错误元件，``None`` ->
+    ``"None"`` 可匹配字面 id ``"None"``，均无披露。
+    现只认字符串原样返回（含 ``""``，不 strip）；
+    ``None`` 视为未设，返回 ``""`` 不计数（与 check3
+    Round PK 同口径；相对改前 ``"None"`` 是已披露的
+    行为变化）。在场但非字符串的畸形段逐条计数
+    （``malformed_check2_padnet_component_id_inputs``）
+    并回退 ``""``，不猜 id；回退 ``""`` 不匹配任何
+    合法空 component id（COMPONENT 空 id 本就不存），
+    链接仍进 ``pad_links`` 但永不挂到元件（取舍同
+    check3 PK）。只对实际读到本段的记录判定：结构门
+    （head id ``[`` 开头、合法 JSON list、段数
+    ``>= 4``、焊盘段 strip 非空）先行跳过不计数；同
+    记录焊盘段畸形使链接先行丢弃，本段不计数。
+    """
+    if isinstance(value, str):
+        return value
+    if value is None:
+        return ""
+    if stats is not None:
+        stats["malformed_check2_padnet_component_id_inputs"] = \
+            stats.get("malformed_check2_padnet_component_id_inputs", 0) + 1
+    return ""
+
+
+def _pcb_padnet_link_number(value: object,
+                            stats: dict[str, int] | None = None) -> str:
+    """PCB PAD_NET head-id 号段 ``parts[2]`` 严格判定（Round QN）。
+
+    号段落 ``pad_links`` 元组次项（网络编号存储位）。
+    此前 ``str(link_parts[2]) if link_parts[2] is not None
+    else ""`` 静默强制：int ``1`` -> ``"1"``、``0`` ->
+    ``"0"`` 被当合法编号存储，bool/list/dict/float 亦
+    成互异字符串，均无披露；夹具与 sixlayer 语料中
+    四段均为字符串，无保留 ``str(...)`` 的合法数字
+    实证（沿 check3 Round PI 只认字符串口径）。现只认
+    字符串原样返回（含 ``""``，不 strip）；``None``
+    视为未设，返回既有默认 ``""`` 不计数。在场但非
+    字符串的畸形段逐条计数
+    （``malformed_check2_padnet_number_inputs``）并
+    回退 ``""``，不猜编号。只对实际读到本段的记录
+    判定：结构门与焊盘段门先行跳过不计数；焊盘段畸形
+    使链接先行丢弃，本段不计数；焊盘段合法非空时本段
+    与元件段各自独立判定、互不遮蔽。
+    """
+    if isinstance(value, str):
+        return value
+    if value is None:
+        return ""
+    if stats is not None:
+        stats["malformed_check2_padnet_number_inputs"] = \
+            stats.get("malformed_check2_padnet_number_inputs", 0) + 1
     return ""
 
 
@@ -1725,11 +1842,13 @@ def _load_pcb_components(path: str | Path,
                 link_parts = json.loads(raw_id)
             except (json.JSONDecodeError, ValueError):
                 continue
-            if (isinstance(link_parts, list) and len(link_parts) >= 4
-                    and str(link_parts[3]).strip()):
-                pad_links[str(link_parts[3])] = (
-                    str(link_parts[1]),
-                    str(link_parts[2]) if link_parts[2] is not None else "",
+            if (isinstance(link_parts, list) and len(link_parts) >= 4):
+                pad_id = _pcb_padnet_link_pad_id(link_parts[3], stats)
+                if not pad_id.strip():
+                    continue
+                pad_links[pad_id] = (
+                    _pcb_padnet_link_component_id(link_parts[1], stats),
+                    _pcb_padnet_link_number(link_parts[2], stats),
                     _pcb_padnet_pad_net(body.get("padNet"), stats),
                 )
 
