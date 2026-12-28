@@ -2600,6 +2600,17 @@ def parse_gerber(text: str, path: str) -> GerberLayer:
         line = raw_line.strip()
         if not line:
             continue
+        # 同物理行 %MO+余段（Round RX）：此前整行进 % 分支、
+        # 非精确 %MOMM*%/%MOIN*% 一律 continue，units 不切换
+        # 且同行坐标/IJ/%ADD 被吞。现先切换 units 再把余段
+        # 交回正常逐行解析（余段可为坐标、弧或另一 %..% 扩展
+        # 命令；连续 %MO 前缀逐个剥）。无余段时走原精确分支。
+        while True:
+            mo_prefix = re.match(r"%MO(MM|IN)\*%(.*)$", line)
+            if not mo_prefix or not mo_prefix.group(2).strip():
+                break
+            units = "mm" if mo_prefix.group(1) == "MM" else "inch"
+            line = mo_prefix.group(2).strip()
         if line.startswith("%"):
             if line.startswith("%FS") and line.endswith("*%"):
                 info = line[3:-2]
@@ -3353,7 +3364,30 @@ def _zip_member_text(archive: zipfile.ZipFile, name: str) -> str:
 
 
 def _parse_drill_text(text: str, source: str) -> list[DrillPoint]:
-    metric = "METRIC" in text.upper()
+    # 单位判定头行锚定（Round RX）：此前全文子串 "METRIC"
+    # 判公制，英制钻孔带 "; METRIC note" 类注释即整表误判
+    # 公制、坐标/直径大 25.4 倍。现首个行首 METRIC/INCH
+    # 头声明（后随行尾/空白/逗号，如 METRIC,LZ,0000.00000）
+    # 为准，双声明以首个为准；注释行与行尾 ";" 注释不参与。
+    # 无头声明时回退：非注释代码段含 METRIC 子串判公制
+    # （保留 G90METRIC 类非标准形态的既有口径），否则英制
+    # （既有默认）。
+    metric: bool | None = None
+    fallback_metric = False
+    for raw_line in text.splitlines():
+        stripped = raw_line.strip()
+        if not stripped or stripped.startswith(";"):
+            continue
+        code = stripped.split(";", 1)[0].strip()
+        declaration = re.match(r"(METRIC|INCH)(?=$|[\s,])", code,
+                               re.IGNORECASE)
+        if declaration:
+            metric = declaration.group(1).upper() == "METRIC"
+            break
+        if "METRIC" in code.upper():
+            fallback_metric = True
+    if metric is None:
+        metric = fallback_metric
     tool_re = re.compile(
         # 指数段整段捕获（Round RO）：此前 "T1C1e999" 直径
         # 截断为 1.0 进 DrillPoint；现 inf 不入工具表降级。
