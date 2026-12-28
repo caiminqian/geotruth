@@ -1241,16 +1241,35 @@ def _pad_angle(value: object,
 
 
 def _component_position(value: object,
-                        stats: dict[str, int] | None = None) -> float:
-    """COMPONENT 位置 x/y 与变换角同口径严格判定（Round OF）。
+                        stats: dict[str, int] | None = None) -> float | None:
+    """COMPONENT 位置 x/y 严格判定（Round OF，RS 整器件跳过）。
 
     此前走 ``_float`` 静默回退：``"1000"`` 被当 1000、``True`` 被当
     1、垃圾值静默变 0，均无披露（NT/NW caveat 最后一项）。计数键
     独立（``malformed_position_inputs``，按坐标逐个计），避免与
-    旋转/镜像/padAngle 混口径；回退值仍为既有默认 0.0。
+    旋转/镜像/padAngle 混口径。``None`` 视为未设：回退 0.0 不计数
+    （既有口径不变）。已计数畸形/超界（字符串、bool、NaN/inf、
+    超大 int、|值|>1e9）返回 ``None``，由 loader 整器件跳过
+    （Round RS，与 check1/2/extract 坐标整条跳过对齐）：此前回退
+    0.0 把器件搬到原点，合成量化实测双器件畸形造 1 条假
+    FOREIGN_NET_SHORT、仅 x 畸形造 3 条（clearance -5.0）。
+    计数口径不变，仍逐坐标计。
     """
-    return _transform_angle(value, stats, "malformed_position_inputs",
-                            _COORDINATE_BOUND)
+    if value is None:
+        return 0.0
+    result: float | None = None
+    if not isinstance(value, bool) and isinstance(value, (int, float)):
+        try:
+            result = float(value)
+        except OverflowError:
+            result = None
+    if result is None or not math.isfinite(result) \
+            or abs(result) > _COORDINATE_BOUND:
+        if stats is not None:
+            stats["malformed_position_inputs"] = \
+                stats.get("malformed_position_inputs", 0) + 1
+        return None
+    return result
 
 
 def _pad_center(value: object,
@@ -2560,18 +2579,27 @@ def _load_elements(path: str | Path,
             else:
                 component_id = _component_id(body.get("id"), stats)
             try:
-                components[component_id] = _Component(
-                    x=_component_position(body.get("x"), stats),
-                    y=_component_position(body.get("y"), stats),
-                    # 只对回退链实际取用的值严格判定并计数，不双计：
-                    # angle 在场时 rotation 不读，isMirror 在场时
-                    # mirror 不读（既有链语义不变）。
-                    angle=_transform_angle(
-                        body.get("angle", body.get("rotation", 0)), stats,
-                        bound=_COORDINATE_BOUND),
-                    mirror=_transform_mirror(
-                        body.get("isMirror", body.get("mirror", False)),
-                        stats))
+                # 先全部求值再决定入表：x/y/angle/mirror 计数口径
+                # 与 RS 前逐字不变。任一坐标已计数畸形/超界（None）
+                # 则整器件不入 components 表（Round RS），其
+                # PAD_NET 链接随之不可解析、不进几何，避免回退
+                # 0.0 搬原点造假 SHORT/SPACING。同 id 既有合法
+                # 记录不被畸形行覆盖（此前畸形行以原点位置覆盖）。
+                comp_x = _component_position(body.get("x"), stats)
+                comp_y = _component_position(body.get("y"), stats)
+                # 只对回退链实际取用的值严格判定并计数，不双计：
+                # angle 在场时 rotation 不读，isMirror 在场时
+                # mirror 不读（既有链语义不变）。
+                comp_angle = _transform_angle(
+                    body.get("angle", body.get("rotation", 0)), stats,
+                    bound=_COORDINATE_BOUND)
+                comp_mirror = _transform_mirror(
+                    body.get("isMirror", body.get("mirror", False)),
+                    stats)
+                if comp_x is not None and comp_y is not None:
+                    components[component_id] = _Component(
+                        x=comp_x, y=comp_y, angle=comp_angle,
+                        mirror=comp_mirror)
             except (TypeError, ValueError, OverflowError):
                 # 构造失败（含超大 int 的 OverflowError）的畸形
                 # COMPONENT 行整行丢弃：不静默，逐行计数披露。
