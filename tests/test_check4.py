@@ -7080,6 +7080,121 @@ def test_sf_am_variants_drill_selection_and_block_comments():
         assert [p.diameter for p in points] == diameters, text
 
 
+def test_sg_am_percent_name_drill_sequence_and_comment_bounds():
+    # Round SG（step 104）之一：%AM 名段含 "%" 与开行
+    # 同行体首行豁免。改前 %AMFOO%BAR* 不进前瞻，
+    # 闭合首行坐标泄漏 (3,4)、未闭合零计数、单行
+    # 余段整吞；现名段任意非 "*" 字符。开行同行体段
+    # 消耗首行豁免：图元段后次行坐标与分行同口径
+    # 触发门计未闭合，开行无体段豁免不变。
+    def via(body):
+        return parse_gerber(
+            "%FSLAX25Y25*%\nG04 Via Start*\n" + body
+            + "G04 Via End*\nM02*\n", "sg.gtl")
+
+    for body, vias, count in (
+        ("%AMFOO%BAR*\nX300000Y400000D03*\n"
+         "1,1,1,0,0,0*%\nX100000Y200000D03*\n",
+         ((1.0, 2.0),), 0),
+        ("%AMFOO%BAR\nX300000Y400000D03*\n"
+         "1,1,1,0,0,0*%\nX100000Y200000D03*\n",
+         ((1.0, 2.0),), 0),
+        ("%AMFOO%BAR*0 100% note*%X100000Y200000D03*\n",
+         ((1.0, 2.0),), 0),
+        ("%AMFOO%BAR*\n0 c*\n%ADD10C,1.0*%\n"
+         "X100000Y200000D03*\n", ((1.0, 2.0),), 1),
+        ("%AMFOO%BAR%X100000Y200000D03*\n",
+         ((1.0, 2.0),), 1),
+        ("%AMFOO*1,1,1,0,0,0*\nX300000Y400000D03*\n"
+         "2,1,1,0,0,0*%\nX100000Y200000D03*\n",
+         ((3.0, 4.0), (1.0, 2.0)), 1),
+        ("%AMFOO*\nX300000Y400000D03*\n"
+         "1,1,1,0,0,0*%\nX100000Y200000D03*\n",
+         ((1.0, 2.0),), 0),
+        # 之三：%AB 开行同行注释后几何与双 G04 注释
+        # （SF 交叉验证追加：strip 只剥首段时第二段
+        # 假闭误闭泄漏 (3,4)、假开计未闭合光圈入表；
+        # 现循环剥离至段尾）。注释后模板几何同行/
+        # 次行皆吞、真闭合后几何照常。
+        ("%ABD10*%G04 note*X300000Y400000D03*\n"
+         "%AB*%\nX100000Y200000D03*\n",
+         ((1.0, 2.0),), 0),
+        ("%ABD10*%G04 note*X300000Y400000D03*"
+         "%AB*%X100000Y200000D03*\n",
+         ((1.0, 2.0),), 0),
+        ("%ABD10*%G04 a*G04 %AB*% b*"
+         "X300000Y400000D03*\n%AB*%\n"
+         "X100000Y200000D03*\n", ((1.0, 2.0),), 0),
+        ("%ABD10*%G04 a*G04 %ABD11*% b*"
+         "X300000Y400000D03*\n%AB*%\n"
+         "X100000Y200000D03*\n", ((1.0, 2.0),), 0),
+        ("%ABD10*%\nG04 a*G04 %AB*% b*\n"
+         "X300000Y400000D03*\n%AB*%\n"
+         "X100000Y200000D03*\n", ((1.0, 2.0),), 0),
+        ("%ABD10*%\nG04 a*G04 %ABD11*% b*\n"
+         "X300000Y400000D03*\n%AB*%\n"
+         "X100000Y200000D03*\n", ((1.0, 2.0),), 0),
+        # 之三续：%AM 吞噬内 G04/0 注释含 "*%" 不误
+        # 终结（改前次行 G04 计未闭合、首行误终结后
+        # 体行泄漏），注释后真终结同行判闭合；注释
+        # 后坐标行仍触发门（豁免已消耗、不可区分）。
+        ("%AMFOO*\nG04 note *% more*\n"
+         "1,1,1,0,0,0*%\nX100000Y200000D03*\n",
+         ((1.0, 2.0),), 0),
+        ("%AMFOO*\n0 c*\nG04 note *% more*\n"
+         "1,1,1,0,0,0*%\nX100000Y200000D03*\n",
+         ((1.0, 2.0),), 0),
+        ("%AMFOO*\n0 note *% more*\n"
+         "1,1,1,0,0,0*%\nX100000Y200000D03*\n",
+         ((1.0, 2.0),), 0),
+        ("%AMFOO*G04 note *% more*1,1,1,0,0,0*%"
+         "X100000Y200000D03*\n", ((1.0, 2.0),), 0),
+        ("%AMFOO*\n0 c*\nG04 note*1,1,1,0,0,0*%\n"
+         "X100000Y200000D03*\n", ((1.0, 2.0),), 0),
+        ("%AMFOO*\nG04 note *% more*\n"
+         "X300000Y400000D03*\n1,1,1,0,0,0*%\n"
+         "X100000Y200000D03*\n",
+         ((3.0, 4.0), (1.0, 2.0)), 1),
+    ):
+        layer = via(body)
+        assert layer.via_points == vias, body
+        assert layer.unreconciled_counts == (
+            {"unclosed_macro_blocks": count} if count else {}
+        ), body
+    assert via(
+        "%ABD10*%G04 a*G04 %ABD11*% b*"
+        "X300000Y400000D03*\n%AB*%\n"
+        "X100000Y200000D03*\n"
+    ).apertures == {10: {"shape": "AB", "raw": ""}}
+
+    # 之二：钻孔多工具连写与 G 码前缀选择。改前
+    # T1T2/T1 T2 降级 None（T1T2 更移除 T1 条目）、
+    # G90T1/G05T1 不切换沿用旧直径；现序列末个为
+    # 准、G 前缀可连写，畸形段整行降级，坐标后
+    # 序列 pending 延至下一点。
+    for text, diameters in (
+        ("METRIC\nT1C0.5\nT2C0.6\nT1T2\nX1Y2\n", [0.6]),
+        ("METRIC\nT1C0.5\nT2C0.6\nT1 T2\nX1Y2\n", [0.6]),
+        ("METRIC\nT1C0.5\nT2C0.6\nT1T2X3Y4\n", [0.6]),
+        ("METRIC\nT1C0.5\nT2C0.6\nT1F00T2\nX1Y2\n"
+         "T1\nX3Y4\n", [0.6, 0.5]),
+        ("METRIC\nT1C0.5\nT2C0.6\nT1XYZ T2\nX1Y2\n",
+         [None]),
+        ("METRIC\nT1C0.5\nT2C0.6\nT2\nX1Y2\n"
+         "G90T1\nX3Y4\n", [0.6, 0.5]),
+        ("METRIC\nT1C0.5\nG05T1\nX1Y2\n", [0.5]),
+        ("METRIC\nT1C0.5\nG90G05 T1 X3Y4\n", [0.5]),
+        ("METRIC\nT1C0.5\nT2C0.6\nG90T1T2\nX1Y2\n",
+         [0.6]),
+        ("METRIC\nT1C0.5\nT2C0.6\nT1\nX1Y2G90T2\n"
+         "X3Y4\n", [0.5, 0.6]),
+        ("METRIC\nT1C0.5\nT2C0.6\nT1\nX1Y2 T2T1\n"
+         "X3Y4\n", [0.5, 0.5]),
+    ):
+        points = _parse_drill_text(text, "sg.drl")
+        assert [p.diameter for p in points] == diameters, text
+
+
 if __name__ == "__main__":
     _tests = [
         fn for name, fn in sorted(globals().items())
