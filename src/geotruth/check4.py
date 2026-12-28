@@ -2608,9 +2608,10 @@ def parse_gerber(text: str, path: str) -> GerberLayer:
     # 前缀泛化（Round RZ）：宏形态（无参 %ADD10MyMacro*%、
     # 宏名含数字/符号 %ADD10Rect1,2.0X3.0*%）此前正则
     # 不匹配、同行余段整吞而分行正常；现 ADD 编号后以
-    # 字母起的任意非 "*%" 段皆可拆行，入表仍由原 %
-    # 分支判（宏形态不入表，与分行口径一致）。无形状
-    # %ADD10*% 不拆，维持整行吞披露。
+    # 字母起的任意非 "*%" 段皆可拆行。入表口径 Round SA
+    # 泛化（见 % 分支 ADD 处）：宏形态入表判
+    # unknown_aperture_shape，不再与真未定义混同；无形状
+    # %ADD10*% 由 SA 未知前缀泛化拆行救回余段、仍不入表。
     # 属性/宏前缀（Round RZ）：%TF/%TA/%TD/%AM 此前同样
     # 整行吞余段。扩展命令终结符是 "*%" 对而非单个 "*"
     # ——%AM 宏体以 "*" 分隔图元、属性值可含 "*"，按首个
@@ -2619,8 +2620,28 @@ def parse_gerber(text: str, path: str) -> GerberLayer:
     # 时终结位置歧义，不拆、保持整行吞披露口径。余段须
     # 以可识别块首（% G X Y D M I J *）开头，数字等歧义
     # 开头（疑为值/注释续文）同样不拆。前缀本身仍走原
-    # % 分支（无状态），只救回余段。其余未知 % 前缀
-    # （%IR 等）不拆，维持既有口径。
+    # % 分支（无状态），只救回余段。
+    # 未知 % 前缀泛化（Round SA）：其余扩展命令（弃用
+    # %IR/%IP/%OF/%IN/%LN/%MI 等与未知代码）此前同行余段
+    # 整吞、分行正常。扩展命令终结符同为 "*%" 对，现两
+    # 字母代码起、体内无 "%"、余段块首门同上者一律拆行，
+    # 同行与分行等价；命令语义（旋转/极性/偏移/镜像）
+    # 仍不应用，与分行既有口径一致、不因拆行新增猜测。
+    # %AM/%TF/%TA/%TD 排除在泛化外，保 RZ 的体内 "%"
+    # 歧义门不被绕过。单字母/空代码不拆，维持披露。
+    # 多行 %AM 宏体（Round SA）：宏定义跨物理行时此前无
+    # 状态机，注释图元/变量赋值行含 X/Y/D/G 字样被当
+    # 坐标/选光圈/region 行误解析（幻影 via、D 码劫持、
+    # modal 轴污染、G36 计数）。现开行（%AM 名* 且本行
+    # 无 "*%"）后进吞噬状态至首个 "*%"，闭合行余段过
+    # 块首门后插回逻辑行链式解析；体内 "%"（注释含
+    # 百分号）不影响终结判定。无闭合 "*%" 在后（文件
+    # 截断/畸形）不进状态，维持旧逐行口径披露，不把
+    # 其后真坐标整段吞掉。%AB 光圈块同理：块内几何是
+    # 光圈模板非板上图元，此前计入 via；现 %ABDnn*%
+    # 开块吞至 %AB*%（含同行开闭），块光圈入表判
+    # unknown_aperture_shape，闭合余段同门插回；无闭合
+    # 不进状态维持旧口径。
     # G04 注释+余段（Round RZ）：此前整行进 G04 分支
     # continue，同行坐标全吞。注释终结符是首个 "*"，按
     # 首个 "*" 拆、余段块首门同上：注释含 "*" 且其后为
@@ -2629,12 +2650,60 @@ def parse_gerber(text: str, path: str) -> GerberLayer:
     # 与分行等价。无 "*" 的 G04 行维持整行注释口径。
     logical_lines = text.splitlines()
     line_index = 0
+    # Round SA 吞噬状态：None / "AM"（多行宏体）/ "AB"
+    # （光圈块），终结符分别为 "*%" 与 "%AB*%"。
+    swallow_until: str | None = None
     while line_index < len(logical_lines):
         raw_line = logical_lines[line_index]
         line_index += 1
         line = raw_line.strip()
         if not line:
             continue
+        if swallow_until is not None:
+            terminator = "*%" if swallow_until == "AM" else "%AB*%"
+            end = line.find(terminator)
+            if end < 0:
+                continue
+            swallow_until = None
+            remainder = line[end + len(terminator):].strip()
+            if remainder and re.match(r"[%GXYDMIJ*]", remainder):
+                logical_lines.insert(line_index, remainder)
+            continue
+        if (
+            re.match(r"%AM[^*\s]+\*", line)
+            and "*%" not in line
+            and any(
+                "*%" in later
+                for later in logical_lines[line_index:]
+            )
+        ):
+            swallow_until = "AM"
+            continue
+        ab_open = re.match(r"%ABD(\d+)\*%(.*)$", line)
+        if ab_open:
+            try:
+                ab_code = int(ab_open.group(1))
+                apertures[ab_code] = {"shape": "AB", "raw": ""}
+                aperture_units[ab_code] = units
+            except ValueError:
+                # 超长编号同 ADD 口径：跳过入表，块吞噬不变。
+                pass
+            ab_rest = ab_open.group(2)
+            ab_end = ab_rest.find("%AB*%")
+            if ab_end >= 0:
+                remainder = ab_rest[ab_end + 5:].strip()
+                if remainder and re.match(
+                        r"[%GXYDMIJ*]", remainder):
+                    logical_lines.insert(line_index, remainder)
+                continue
+            if any(
+                "%AB*%" in later
+                for later in logical_lines[line_index:]
+            ):
+                swallow_until = "AB"
+                continue
+            # 无闭合：不进状态，落回下方前缀拆行/旧口径；
+            # 已入表条目保留（定义本身成立）。
         prefix = re.match(
             r"(%(?:FS[^*]*|MO(?:MM|IN)|LP[CD]|SR[^*]*"
             r"|ADD\d+[A-Za-z][^*%]*)\*%)(.+)$",
@@ -2649,6 +2718,15 @@ def parse_gerber(text: str, path: str) -> GerberLayer:
         if prefix is None:
             prefix = re.match(
                 r"(G04[^*]*\*)(\s*[%GXYDMIJ*].*)$", line)
+        if prefix is None:
+            # Round SA 未知扩展命令泛化拆行（见上方注释）：
+            # 两字母代码、体内无 "%"、余段块首门；%AM 与
+            # %TF/%TA/%TD 排除，保 RZ 歧义门。
+            prefix = re.match(
+                r"(%(?!(?:AM|T[AFD]))[A-Za-z]{2}[^%]*\*%)"
+                r"(\s*[%GXYDMIJ*].*)$",
+                line,
+            )
         if prefix and prefix.group(2).strip():
             logical_lines.insert(line_index, prefix.group(2).strip())
             line = prefix.group(1)
@@ -2947,13 +3025,27 @@ def parse_gerber(text: str, path: str) -> GerberLayer:
                     )
                 )
             else:
-                m = re.match(r"%ADD(\d+)([A-Za-z]+)\s*,\s*(.+?)\*%$", line)
+                # ADD 入表泛化（Round SA）：此前只有纯字母形状
+                # +逗号参数入表，宏无参/宏名含数字符号/标准
+                # 形状无参皆不入表，下游与真未定义同判
+                # undefined_aperture（已定义却报未定义，口径
+                # 不实；纯字母宏名又判 unknown_aperture_shape，
+                # 同物异判）。现形状/宏名（字母起，续字母数字
+                # _.-）后参数可缺省，一律入表：宏/O/P 判
+                # unknown_aperture_shape，C/R 无参判
+                # unparsable_aperture_params，真未定义仍
+                # undefined_aperture。无形状 %ADD10*% 不入表。
+                m = re.match(
+                    r"%ADD(\d+)([A-Za-z][A-Za-z0-9_.\-]*)"
+                    r"(?:\s*,\s*(.*?))?\*%$",
+                    line,
+                )
                 if m:
                     try:
                         code = int(m.group(1))
                         apertures[code] = {
                             "shape": m.group(2),
-                            "raw": m.group(3),
+                            "raw": m.group(3) or "",
                         }
                         # 定义时单位随编号入表（Round RW）；同号
                         # 重定义覆盖旧单位，与 apertures 同步。
