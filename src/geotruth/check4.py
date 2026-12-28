@@ -2903,9 +2903,17 @@ def parse_gerber(text: str, path: str) -> GerberLayer:
             # （SG 口径不变）。
             am_same_line_body = (
                 am_open.group(1).strip() if am_open else "")
+            # 同行 0 注释体段同豁免（Round SI）：此前
+            # %AMFOO*0 note* 同行 0 注释段消耗首行豁免，
+            # 次行坐标字样触发门计未闭合泄漏幻影 via，
+            # 与同行 G04（SH）/分行 0 首行不一致。现同行
+            # 体段全为 G04/0 注释段（0 后空白或段尾，
+            # 无 "*" 尾段同）时豁免仍给首个非空体行；
+            # 含图元段照常消耗（SG 口径不变）。
             am_first_body_line = not am_same_line_body or all(
                 not segment.strip()
                 or segment.strip().startswith("G04")
+                or re.match(r"0(?:[ \t]|$)", segment.strip())
                 for segment in am_same_line_body.split("*"))
             for later in logical_lines[line_index:]:
                 stripped = later.strip()
@@ -4023,8 +4031,18 @@ def _parse_drill_text(text: str, source: str) -> list[DrillPoint]:
     # 当钻孔点入账（幻影点）、后续点不偏移。现 G93
     # 坐标行只设零点不入点，后续点坐标减零点（mm
     # 口径）；G90 坐标行照常入点（绝对坐标，pin）。
+    # G91 增量/G93 无坐标行（Round SI）：此前 G91
+    # 坐标当绝对点入账、后续不累加，G93 裸行不设
+    # 零点。现 G90/G91 为 modal（行首 G 码序列末个
+    # 为准，裸行/带选择行同切换，坐标后尾段延至下
+    # 一点），增量坐标以当前点（初始原点）为基累加
+    # 后再减零点；G93 无坐标行以当前点为零点（无
+    # 前点即原点不变），单轴残坐标行不猜不设零。
     zero_x = 0.0
     zero_y = 0.0
+    last_x = 0.0
+    last_y = 0.0
+    incremental = False
 
     def parse_tool_sequence(text: str) -> tuple[bool, int | None]:
         # 工具序列解析（Round SH 定义段连写）：序列由
@@ -4098,6 +4116,45 @@ def _parse_drill_text(text: str, source: str) -> list[DrillPoint]:
         # 以末个工具为准与分行逐个选择等价；序列中
         # 任一段畸形整行降级 None 不沿用。坐标后选择
         # 序列（含 G 前缀/连写）延至下一点，同 SF 口径。
+        # 行首 G 码序列（Round SI，见 zero_x 注释）：
+        # G90/G91 modal 立即切换（末个为准），G93 待
+        # 坐标判定（有坐标设零点为该坐标、无坐标设
+        # 零点为当前点）；坐标后尾段 G 码 pending 至
+        # 本点之后，与尾随选择同口径。
+        leading_codes = [
+            int(code) for code in re.findall(
+                r"G(\d+)", re.match(
+                    r"((?:G\d+\s*)+)", value,
+                    re.IGNORECASE).group(1), re.IGNORECASE)
+        ] if re.match(r"(?:G\d+\s*)+", value,
+                      re.IGNORECASE) else []
+        for code in leading_codes:
+            if code == 90:
+                incremental = False
+            elif code == 91:
+                incremental = True
+        has_g93 = 93 in leading_codes
+        pending_codes: list[int] = []
+        if cm:
+            tail_match = re.fullmatch(
+                r"\s*((?:G\d+\s*)+)(?:T\d+.*)?",
+                value[cm.end():], re.IGNORECASE)
+            if tail_match:
+                pending_codes = [
+                    int(code) for code in re.findall(
+                        r"G(\d+)", tail_match.group(1),
+                        re.IGNORECASE)]
+
+        def apply_pending_codes() -> None:
+            nonlocal incremental, zero_x, zero_y
+            for code in pending_codes:
+                if code == 90:
+                    incremental = False
+                elif code == 91:
+                    incremental = True
+                elif code == 93:
+                    zero_x, zero_y = last_x, last_y
+
         pending_tool: int | None = None
         has_pending_tool = False
         start_tool = re.match(
@@ -4147,6 +4204,12 @@ def _parse_drill_text(text: str, source: str) -> list[DrillPoint]:
                 else:
                     current_tool = selected
         if not cm:
+            # G93 无坐标行（Round SI）：当前点为零点；
+            # 单轴残坐标不猜、不设零（见 zero_x 注释）。
+            if has_g93 and not re.search(
+                    r"[XY]\s*[+-]?(?:\d|\.\d)", value,
+                    re.IGNORECASE):
+                zero_x, zero_y = last_x, last_y
             if has_pending_tool:
                 current_tool = pending_tool
             continue
@@ -4156,10 +4219,12 @@ def _parse_drill_text(text: str, source: str) -> list[DrillPoint]:
         except ValueError:
             # 不完整指数坐标（"X1eY2"，Round RQ）：整点跳过
             # 降级，不截断尾数进几何。
+            apply_pending_codes()
             if has_pending_tool:
                 current_tool = pending_tool
             continue
         if not (math.isfinite(x) and math.isfinite(y)):
+            apply_pending_codes()
             if has_pending_tool:
                 current_tool = pending_tool
             continue
@@ -4171,21 +4236,37 @@ def _parse_drill_text(text: str, source: str) -> list[DrillPoint]:
             # 判界在英制换算后（Round RT）：此前原始单位判界
             # 比毫米口径严 25.4 倍，X2e9（换算 7.87e7mm、界内）
             # 被误拒。含界 1e9mm 合法。
+            apply_pending_codes()
             if has_pending_tool:
                 current_tool = pending_tool
             continue
-        if re.match(r"(?:G\d+\s*)*G93(?!\d)", value,
-                    re.IGNORECASE):
+        # 增量累加（Round SI）：当前点为基，累加结果
+        # 同判界（增量本身界内、累加超界整点跳过且
+        # 当前点不更新）；绝对口径当前点即坐标本身。
+        abs_x = last_x + x if incremental else x
+        abs_y = last_y + y if incremental else y
+        if abs(abs_x) > _COORDINATE_BOUND \
+                or abs(abs_y) > _COORDINATE_BOUND:
+            apply_pending_codes()
+            if has_pending_tool:
+                current_tool = pending_tool
+            continue
+        if has_g93:
             # G93 零点行（Round SH，见 zero_x 注释）：
-            # 只设零点不入点，尾随选择 pending 照常
-            # 延至下一点；G90 坐标行入点不变。
-            zero_x, zero_y = x, y
+            # 只设零点不入点（增量口径零点为累加后
+            # 当前点），尾随选择/G 码 pending 照常延
+            # 至下一点；G90 坐标行入点不变。
+            zero_x, zero_y = abs_x, abs_y
+            last_x, last_y = abs_x, abs_y
+            apply_pending_codes()
             if has_pending_tool:
                 current_tool = pending_tool
             continue
         diameter = tools.get(current_tool)
         points.append(DrillPoint(
-            x - zero_x, y - zero_y, diameter, source))
+            abs_x - zero_x, abs_y - zero_y, diameter, source))
+        last_x, last_y = abs_x, abs_y
+        apply_pending_codes()
         if has_pending_tool:
             current_tool = pending_tool
     return points
