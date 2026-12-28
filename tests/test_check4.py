@@ -6076,6 +6076,104 @@ def test_rw_aperture_defined_units_pinned():
     assert _aperture_size_mm(manual, 10) == ((1.016, 1.016), "")
 
 
+def test_rx_drill_unit_header_anchor_and_same_line_mo():
+    # Round RX（step 95）之一：钻孔单位判定头行锚定。改前
+    # 全文子串 "METRIC" 判公制，英制钻孔带 "; METRIC note"
+    # 注释即整表误判，坐标/直径 (25.4, 50.8, 25.4) 大
+    # 25.4 倍。现首个行首 METRIC/INCH 头声明为准，注释行
+    # 与行尾 ";" 注释不参与；无头声明回退非注释代码段子串，
+    # 皆无则英制（既有默认）。计数对账：每例恰 1 点。
+    def drill(text):
+        points = _parse_drill_text(text, "rx.drl")
+        assert len(points) == 1, points
+        point = points[0]
+        return (point.x, point.y, point.diameter)
+
+    # INCH 头 + METRIC 注释（含 fixture 式孔径注释）：英制。
+    assert drill(
+        "M48\nINCH,LZ,2:4\n; METRIC note\n"
+        ";Hole size 1 = 25.4 METRIC\nT1C25.4\n%\nT1\nX25.4Y50.8\n"
+    ) == (1.0, 2.0, 1.0)
+    # METRIC 头 + INCH 注释：公制不变。
+    assert drill(
+        "M48\nMETRIC,LZ,0000.00000\n; INCH note\n"
+        "T1C1.0\n%\nT1\nX1.0Y2.0\n"
+    ) == (1.0, 2.0, 1.0)
+    # 双声明以首个为准（改前两序皆误判/判公制）。
+    assert drill(
+        "INCH\nMETRIC\nT1C25.4\nT1\nX25.4Y50.8\n") == (1.0, 2.0, 1.0)
+    assert drill(
+        "METRIC\nINCH\nT1C1.0\nT1\nX1.0Y2.0\n") == (1.0, 2.0, 1.0)
+    # 无头：仅注释含 METRIC（整行/行尾）不判公制。
+    assert drill(
+        "; METRIC note\nT1C25.4\nT1\nX25.4Y50.8\n") == (1.0, 2.0, 1.0)
+    assert drill(
+        "G90 ; METRIC\nT1C25.4\nT1\nX25.4Y50.8\n") == (1.0, 2.0, 1.0)
+    # 无头回退：非注释代码段嵌 METRIC 子串仍判公制（既有
+    # 非标准形态口径保留）；皆无声明英制默认不变。
+    assert drill(
+        "G90METRIC\nT1C1.0\nT1\nX1.0Y2.0\n") == (1.0, 2.0, 1.0)
+    assert drill("T1C25.4\nT1\nX25.4Y50.8\n") == (1.0, 2.0, 1.0)
+    # 头声明大小写/行首空白不敏感。
+    assert drill(
+        "  metric,lz,0000.00000\nT1C1.0\nT1\nX1.0Y2.0\n"
+    ) == (1.0, 2.0, 1.0)
+
+    # 之二：同物理行 %MO+余段。改前整行进 % 分支 continue，
+    # units 不切换且同行坐标/IJ/%ADD 全吞（via 空、units
+    # 停在 mm；切 mm 失败后后续坐标仍按 inch 缩放）。
+    # 现先切换 units 再解析余段。
+    layer = parse_gerber(
+        "%FSLAX25Y25*%\nG04 Via Start*\n"
+        "%MOIN*%X100000Y100000D03*\nY200000D03*\n"
+        "G04 Via End*\nM02*\n", "rx-sameline-in.gtl")
+    assert layer.units == "inch"
+    assert layer.via_points == ((25.4, 25.4), (25.4, 50.8))
+    layer = parse_gerber(
+        "%FSLAX25Y25*%\n%MOIN*%\nG04 Via Start*\n"
+        "X100000Y100000D03*\n%MOMM*%Y200000D03*\nY300000D03*\n"
+        "G04 Via End*\nM02*\n", "rx-sameline-mm.gtl")
+    assert layer.units == "mm"
+    assert layer.via_points == ((25.4, 25.4), (25.4, 2.0), (25.4, 3.0))
+    # 同行 %MO+弧 IJ：终点与 center_offset 按新单位缩放。
+    layer = parse_gerber(
+        "%FSLAX25Y25*%\nG04 Track Start*\nX0Y0D02*\n"
+        "%MOIN*%G02X100000Y100000I100000J0D01*\n"
+        "G04 Track End*\nM02*\n", "rx-sameline-ij.gtl")
+    assert layer.units == "inch"
+    assert [(seg.start, seg.end, seg.center_offset)
+            for seg in layer.drawn_track_segments] == [
+        ((0.0, 0.0), (25.4, 25.4), (25.4, 0.0))]
+    # 同行 %MO+%ADD：光圈入表且定义时单位为新单位（RW 衔接）。
+    layer = parse_gerber(
+        "%FSLAX25Y25*%\n%MOIN*%%ADD10C,0.04*%\nM02*\n",
+        "rx-sameline-add.gtl")
+    assert layer.units == "inch"
+    assert layer.aperture_units == {10: "inch"}
+    assert _aperture_size_mm(layer, 10) == ((1.016, 1.016), "")
+    # 连续 %MO 前缀逐个剥，后者为准。
+    layer = parse_gerber(
+        "%FSLAX25Y25*%\nG04 Via Start*\n"
+        "%MOIN*%%MOMM*%X100000Y200000D03*\n"
+        "G04 Via End*\nM02*\n", "rx-sameline-double.gtl")
+    assert layer.units == "mm"
+    assert layer.via_points == ((1.0, 2.0),)
+
+    # 跨单位 modal 单轴继承补 pin（RV 残留）：last_x/last_y
+    # 存 mm，切换后单轴行新轴按新单位、继承轴保持 mm 真值，
+    # 双向皆然（改前实测已正确，本轮钉住防回归）。
+    layer = parse_gerber(
+        "%FSLAX25Y25*%\n%MOIN*%\nG04 Via Start*\n"
+        "X100000Y200000D03*\n%MOMM*%\nY200000D03*\nX300000D03*\n"
+        "G04 Via End*\nM02*\n", "rx-modal-in-mm.gtl")
+    assert layer.via_points == ((25.4, 50.8), (25.4, 2.0), (3.0, 2.0))
+    layer = parse_gerber(
+        "%FSLAX25Y25*%\n%MOMM*%\nG04 Via Start*\n"
+        "X100000Y200000D03*\n%MOIN*%\nY100000D03*\nX200000D03*\n"
+        "G04 Via End*\nM02*\n", "rx-modal-mm-in.gtl")
+    assert layer.via_points == ((1.0, 2.0), (1.0, 25.4), (50.8, 25.4))
+
+
 if __name__ == "__main__":
     _tests = [
         fn for name, fn in sorted(globals().items())
