@@ -5034,6 +5034,241 @@ def test_malformed_check2_device_name_counted_not_guessed():
         assert _component(res, "D1")["reference_model"] == "KT-0603R"
 
 
+def test_malformed_check2_pcb_pad_net_counted_not_guessed():
+    # Round QM：PAD netName / PAD_NET padNet 两源只认字符串（沿既有
+    # _as_text strip），畸形逐记录计数、不伪造网络名；未设不计数，
+    # 保留 PAD_NET-over-PAD 真值回退链。
+    pad_key = "malformed_check2_pad_net_name_inputs"
+    link_key = "malformed_check2_padnet_pad_net_inputs"
+    lines = PCB.read_text(encoding="utf-8").splitlines()
+    base_lines = lines
+
+    def _is_pad_e15(head):
+        return head.get("type") == "PAD" and head.get("id") == D1_PAD_2_ID
+
+    def _is_link_e15(head):
+        if head.get("type") != "PAD_NET":
+            return False
+        try:
+            parts = json.loads(head.get("id", ""))
+        except (ValueError, TypeError):
+            return False
+        return isinstance(parts, list) and len(parts) >= 4 and parts[3] == D1_PAD_2_ID
+
+    def mutate(pad_name=None, pad_delete=False, link_net=None,
+               link_delete=False, pad_set=False, link_set=False,
+               extra=(), source=None):
+        out = []
+        for line in (base_lines if source is None else source):
+            head, body = _split_line(line)
+            body = dict(body)
+            changed = False
+            if _is_pad_e15(head) and (pad_set or pad_delete):
+                if pad_delete:
+                    body.pop("netName", None)
+                else:
+                    body["netName"] = pad_name
+                changed = True
+            if _is_link_e15(head) and (link_set or link_delete):
+                if link_delete:
+                    body.pop("padNet", None)
+                else:
+                    body["padNet"] = link_net
+                changed = True
+            out.append(_join(head, body) if changed else line)
+        return _write_tmp(out + list(extra), ".epcb2")
+
+    def pad_e15_net(path):
+        stats = {}
+        comps = _load_pcb_components(path, stats)
+        d1 = next(c for c in comps if c.component_id == "8052bcab54d49116")
+        return d1.pads[D1_PAD_2_ID].net, stats
+
+    def pad_record(pad_id, body):
+        return _join({"type": "PAD", "id": pad_id}, body)
+
+    def link_record(parts, pad_net):
+        return _join({"type": "PAD_NET", "id": json.dumps(parts)},
+                     {"padNet": pad_net})
+
+    # 干净 fixture 无键；合法字符串沿既有 strip 逐字保留。
+    clean = check_pin_mapping(SCHEMATIC, PCB, references=[])
+    assert pad_key not in clean["coverage"], clean["coverage"]
+    assert link_key not in clean["coverage"], clean["coverage"]
+    net, stats = pad_e15_net(PCB)
+    assert net == "GND" and stats == {}, (net, stats)
+    path = mutate(pad_set=True, pad_name=" PADNET ", link_delete=True)
+    assert pad_e15_net(path) == ("PADNET", {})
+    path = mutate(pad_set=True, pad_name="PADNET", link_set=True,
+                  link_net=" NET1 ")
+    assert pad_e15_net(path) == ("NET1", {})
+    # 合法 PAD_NET 优先于合法 PAD netName。
+    path = mutate(pad_set=True, pad_name="PADNET", link_set=True,
+                  link_net="$1N1")
+    assert pad_e15_net(path) == ("$1N1", {})
+
+    # 未设形态（缺失/None/""/纯空白）不计数：PAD 未设 -> None；
+    # PAD_NET 未设/空白 -> "" 经真值链落到 PAD 网络（不遮蔽）。
+    for bad_unset in (None, "", "  "):
+        path = mutate(pad_set=True, pad_name=bad_unset, link_delete=True)
+        assert pad_e15_net(path) == (None, {}), bad_unset
+    path = mutate(pad_delete=True, pad_set=False, link_delete=True)
+    assert pad_e15_net(path) == (None, {})
+    for empty_link in (None, "", "  "):
+        path = mutate(pad_set=True, pad_name="PADNET", link_set=True,
+                      link_net=empty_link)
+        assert pad_e15_net(path) == ("PADNET", {}), empty_link
+    path = mutate(pad_set=True, pad_name="PADNET", link_delete=True)
+    assert pad_e15_net(path) == ("PADNET", {})
+
+    # PAD netName 畸形（含此前被 _as_text 吞掉的 bool）：计数 1、
+    # 回退 None，不伪造网络名；PAD_NET 未设时焊盘网络为 None。
+    for bad in (123, ["GND"], 0, [], True, False, 1.5, {"n": "GND"}):
+        path = mutate(pad_set=True, pad_name=bad, link_delete=True)
+        net, stats = pad_e15_net(path)
+        assert net is None, (bad, net)
+        assert stats == {pad_key: 1}, (bad, stats)
+
+    # PAD_NET padNet 畸形：计数 1、回退 ""，不伪造网络名；落到合法
+    # PAD netName（若无则 None）。
+    for bad in (123, ["GND"], 0, [], True, False, 1.5, {"n": "GND"}):
+        path = mutate(pad_set=True, pad_name="PADNET", link_set=True,
+                      link_net=bad)
+        net, stats = pad_e15_net(path)
+        assert net == "PADNET", (bad, net)
+        assert stats == {link_key: 1}, (bad, stats)
+        path = mutate(link_set=True, link_net=bad)
+        net, stats = pad_e15_net(path)
+        assert net is None, (bad, net)
+        assert stats == {link_key: 1}, (bad, stats)
+
+    # 两源独立判定：合法 PAD_NET 遮蔽畸形 PAD netName 时仍计 PAD 键；
+    # 畸形 PAD_NET 回退合法 PAD netName；两源皆畸形各计一次。
+    path = mutate(pad_set=True, pad_name=123, link_set=True, link_net="GND")
+    net, stats = pad_e15_net(path)
+    assert net == "GND" and stats == {pad_key: 1}, (net, stats)
+    path = mutate(pad_set=True, pad_name=123, link_set=True, link_net=456)
+    net, stats = pad_e15_net(path)
+    assert net is None and stats == {pad_key: 1, link_key: 1}, (net, stats)
+
+    # 同 id 后写覆盖：先写畸形已取用仍计，最终值取后写记录。
+    extra_fix = [pad_record(
+        D1_PAD_2_ID,
+        {"num": "2", "centerX": 0, "centerY": 0, "netName": "FIXED"})]
+    path = mutate(pad_set=True, pad_name=123, link_delete=True,
+                  extra=extra_fix)
+    net, stats = pad_e15_net(path)
+    assert net == "FIXED" and stats == {pad_key: 1}, (net, stats)
+    extra_bad = [pad_record(
+        D1_PAD_2_ID,
+        {"num": "2", "centerX": 0, "centerY": 0, "netName": 123})]
+    path = mutate(pad_set=True, pad_name="GOOD", link_delete=True,
+                  extra=extra_bad)
+    net, stats = pad_e15_net(path)
+    assert net is None and stats == {pad_key: 1}, (net, stats)
+    link_parts = ["PAD_NET", "8052bcab54d49116", "2", D1_PAD_2_ID]
+    extra_link_fix = [link_record(link_parts, "FIXED")]
+    path = mutate(pad_set=True, pad_name="PADNET", link_set=True,
+                  link_net=123, extra=extra_link_fix)
+    net, stats = pad_e15_net(path)
+    assert net == "FIXED" and stats == {link_key: 1}, (net, stats)
+    extra_link_bad = [link_record(link_parts, 123)]
+    path = mutate(pad_set=True, pad_name="PADNET", link_set=True,
+                  link_net="GOOD", extra=extra_link_bad)
+    net, stats = pad_e15_net(path)
+    assert net == "PADNET" and stats == {link_key: 1}, (net, stats)
+
+    # 孤儿/未消费记录：合法取用的 PAD/PAD_NET 在摄入读点计数；链接
+    # 结构非法或 PAD 前置门跳过的记录不读不计。
+    orphan = [
+        pad_record("orphan1", {"num": "9", "centerX": 0, "centerY": 0,
+                               "netName": 123}),
+        _join({"type": "PAD_NET",
+               "id": json.dumps(["PAD_NET", "no_comp", "9", "orphan1"])},
+              {"padNet": 123}),
+        _join({"type": "PAD_NET",
+               "id": json.dumps(["PAD_NET", "no_comp", "8", "no_pad"])},
+              {"padNet": 456}),
+    ]
+    path = _write_tmp(lines + orphan, ".epcb2")
+    net, stats = pad_e15_net(path)
+    assert net == "GND" and stats == {pad_key: 1, link_key: 2}, stats
+    skipped = [
+        pad_record("", {"num": "9", "centerX": 0, "centerY": 0,
+                        "netName": 123}),
+        pad_record("zzbad", {"num": "9", "centerX": "bad", "centerY": 0,
+                             "netName": 123}),
+        _join({"type": "PAD_NET", "id": json.dumps(
+            ["PAD_NET", "8052bcab54d49116", "2"])}, {"padNet": 123}),
+        _join({"type": "PAD_NET", "id": json.dumps(
+            ["PAD_NET", "8052bcab54d49116", "2", "  "])},
+              {"padNet": 123}),
+        _join({"type": "PAD_NET", "id": "not-json"}, {"padNet": 123}),
+    ]
+    path = _write_tmp(lines + skipped, ".epcb2")
+    net, stats = pad_e15_net(path)
+    assert net == "GND" and stats == {}, stats
+
+    # 后果方向：畸形网络不再伪造相等（PIN_NET_COLLAPSE）或摘要 net。
+    collapse_lines = []
+    for line in lines:
+        head, body = _split_line(line)
+        body = dict(body)
+        if _is_link_e15(head) or (head.get("type") == "PAD_NET"
+                                  and json.loads(head.get("id", "[]"))[3] == "e16"):
+            body["padNet"] = "SHORT"
+            line = _join(head, body)
+        collapse_lines.append(line)
+    legal_collapse = check_pin_mapping(
+        SCHEMATIC, _write_tmp(collapse_lines, ".epcb2"), references=[])
+    assert "PIN_NET_COLLAPSE" in _error_kinds(legal_collapse)
+    bad_collapse_lines = []
+    for line in lines:
+        head, body = _split_line(line)
+        body = dict(body)
+        if _is_link_e15(head) or (head.get("type") == "PAD_NET"
+                                  and json.loads(head.get("id", "[]"))[3] == "e16"):
+            body["padNet"] = 123
+            line = _join(head, body)
+        bad_collapse_lines.append(line)
+    bad_collapse = check_pin_mapping(
+        SCHEMATIC, _write_tmp(bad_collapse_lines, ".epcb2"), references=[])
+    assert "PIN_NET_COLLAPSE" not in _error_kinds(bad_collapse)
+    assert bad_collapse["coverage"][link_key] == 2, bad_collapse["coverage"]
+    assert all(p["net"] is None
+               for p in _component(bad_collapse, "D1")["pcb_pads"])
+
+    # PAD netName 畸形同样不伪造：两焊盘同为 123 时不再折叠。
+    pad_collapse = []
+    for line in lines:
+        head, body = _split_line(line)
+        body = dict(body)
+        if (head.get("type") == "PAD"
+                and head.get("id") in (D1_PAD_2_ID, "e16")):
+            body["netName"] = 123
+            line = _join(head, body)
+        if head.get("type") == "PAD_NET":
+            body.pop("padNet", None)
+            line = _join(head, body)
+        pad_collapse.append(line)
+    pad_bad = check_pin_mapping(
+        SCHEMATIC, _write_tmp(pad_collapse, ".epcb2"), references=[])
+    assert "PIN_NET_COLLAPSE" not in _error_kinds(pad_bad)
+    assert pad_bad["coverage"][pad_key] == 2, pad_bad["coverage"]
+    assert all(p["net"] is None
+               for p in _component(pad_bad, "D1")["pcb_pads"])
+
+    # cli check2 直通 coverage：干净无键，畸形计数。
+    assert pad_key not in cli.check2(str(SCHEMATIC), str(PCB))["coverage"]
+    assert link_key not in cli.check2(str(SCHEMATIC), str(PCB))["coverage"]
+    dirty = cli.check2(str(SCHEMATIC), str(mutate(
+        pad_set=True, pad_name=123, link_delete=True)))
+    assert dirty["coverage"][pad_key] == 1, dirty["coverage"]
+    dirty = cli.check2(str(SCHEMATIC), str(mutate(
+        link_set=True, link_net=123)))
+    assert dirty["coverage"][link_key] == 1, dirty["coverage"]
+
+
 if __name__ == "__main__":
     test_baseline_is_handoff_clean()
     test_duplicate_designator_is_reported_not_silently_skipped()
@@ -5075,4 +5310,5 @@ if __name__ == "__main__":
     test_malformed_check2_pin_number_counted_not_guessed()
     test_malformed_check2_pin_name_counted_not_guessed()
     test_malformed_check2_device_name_counted_not_guessed()
-    print("40 check2 tests passed")
+    test_malformed_check2_pcb_pad_net_counted_not_guessed()
+    print("41 check2 tests passed")
