@@ -325,6 +325,9 @@ def _line_group(value: object,
     return ""
 
 
+_COORDINATE_BOUND = 1e9
+
+
 def _line_endpoint_coordinate(value: object) -> float | None:
     """LINE 端点 / PIN / COMPONENT 坐标严格判定（Round QT/QW，与 check2 Round QS 同口径）。
 
@@ -352,7 +355,11 @@ def _line_endpoint_coordinate(value: object) -> float | None:
             return None
     else:
         return None
-    if not math.isfinite(number):
+    if not math.isfinite(number) or abs(number) > _COORDINATE_BOUND:
+        # Round RP 入口钳制：超大有限坐标（1e308 量级）进几何后
+        # _transform 相加溢出 inf 进 JSON（非法）、叉积 inf-inf=nan
+        # 使 point_on_segment 误判附着。阈值 1e9（画布单位）远超
+        # 物理板面量级，超界与畸形同口径整条跳过计数披露。
         return None
     return number
 
