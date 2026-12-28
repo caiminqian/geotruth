@@ -522,7 +522,7 @@ def annotate_dispositions(findings: Sequence, elements: Sequence,
         # measurement.
         pour_unresolved = bool(
             has_pour and margin is None
-            and float(detail.get("clearance", 0.0)) <= _TOUCH_EPS
+            and _float(detail.get("clearance", 0.0)) <= _TOUCH_EPS
             and foreign_kind in ("PAD", "VIA", "LINE"))
         evidence_tags = []
         if multi_label:
@@ -1177,9 +1177,11 @@ def _json_id(value: object) -> list:
 
 
 def _float(value: object, default: float = 0.0) -> float:
+    if isinstance(value, bool):
+        return default
     try:
         out = float(value)  # type: ignore[arg-type]
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return default
     if not math.isfinite(out):
         return default
