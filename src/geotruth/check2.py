@@ -72,6 +72,14 @@
   ``malformed_rotation_inputs`` / ``malformed_mirror_inputs``），
   并回退既有默认（角 0.0、非镜像）。变换合成顺序为先镜像
   （只翻转 x）、后旋转、再平移；无缩放/剪切参数，不可表示。
+- 原理图 LINE 端点形态（Round QS 钉住）：``_load_schematic`` 的
+  LINE 分支读 ``startX``/``startY``/``endX``/``endY``；合法有限
+  数字（int/float，排除 bool）与可 ``float()`` 解析为有限数的数字
+  字符串（既有合法行为不变、不计数）构造线段；任一端点缺失/
+  ``None``/bool/容器/非数字串/NaN/inf（含字符串形态）整条 LINE
+  跳过一次并计数（``coverage`` 非零才带
+  ``malformed_check2_line_endpoint_inputs``），线段不入几何；
+  合法解析后 ``start == end`` 的退化线段照旧丢弃不计数。
 - PAD ``num`` 形态（Round PH 钉住）：只认字符串（沿 ``_as_text``
   去首尾空白、空串视为缺失）；缺失/``None`` 视为未设不计数。
   在场但非字符串（int/bool/float/list/dict 等）不猜编号，只计数
@@ -607,6 +615,33 @@ def _transform_mirror(value: object,
     if stats is not None:
         stats["malformed_mirror_inputs"] += 1
     return False
+
+
+def _line_endpoint_coordinate(value: object) -> float | None:
+    """LINE 端点坐标严格判定（Round QS）。
+
+    合法：有限 JSON 数字（int/float，排除 bool）与可 ``float()``
+    解析为有限数的字符串（数字字符串为既有合法接受行为，保持
+    不变）。缺失/``None``/bool/list/dict/非数字串/NaN/inf 返回
+    ``None``，由 LINE 分支整条跳过并计数一次。
+    """
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, (int, float)):
+        try:
+            number = float(value)
+        except OverflowError:
+            return None
+    elif isinstance(value, str):
+        try:
+            number = float(value)
+        except ValueError:
+            return None
+    else:
+        return None
+    if not math.isfinite(number):
+        return None
+    return number
 
 
 def _pad_num(value: object,
@@ -1684,11 +1719,19 @@ def _load_schematic(path: str | Path,
                         comp_part,
                         body))
         elif rec.type == "LINE":
-            try:
-                start = (float(body["startX"]), float(body["startY"]))
-                end = (float(body["endX"]), float(body["endY"]))
-            except (KeyError, TypeError, ValueError):
+            start_x = _line_endpoint_coordinate(body.get("startX"))
+            start_y = _line_endpoint_coordinate(body.get("startY"))
+            end_x = _line_endpoint_coordinate(body.get("endX"))
+            end_y = _line_endpoint_coordinate(body.get("endY"))
+            if (start_x is None or start_y is None
+                    or end_x is None or end_y is None):
+                if stats is not None:
+                    stats["malformed_check2_line_endpoint_inputs"] = \
+                        stats.get(
+                            "malformed_check2_line_endpoint_inputs", 0) + 1
                 continue
+            start = (start_x, start_y)
+            end = (end_x, end_y)
             if start != end:
                 segments.append((start, end))
 
