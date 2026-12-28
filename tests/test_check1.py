@@ -1110,6 +1110,60 @@ def test_rl_check1_float_sites_overflow_and_overlong_strings():
                   "malformed_check1_component_coordinate_inputs": 1}, st
 
 
+def test_ro_extract_float_sites_overflow_and_overlong_strings():
+    # Round RO（队列 H step 86，候选 (d) 第四片）：extract.py
+    # float 站点审计。rotation 的 math.isfinite(value) 本身对
+    # 超大 int（+-10**400）抛 OverflowError，此前 placements/
+    # cli.scan 未捕获中断整批；现同 check1 RL/check4 RF 按畸形
+    # 计数回退 0.0、器件保留。坐标站点（QX）已守卫，补 pin
+    # 负超大 int、"+-1e999" 与超长数字串。
+    from geotruth import extract as extract_mod
+
+    for bad in (10 ** 400, -(10 ** 400), float("inf"), float("nan"),
+                True, "90", "9" * 5000):
+        st = {}
+        assert extract_mod._transform_angle(bad, st) == 0.0, bad
+        assert st == {"malformed_rotation_inputs": 1}, (bad, st)
+    # stats 未预置键亦不抛 KeyError（与 partId/坐标 .get 口径一致）。
+    st = {}
+    assert extract_mod._transform_mirror("bad", st) is False
+    assert st == {"malformed_mirror_inputs": 1}, st
+    # 有界安全：超大有限角照常接受不计数；None 未设不计数。
+    for ok in (1e308, 10 ** 308, -90):
+        st = {}
+        assert extract_mod._transform_angle(ok, st) == float(ok)
+        assert st == {}, (ok, st)
+    st = {}
+    assert extract_mod._transform_angle(None, st) == 0.0 and st == {}
+    # 坐标：负超大 int/溢出串/超长串一律 None（整条跳过计数）；
+    # 数字字符串合法接受口径不变。
+    for bad in (-(10 ** 400), "1e999", "-1e999", "9" * 5000,
+                "-" + "9" * 5000, "inf", "nan", True):
+        assert extract_mod._placement_coordinate(bad) is None, \
+            repr(bad)[:30]
+    assert extract_mod._placement_coordinate("1.5e2") == 150.0
+    # 端到端：rotation 超大 int 计数回退、放置保留；坐标超长
+    # 串整条跳过计数；cli.scan 动态键在位且可 JSON 序列化。
+    tmp = _write_records([
+        ({"type": "COMPONENT", "id": "c1"},
+         {"x": 100, "y": 200, "partId": "U1", "rotation": 10 ** 400}),
+        ({"type": "COMPONENT", "id": "c2"},
+         {"x": "9" * 5000, "y": 0, "partId": "U2", "rotation": 90}),
+        ({"type": "COMPONENT", "id": "c3"},
+         {"x": 1, "y": 2, "partId": "U3", "rotation": -90}),
+    ])
+    st = {}
+    got = placements(tmp, st)
+    assert [(p.part_id, p.rotation) for p in got] == \
+        [("U1", 0.0), ("U3", -90.0)], got
+    assert st == {"malformed_rotation_inputs": 1,
+                  "malformed_placement_coordinate_inputs": 1}, st
+    scanned = cli.scan(str(tmp))
+    assert scanned["malformed_rotation_inputs"] == 1, scanned
+    assert scanned["malformed_placement_coordinate_inputs"] == 1
+    json.dumps(scanned)
+
+
 if __name__ == "__main__":
     test_good_fixture_zero_findings()
     test_missing_vcc_stub_flag_unattached()
@@ -1134,4 +1188,5 @@ if __name__ == "__main__":
     test_qw_pin_component_coordinate_inputs_counted_not_guessed()
     test_qx_placement_coordinate_inputs_counted_not_guessed()
     test_rl_check1_float_sites_overflow_and_overlong_strings()
-    print("23 check1 tests passed")
+    test_ro_extract_float_sites_overflow_and_overlong_strings()
+    print("24 check1 tests passed")
