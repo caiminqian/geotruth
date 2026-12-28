@@ -2596,21 +2596,32 @@ def parse_gerber(text: str, path: str) -> GerberLayer:
         drawn_previous = None
         step_repeat_track_continuation_watch = True
 
-    for raw_line in text.splitlines():
+    # 同物理行扩展命令前缀+余段（Round RX/RY）：此前整行进
+    # % 分支、非精确匹配一律 continue，前缀命令与同行余段
+    # 全吞（%FS 小数位/%ADD 光圈/%LP 极性/%SR 开闭块皆然，
+    # %SR 开块参数还因余段解析失败计 malformed、%SR*% 闭块
+    # 被当新开块）。现把已知前缀（FS/MO/LP/SR/ADD）与余段
+    # 拆成两条逻辑行，前缀走原 % 分支、余段紧随其后按正常
+    # 逐行解析——同行口径与分行逐字等价，LP/SR 图元边界、
+    # FS 小数位、ADD 定义时单位的先后语义不变；余段可再带
+    # 前缀（链式逐个拆）。未知 % 前缀（%TF/%AM 等）不拆，
+    # 保持整行吞的既有口径。无余段时走原精确分支。
+    logical_lines = text.splitlines()
+    line_index = 0
+    while line_index < len(logical_lines):
+        raw_line = logical_lines[line_index]
+        line_index += 1
         line = raw_line.strip()
         if not line:
             continue
-        # 同物理行 %MO+余段（Round RX）：此前整行进 % 分支、
-        # 非精确 %MOMM*%/%MOIN*% 一律 continue，units 不切换
-        # 且同行坐标/IJ/%ADD 被吞。现先切换 units 再把余段
-        # 交回正常逐行解析（余段可为坐标、弧或另一 %..% 扩展
-        # 命令；连续 %MO 前缀逐个剥）。无余段时走原精确分支。
-        while True:
-            mo_prefix = re.match(r"%MO(MM|IN)\*%(.*)$", line)
-            if not mo_prefix or not mo_prefix.group(2).strip():
-                break
-            units = "mm" if mo_prefix.group(1) == "MM" else "inch"
-            line = mo_prefix.group(2).strip()
+        prefix = re.match(
+            r"(%(?:FS[^*]*|MO(?:MM|IN)|LP[CD]|SR[^*]*"
+            r"|ADD\d+[A-Za-z]+\s*,\s*[^*]*)\*%)(.+)$",
+            line,
+        )
+        if prefix and prefix.group(2).strip():
+            logical_lines.insert(line_index, prefix.group(2).strip())
+            line = prefix.group(1)
         if line.startswith("%"):
             if line.startswith("%FS") and line.endswith("*%"):
                 info = line[3:-2]
@@ -3398,32 +3409,40 @@ def _parse_drill_text(text: str, source: str) -> list[DrillPoint]:
     # （Round RG）：非有限直径不入工具表（后续 diameter=None 既有
     # 回退），超长编号的工具定义跳过，均不中断整批解析。
     tools: dict[int, float] = {}
-    for m in tool_re.finditer(text):
-        try:
-            diameter = float(m.group(2))
-        except ValueError:
-            # 不完整指数（"T1C1e"，Round RQ）：整段捕获后
-            # float 失败，不入工具表降级，不截断尾数。
-            continue
-        if not metric:
-            # 英制直径与坐标同换算（Round RT）：此前直径原样
-            # 入表却标 diameter_mm，与坐标 /25.4 口径不一致；
-            # 现先换算后判界（与 _parse_length_mm 换算后判界
-            # 统一），英制原始值不再严 25.4 倍误拒。
-            diameter /= 25.4
-        if not math.isfinite(diameter) \
-                or abs(diameter) > _COORDINATE_BOUND:
-            # 超大有限直径（T1C1e308，Round RR）不入工具表。
-            continue
-        try:
-            tools[int(m.group(1))] = diameter
-        except ValueError:
-            continue
+    # 注释不参与工具表解析（Round RY）：此前全文 finditer，
+    # 注释行/行尾注释内 ";T1C9.9" 入表覆盖真直径、仅注释
+    # 定义时直径凭空出现。现逐行只取 ";" 前代码段匹配，
+    # 与 RX 单位判定同口径。
+    for raw_line in text.splitlines():
+        code = raw_line.split(";", 1)[0]
+        for m in tool_re.finditer(code):
+            try:
+                diameter = float(m.group(2))
+            except ValueError:
+                # 不完整指数（"T1C1e"，Round RQ）：整段捕获后
+                # float 失败，不入工具表降级，不截断尾数。
+                continue
+            if not metric:
+                # 英制直径与坐标同换算（Round RT）：此前直径原样
+                # 入表却标 diameter_mm，与坐标 /25.4 口径不一致；
+                # 现先换算后判界（与 _parse_length_mm 换算后判界
+                # 统一），英制原始值不再严 25.4 倍误拒。
+                diameter /= 25.4
+            if not math.isfinite(diameter) \
+                    or abs(diameter) > _COORDINATE_BOUND:
+                # 超大有限直径（T1C1e308，Round RR）不入工具表。
+                continue
+            try:
+                tools[int(m.group(1))] = diameter
+            except ValueError:
+                continue
     points: list[DrillPoint] = []
     current_tool: int | None = None
     for line in text.splitlines():
-        value = line.strip()
-        if not value or value.startswith((";", "%")):
+        # 行尾 ";" 注释不参与工具选择/坐标解析（Round RY）：
+        # 此前坐标行尾 ";T2" 即切换当前工具、本点直径先错。
+        value = line.strip().split(";", 1)[0].strip()
+        if not value or value.startswith("%"):
             continue
         tm = re.search(r"\bT(\d+)\b", value, re.IGNORECASE)
         if tm:
