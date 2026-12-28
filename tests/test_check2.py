@@ -2509,7 +2509,9 @@ def test_malformed_check2_pcb_component_pad_id_counted_not_guessed():
     assert build(cextra={"angle": "90"}) == \
         (joined, {"malformed_rotation_inputs": 1})
     assert build(ph=123, pextra={"num": 2}) == (no_pad, {pkey: 1})
-    assert build(pextra={"num": 2, "centerX": "bad"}) == (no_pad, {})
+    # Round QV: center 畸形不再静默 skip，计数披露；num 不取用。
+    assert build(pextra={"num": 2, "centerX": "bad"}) == \
+        (no_pad, {"malformed_check2_pad_coordinate_inputs": 1})
     assert build(ph=123, pextra={"num": 2, "centerX": "bad"}) == \
         (no_pad, {pkey: 1})
 
@@ -3788,8 +3790,8 @@ def test_malformed_check2_pcb_designator_counted_not_guessed():
     # QF/QE 同读点），但 PCB 门与原理图侧不同：
     # 同 id 重复 COMPONENT 在 components 字典中后写
     # 覆盖、塌缩为一条，只消费一次计 1（原理图侧
-    # 逐个计 2）；无 x/y/partId 门，缺 x/y 照常
-    # 实例化消费；孤儿 parent 无元件消费零计数；
+    # 逐个计 2）；Round QV 起空 body 为墓碑跳过、
+    # 不消费不计数；孤儿 parent 无元件消费零计数；
     # 属性字典后写覆盖决定消费值——畸形被合法覆盖
     # 不计数，合法被畸形覆盖计 1，两畸形只消费
     # 最后一条计 1；body attrs 里的 Designator 从不
@@ -3798,7 +3800,7 @@ def test_malformed_check2_pcb_designator_counted_not_guessed():
     dup = [rec("COMPONENT", "pcb1", {"x": 5, "y": 5})]
     assert build(desig=123, extra=dup) == ([None], {key: 1})
     assert build(extra=dup) == (["R1"], {})
-    assert build(desig=123, comp_body={}) == ([None], {key: 1})
+    assert build(desig=123, comp_body={}) == ([], {})
     assert build(desig=123, parent="ghost") == ([None], {})
     early_bad = [rec("ATTR", "pa0", {"parentId": "pcb1",
                                      "key": "Designator", "value": 123})]
@@ -5252,7 +5254,9 @@ def test_malformed_check2_pcb_pad_net_counted_not_guessed():
     ]
     path = _write_tmp(lines + skipped, ".epcb2")
     net, stats = pad_e15_net(path)
-    assert net == "GND" and stats == {}, stats
+    # Round QV: centerX 畸形计坐标键一次，netName 不取用。
+    assert net == "GND" and stats == {
+        "malformed_check2_pad_coordinate_inputs": 1}, stats
 
     # 后果方向：畸形网络不再伪造相等（PIN_NET_COLLAPSE）或摘要 net。
     collapse_lines = []
@@ -5843,6 +5847,87 @@ def test_malformed_check2_pin_component_coordinate_counted_not_guessed():
     assert result["coverage"][comp_key] == 1, result["coverage"]
 
 
+def test_malformed_check2_pcb_pad_component_coordinate_counted():
+    # Round QV: PAD centerX/centerY 与 PCB COMPONENT x/y 只认
+    # 有限数字（int/float 非 bool）与可 float() 为有限数的数字
+    # 字符串；非空 body 但坐标缺失/None/bool/容器/非数字串/
+    # NaN/inf/溢出大整数整条跳过并计数一次（PAD 逐记录、
+    # COMPONENT 逐构造）；空 body 为删除墓碑，跳过不计数。
+    pad_key = "malformed_check2_pad_coordinate_inputs"
+    comp_key = "malformed_check2_pcb_component_coordinate_inputs"
+
+    def probe(pad_body, comp_body):
+        lines = [
+            _qr_rec("COMPONENT", "c1", comp_body),
+            _qr_rec("PAD", "pad1", pad_body),
+            _qr_rec("PAD_NET", '["x","c1","1","pad1"]',
+                    {"padNet": "GND"}),
+            _qr_rec("ATTR", "a1", {"parentId": "c1",
+                                   "key": "Designator",
+                                   "value": "R1"}),
+        ]
+        stats = {}
+        comps = _load_pcb_components(_write_tmp(lines, ".epcb2"),
+                                     stats)
+        return comps, stats
+
+    good_pad = {"centerX": 1, "centerY": 2, "num": "1"}
+    good_comp = {"x": 10, "y": 20}
+    # 合法：int/float/数字字符串不计数、记录保留。
+    for xy in ((0, 0), (0.0, 1.5), ("0", "1.5")):
+        comps, stats = probe(
+            {"centerX": xy[0], "centerY": xy[1], "num": "1"},
+            {"x": xy[0], "y": xy[1]})
+        assert stats == {} and len(comps) == 1, (xy, comps, stats)
+        assert len(comps[0].pads) == 1, (xy, comps)
+    # 空 body 墓碑：PAD/COMPONENT 均跳过不计数。
+    comps, stats = probe({}, good_comp)
+    assert stats == {} and len(comps) == 1 and comps[0].pads == {}
+    comps, stats = probe(good_pad, {})
+    assert stats == {} and comps == [], (comps, stats)
+    # 畸形坐标：计数一次，记录不入几何。
+    bad_pads = [
+        {"num": "1"},
+        {"centerX": None, "centerY": 0, "num": "1"},
+        {"centerX": True, "centerY": 0, "num": "1"},
+        {"centerX": [0], "centerY": 0, "num": "1"},
+        {"centerX": {"a": 1}, "centerY": 0, "num": "1"},
+        {"centerX": "abc", "centerY": 0, "num": "1"},
+        {"centerX": "nan", "centerY": 0, "num": "1"},
+        {"centerX": "inf", "centerY": 0, "num": "1"},
+        {"centerX": 10 ** 400, "centerY": 0, "num": "1"},
+        {"centerX": None, "centerY": None, "num": "1"},
+    ]
+    for bad in bad_pads:
+        comps, stats = probe(bad, good_comp)
+        assert stats == {pad_key: 1}, (bad, stats)
+        assert len(comps) == 1 and comps[0].pads == {}, (bad, comps)
+    bad_comps = [
+        {"y": 0},
+        {"x": None, "y": 0},
+        {"x": True, "y": 0},
+        {"x": [0], "y": 0},
+        {"x": {"a": 1}, "y": 0},
+        {"x": "abc", "y": 0},
+        {"x": "nan", "y": 0},
+        {"x": "inf", "y": 0},
+        {"x": 10 ** 400, "y": 0},
+        {"x": None, "y": None},
+    ]
+    for bad in bad_comps:
+        comps, stats = probe(good_pad, bad)
+        assert stats == {comp_key: 1}, (bad, stats)
+        assert comps == [], (bad, comps)
+    # 零畸形不出现 coverage 键；check_pin_mapping 透传计数。
+    baseline = check_pin_mapping(SCHEMATIC, PCB, references=[])
+    assert pad_key not in baseline["coverage"]
+    assert comp_key not in baseline["coverage"]
+    tmp = _write_tmp(
+        [_qr_rec("COMPONENT", "c1", {"x": None, "y": 0})], ".epcb2")
+    result = check_pin_mapping(SCHEMATIC, tmp, references=[])
+    assert result["coverage"][comp_key] == 1, result["coverage"]
+
+
 if __name__ == "__main__":
     test_baseline_is_handoff_clean()
     test_duplicate_designator_is_reported_not_silently_skipped()
@@ -5892,4 +5977,5 @@ if __name__ == "__main__":
     test_malformed_check2_component_part_id_counted_not_guessed()
     test_malformed_check2_line_endpoint_counted_not_guessed()
     test_malformed_check2_pin_component_coordinate_counted_not_guessed()
-    print("48 check2 tests passed")
+    test_malformed_check2_pcb_pad_component_coordinate_counted()
+    print("49 check2 tests passed")
