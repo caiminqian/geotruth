@@ -1,9 +1,9 @@
-# GeoTruth 验收表（v3，2026-12-20，15 板铜包络口径；2026-12-26 Round MY dedup 数字同步）
+# GeoTruth 验收表（v4，2026-12-28，15 板铜包络口径；Round MY dedup 数字 + 测试/披露口径同步）
 
 本文是当前提交的验收摘要，不替代各轮技术报告。它把「目标、指标、当前实测、证据文件、状态」放在同一表中，并明确区分：**几何候选数量**（HARD finding）、**已裁决确认短路**（confirmed short）与**测试套件覆盖**。
 
 - 数据基准：2026-12-26 Round MY 去重后十五块真实板全量复跑（见 `ROUND_MY_REPORT.md`；LINE 走线按铜包络判定，`min_spacing=6.0 mil`、`pour_clearance=6.0 mil`）。Round MY dedup 去掉 751 条重复 HARD（gd32e230 记录四倍重复、bk7258 记录双倍重复）与 316 条重复 WARN。`reports/corpus15-20261219-copper-envelope.json` 是 2026-12-20 去重前快照（41,292 finding / 24,100 HARD），保留为历史证据。「铜包络」指 LINE 相对判定使用中心线距离减去其 `LINE.width / 2`；`width` 缺失或为 0 仍按零宽度中心线处理。旧中心线口径 `reports/corpus15-20261219.json`（2026-12-19 全量复跑，10,811 HARD / foreign 501 / foreign SHORT 0）保留为对照；两组数字来自不同几何模型，不做差值或缺陷率比较。
-- 软件基线：提交 `0d130fb`（2026-12-19，LINE 铜包络修正）；测试执行环境为 CPython 3.12。测试环境本机未安装 `pytest`，按仓库约定逐脚本运行纯 Python runner。
+- 软件基线：提交 `6887f21`（2026-12-28，Round QX；census 数字仍为 Round MY 去重口径，语料不在仓内、未重测）；测试执行环境为 CPython 3.12。测试环境本机未安装 `pytest`，按仓库约定逐脚本运行纯 Python runner。
 - 口径：HARD 是「可复核的几何/间距断言」，不是已确认缺陷；confirmed short 需要逐条人工/可复核裁决，不由 HARD 或 `FOREIGN_NET_SHORT` 的命名推导。
 
 ## 1. 能力验收
@@ -11,7 +11,7 @@
 | ID | 目标 | 判定指标 | 当前实测值 | 证据文件 | 状态 |
 |---|---|---|---|---|---|
 | C1 | 检查①：网络名与几何连通一致性 | 干净样本上的误报；变异检出 | 干净样本零发现；删线、克隆标号、平移端点三类真实格式变异均检出（`NET_FLAG_UNATTACHED`、`PIN_UNCONNECTED`、`WIRE_ENDPOINT_NEAR_MISS` 等） | `src/geotruth/check1.py`、`tests/test_check1.py`、`ROADMAP.md` 检查①节 | 已落地（覆盖边界见 docstring） |
-| C2 | 检查②：引脚/封装焊盘/参照表三方映射 | 编号集合、功能、极性、不确定性分类 | 基线 R1/D1：0 错误、0 `NO_REFERENCE`；D1 编号与功能互换时 `PIN_FUNCTION_MISMATCH` + `POLARITY_NET_SUSPECT`；焊盘编号集合不一致可检；对称电阻 1↔2 交换不误报 | `CHECK2_REPORT.md`、`src/geotruth/check2.py`、`tests/test_check2.py` | 已落地；仅 2 条策展参照，`NO_REFERENCE` 为 INFO |
+| C2 | 检查②：引脚/封装焊盘/参照表三方映射 | 编号集合、功能、极性、不确定性分类 | 基线 R1/D1：0 错误、0 `NO_REFERENCE`；D1 编号与功能互换时 `PIN_FUNCTION_MISMATCH` + `POLARITY_NET_SUSPECT`；焊盘编号集合不一致可检；对称电阻 1↔2 交换不误报 | `CHECK2_REPORT.md`、`src/geotruth/check2.py`、`tests/test_check2.py` | 已落地；策展参照 4 条（仓内证据上限），`NO_REFERENCE` 为 INFO |
 | C3 | 检查③：异网间距与短路扫描 | 六层 fixture 的可复核发现、阈值敏感性、变异检出；15 板 HARD/短路分带 | 六层 fixture：68 个元素、64 条发现、64 WARN、0 HARD（完整包络 POUR keepout 路径）；POUR 切过焊盘中心仍 HARD。15 板铜包络复跑：23,349 条 HARD，其中 `foreign_net_hard` 2,333；foreign clearance <4 mil 224 条、4–6 mil 2,109 条；foreign 类 `FOREIGN_NET_SHORT` 0 条。默认 `min_spacing=6.0 mil`、`pour_clearance=6.0 mil` 未按结果调节 | `CHECK3_V2_REPORT.md`、`CHECK3_V21_REPORT.md`、`ENVELOPE_REPORT.md`，以及 `tests/test_sixlayer_v2.py`、`tests/test_pour_semantics.py`、`tests/test_check3.py` | 已落地；POUR 默认 WARN 是显式假设；间距分带为报告层，不改变阈值 |
 | C4 | 检查④：生产包与源工程一致性 | 基线零差、变异材料族检出、容差口径 | 当前真实重新导出包基线零发现；BOM 行删除/重命名、PnP 位移、Gerber Pad 端点平移三族变异均被检出；默认公差 `0.01 mm`；Pad 区块为开线段，只做焊盘中心点级对账 | `CHECK4_REPORT.md`、`src/geotruth/check4.py`、`tests/test_check4.py` | 已落地；边界见报告与 docstring |
 
@@ -43,9 +43,10 @@
 
 | 项目 | 当前值 |
 |---|---|
-| 测试脚本 | **19** 个 `tests/test_*.py`（纯 Python runner） |
-| 测试函数 | **193** 个 `def test_*` |
-| 最近全量结果（2026-12-26，Round MY） | **19/19 脚本退出码 0；193/193 通过；0 failures**（逐脚本复跑，非仅 smoke；结果见 `ROUND_MY_REPORT.md`） |
+| 测试脚本 | **20** 个 `tests/test_*.py`（纯 Python runner） |
+| 测试函数 | **372** 个 `def test_*`（check1 22 / check2 49 / check3 51 / check4 43） |
+| 最近结果（2026-12-28，Round QX） | check1 22 / check2 49 / check3 51 / check4 43 逐脚本全绿，coverage audit exit 0；零案例四输出哈希逐字不变 |
+| 畸形输入披露 | 四项检查与 placements/report 层逐站点严格校验+计数披露（动态 `malformed_*` 键，非零才出现）；空 body 删除墓碑跳过不计数 |
 | golden 基线 | `tests/test_golden.py`：Demo PCB 12 元素（7 LINE / 1 VIA / 4 PAD）、0 finding，保持不变 |
 | 已知边界 | 本机无 `pytest`；文档中的 `python3 -m pytest` 为环境备用命令，当前验收用 `for t in tests/test_*.py; do PYTHONPATH=src python3 "$t"; done` |
 
