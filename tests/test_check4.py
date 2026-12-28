@@ -6768,6 +6768,103 @@ def test_sc_attribute_percent_am_lookahead_ab_inner_and_drill_malformed():
         assert points[0].diameter == diameter, text
 
 
+def test_sd_drill_nonnumeric_ab_unclosed_and_am_gate():
+    # Round SD（step 101）之一：钻孔非数值重定义一致性。
+    # 改前 T1Cabc/T1C/T1C. 不匹配工具正则、沿用旧直径
+    # 0.5，与 SC 畸形移除口径不一致；现 C 后非数值起
+    # 统一移除 diameter=None，其后正直径恢复。合法形态
+    # 不误伤：选择行 T1 无 C、注释内 T1Cabc、T1C.5、
+    # T1C0.5F00S00 均保持。首定义非数值同降级，同行
+    # 多定义按顺序处理。
+    for text, diameter in (
+        ("METRIC\nT1C0.5\nT1Cabc\nT1\nX1Y2\n", None),
+        ("METRIC\nT1C0.5\nT1C\nT1\nX1Y2\n", None),
+        ("METRIC\nT1C0.5\nT1C.\nT1\nX1Y2\n", None),
+        ("METRIC\nT1C0.5\nT1C+abc\nT1\nX1Y2\n", None),
+        ("METRIC\nT1Cabc\nT1\nX1Y2\n", None),
+        ("METRIC\nT1C0.5\nT1Cabc\nT1C0.8\nT1\nX1Y2\n", 0.8),
+        ("METRIC\nT1C0.5 T1Cabc T1C0.8\nT1\nX1Y2\n", 0.8),
+        ("METRIC\nT1C0.5\nT1\nX1Y2\n", 0.5),
+        ("METRIC\nT1C0.5\n;T1Cabc\nT1\nX1Y2\n", 0.5),
+        ("METRIC\nT1C.5\nT1\nX1Y2\n", 0.5),
+        ("METRIC\nT1C0.5F00S00\nT1\nX1Y2\n", 0.5),
+    ):
+        points = _parse_drill_text(text, "sd.drl")
+        assert len(points) == 1, text
+        assert points[0].diameter == diameter, text
+
+    def via(body):
+        return parse_gerber(
+            "%FSLAX25Y25*%\nG04 Via Start*\n" + body
+            + "G04 Via End*\nM02*\n", "sd.gtl")
+
+    # 之二：%AB 无闭合块光圈 flash 边界。定义成立保留
+    # 入表（flash 判 unknown、via 入账），块内几何按
+    # 旧口径进板上几何；改前零披露，现逐块计数进
+    # unreconciled_counts。闭合块不计数；嵌套缺闭合
+    # 按净未闭合块数计（同行多开拆行重处理不重复计）。
+    layer = via(
+        "%ABD20*%\nX300000Y400000D03*\n"
+        "D20*\nX100000Y200000D03*\n")
+    assert layer.via_points == ((3.0, 4.0), (1.0, 2.0))
+    assert layer.apertures == {20: {"shape": "AB", "raw": ""}}
+    assert _aperture_size_mm(layer, 20) == (
+        None, "unknown_aperture_shape")
+    assert layer.unreconciled_counts == {
+        "unclosed_aperture_blocks": 1}
+    layer = via(
+        "%ABD20*%\nX300000Y400000D03*\n%AB*%\n"
+        "D20*\nX100000Y200000D03*\n")
+    assert layer.via_points == ((1.0, 2.0),)
+    assert layer.unreconciled_counts == {}
+    for body, count in (
+        ("%ABD20*%%ABD21*%\nX300000Y400000D03*\n", 2),
+        ("%ABD20*%\n%ABD21*%\nX300000Y400000D03*\n", 2),
+        ("%ABD20*%\n%ABD21*%\nX300000Y400000D03*\n"
+         "%AB*%\nD20*\nX100000Y200000D03*\n", 1),
+        ("%ABD20*%%ABD21*%\nX300000Y400000D03*\n"
+         "%AB*%\nD20*\nX100000Y200000D03*\n", 1),
+    ):
+        assert via(body).unreconciled_counts == {
+            "unclosed_aperture_blocks": count}, body
+
+    # 之三：%AM 前瞻门字行误判量化。改前 Xnote/Dnote/
+    # Gnote 单字母即触发门判无闭合，后续注释几何字样
+    # 泄漏幻影 via (3,4)；现门字须成真命令形态，非
+    # 规范宏体行不触发、吞噬至真终结。G04/X 数值类
+    # 真命令形态与未闭合后真命令不可区分，仍触发门
+    # （量化边界 pin 住）；未闭合 %AM 后真命令救援不变。
+    for gate_line in ("Xnote*\n", "Dnote*\n", "Gnote*\n",
+                      "Inote*\n", "Jnote*\n", "Mnote*\n"):
+        assert via(
+            "%AMFOO*\n0 comment*\n" + gate_line
+            + "0 X300000Y400000D03*\n1,1,1,0,0,0*%\n"
+            "X100000Y200000D03*\n"
+        ).via_points == ((1.0, 2.0),), gate_line
+    assert via(
+        "%AMFOO*\n0 comment*\nG04 note*\n"
+        "0 X300000Y400000D03*\n1,1,1,0,0,0*%\n"
+        "X100000Y200000D03*\n"
+    ).via_points == ((3.0, 4.0), (1.0, 2.0))
+    layer = via(
+        "%AMFOO*\n0 comment*\n%ADD10C,1.0*%\n"
+        "X100000Y200000D03*\n")
+    assert layer.apertures == {10: {"shape": "C", "raw": "1.0"}}
+    assert layer.via_points == ((1.0, 2.0),)
+    # 追加强 pin（SC 交叉验证）：闭合宏首个体行即坐标
+    # 行，体内 X..Y..D03 不入账、块后坐标正常。前瞻
+    # 首个体行豁免门判定；未闭合后首行真坐标+次行
+    # %ADD 救援、首行注释闭合+余段口径不变。
+    assert via(
+        "%AMDonut*\nX300000Y400000D03*\n"
+        "1,1,1,0,0,0*%\nX100000Y200000D03*\n"
+    ).via_points == ((1.0, 2.0),)
+    assert via(
+        "%AMDonut*\n0 X300000Y400000D03*\n"
+        "1,1,1,0,0,0*%\nX100000Y200000D03*\n"
+    ).via_points == ((1.0, 2.0),)
+
+
 if __name__ == "__main__":
     _tests = [
         fn for name, fn in sorted(globals().items())
