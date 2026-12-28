@@ -1460,8 +1460,8 @@ def test_malformed_pad_center_counted_not_guessed():
     # Round OH（queue H seed step 1）：PAD centerX/centerY 此前走
     # _float 静默回退，"1000" 被当 1000、True 被当 1、垃圾值静默变
     # 0，均无披露。现与变换角同口径严格判定，计数键独立、按坐标
-    # 逐个计；合法值几何不变。回退几何参照为合法 centerX=0/
-    # centerY=0（基线中心非零）。
+    # 逐个计；合法值几何不变。Round RT 起已计数畸形整 pad
+    # 跳过（此前回退合法零中心几何）；None 未设仍同零中心。
     def mutate_pads(**changes):
         hits = 0
         out = []
@@ -1480,17 +1480,18 @@ def test_malformed_pad_center_counted_not_guessed():
     zero = _geometry_signature(
         _write_tmp(mutate_pads(centerX=0, centerY=0)))
     assert zero != baseline
+    no_pad = [x for x in baseline if "kind='PAD'" not in x]
     for bad in ("1000", True, "junk", float("nan")):
         stats = _fresh_stats()
         lines = mutate_pads(centerX=bad, centerY=bad)
-        assert _geometry_signature(_write_tmp(lines), stats) == zero
+        assert _geometry_signature(_write_tmp(lines), stats) == no_pad
         # 4 个 PAD × centerX/centerY 两坐标 = 8。
         assert stats["malformed_pad_center_inputs"] == 8, (bad, stats)
         assert stats["malformed_rotation_inputs"] == 0, (bad, stats)
     # 只畸形一个坐标时按坐标计：centerX 畸形、centerY 合法原值 → 4。
     stats = _fresh_stats()
     lines = mutate_pads(centerX="junk")
-    _geometry_signature(_write_tmp(lines), stats)
+    assert _geometry_signature(_write_tmp(lines), stats) == no_pad
     assert stats["malformed_pad_center_inputs"] == 4, stats
     # None 视为未设：不计数、不新增键，几何同合法零中心。
     stats = _fresh_stats()
@@ -6127,6 +6128,9 @@ def test_rn_check3_float_sites_overflow_and_overlong_strings():
             ("layerId", "malformed_layer_id_inputs", None)):
         zero_sig = _geometry_signature(
             _write_tmp(mutate(("PAD",), field, zero_value)[1]))
+        if field == "centerX":
+            # Round RT：中心畸形整 pad 跳过，非回退零中心。
+            zero_sig = [x for x in baseline if "kind='PAD'" not in x]
         stats = _fresh_stats()
         hits, lines = mutate(("PAD",), field, huge)
         assert hits == 4, hits
@@ -6202,7 +6206,7 @@ def test_rp_coordinate_bound_entry_clamp():
     # 超界计数回退 0.0。角度站点 Round RR 起同钳制（见下）。
     stats = {}
     assert check3_mod._pad_center(1e9, stats) == 1e9
-    assert check3_mod._pad_center(1e308, stats) == 0.0
+    assert check3_mod._pad_center(1e308, stats) is None  # Round RT 整 pad 跳过
     # Round RS：器件坐标超界返回 None 整器件跳过（非回退 0.0）。
     assert check3_mod._component_position(-1e308, stats) is None
     assert check3_mod._line_endpoint(1e9 + 1, stats) == 0.0
@@ -6270,6 +6274,98 @@ def test_rs_malformed_component_position_skips_device():
     assert stats["malformed_position_inputs"] == 1, stats
 
 
+def test_rt_malformed_pad_center_skips_pad_template_shared():
+    # Round RT（step 91）：PAD 中心回退 0.0 搬器件原点合成
+    # 量化——改前 fixture 全 pad 中心畸形几何同合法零中心、
+    # 造 2 条假 FOREIGN_NET_SHORT，单 pad 定义畸形造 1 条；
+    # 封装模板共享合成（1 模板 2 器件）一处 centerX 畸形
+    # 计数 1、波及 2 器件造 2 条假 SHORT（clearance 0.0）。
+    # 现已计数畸形/超界整 pad 定义跳过：各实例同失该 pad、
+    # 假 SHORT 消除、计数逐坐标不变；None 未设仍回退 0.0
+    # 不计数；同 id 畸形行不覆盖既有合法定义。
+    from geotruth import cli
+    baseline = _geometry_signature(FIXTURE)
+    no_pad = [x for x in baseline if "kind='PAD'" not in x]
+
+    def mutate_pads(**changes):
+        out = []
+        for line in _read_lines():
+            head, body = _split(line)
+            if head.get("type") == "PAD":
+                body = dict(body); body.update(changes)
+                line = _join(head, body)
+            out.append(line)
+        return out
+
+    for changes, count in ((dict(centerX="junk", centerY=1e308), 8),
+                           (dict(centerX="junk"), 4),
+                           (dict(centerY=float("inf")), 4)):
+        stats = _fresh_stats()
+        path = _write_tmp(mutate_pads(**changes))
+        assert _geometry_signature(path, stats) == no_pad, changes
+        assert stats["malformed_pad_center_inputs"] == count, stats
+        assert check_spacing(path) == [], changes
+        out = cli.check3(str(path))
+        assert out["malformed_pad_center_inputs"] == count, out
+        assert out["findings"] == [], out
+    # 模板共享：fp1 两 pad（中心 ∓30、40×40），c1/c2 共用。
+    def synth(center_x=-30, extra=()):
+        pad = {"centerY": 0, "layerId": 1, "plated": True,
+               "defaultPad": {"width": 40, "height": 40,
+                              "padType": "RECT"}}
+        records = [
+            ({"type": "DOCHEAD"}, {"docType": "FOOTPRINT", "uuid": "fp1"}),
+            ({"type": "PAD", "id": "p1"}, dict(pad, centerX=center_x, num="1")),
+            ({"type": "PAD", "id": "p2"}, dict(pad, centerX=30, num="2")),
+        ] + list(extra) + [
+            ({"type": "DOCHEAD"}, {"docType": "PCB"}),
+            ({"type": "LAYER"}, {"layerId": 1, "layerType": "TOP"}),
+        ]
+        for cid, x, n1, n2 in (("c1", 0, "A", "B"), ("c2", 1000, "C", "D")):
+            records += [
+                ({"type": "COMPONENT", "id": cid}, {"x": x, "y": 0}),
+                ({"type": "ATTR"},
+                 {"parentId": cid, "key": "Footprint", "value": "fp1"}),
+                ({"type": "PAD_NET",
+                  "id": json.dumps(["x", cid, "1", "p1"])}, {"padNet": n1}),
+                ({"type": "PAD_NET",
+                  "id": json.dumps(["x", cid, "2", "p2"])}, {"padNet": n2}),
+            ]
+        return _write_tmp([_join(h, b) for h, b in records])
+
+    stats = _fresh_stats()
+    els = load_elements(synth(), stats)
+    assert len(els) == 4 and check_spacing(synth()) == []
+    assert "malformed_pad_center_inputs" not in stats, stats
+    # 一处畸形：计数 1，两实例同失 p1（剩 2 元素），无假 SHORT。
+    stats = _fresh_stats()
+    path = synth("junk")
+    els = load_elements(path, stats)
+    assert len(els) == 2, els
+    assert stats["malformed_pad_center_inputs"] == 1, stats
+    assert check_spacing(path) == []
+    # None 未设：回退 0.0 不计数（既有口径，几何同合法零中心）。
+    stats = _fresh_stats()
+    assert len(load_elements(synth(None), stats)) == 4
+    assert "malformed_pad_center_inputs" not in stats, stats
+    # 同 id 畸形行不覆盖既有合法定义：计数 +1，几何不变。
+    dup = ({"type": "PAD", "id": "p1"},
+           {"centerX": "junk", "centerY": 0, "layerId": 1, "num": "1",
+            "defaultPad": {"width": 40, "height": 40, "padType": "RECT"}})
+    stats = _fresh_stats()
+    els = load_elements(synth(extra=[dup]), stats)
+    assert len(els) == 4, els
+    assert stats["malformed_pad_center_inputs"] == 1, stats
+    # helper 直调：None 未设 0.0 不计数；含界合法；畸形/超界 None。
+    stats = {}
+    assert check3_mod._pad_center(None, stats) == 0.0
+    assert check3_mod._pad_center(1e9, stats) == 1e9
+    assert stats == {}, stats
+    for bad in ("1000", True, float("nan"), 10 ** 400, -1e308):
+        assert check3_mod._pad_center(bad, stats) is None, bad
+    assert stats == {"malformed_pad_center_inputs": 5}, stats
+
+
 if __name__ == "__main__":
     test_clean_fixture_has_no_foreign_net_short()
     test_clean_fixture_models_expected_elements()
@@ -6329,4 +6425,5 @@ if __name__ == "__main__":
     test_rp_coordinate_bound_entry_clamp()
     test_rr_angle_bound_prevents_double_angle_overflow()
     test_rs_malformed_component_position_skips_device()
-    print("58 check3 tests passed")
+    test_rt_malformed_pad_center_skips_pad_template_shared()
+    print("59 check3 tests passed")
