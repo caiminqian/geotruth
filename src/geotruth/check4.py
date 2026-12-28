@@ -3300,6 +3300,12 @@ def _parse_drill_text(text: str, source: str) -> list[DrillPoint]:
             # 不完整指数（"T1C1e"，Round RQ）：整段捕获后
             # float 失败，不入工具表降级，不截断尾数。
             continue
+        if not metric:
+            # 英制直径与坐标同换算（Round RT）：此前直径原样
+            # 入表却标 diameter_mm，与坐标 /25.4 口径不一致；
+            # 现先换算后判界（与 _parse_length_mm 换算后判界
+            # 统一），英制原始值不再严 25.4 倍误拒。
+            diameter /= 25.4
         if not math.isfinite(diameter) \
                 or abs(diameter) > _COORDINATE_BOUND:
             # 超大有限直径（T1C1e308，Round RR）不入工具表。
@@ -3335,14 +3341,17 @@ def _parse_drill_text(text: str, source: str) -> list[DrillPoint]:
             # 不完整指数坐标（"X1eY2"，Round RQ）：整点跳过
             # 降级，不截断尾数进几何。
             continue
-        if not (math.isfinite(x) and math.isfinite(y)) \
-                or abs(x) > _COORDINATE_BOUND \
-                or abs(y) > _COORDINATE_BOUND:
-            # 超大有限钻孔坐标（X1e308，Round RR）整点跳过。
+        if not (math.isfinite(x) and math.isfinite(y)):
             continue
         if not metric:
             x /= 25.4
             y /= 25.4
+        if abs(x) > _COORDINATE_BOUND or abs(y) > _COORDINATE_BOUND:
+            # 超大有限钻孔坐标（X1e308，Round RR）整点跳过；
+            # 判界在英制换算后（Round RT）：此前原始单位判界
+            # 比毫米口径严 25.4 倍，X2e9（换算 7.87e7mm、界内）
+            # 被误拒。含界 1e9mm 合法。
+            continue
         diameter = tools.get(current_tool)
         points.append(DrillPoint(x, y, diameter, source))
     return points
@@ -3705,12 +3714,15 @@ def _aperture_size_mm(
     needed = 2 if shape == "R" else 1
     if len(params) < needed or any(
         not math.isfinite(value) or value <= 0
-        or value > _COORDINATE_BOUND for value in params[:needed]
+        for value in params[:needed]
     ):
         return None, "unparsable_aperture_params"
     scale = 25.4 if layer.units == "inch" else 1.0
+    # 判界只在缩放后 mm 口径（Round RT，与钻孔/长度统一）：
+    # 此前原始参数与缩放后双判，英制原始判界与毫米口径不一
+    # （缩放因子 ≥1 时双判结果等价，今只留缩放后一判）。
     # 有限参数 inch 缩放后仍可溢出 inf（1e308×25.4，Round RG），
-    # 缩放结果须再验有限，沿用既有降级原因。
+    # 缩放结果须验有限与界，沿用既有降级原因。
     if shape == "R":
         size = (params[0] * scale, params[1] * scale)
     else:
