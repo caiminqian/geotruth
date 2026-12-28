@@ -817,9 +817,11 @@ def _parse_length_mm(value: object) -> float | None:
     if not math.isfinite(number):
         return None
     tail = text[match.end():].lower()
-    if "mil" in tail:
-        return number * 0.0254
-    return number
+    result = number * 0.0254 if "mil" in tail else number
+    if abs(result) > _COORDINATE_BOUND:
+        # 超大有限长度（1e308mm，Round RR）同阈值钳制降级。
+        return None
+    return result
 
 
 def _delimited_table(path: str | Path) -> dict[str, object]:
@@ -946,9 +948,13 @@ def _float(value: object, default: float = 0.0) -> float:
     return result
 
 
+_COORDINATE_BOUND = 1e9
+
+
 def _transform_angle(value: object,
                      stats: dict[str, int] | None = None,
-                     key: str = "malformed_rotation_inputs") -> float:
+                     key: str = "malformed_rotation_inputs",
+                     bound: float | None = None) -> float:
     """变换角只认有限 JSON 数字（int/float，非 bool）。
 
     ``None`` 视为未设（语料 ATTR rotation 有 null 形态），不计数；
@@ -966,7 +972,11 @@ def _transform_angle(value: object,
             # 超大 int（10**400）：math.isfinite/float 均溢出，
             # 按畸形计数回退，不让未捕获溢出中断解析（Round RF）。
             result = None
-    if result is None or not math.isfinite(result):
+    if result is None or not math.isfinite(result) \
+            or (bound is not None and abs(result) > bound):
+        # bound（Round RR）：源坐标/几何量与 check1/2/3 入口
+        # 同阈值 1e9 钳制，超大有限值（1e308）进几何乘法/
+        # 平方溢出 inf；超界与畸形同口径计数回退 0.0。
         if stats is not None:
             stats[key] = stats.get(key, 0) + 1
         return 0.0
@@ -983,7 +993,7 @@ def _pad_center(value: object,
     回退值仍为既有默认 0.0，``None`` 视为未设不计数。
     """
     return _transform_angle(
-        value, stats, "malformed_check4_pad_center_inputs")
+        value, stats, "malformed_check4_pad_center_inputs", _COORDINATE_BOUND)
 
 
 def _pad_size(value: object,
@@ -996,7 +1006,7 @@ def _pad_size(value: object,
     回退值仍为既有默认 0.0，``None`` 视为未设不计数。
     """
     return _transform_angle(
-        value, stats, "malformed_check4_pad_size_inputs")
+        value, stats, "malformed_check4_pad_size_inputs", _COORDINATE_BOUND)
 
 
 def _pad_hole_size(value: object,
@@ -1010,7 +1020,7 @@ def _pad_hole_size(value: object,
     ``hole`` 为 dict 时调用（既有分支语义不变）。
     """
     return _transform_angle(
-        value, stats, "malformed_check4_pad_hole_inputs")
+        value, stats, "malformed_check4_pad_hole_inputs", _COORDINATE_BOUND)
 
 
 def _component_position(value: object,
@@ -1023,7 +1033,7 @@ def _component_position(value: object,
     回退值仍为既有默认 0.0，``None`` 视为未设不计数。
     """
     return _transform_angle(
-        value, stats, "malformed_check4_position_inputs")
+        value, stats, "malformed_check4_position_inputs", _COORDINATE_BOUND)
 
 
 def _via_center(value: object,
@@ -1037,7 +1047,7 @@ def _via_center(value: object,
     holeDiameter 合法 >0、记录实际入模时调用。
     """
     return _transform_angle(
-        value, stats, "malformed_check4_via_center_inputs")
+        value, stats, "malformed_check4_via_center_inputs", _COORDINATE_BOUND)
 
 
 def _via_hole(value: object,
@@ -1052,7 +1062,7 @@ def _via_hole(value: object,
     门控，不计数则畸形丢弃永远不可见。
     """
     return _transform_angle(
-        value, stats, "malformed_check4_via_hole_inputs")
+        value, stats, "malformed_check4_via_hole_inputs", _COORDINATE_BOUND)
 
 
 def _line_endpoint(value: object,
@@ -1066,7 +1076,7 @@ def _line_endpoint(value: object,
     layerId+四端点键齐全、记录实际入模时调用。
     """
     return _transform_angle(
-        value, stats, "malformed_check4_line_endpoint_inputs")
+        value, stats, "malformed_check4_line_endpoint_inputs", _COORDINATE_BOUND)
 
 
 def _line_width(value: object,
@@ -1081,7 +1091,7 @@ def _line_width(value: object,
     入模记录。
     """
     return _transform_angle(
-        value, stats, "malformed_check4_line_width_inputs")
+        value, stats, "malformed_check4_line_width_inputs", _COORDINATE_BOUND)
 
 
 def _is_legal_layer_id(value: object) -> bool:
@@ -1707,9 +1717,12 @@ def _is_number(token: object) -> bool:
     if not isinstance(token, (int, float)) or isinstance(token, bool):
         return False
     try:
-        return math.isfinite(float(token))
+        value = float(token)
     except OverflowError:
         return False
+    # 超大有限源坐标 token（1e308mil，Round RR）同阈值钳制，
+    # 整环/整段沿用既有 None 降级计数披露。
+    return math.isfinite(value) and abs(value) <= _COORDINATE_BOUND
 
 
 def _arc_segment_correction(
@@ -1957,7 +1970,7 @@ def load_pcb(path: str | Path) -> PcbModel:
             # mirror 不读（既有链语义不变）。
             angle = _transform_angle(
                 body.get("angle", body.get("rotation", 0)),
-                transform_stats)
+                transform_stats, bound=_COORDINATE_BOUND)
             mirror = _transform_mirror(
                 body.get("isMirror", body.get("mirror", False)),
                 transform_stats)
@@ -2302,7 +2315,9 @@ def _decode_axis(raw: str, decimals: int) -> float | None:
             )
     except (OverflowError, ValueError):
         return None
-    if not math.isfinite(value):
+    if not math.isfinite(value) or abs(value) > _COORDINATE_BOUND:
+        # 超大有限轴值（X1e308，Round RR）同阈值钳制，沿用
+        # 既有降级（坐标行不记录/IJ 缺失退弦/SR 畸形）。
         return None
     return -value if negative else value
 
@@ -3285,7 +3300,9 @@ def _parse_drill_text(text: str, source: str) -> list[DrillPoint]:
             # 不完整指数（"T1C1e"，Round RQ）：整段捕获后
             # float 失败，不入工具表降级，不截断尾数。
             continue
-        if not math.isfinite(diameter):
+        if not math.isfinite(diameter) \
+                or abs(diameter) > _COORDINATE_BOUND:
+            # 超大有限直径（T1C1e308，Round RR）不入工具表。
             continue
         try:
             tools[int(m.group(1))] = diameter
@@ -3318,7 +3335,10 @@ def _parse_drill_text(text: str, source: str) -> list[DrillPoint]:
             # 不完整指数坐标（"X1eY2"，Round RQ）：整点跳过
             # 降级，不截断尾数进几何。
             continue
-        if not (math.isfinite(x) and math.isfinite(y)):
+        if not (math.isfinite(x) and math.isfinite(y)) \
+                or abs(x) > _COORDINATE_BOUND \
+                or abs(y) > _COORDINATE_BOUND:
+            # 超大有限钻孔坐标（X1e308，Round RR）整点跳过。
             continue
         if not metric:
             x /= 25.4
@@ -3684,7 +3704,8 @@ def _aperture_size_mm(
             break
     needed = 2 if shape == "R" else 1
     if len(params) < needed or any(
-        not math.isfinite(value) or value <= 0 for value in params[:needed]
+        not math.isfinite(value) or value <= 0
+        or value > _COORDINATE_BOUND for value in params[:needed]
     ):
         return None, "unparsable_aperture_params"
     scale = 25.4 if layer.units == "inch" else 1.0
@@ -3694,7 +3715,8 @@ def _aperture_size_mm(
         size = (params[0] * scale, params[1] * scale)
     else:
         size = (params[0] * scale, params[0] * scale)
-    if not all(math.isfinite(value) for value in size):
+    if not all(math.isfinite(value) and value <= _COORDINATE_BOUND
+               for value in size):
         return None, "unparsable_aperture_params"
     return size, ""
 
@@ -5964,7 +5986,8 @@ def check_production(
                         continue
                     if math.isfinite(position[0]) and math.isfinite(
                         position[1]
-                    ):
+                    ) and abs(position[0]) <= _COORDINATE_BOUND \
+                            and abs(position[1]) <= _COORDINATE_BOUND:
                         pnp_positions[designator] = position
         for designator in sorted(source_ids - set(pnp_positions)):
             _append_finding(
