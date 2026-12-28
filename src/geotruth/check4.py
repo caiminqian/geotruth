@@ -983,17 +983,43 @@ def _transform_angle(value: object,
     return result
 
 
+def _strict_coordinate(value: object,
+                       stats: dict[str, int] | None,
+                       key: str) -> float | None:
+    """源坐标严格判定共用核（Round RU，与 check3 同口径）：``None``
+    未设回退 0.0 不计数；已计数畸形/超界（字符串、bool、NaN/inf、
+    超大 int、|值|>1e9）逐坐标计数并返回 ``None``，由 loader 整条
+    跳过，不回退 0.0 搬原点造假几何。含界 1e9 合法。"""
+    if value is None:
+        return 0.0
+    result: float | None = None
+    if not isinstance(value, bool) and isinstance(value, (int, float)):
+        try:
+            result = float(value)
+        except OverflowError:
+            result = None
+    if result is None or not math.isfinite(result) \
+            or abs(result) > _COORDINATE_BOUND:
+        if stats is not None:
+            stats[key] = stats.get(key, 0) + 1
+        return None
+    return result
+
+
 def _pad_center(value: object,
-                stats: dict[str, int] | None = None) -> float:
-    """PAD 中心 centerX/centerY 严格判定（Round OM）。
+                stats: dict[str, int] | None = None) -> float | None:
+    """PAD 中心 centerX/centerY 严格判定（Round OM，RU 整 pad 跳过）。
 
     此前走 ``_float`` 静默回退：``"1000"`` 被当 1000、``True`` 被当
     1、垃圾值静默变 0，均无披露。计数键独立
     （``malformed_check4_pad_center_inputs``，按坐标逐个计）；
-    回退值仍为既有默认 0.0，``None`` 视为未设不计数。
+    ``None`` 视为未设回退 0.0 不计数。已计数畸形/超界返回
+    ``None``，由 loader 整 pad 定义跳过（Round RU，与 check3 RT
+    同口径）：此前回退 0.0 把焊盘搬到器件原点，fixture 全 pad
+    中心畸形时四焊盘两两重合于器件原点 x。计数口径不变。
     """
-    return _transform_angle(
-        value, stats, "malformed_check4_pad_center_inputs", _COORDINATE_BOUND)
+    return _strict_coordinate(
+        value, stats, "malformed_check4_pad_center_inputs")
 
 
 def _pad_size(value: object,
@@ -1037,17 +1063,19 @@ def _component_position(value: object,
 
 
 def _via_center(value: object,
-                stats: dict[str, int] | None = None) -> float:
-    """VIA 中心 centerX/centerY 严格判定（Round OO）。
+                stats: dict[str, int] | None = None) -> float | None:
+    """VIA 中心 centerX/centerY 严格判定（Round OO，RU 整 via 跳过）。
 
     此前走 ``_float`` 静默回退：``"1000"`` 被当 1000、``True`` 被当
     1、垃圾值静默变 0，均无披露。计数键独立
     （``malformed_check4_via_center_inputs``，按坐标逐个计）；
-    回退值仍为既有默认 0.0，``None`` 视为未设不计数。仅在
+    ``None`` 视为未设回退 0.0 不计数。已计数畸形/超界返回
+    ``None``，由 loader 整 via 跳过（Round RU，与 check3 同
+    口径）：此前回退 0.0 把源过孔搬到 (0,0)mm 参与对账。仅在
     holeDiameter 合法 >0、记录实际入模时调用。
     """
-    return _transform_angle(
-        value, stats, "malformed_check4_via_center_inputs", _COORDINATE_BOUND)
+    return _strict_coordinate(
+        value, stats, "malformed_check4_via_center_inputs")
 
 
 def _via_hole(value: object,
@@ -2006,15 +2034,24 @@ def load_pcb(path: str | Path) -> PcbModel:
                 hole_mm = max(hole_w, hole_h) * 0.0254
                 if hole_mm <= 0:
                     hole_mm = None
+            # 先全部求值再决定入表（Round RU）：各字段计数口径与
+            # 改前逐字不变；任一中心已计数畸形/超界（None）整 pad
+            # 定义不入表，链接不可解析、不进对账几何；同 id 既有
+            # 合法定义不被畸形行覆盖（此前以器件原点中心覆盖）。
+            pad_number = _pad_num(body.get("num"), transform_stats)
+            center_x = _pad_center(body.get("centerX"), transform_stats)
+            center_y = _pad_center(body.get("centerY"), transform_stats)
+            pad_layer_id = _layer_id(
+                body.get("layerId"), transform_stats)
+            if center_x is None or center_y is None:
+                continue
             pads_raw[pad_id] = {
-                "number": _pad_num(body.get("num"), transform_stats),
-                "local": (_pad_center(body.get("centerX"), transform_stats),
-                          _pad_center(body.get("centerY"), transform_stats)),
+                "number": pad_number,
+                "local": (center_x, center_y),
                 "width": width_mil * 0.0254,
                 "height": height_mil * 0.0254,
                 "hole": hole_mm,
-                "layer_id": _layer_id(
-                    body.get("layerId"), transform_stats),
+                "layer_id": pad_layer_id,
             }
             continue
         if kind == "PAD_NET" and doc_type == "PCB":
@@ -2032,9 +2069,13 @@ def load_pcb(path: str | Path) -> PcbModel:
                 body.get("holeDiameter"), transform_stats)
             if diameter <= 0:
                 continue
-            center = (_via_center(body.get("centerX"), transform_stats),
-                      _via_center(body.get("centerY"), transform_stats))
-            vias.append((center, diameter * 0.0254))
+            # 先全部求值再决定入模（Round RU）：计数逐坐标不变；
+            # 任一中心已计数畸形/超界（None）整 via 跳过。
+            center_x = _via_center(body.get("centerX"), transform_stats)
+            center_y = _via_center(body.get("centerY"), transform_stats)
+            if center_x is None or center_y is None:
+                continue
+            vias.append(((center_x, center_y), diameter * 0.0254))
             continue
         if kind == "LINE" and doc_type == "PCB":
             # 空 body 是删除墓碑记录（fixture 实测），无几何不入列；
@@ -2360,6 +2401,12 @@ def _parse_step_repeat_params(
     step_i = decoded_i * scale
     step_j = decoded_j * scale
     if not (math.isfinite(step_i) and math.isfinite(step_j)):
+        return None
+    if abs(step_i) > _COORDINATE_BOUND or abs(step_j) > _COORDINATE_BOUND:
+        # 步距缩放后 mm 判界（Round RU，与钻孔/aperture RT 口径
+        # 统一）：此前只判原始单位，英制 I=1e9 原始界内、缩放后
+        # 2.54e10mm 步距无界进展开偏移。含界 1e9mm 合法，超界
+        # 沿用既有畸形降级 None（只计数不猜）。
         return None
     if repeats_x > 1 and step_i <= 0:
         return None
