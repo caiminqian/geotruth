@@ -923,9 +923,11 @@ def _json_id(value: object) -> list:
 
 
 def _float(value: object, default: float = 0.0) -> float:
+    if isinstance(value, bool):
+        return default
     try:
         result = float(value)  # type: ignore[arg-type]
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return default
     if not math.isfinite(result):
         return default
