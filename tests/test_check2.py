@@ -2751,9 +2751,10 @@ def test_malformed_check2_schematic_component_pin_id_counted_not_guessed():
     # 计数（合法对照同样不进结果）。
     assert build(extra=[rec("COMPONENT", 123,
                             {"x": 0, "y": 0})]) == (joined, {})
+    # Round QU 起缺 x 的 PIN 坐标计数披露（id 仍未读不计数）。
     assert build(extra=[rec("PIN", 123,
                             {"partId": "M.1", "y": 0})]) == \
-        (joined, {})
+        (joined, {"malformed_check2_pin_coordinate_inputs": 1})
 
     # 无文档类型门：任何 DOCHEAD 之下（或之前，默认板）
     # 畸形照常计数、合法照常 join。
@@ -2850,6 +2851,13 @@ def test_malformed_check2_schematic_component_pin_id_counted_not_guessed():
             PCB, references=[])
         assert ckey not in other["coverage"], kind
         assert pkey not in other["coverage"], kind
+        if kind == "COMPONENT":
+            # Round QU: 空 body 墓碑被注入 body id 后成非空
+            # 缺坐标记录，坐标计数 1，其余与 clean 一致。
+            assert other["coverage"][
+                "malformed_check2_component_coordinate_inputs"] == 1
+            other["coverage"].pop(
+                "malformed_check2_component_coordinate_inputs")
         assert normalized(other) == normalized(clean), kind
 
     # 两侧都畸形各计 5/6；同一畸形文件作两参数：原理图
@@ -3390,12 +3398,16 @@ def test_malformed_check2_symbol_lookup_counted_not_guessed():
                {"x": 1, "y": 2, "partId": "PART.1"})]
     assert build(uuid="123", sym=123, extra=dup) == \
         (["PART", "PART"], {key: 2})
-    for body in ({"y": 20, "partId": "PART.1"},
-                 {"x": 10, "partId": "PART.1"},
-                 {"x": 10, "y": 20},
-                 {"x": 10, "y": 20, "partId": ""}):
+    # Round QU: 缺 x/y 的非空 COMPONENT 坐标计数披露；
+    # 缺 partId 仍静默出门。
+    for body, want in (({"y": 20, "partId": "PART.1"},
+                        {"malformed_check2_component_coordinate_inputs": 1}),
+                       ({"x": 10, "partId": "PART.1"},
+                        {"malformed_check2_component_coordinate_inputs": 1}),
+                       ({"x": 10, "y": 20}, {}),
+                       ({"x": 10, "y": 20, "partId": ""}, {})):
         assert build(uuid="123", sym=123, comp_body=body) == \
-            ([], {}), body
+            ([], want), body
     assert build(uuid="123", sym=123, parent="ghost") == \
         (["PART"], {})
     early_bad = [rec("ATTR", "a0", {"parentId": "comp1",
@@ -3583,11 +3595,13 @@ def test_malformed_check2_designator_counted_not_guessed():
     dup = [rec("COMPONENT", "comp1",
                {"x": 1, "y": 2, "partId": "PART.1"})]
     assert build(desig=123, extra=dup) == ([None, None], {key: 2})
-    for body in ({"y": 20, "partId": "PART.1"},
-                 {"x": 10, "partId": "PART.1"},
-                 {"x": 10, "y": 20},
-                 {"x": 10, "y": 20, "partId": ""}):
-        assert build(desig=123, comp_body=body) == ([], {}), body
+    for body, want in (({"y": 20, "partId": "PART.1"},
+         {"malformed_check2_component_coordinate_inputs": 1}),
+         ({"x": 10, "partId": "PART.1"},
+          {"malformed_check2_component_coordinate_inputs": 1}),
+         ({"x": 10, "y": 20}, {}),
+         ({"x": 10, "y": 20, "partId": ""}, {})):
+        assert build(desig=123, comp_body=body) == ([], want), body
     assert build(desig=123, parent="ghost") == ([None], {})
     early_bad = [rec("ATTR", "a0", {"parentId": "comp1",
                                     "key": "Designator", "value": 123})]
@@ -3978,11 +3992,14 @@ def test_malformed_check2_global_net_name_counted_not_guessed():
     # partId 门挡下的元件未实例化零消费；同 id 重复
     # 元件各自实例化、逐个消费逐个计数。
     assert build(123, parent="ghost") == ([[None]], {})
-    for bad_body in ({"x": 0, "partId": "P1"},
-                     {"y": 0, "partId": "P1"},
-                     {"x": 0, "y": 0},
-                     {"x": 0, "y": 0, "partId": ""}):
-        assert build(123, body=bad_body) == ([], {}), bad_body
+    for bad_body, want in (
+            ({"x": 0, "partId": "P1"},
+             {"malformed_check2_component_coordinate_inputs": 1}),
+            ({"y": 0, "partId": "P1"},
+             {"malformed_check2_component_coordinate_inputs": 1}),
+            ({"x": 0, "y": 0}, {}),
+            ({"x": 0, "y": 0, "partId": ""}, {})):
+        assert build(123, body=bad_body) == ([], want), bad_body
     # Round QR: 元件 partId 0 现按读点计数一次（仍不实例化）。
     assert build(123, body={"x": 0, "y": 0, "partId": 0}) == \
         ([], {"malformed_check2_component_part_id_inputs": 1})
@@ -4399,9 +4416,10 @@ def test_malformed_check2_pin_number_counted_not_guessed():
     # 桶与实例化），value 独立判定照常计数；ATTR
     # partId 123 桶键不命中时同记录双写的 attrs 副本
     # 被消费，畸形照常计数、合法照常采用。
+    # Round QU: 无 x/y 的非空 PIN 坐标计数披露。
     assert build([num(2)],
                  pins=(rec("PIN", "p1", {"partId": "PART.1"}),)) == \
-        ([[]], {})
+        ([[]], {"malformed_check2_pin_coordinate_inputs": 1})
     assert build([num(2)],
                  pins=(rec("PIN", "p1", {"x": 0, "y": 0}),)) == \
         ([[]], {})
@@ -4652,7 +4670,7 @@ def test_malformed_check2_pin_name_counted_not_guessed():
     # 被消费，畸形照常计数、合法照常采用。
     assert build([name(2)],
                  pins=(rec("PIN", "p1", {"partId": "PART.1"}),)) == \
-        ([[]], {})
+        ([[]], {"malformed_check2_pin_coordinate_inputs": 1})
     assert build([name(2)],
                  pins=(rec("PIN", "p1", {"x": 0, "y": 0}),)) == \
         ([[]], {})
@@ -5586,17 +5604,20 @@ def test_malformed_check2_pin_part_id_counted_not_guessed():
         ])
         assert stats == {key: 1}, (bad, stats)
         assert comps[0].pins == [], (bad, comps[0].pins)
-    # x/y 门未过不读不计数；缺失/None 不计数。
-    for body in ({"partId": 123, "y": 0}, {"x": 0, "partId": 123},
-                 {"x": 0, "y": 0},
-                 {"partId": None, "x": 0, "y": 0}):
+    # x/y 门未过不读 partId 不计数（Round QU 起坐标本身计数）；
+    # partId 缺失/None 不计数。
+    coord = {"malformed_check2_pin_coordinate_inputs": 1}
+    for body, want in (({"partId": 123, "y": 0}, coord),
+                       ({"x": 0, "partId": 123}, coord),
+                       ({"x": 0, "y": 0}, {}),
+                       ({"partId": None, "x": 0, "y": 0}, {})):
         comps, stats = _qr_load([
             _qr_rec("PIN", "p1", body),
             _qr_rec("COMPONENT", "c1", {"x": 0, "y": 0, "partId": "123"}),
             _qr_rec("ATTR", "a2", {"parentId": "c1",
                                    "key": "Designator", "value": "R1"}),
         ])
-        assert stats == {} and comps[0].pins == [], (body, stats)
+        assert stats == want and comps[0].pins == [], (body, stats)
     # 合法字符串照常建引脚；合法空串门控关闭不计数。
     for part_id, expect_pins in (("P.1", 1), ("", 0)):
         comps, stats = _qr_load([
@@ -5632,15 +5653,19 @@ def test_malformed_check2_component_part_id_counted_not_guessed():
         ])
         assert stats == {key: 1}, (bad, stats)
         assert comps == [], (bad, comps)
-    # x/y 门未过不读不计数；缺失/None 不计数。
-    for body in ({"partId": 123, "y": 0}, {"x": 0, "partId": 123},
-                 {"x": 0, "y": 0}, {"partId": None, "x": 0, "y": 0}):
+    # x/y 门未过不读 partId 不计数（Round QU 起坐标本身计数）；
+    # partId 缺失/None 不计数。
+    coord = {"malformed_check2_component_coordinate_inputs": 1}
+    for body, want in (({"partId": 123, "y": 0}, coord),
+                       ({"x": 0, "partId": 123}, coord),
+                       ({"x": 0, "y": 0}, {}),
+                       ({"partId": None, "x": 0, "y": 0}, {})):
         comps, stats = _qr_load([
             _qr_rec("COMPONENT", "c1", body),
             _qr_rec("ATTR", "a2", {"parentId": "c1",
                                    "key": "Designator", "value": "R1"}),
         ])
-        assert stats == {} and comps == [], (body, stats)
+        assert stats == want and comps == [], (body, stats)
     # 合法字符串照常实例化并挂引脚；合法空串门控关闭不计数。
     comps, stats = _qr_load([
         _qr_rec("PIN", "p1", {"partId": "P.1", "x": 0, "y": 0}),
@@ -5756,6 +5781,68 @@ def test_malformed_check2_line_endpoint_counted_not_guessed():
     assert result["coverage"][key] == 1, result["coverage"]
 
 
+def test_malformed_check2_pin_component_coordinate_counted_not_guessed():
+    # Round QU: PIN/COMPONENT x/y 只认有限数字（int/float 非 bool）
+    # 与可 float() 为有限数的数字字符串；非空 body 但坐标缺失/
+    # None/bool/容器/非数字串/NaN/inf/溢出大整数整条记录跳过
+    # 并逐记录计数一次；空 body 为删除墓碑，跳过不计数。
+    pin_key = "malformed_check2_pin_coordinate_inputs"
+    comp_key = "malformed_check2_component_coordinate_inputs"
+
+    def probe(pin_body, comp_body):
+        lines = [
+            _qr_rec("COMPONENT", "cp", comp_body),
+            _qr_rec("PIN", "p1", pin_body),
+            _qr_rec("ATTR", "a1", {"parentId": "cp",
+                                   "key": "Designator",
+                                   "value": "R1"}),
+        ]
+        return _qr_load(lines)
+
+    good_pin = {"partId": "P.1", "x": 0, "y": 0}
+    good_comp = {"x": 5, "y": 0, "partId": "P.1"}
+    # 合法：int/float/数字字符串不计数、记录保留。
+    for xy in ((0, 0), (0.0, 1.5), ("0", "1.5")):
+        comps, stats = probe({"partId": "P.1", "x": xy[0], "y": xy[1]},
+                             {"x": xy[0], "y": xy[1], "partId": "P.1"})
+        assert stats == {} and len(comps) == 1, (xy, comps, stats)
+        assert len(comps[0].pins) == 1, (xy, comps)
+    # 空 body 墓碑：不计数。
+    comps, stats = probe({}, {})
+    assert stats == {} and comps == [], (comps, stats)
+    # 畸形坐标：逐记录计数一次，记录不入几何。
+    bads = [
+        {"partId": "P.1", "y": 0},
+        {"partId": "P.1", "x": None, "y": 0},
+        {"partId": "P.1", "x": True, "y": 0},
+        {"partId": "P.1", "x": [0], "y": 0},
+        {"partId": "P.1", "x": {"a": 1}, "y": 0},
+        {"partId": "P.1", "x": "abc", "y": 0},
+        {"partId": "P.1", "x": "nan", "y": 0},
+        {"partId": "P.1", "x": "inf", "y": 0},
+        {"partId": "P.1", "x": 10 ** 400, "y": 0},
+        {"partId": "P.1", "x": None, "y": None},
+    ]
+    for bad in bads:
+        comps, stats = probe(bad, good_comp)
+        assert stats == {pin_key: 1}, (bad, stats)
+        assert len(comps) == 1 and comps[0].pins == [], (bad, comps)
+        bad_comp = {k: v for k, v in bad.items() if k != "partId"}
+        bad_comp["partId"] = "P.1"
+        comps, stats = probe(good_pin, bad_comp)
+        assert stats == {comp_key: 1}, (bad_comp, stats)
+        assert comps == [], (bad_comp, comps)
+    # 零畸形不出现 coverage 键；check_pin_mapping 透传非零计数。
+    baseline = check_pin_mapping(SCHEMATIC, PCB, references=[])
+    assert pin_key not in baseline["coverage"]
+    assert comp_key not in baseline["coverage"]
+    tmp = _write_tmp(
+        [_qr_rec("COMPONENT", "cp",
+                 {"x": None, "y": 0, "partId": "P.1"})], ".esch2")
+    result = check_pin_mapping(tmp, PCB, references=[])
+    assert result["coverage"][comp_key] == 1, result["coverage"]
+
+
 if __name__ == "__main__":
     test_baseline_is_handoff_clean()
     test_duplicate_designator_is_reported_not_silently_skipped()
@@ -5804,4 +5891,5 @@ if __name__ == "__main__":
     test_malformed_check2_pin_part_id_counted_not_guessed()
     test_malformed_check2_component_part_id_counted_not_guessed()
     test_malformed_check2_line_endpoint_counted_not_guessed()
-    print("47 check2 tests passed")
+    test_malformed_check2_pin_component_coordinate_counted_not_guessed()
+    print("48 check2 tests passed")
