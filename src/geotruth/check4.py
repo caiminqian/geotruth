@@ -334,6 +334,13 @@ class GerberLayer:
     # G02/G03 弧线中间采样点（Round NE）：只并入 bbox 计算，
     # 不进 pad 端点候选、counts 或 findings。
     arc_bbox_points: tuple[Point, ...] = ()
+    # 光圈定义时单位（Round RW）：%ADD 时当前 %MO 单位随编号
+    # 入平行表，_aperture_size_mm 按定义时单位缩放，不按 layer
+    # 最终 units（中途 %MO 切换会把先定义光圈误缩放 25.4 倍）。
+    # 不并入 apertures 字典：该字典直出 summary，加键动全量
+    # schema；平行表只供内部判界/缩放。手工构造未填时回退
+    # layer.units（既有口径）。
+    aperture_units: dict[int, str] = field(default_factory=dict)
 
     @staticmethod
     def _is_outline_stroke(stroke: _Stroke) -> bool:
@@ -2483,6 +2490,7 @@ def parse_gerber(text: str, path: str) -> GerberLayer:
     units = "mm"
     decimals = 5
     apertures: dict[int, dict[str, object]] = {}
+    aperture_units: dict[int, str] = {}
     current_section: str | None = None
     pad_strokes: list[_Stroke] = []
     via_points: list[Point] = []
@@ -2890,10 +2898,14 @@ def parse_gerber(text: str, path: str) -> GerberLayer:
                 m = re.match(r"%ADD(\d+)([A-Za-z]+)\s*,\s*(.+?)\*%$", line)
                 if m:
                     try:
-                        apertures[int(m.group(1))] = {
+                        code = int(m.group(1))
+                        apertures[code] = {
                             "shape": m.group(2),
                             "raw": m.group(3),
                         }
+                        # 定义时单位随编号入表（Round RW）；同号
+                        # 重定义覆盖旧单位，与 apertures 同步。
+                        aperture_units[code] = units
                     except ValueError:
                         # 超长光圈编号 int() 抛 ValueError（Round RG）：
                         # 跳过该定义（后续 undefined_aperture 降级），
@@ -3262,6 +3274,7 @@ def parse_gerber(text: str, path: str) -> GerberLayer:
         units=units,
         decimal_places=decimals,
         apertures=apertures,
+        aperture_units=aperture_units,
         pad_strokes=tuple(pad_strokes),
         pad_section_present=has_pad_section,
         via_points=tuple(via_points),
@@ -3775,7 +3788,10 @@ def _aperture_size_mm(
         for value in params[:needed]
     ):
         return None, "unparsable_aperture_params"
-    scale = 25.4 if layer.units == "inch" else 1.0
+    # 按定义时单位缩放（Round RW）：%ADD 后中途 %MO 切换不
+    # 回溯先定义光圈；未入表（手工构造）回退 layer 最终 units。
+    defined_units = layer.aperture_units.get(code, layer.units)
+    scale = 25.4 if defined_units == "inch" else 1.0
     # 判界只在缩放后 mm 口径（Round RT，与钻孔/长度统一）：
     # 此前原始参数与缩放后双判，英制原始判界与毫米口径不一
     # （缩放因子 ≥1 时双判结果等价，今只留缩放后一判）。
