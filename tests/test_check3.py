@@ -6025,20 +6025,31 @@ def test_annotate_malformed_clearance_does_not_raise():
     assert finding.detail["pour_outline_unresolved"] is False
 
 
-def test_malformed_component_rows_counted_not_silently_dropped():
-    # Round RC (queue H step 74)：COMPONENT 构造异常此前被
-    # "except (TypeError, ValueError): pass" 静默吞掉，畸形行
-    # 整行消失且无披露；超大 int 在 math.isfinite 抛
-    # OverflowError 更是未捕获。现一并捕获并按丢弃行计数
-    # （malformed_check3_component_inputs），零畸形不新增键。
+def test_malformed_component_huge_int_counted_not_dropped():
+    # Round RC (queue H step 74) 曾把 COMPONENT 超大 int 的
+    # OverflowError 在构造 try 里捕获、整行丢弃并计
+    # malformed_check3_component_inputs。Round RN 修 helper 后
+    # 超大 int 与其余畸形形态（字符串/bool/NaN/inf）同口径：
+    # 按字段计数（malformed_position_inputs）回退 0.0、器件
+    # 保留，不再整行丢弃；构造 try 与丢弃计数键保留作防御，
+    # 零畸形不新增键。
     from geotruth import cli
     clean = cli.check3(str(FIXTURE))
     assert "malformed_check3_component_inputs" not in clean, clean
-    # 两行 COMPONENT 的 x 都改成 10**400：不抛错，逐行计 2。
+    assert "malformed_position_inputs" not in clean, clean
+    # 两行 COMPONENT 的 x 都改成 10**400：不抛错，逐坐标计 2，
+    # 几何同合法 x=0，元素数不减。
+    zero = _geometry_signature(
+        _write_tmp(_mutate_components(_read_lines(), x=0)))
+    stats = _fresh_stats()
     lines = _mutate_components(_read_lines(), x=10 ** 400)
+    assert _geometry_signature(_write_tmp(lines), stats) == zero
+    assert stats["malformed_position_inputs"] == 2, stats
+    assert "malformed_check3_component_inputs" not in stats, stats
     out = cli.check3(str(_write_tmp(lines)))
-    assert out["malformed_check3_component_inputs"] == 2, out
-    # 只坏一行：计 1（逐行计，不是一键布尔）。
+    assert out["malformed_position_inputs"] == 2, out
+    assert "malformed_check3_component_inputs" not in out, out
+    # 只坏一行：计 1（逐坐标计，不是一键布尔）。
     one = []
     hit = 0
     for line in _read_lines():
@@ -6050,7 +6061,135 @@ def test_malformed_component_rows_counted_not_silently_dropped():
         one.append(line)
     assert hit == 1
     out = cli.check3(str(_write_tmp(one)))
-    assert out["malformed_check3_component_inputs"] == 1, out
+    assert out["malformed_position_inputs"] == 1, out
+
+
+def test_rn_check3_float_sites_overflow_and_overlong_strings():
+    # Round RN（队列 H step 85）：check3 float 站点审计。
+    # _transform_angle/_layer_id 的 math.isfinite(value) 守卫对
+    # 超大 int（±10**400）本身抛 OverflowError：PAD/VIA/LINE/
+    # 折线/POUR/LAYER 等未包裹调用方整批未捕获中断，COMPONENT
+    # 靠构造 try 整行丢弃（口径不一致）。现先 float() 转换捕获
+    # OverflowError 再判有限，按各字段既有畸形键计数回退。
+    # 超长数字串/"1e999" 是字符串形态：严格 helper 不解析、计数
+    # 回退；_float 则 float() 静默得 inf 后 isfinite 拒回默认。
+    from geotruth import cli
+    from geotruth.check3 import _layer_id, _transform_angle
+    huge = 10 ** 400
+    # helper 直调：±超大 int 计数回退，超大有限值照常接受不计数。
+    for bad in (huge, -huge, "9" * 5000, "1e999", "-1e999"):
+        stats = {}
+        assert _transform_angle(bad, stats) == 0.0, bad
+        assert stats == {"malformed_rotation_inputs": 1}, (bad, stats)
+        stats = {}
+        assert _layer_id(bad, stats, unset=None, fallback=0) == 0, bad
+        assert stats == {"malformed_layer_id_inputs": 1}, (bad, stats)
+        assert _layer_id(bad, {}, unset=None, fallback=None) is None, bad
+    stats = {}
+    assert _transform_angle(1e308, stats) == 1e308
+    assert _transform_angle(10 ** 308, stats) == 1e308
+    assert _layer_id(10 ** 308, stats) == 10 ** 308
+    assert stats == {}, stats
+    # _float 已守卫站点补 pin：负超大 int/超长串/±1e999 回默认。
+    for bad in (-huge, "9" * 5000, "1e999", "-1e999", "nan"):
+        assert _float(bad) == 0.0, bad
+        assert _float(bad, 1.5) == 1.5, bad
+
+    def mutate(types, field, value, netted=False):
+        hits, out = 0, []
+        for line in _read_lines():
+            head, body = _split(line)
+            if head.get("type") in types and (
+                    not netted or body.get("netName")):
+                body = dict(body)
+                body[field] = value
+                line = _join(head, body)
+                hits += 1
+            out.append(line)
+        return hits, out
+
+    baseline = _geometry_signature(FIXTURE)
+    # COMPONENT angle 超大 int：回退 0、几何同基线、计数 2。
+    stats = _fresh_stats()
+    lines = _mutate_components(_read_lines(), angle=-huge)
+    assert _geometry_signature(_write_tmp(lines), stats) == baseline
+    assert stats["malformed_rotation_inputs"] == 2, stats
+    # PAD 三字段：padAngle 回退 0 几何同基线；centerX 回退 0；
+    # layerId 回退未设 None。均逐条计数 4、不中断。
+    for field, key, zero_value in (
+            ("padAngle", "malformed_pad_angle_inputs", 0),
+            ("centerX", "malformed_pad_center_inputs", 0),
+            ("layerId", "malformed_layer_id_inputs", None)):
+        zero_sig = _geometry_signature(
+            _write_tmp(mutate(("PAD",), field, zero_value)[1]))
+        stats = _fresh_stats()
+        hits, lines = mutate(("PAD",), field, huge)
+        assert hits == 4, hits
+        assert _geometry_signature(_write_tmp(lines), stats) == zero_sig
+        assert stats[key] == 4, (field, stats)
+    # LINE 三字段（7 条 netted）：width/layerId 回退 0 几何同
+    # 合法 0；startX 回退 0 只断言计数与不中断。
+    for field, key in (("width", "malformed_line_width_inputs"),
+                       ("layerId", "malformed_layer_id_inputs")):
+        zero_sig = _geometry_signature(
+            _write_tmp(mutate(("LINE",), field, 0, netted=True)[1]))
+        stats = _fresh_stats()
+        hits, lines = mutate(("LINE",), field, huge, netted=True)
+        assert hits == 7, hits
+        assert _geometry_signature(_write_tmp(lines), stats) == zero_sig
+        assert stats[key] == 7, (field, stats)
+    stats = _fresh_stats()
+    hits, lines = mutate(("LINE",), "startX", -huge, netted=True)
+    _geometry_signature(_write_tmp(lines), stats)
+    assert stats["malformed_line_endpoint_inputs"] == 7, stats
+    # VIA：直径超大 int 回退 0 后该 VIA 跳过（同垃圾直径口径）；
+    # centerX 回退 0 保留。fixture 仅 1 条 netted VIA。
+    stats = _fresh_stats()
+    hits, lines = mutate(("VIA",), "viaDiameter", huge, netted=True)
+    assert hits == 1, hits
+    assert len(_geometry_signature(_write_tmp(lines), stats)) == \
+        len(baseline) - 1
+    assert stats["malformed_via_diameter_inputs"] == 1, stats
+    stats = _fresh_stats()
+    hits, lines = mutate(("VIA",), "centerX", huge, netted=True)
+    _geometry_signature(_write_tmp(lines), stats)
+    assert stats["malformed_via_center_inputs"] == 1, stats
+    # 合成记录：POUR layerId 超大 int 被铜层门丢弃仍计数；
+    # path token 超大 int 回退 0 计数 1；LAYER body layerId
+    # 超大 int（无 head refs）回退 0、铜层未注册。
+    def synth(layer_head, layer_body, records):
+        return [_join({"type": "DOCHEAD", "ticket": 1},
+                      {"docType": "PCB", "uuid": "u"}),
+                _join(layer_head, layer_body)] + records
+
+    refs_head = {"type": "LAYER", "ticket": 2, "id": '["LAYER",15]'}
+
+    def pour(layer, path):
+        return _join({"type": "POUR", "ticket": 3, "id": "p1"},
+                     {"netName": "A", "layerId": layer, "path": path})
+
+    good_path = [[0, 0, "L", 10, 0, "L", 10, 10]]
+    stats = _fresh_stats()
+    sig = _geometry_signature(_write_tmp(synth(
+        refs_head, {"layerType": "TOP"}, [pour(huge, good_path)])), stats)
+    assert sig == [] and stats["malformed_layer_id_inputs"] == 1, stats
+    stats = _fresh_stats()
+    sig = _geometry_signature(_write_tmp(synth(
+        refs_head, {"layerType": "TOP"},
+        [pour(15, [[huge, 0, "L", 10, 0, "L", 10, 10]])])), stats)
+    assert len(sig) == 1, sig
+    assert stats["malformed_path_token_inputs"] == 1, stats
+    stats = _fresh_stats()
+    sig = _geometry_signature(_write_tmp(synth(
+        {"type": "LAYER", "ticket": 2, "id": "x"},
+        {"layerType": "TOP", "layerId": huge},
+        [pour(15, good_path)])), stats)
+    assert sig == [] and stats["malformed_layer_id_inputs"] == 1, stats
+    # cli 动态键在位且输出可 JSON 序列化（无 Infinity 裸值）。
+    hits, lines = mutate(("LINE",), "layerId", huge, netted=True)
+    out = cli.check3(str(_write_tmp(lines)))
+    assert out["malformed_layer_id_inputs"] == 7, out
+    json.dumps(out)
 
 
 if __name__ == "__main__":
@@ -6107,5 +6246,6 @@ if __name__ == "__main__":
     test_foreign_lt4_saved_corpus_rank_divergence_pin()
     test_float_rejects_bool_and_overflow()
     test_annotate_malformed_clearance_does_not_raise()
-    test_malformed_component_rows_counted_not_silently_dropped()
-    print("54 check3 tests passed")
+    test_malformed_component_huge_int_counted_not_dropped()
+    test_rn_check3_float_sites_overflow_and_overlong_strings()
+    print("55 check3 tests passed")
