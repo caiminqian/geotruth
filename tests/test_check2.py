@@ -4772,6 +4772,268 @@ def test_malformed_check2_pin_name_counted_not_guessed():
     assert _error_kinds(dismantled) == [], dismantled["findings"]
 
 
+def test_malformed_check2_device_name_counted_not_guessed():
+    # Round QL: PCB DeviceName 属性值在逐组件构造时只认合法
+    # 形态（纯字符串 strip、JSON 对象字符串或顶层 dict 的
+    # 内层 name 字符串 strip）；顶层非字符串非 dict 畸形与
+    # 容器内非字符串畸形均计数一次并回退 None，不再经
+    # _as_text 强制成字面型号。未设（缺失/None/""/纯空白，
+    # 含 body attrs 键在场 None 遮蔽 attrs 回退）不计数。
+    key = "malformed_check2_device_name_inputs"
+    from geotruth.check2 import _model_from_device_name
+
+    def rec(type_, id_, body):
+        return _join({"type": type_, "id": id_}, body)
+
+    # 直接 helper：合法形态逐字保留（除既有 strip），
+    # 未设与在场畸形区分，内外层畸形共用一键只计一次。
+    legal = ["MODEL", "123", "None"]
+    for value in legal:
+        stats = {}
+        assert _model_from_device_name(value, stats) == value, value
+        assert stats == {}, (value, stats)
+    for raw, expected in ((" MODEL ", "MODEL"),
+                          ('{"name":"MODEL","source":"","uuid":"x"}',
+                           "MODEL"),
+                          ('{"name":" MODEL "}', "MODEL"),
+                          ("{not json", "{not json")):
+        stats = {}
+        assert _model_from_device_name(raw, stats) == expected, raw
+        assert stats == {}, (raw, stats)
+    for value in ({"name": "MODEL"}, {"name": " MODEL "}):
+        stats = {}
+        assert _model_from_device_name(value, stats) == "MODEL", value
+        assert stats == {}, (value, stats)
+
+    for unset in (None, "", "   ", {}, {"name": None}, {"other": "x"},
+                  {"name": ""}, {"name": "   "},
+                  '{"name":null}', '{"name":""}', '{"name":"   "}'):
+        stats = {}
+        assert _model_from_device_name(unset, stats) is None, unset
+        assert stats == {}, (unset, stats)
+
+    malformed = (123, ["X"], 0, [], True, False, 1.5,
+                 {"name": 123}, {"name": ["X"]}, {"name": 0},
+                 {"name": []}, {"name": True}, {"name": False},
+                 {"name": {"name": "MODEL"}},
+                 '{"name":123}', '{"name":["X"]}', '{"name":0}',
+                 '{"name":[]}', '{"name":true}', '{"name":false}')
+    for bad in malformed:
+        stats = {}
+        assert _model_from_device_name(bad, stats) is None, bad
+        assert stats == {key: 1}, (bad, stats)
+
+    # 装载器：source 选择与未设形态按本站存储路径重导。
+    # body attrs 键在场（含 None/""/纯空白）遮蔽 attrs 回退；
+    # ATTR 分支 value None 不存入（不清先前合法条目）。
+    def load(lines):
+        stats = {}
+        comps = _load_pcb_components(_write_tmp(lines, ".epcb2"), stats)
+        return [c.model for c in comps], stats
+
+    def pcb(component_attrs="ABSENT", attr_records=(), comp_id="c1",
+            extra=(), designator="D1"):
+        body = {"x": 0, "y": 0, "angle": 0, "isMirror": False}
+        if component_attrs != "ABSENT":
+            body["attrs"] = component_attrs
+        lines = [rec("COMPONENT", comp_id, body),
+                 rec("ATTR", "d1", {"parentId": comp_id,
+                                    "key": "Designator",
+                                    "value": designator})]
+        for idx, (attr_key, value) in enumerate(attr_records):
+            attr_body = {"parentId": comp_id, "key": attr_key}
+            if value is not ...:
+                attr_body["value"] = value
+            lines.append(rec("ATTR", f"t{idx}", attr_body))
+        lines.extend(extra)
+        return lines
+
+    # 合法：body attrs 的 JSON 字符串与 dict 形态，attrs 回退。
+    assert load(pcb({"DeviceName": '{"name":"MODEL"}'})) ==         (["MODEL"], {})
+    assert load(pcb({"DeviceName": {"name": "MODEL"}})) ==         (["MODEL"], {})
+    assert load(pcb(attr_records=[("DeviceName", "ATTRMODEL")])) ==         (["ATTRMODEL"], {})
+
+    # 未设：缺失/None/""/纯空白不计数；body attrs 键在场
+    # None/""/纯空白遮蔽 attrs 合法回退（不回退）。
+    assert load(pcb()) == ([None], {})
+    for unset in (None, "", "   "):
+        assert load(pcb({"DeviceName": unset})) == ([None], {}), unset
+        assert load(pcb({"DeviceName": unset},
+                        [("DeviceName", "ATTRMODEL")])) ==             ([None], {}), unset
+        assert load(pcb(attr_records=[("DeviceName", unset)])) ==             ([None], {}), unset
+    # ATTR value None 不存入：单独 None 无型号；先前合法不被
+    # 后写 None 清除（本站未设形态）。
+    assert load(pcb(attr_records=[("DeviceName", None)])) == ([None], {})
+    assert load(pcb(attr_records=[("DeviceName", "KEEP"),
+                                  ("DeviceName", None)])) ==         (["KEEP"], {})
+    assert load(pcb(attr_records=[("DeviceName", ...)])) == ([None], {})
+
+    # 在场畸形：body attrs 与 attrs 回退两侧、顶层与内层、
+    # bool 均计数 1 且无型号。
+    for bad in (123, ["X"], 0, [], True, False,
+                {"name": 123}, {"name": ["X"]}, {"name": True},
+                '{"name":123}', '{"name":["X"]}', '{"name":true}'):
+        assert load(pcb({"DeviceName": bad})) == ([None], {key: 1}), bad
+        assert load(pcb(attr_records=[("DeviceName", bad)])) ==             ([None], {key: 1}), bad
+    # 来源遮蔽：body 合法遮蔽 attrs 畸形（不读不计数）；
+    # body 畸形遮蔽 attrs 合法（计 1、不读合法）；body 缺席
+    # 才用 attrs 畸形（计 1）；body attrs 非 dict 既有清零
+    # 后回退 attrs。
+    assert load(pcb({"DeviceName": "BODY"},
+                    [("DeviceName", 123)])) == (["BODY"], {})
+    assert load(pcb({"DeviceName": 123},
+                    [("DeviceName", "ATTR")])) == ([None], {key: 1})
+    assert load(pcb(attr_records=[("DeviceName", 123)])) ==         ([None], {key: 1})
+    assert load(pcb([], [("DeviceName", "ATTR")])) == (["ATTR"], {})
+    assert load(pcb([], [("DeviceName", 123)])) == ([None], {key: 1})
+
+    # ATTR 同键覆盖语义只判最终值：畸形后被合法覆盖不计数，
+    # 合法后被畸形覆盖计 1，两条畸形只剩最终值计 1。
+    assert load(pcb(attr_records=[("DeviceName", 123),
+                                  ("DeviceName", "LEGAL")])) ==         (["LEGAL"], {})
+    assert load(pcb(attr_records=[("DeviceName", "LEGAL"),
+                                  ("DeviceName", 123)])) ==         ([None], {key: 1})
+    assert load(pcb(attr_records=[("DeviceName", 123),
+                                  ("DeviceName", 456)])) ==         ([None], {key: 1})
+
+    # 计数点是逐被构造 PCB COMPONENT：重复 id 在 components
+    # 字典中后写覆盖、只构造最终记录一次；孤儿 ATTR 无组件
+    # 构造不读不计数；未被原理图配对的 PCB 组件照常构造计数。
+    def two_components(first_attrs, second_attrs, extra=()):
+        lines = [
+            rec("COMPONENT", "c1", {"x": 0, "y": 0, "angle": 0,
+                                    "attrs": {"DeviceName": first_attrs}}),
+            rec("COMPONENT", "c1", {"x": 0, "y": 0, "angle": 0,
+                                    "attrs": {"DeviceName": second_attrs}}),
+        ] + list(extra)
+        return load(lines)
+
+    assert two_components(123, "LEGAL") == (["LEGAL"], {})
+    assert two_components("LEGAL", 123) == ([None], {key: 1})
+    assert two_components(123, 456) == ([None], {key: 1})
+    orphan_lines = pcb({"DeviceName": "OK"}, extra=[
+        rec("ATTR", "orphan", {"parentId": "c2",
+                               "key": "DeviceName", "value": 123})])
+    assert load(orphan_lines) == (["OK"], {})
+    unmatched = check_pin_mapping(
+        SCHEMATIC,
+        _write_tmp(pcb({"DeviceName": 123}, comp_id="c9",
+                       designator="Z9"), ".epcb2"),
+        references=[])
+    assert unmatched["coverage"][key] == 1, unmatched["coverage"]
+    assert unmatched["summary"]["matched"] == 0
+    assert len(unmatched["unmatched_pcb"]) == 1
+
+    # 真实 fixture：2 条 COMPONENT 的 DeviceName 均为合法 JSON
+    # 字符串。全改畸形 -> 计数 2（不按 ATTR 记录或实例化重复
+    # 计数），与 None/""/纯空白变异除计数外逐字相同；clean 与
+    # cli 干净无键，cli 畸形带键 2；同一畸形文件作两参数时
+    # 原理图加载器不读 DeviceName，只计 PCB 侧 2。
+    lines = PCB.read_text(encoding="utf-8").splitlines()
+
+    def mutate_device(value, only_component=None):
+        out, hits = [], 0
+        for line in lines:
+            head, body = _split_line(line)
+            if head.get("type") == "COMPONENT" \
+                    and (only_component is None
+                         or head.get("id") == only_component):
+                attrs = dict(body.get("attrs") or {})
+                attrs["DeviceName"] = value
+                body = dict(body, attrs=attrs)
+                line = _join(head, body)
+                hits += 1
+            out.append(line)
+        return out, hits
+
+    def normalized(result):
+        result = json.loads(json.dumps(result))
+        result.pop("schematic")
+        result.pop("pcb")
+        result["coverage"].pop(key, None)
+        return result
+
+    dirty_lines, hits = mutate_device(123)
+    assert hits == 2, hits
+    dirty_pcb = _write_tmp(dirty_lines, ".epcb2")
+    dirty = check_pin_mapping(SCHEMATIC, dirty_pcb, references=[])
+    assert dirty["coverage"][key] == 2, dirty["coverage"]
+    assert dirty["coverage"]["physical_components_matched"] == 2
+    clean = check_pin_mapping(SCHEMATIC, PCB, references=[])
+    assert key not in clean["coverage"]
+    assert key not in cli.check2(str(SCHEMATIC), str(PCB))["coverage"]
+    dirty_cli = cli.check2(str(SCHEMATIC), str(dirty_pcb))["coverage"]
+    assert dirty_cli[key] == 2, dirty_cli
+    for unset in (None, "", "   "):
+        result = check_pin_mapping(
+            SCHEMATIC,
+            _write_tmp(mutate_device(unset)[0], ".epcb2"),
+            references=[])
+        assert key not in result["coverage"], unset
+        assert normalized(result) == normalized(dirty), unset
+    for bad_inner in ({"name": 123}, {"name": ["X"]},
+                      {"name": True}, '{"name":123}'):
+        result = check_pin_mapping(
+            SCHEMATIC,
+            _write_tmp(mutate_device(bad_inner)[0], ".epcb2"),
+            references=[])
+        assert result["coverage"][key] == 2, bad_inner
+        assert normalized(result) == normalized(dirty), bad_inner
+    same = check_pin_mapping(dirty_pcb, dirty_pcb, references=[])
+    assert same["coverage"][key] == 2, same["coverage"]
+
+    # 后果方向：PCB 型号只作原理图型号未命中时的参照兜底。
+    # 参照表含伪造字面 "123" 时，合法 D1 DeviceName "123"
+    # 命中参照；畸形 D1 DeviceName 拆除后 pcb.model 为 None，
+    # 查找只走原理图型号 KT-0603R（不在参照表）-> NO_REFERENCE，
+    # 组件摘要 pcb_model/reference_model 均变 None。若原理图
+    # 型号本身在参照表，拆除前后参照均按原理图型号命中，
+    # 仅 pcb_model 字段由伪造字面变 None、发现不变。
+    d1_id = "8052bcab54d49116"
+    fake_ref = {"model": "123", "pins": {"1": "A", "2": "K"}}
+    refs_fake = [fake_ref, _R1_REFERENCE]
+    legal_lines, legal_hits = mutate_device('{"name":"123"}',
+                                            d1_id)
+    assert legal_hits == 1, legal_hits
+    legal_pcb = _write_tmp(legal_lines, ".epcb2")
+    legal_res = check_pin_mapping(SCHEMATIC, legal_pcb,
+                                  references=refs_fake)
+    assert key not in legal_res["coverage"]
+    assert legal_res["summary"]["no_reference"] == 0, legal_res["summary"]
+    assert legal_res["coverage"][
+        "matched_components_with_reference"] == 2
+    assert _component(legal_res, "D1")["pcb_model"] == "123"
+    assert _component(legal_res, "D1")["reference_model"] == "123"
+    bad_lines, bad_hits = mutate_device({"name": 123}, d1_id)
+    assert bad_hits == 1, bad_hits
+    bad_pcb = _write_tmp(bad_lines, ".epcb2")
+    bad_res = check_pin_mapping(SCHEMATIC, bad_pcb,
+                                references=refs_fake)
+    assert bad_res["coverage"][key] == 1, bad_res["coverage"]
+    assert bad_res["summary"]["no_reference"] == 1, bad_res["summary"]
+    assert bad_res["coverage"][
+        "matched_components_with_reference"] == 1
+    assert _component(bad_res, "D1")["pcb_model"] is None
+    assert _component(bad_res, "D1")["reference_model"] is None
+    assert any(f["kind"] == "NO_REFERENCE" and f["severity"] == "info"
+               and f["detail"]["designator"] == "D1"
+               for f in bad_res["findings"]), bad_res["findings"]
+
+    refs_clean = [_d1_reference(), _R1_REFERENCE]
+    legal_res2 = check_pin_mapping(SCHEMATIC, legal_pcb,
+                                   references=refs_clean)
+    bad_res2 = check_pin_mapping(SCHEMATIC, bad_pcb,
+                                 references=refs_clean)
+    assert bad_res2["coverage"][key] == 1
+    for res, expected_model in ((legal_res2, "123"),
+                                (bad_res2, None)):
+        assert res["summary"]["no_reference"] == 0
+        assert res["coverage"]["matched_components_with_reference"] == 2
+        assert _error_kinds(res) == []
+        assert _component(res, "D1")["pcb_model"] == expected_model
+        assert _component(res, "D1")["reference_model"] == "KT-0603R"
+
+
 if __name__ == "__main__":
     test_baseline_is_handoff_clean()
     test_duplicate_designator_is_reported_not_silently_skipped()
@@ -4812,4 +5074,5 @@ if __name__ == "__main__":
     test_malformed_check2_symbol_model_counted_not_guessed()
     test_malformed_check2_pin_number_counted_not_guessed()
     test_malformed_check2_pin_name_counted_not_guessed()
-    print("39 check2 tests passed")
+    test_malformed_check2_device_name_counted_not_guessed()
+    print("40 check2 tests passed")
