@@ -80,6 +80,15 @@
   跳过一次并计数（``coverage`` 非零才带
   ``malformed_check2_line_endpoint_inputs``），线段不入几何；
   合法解析后 ``start == end`` 的退化线段照旧丢弃不计数。
+- 原理图 PIN/COMPONENT 坐标形态（Round QU 钉住）：PIN 与
+  COMPONENT 记录的 ``x``/``y`` 复用同一严格有限判定（有限
+  int/float 非 bool 与可 ``float()`` 为有限数的数字字符串为
+  合法、不计数）；缺失/``None``/bool/容器/非数字串/NaN/inf/
+  溢出大整数整条记录跳过并逐记录计数一次（空 body 为删除
+  墓碑、跳过不计数；``coverage`` 非零
+  才带 ``malformed_check2_pin_coordinate_inputs`` /
+  ``malformed_check2_component_coordinate_inputs``），不加入
+  几何；合法输入字节不变。
 - PAD ``num`` 形态（Round PH 钉住）：只认字符串（沿 ``_as_text``
   去首尾空白、空串视为缺失）；缺失/``None`` 视为未设不计数。
   在场但非字符串（int/bool/float/list/dict 等）不猜编号，只计数
@@ -1660,8 +1669,8 @@ def _load_schematic(path: str | Path,
     symbol_models: dict[str, str] = {}
     symbol_models_by_doc: dict[str, str] = {}
     current_doc_uuid: str | None = None
-    raw_components: list[tuple[str, str, dict]] = []
-    raw_pins: list[tuple[str, str, dict]] = []
+    raw_components: list[tuple[str, str, float, float, dict]] = []
+    raw_pins: list[tuple[str, str, float, float, dict]] = []
     segments: list[tuple[tuple[float, float], tuple[float, float]]] = []
 
     for rec in iter_records(path):
@@ -1692,8 +1701,17 @@ def _load_schematic(path: str | Path,
                     pin_attrs.setdefault(
                         (pin_part, parent), {})[key] = \
                         body.get("value")
-        elif rec.type == "PIN":
-            if "x" in body and "y" in body:
+        elif rec.type == "PIN" and body:
+            # 空 body 是删除墓碑（真实 fixture 有空 COMPONENT/ATTR），
+            # 跳过不计数；非空 body 坐标畸形才计数披露（Round QU）。
+            pin_x = _line_endpoint_coordinate(body.get("x"))
+            pin_y = _line_endpoint_coordinate(body.get("y"))
+            if pin_x is None or pin_y is None:
+                if stats is not None:
+                    stats["malformed_check2_pin_coordinate_inputs"] = \
+                        stats.get(
+                            "malformed_check2_pin_coordinate_inputs", 0) + 1
+            else:
                 pin_part = _schematic_part_id(
                     body.get("partId"), stats,
                     "malformed_check2_pin_part_id_inputs")
@@ -1703,11 +1721,21 @@ def _load_schematic(path: str | Path,
                             rec.head.get("id"), stats,
                             "malformed_check2_pin_id_inputs"),
                         pin_part,
+                        pin_x,
+                        pin_y,
                         body,
                     ))
-        elif rec.type == "COMPONENT":
+        elif rec.type == "COMPONENT" and body:
             # ATTR 与 COMPONENT 在文件中的先后不保证；实例化推迟到读完。
-            if "x" in body and "y" in body:
+            comp_x = _line_endpoint_coordinate(body.get("x"))
+            comp_y = _line_endpoint_coordinate(body.get("y"))
+            if comp_x is None or comp_y is None:
+                if stats is not None:
+                    stats["malformed_check2_component_coordinate_inputs"] = \
+                        stats.get(
+                            "malformed_check2_component_coordinate_inputs",
+                            0) + 1
+            else:
                 comp_part = _schematic_part_id(
                     body.get("partId"), stats,
                     "malformed_check2_component_part_id_inputs")
@@ -1717,6 +1745,8 @@ def _load_schematic(path: str | Path,
                             rec.head.get("id"), stats,
                             "malformed_check2_component_id_inputs"),
                         comp_part,
+                        comp_x,
+                        comp_y,
                         body))
         elif rec.type == "LINE":
             start_x = _line_endpoint_coordinate(body.get("startX"))
@@ -1736,7 +1766,7 @@ def _load_schematic(path: str | Path,
                 segments.append((start, end))
 
     pins: list[_SchematicPin] = []
-    for pin_id, part_id, body in raw_pins:
+    for pin_id, part_id, pin_x, pin_y, body in raw_pins:
         values = pin_attrs.get((part_id, pin_id))
         if values is None:
             values = attrs.get(pin_id, {})
@@ -1748,8 +1778,8 @@ def _load_schematic(path: str | Path,
                                          stats),
             name=_schematic_pin_name(values.get(_PIN_NAME_KEY),
                                      stats),
-            x=float(body["x"]),
-            y=float(body["y"]),
+            x=pin_x,
+            y=pin_y,
             rotation=rotation,
         ))
 
@@ -1758,7 +1788,7 @@ def _load_schematic(path: str | Path,
         pins_by_part.setdefault(pin.part_id, []).append(pin)
 
     components: list[_SchematicComponent] = []
-    for component_id, part_id, body in raw_components:
+    for component_id, part_id, comp_x, comp_y, body in raw_components:
         a = attrs.get(component_id, {})
         rotation = _transform_angle(body.get("rotation", 0.0), stats)
         # 同一符号模板可被多个实例复用。网络是逐实例推导的，不能让各实例
@@ -1771,8 +1801,8 @@ def _load_schematic(path: str | Path,
                        _symbol_lookup_key(a.get("Symbol"), stats))
                    or symbol_models.get(part_id) or _component_model(part_id)),
             designator=_schematic_designator(a.get("Designator"), stats),
-            x=float(body["x"]),
-            y=float(body["y"]),
+            x=comp_x,
+            y=comp_y,
             rotation=rotation,
             mirror=_transform_mirror(body.get("isMirror", False), stats),
             pins=instance_pins,
