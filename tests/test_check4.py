@@ -5841,6 +5841,44 @@ def test_rr_check4_huge_finite_coordinate_bound_clamp():
     assert [(p.x, p.y, p.diameter) for p in points] == [(3.0, 4.0, None)]
 
 
+def test_rt_inch_drill_aperture_bound_after_conversion():
+    # Round RT（step 91，RR 交叉验证残留）：钻孔/aperture 英制
+    # 原始单位判界统一为换算后 mm 判界。改前钻孔英制 X2e9
+    # （换算 7.87e7mm、界内）被原始判界误拒；直径原样入表
+    # 却标 diameter_mm。现坐标/直径先 /25.4 换算后判界
+    # （含界 1e9mm 合法），aperture 只判缩放后尺寸。
+    points = _parse_drill_text(
+        "T1C25.4\nT1\nX2000000000Y25.4\n"
+        "X25400000000Y0\nX26000000000Y0\n", "t.drl")
+    assert [(round(p.x, 2), p.y, p.diameter) for p in points] == [
+        (78740157.48, 1.0, 1.0), (1e9, 0.0, 1.0)], points
+    # 英制直径换算后判界：2.54e10/25.4=1e9 含界入表，
+    # 2.6e10 换算超界不入表（diameter=None 既有回退）。
+    points = _parse_drill_text(
+        "T1C25400000000\nT2C26000000000\nT1\nX25.4Y25.4\n"
+        "T2\nX50.8Y50.8\n", "t.drl")
+    assert [(p.x, p.diameter) for p in points] == [
+        (1.0, 1e9), (2.0, None)], points
+    # 公制口径不变：含界合法、超界整点跳过/直径不入表。
+    points = _parse_drill_text(
+        "METRIC\nT1C1000000000\nT1\nX1000000000Y0\n"
+        "X1000000001Y0\n", "t.drl")
+    assert [(p.x, p.diameter) for p in points] == [(1e9, 1e9)], points
+    # aperture 英制边界：原始 1e9/25.4 inch 缩放后 ≈1e9mm
+    # 含界合法；4e7 inch 缩放 1.016e9mm 超界降级；公制含界
+    # 合法、超界降级。判界只在缩放后 mm 口径。
+    def _size(raw, units):
+        layer = parse_gerber(
+            f"%MO{units}*%\n%ADD10C,{raw}*%\n", "t.gbr")
+        return _aperture_size_mm(layer, 10)
+
+    size, reason = _size("39370078.74015748", "IN")
+    assert reason == "" and abs(size[0] - 1e9) < 1e-3, (size, reason)
+    assert _size("40000000", "IN") == (None, "unparsable_aperture_params")
+    assert _size("1000000000", "MM") == ((1e9, 1e9), "")
+    assert _size("1000000001", "MM") == (None, "unparsable_aperture_params")
+
+
 if __name__ == "__main__":
     _tests = [
         fn for name, fn in sorted(globals().items())
