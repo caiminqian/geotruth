@@ -962,6 +962,57 @@ def test_parser_handles_negative_coordinates_and_absent_net():
     assert board.traces[0].net == "A"
 
 
+def test_numeric_helpers_reject_nonfinite_and_overflow():
+    assert kicad._coord(("at", "inf", "0")) is None
+    assert kicad._coord(("at", "0", "-inf")) is None
+    assert kicad._coord(("at", "nan", "0")) is None
+    assert kicad._coord(("at", "9" * 400, "0")) is None
+    assert kicad._coord(("at", "1.5", "-2.5")) == kicad.Point(1.5, -2.5)
+    assert kicad._layer_id("inf") is None
+    assert kicad._layer_id("-inf") is None
+    assert kicad._layer_id("nan") is None
+    assert kicad._layer_id(10 ** 400) is None
+    assert kicad._layer_id("31") == 31
+
+
+def test_parser_rejects_nonfinite_inline_fields_and_keeps_clean_fixtures():
+    huge = "9" * 400
+    src = f"""(kicad_pcb (version 20211014) (generator "test")
+  (layers (0 "F.Cu" signal) (31 "B.Cu" signal))
+  (net 0 "") (net 1 "A")
+  (footprint "X" (layer "F.Cu") (at 2 3 nan)
+    (pad "1" smd rect (at 0 0) (size inf 0.2) (net 1 "A") (layers "F.Cu"))
+    (pad "2" smd rect (at inf 0) (size 0.2 0.3) (net 1 "A") (layers "F.Cu"))
+    (pad "3" smd rect (at 1 1 nan) (size 0.2 0.3) (net 1 "A") (layers "F.Cu"))
+    (pad "4" smd rect (at 2 2 0) (size 0.2 0.3) (drill nan) (net 1 "A") (layers "F.Cu"))
+    (pad "5" smd rect (at {huge} 0) (size 0.2 0.3) (net 1 "A") (layers "F.Cu"))
+    (pad "6" smd rect (at 3 3 0) (size {huge} 0.2) (net 1 "A") (layers "F.Cu")))
+  (via (at 5 5) (size inf 0.3) (layers "F.Cu" "B.Cu") (net 1))
+  (via (at 6 6) (size 0.6 nan) (layers "F.Cu" "B.Cu") (net 1))
+  (via (at 7 7) (size 0.6 0.3) (layers "F.Cu" "B.Cu") (net 1))
+  (via (at 8 8) (size {huge} 0.3) (layers "F.Cu" "B.Cu") (net 1)))
+"""
+    with tempfile.TemporaryDirectory() as tmp:
+        path = Path(tmp) / "nonfinite.kicad_pcb"
+        path.write_text(src, encoding="utf-8")
+        board = kicad.parse_kicad_pcb(path)
+    assert [pad.id for pad in board.pads] == ["3", "4"]
+    assert [pad.drill for pad in board.pads] == [None, None]
+    assert [(pad.at.x, pad.at.y) for pad in board.pads] == [(1.0, 1.0), (2.0, 2.0)]
+    assert all(pad.footprint_angle == 0.0 and pad.pad_angle == 0.0
+               for pad in board.pads)
+    assert len(board.vias) == 1
+    via = board.vias[0]
+    assert (via.center.x, via.center.y) == (7.0, 7.0)
+    assert (via.diameter_mm, via.drill_mm) == (0.6, 0.3)
+    assert kicad.summarize_board(kicad.parse_kicad_pcb(ACCIDENT)) == {
+        "pads": 10, "traces": 13, "vias": 0, "nets": 5, "copper_layers": 2,
+    }
+    assert kicad.summarize_board(kicad.parse_kicad_pcb(FIXED)) == {
+        "pads": 8, "traces": 8, "vias": 0, "nets": 5, "copper_layers": 2,
+    }
+
+
 def _run_all():
     tests = sorted(name for name, value in globals().items()
                    if name.startswith("test_") and callable(value))
