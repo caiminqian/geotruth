@@ -341,6 +341,15 @@ class GerberLayer:
     # schema；平行表只供内部判界/缩放。手工构造未填时回退
     # layer.units（既有口径）。
     aperture_units: dict[int, str] = field(default_factory=dict)
+    # 弃用扩展命令未应用语义计数（Round SB）：%IR 旋转/
+    # %IP 极性/%MI 镜像/%OF/%IO 偏移的非恒等（或不可判
+    # 恒等）形态语义不应用——应用须变换全部几何/极性，
+    # 与 SR/region/modal 状态交互面大，猜测变换比披露更
+    # 危险；此前静默不应用且无任何披露，对账偏差无从
+    # 归因。现逐条计数进 unreconciled_counts 动态披露；
+    # 恒等形态（IR0/IPPOS/MIA0B0/OF A0B0）与纯命名
+    # %IN/%LN 无几何影响，不计数。零计数 schema 不变。
+    unapplied_deprecated_command_count: int = 0
 
     @staticmethod
     def _is_outline_stroke(stroke: _Stroke) -> bool:
@@ -394,6 +403,9 @@ class GerberLayer:
                 self.step_repeat_unexpanded_clear_primitive_count
             ),
             "outline_strokes": self.outline_stroke_count,
+            "unapplied_deprecated_commands": (
+                self.unapplied_deprecated_command_count
+            ),
         }
         return {key: value for key, value in counts.items() if value}
 
@@ -2486,6 +2498,37 @@ def _arc_bbox_sample_points(
     return points
 
 
+def _deprecated_command_unapplied(line: str) -> bool:
+    """弃用扩展命令是否带未应用的非恒等语义（Round SB）。
+
+    %IR 旋转角非 360 倍数、%IPNEG 极性反转、%MI 任一轴
+    镜像、%OF/%IO 任一轴偏移非零，皆改变图元落点/极性；
+    语义不应用（理由见 GerberLayer 字段注释），逐条计数
+    披露。恒等形态返回 False；形态不可判（参数畸形/缺失）
+    无法证明恒等，同样计数，不猜。%IN/%LN 纯命名无几何
+    影响，不在此列。
+    """
+    match = re.fullmatch(r"%IR([+-]?\d+(?:\.\d*)?)\*%", line)
+    if match:
+        return float(match.group(1)) % 360.0 != 0.0
+    match = re.fullmatch(r"%IP(POS|NEG)\*%", line)
+    if match:
+        return match.group(1) == "NEG"
+    match = re.fullmatch(r"%MIA([01])B([01])\*%", line)
+    if match:
+        return match.group(1) == "1" or match.group(2) == "1"
+    number = r"[+-]?(?:\d+(?:\.\d*)?|\.\d+)"
+    match = re.fullmatch(
+        rf"%(?:OF|IO)(?:A({number})B({number})"
+        rf"|X({number})Y({number}))\*%",
+        line,
+    )
+    if match:
+        values = [group for group in match.groups() if group]
+        return any(float(value) != 0.0 for value in values)
+    return bool(re.match(r"%(?:IR|IP|MI|OF|IO)", line))
+
+
 def parse_gerber(text: str, path: str) -> GerberLayer:
     units = "mm"
     decimals = 5
@@ -2560,6 +2603,7 @@ def parse_gerber(text: str, path: str) -> GerberLayer:
         ]
     ] = []
     polarity_clear = False
+    unapplied_deprecated_command_count = 0
     in_region = False
     arc_bbox_points: list[Point] = []
     interpolation = 1  # G01 直线 / G02 顺时针弧 / G03 逆时针弧（modal）
@@ -2651,21 +2695,53 @@ def parse_gerber(text: str, path: str) -> GerberLayer:
     logical_lines = text.splitlines()
     line_index = 0
     # Round SA 吞噬状态：None / "AM"（多行宏体）/ "AB"
-    # （光圈块），终结符分别为 "*%" 与 "%AB*%"。
+    # （光圈块），终结符分别为 "*%" 与 "%AB*%"。%AB 按
+    # 深度计数（Round SB）：嵌套 %ABDnn 开块此前首个
+    # %AB*% 即误闭外层，内层块后几何泄漏为幻影图元、
+    # 内层光圈不入表；现开/闭 token 逐个计深度，内层
+    # 光圈同入表判 unknown，深度归零才闭合。块内 SR/
+    # region/%LP 同为模板内容一并吞噬，不进板上状态。
     swallow_until: str | None = None
+    ab_depth = 0
+
+    def scan_ab_tokens(segment: str, depth: int) -> tuple[int, str | None]:
+        # 逐个扫描 %ABDnn*% 开块 / %AB*% 闭块 token 调整
+        # 深度；深度归零返回其后余段，未归零返回 None。
+        for token in re.finditer(r"%AB(?:D(\d+))?\*%", segment):
+            if token.group(1) is not None:
+                try:
+                    code = int(token.group(1))
+                    apertures[code] = {"shape": "AB", "raw": ""}
+                    aperture_units[code] = units
+                except ValueError:
+                    # 超长编号同 ADD 口径：跳过入表，深度不变。
+                    pass
+                depth += 1
+            else:
+                depth -= 1
+                if depth == 0:
+                    return depth, segment[token.end():].strip()
+        return depth, None
     while line_index < len(logical_lines):
         raw_line = logical_lines[line_index]
         line_index += 1
         line = raw_line.strip()
         if not line:
             continue
-        if swallow_until is not None:
-            terminator = "*%" if swallow_until == "AM" else "%AB*%"
-            end = line.find(terminator)
+        if swallow_until == "AM":
+            end = line.find("*%")
             if end < 0:
                 continue
             swallow_until = None
-            remainder = line[end + len(terminator):].strip()
+            remainder = line[end + 2:].strip()
+            if remainder and re.match(r"[%GXYDMIJ*]", remainder):
+                logical_lines.insert(line_index, remainder)
+            continue
+        if swallow_until == "AB":
+            ab_depth, remainder = scan_ab_tokens(line, ab_depth)
+            if remainder is None:
+                continue
+            swallow_until = None
             if remainder and re.match(r"[%GXYDMIJ*]", remainder):
                 logical_lines.insert(line_index, remainder)
             continue
@@ -2681,29 +2757,56 @@ def parse_gerber(text: str, path: str) -> GerberLayer:
             continue
         ab_open = re.match(r"%ABD(\d+)\*%(.*)$", line)
         if ab_open:
-            try:
-                ab_code = int(ab_open.group(1))
-                apertures[ab_code] = {"shape": "AB", "raw": ""}
-                aperture_units[ab_code] = units
-            except ValueError:
-                # 超长编号同 ADD 口径：跳过入表，块吞噬不变。
-                pass
-            ab_rest = ab_open.group(2)
-            ab_end = ab_rest.find("%AB*%")
-            if ab_end >= 0:
-                remainder = ab_rest[ab_end + 5:].strip()
+            # 开行余段连同开块 token 一并深度扫描（Round
+            # SB）：同行嵌套开/闭逐个计数，深度归零余段
+            # 过块首门插回；未归零且后文有闭合才进吞噬，
+            # 无闭合不进状态维持旧口径、已入表条目保留。
+            ab_depth, remainder = scan_ab_tokens(line, 0)
+            if remainder is not None:
+                ab_depth = 0
                 if remainder and re.match(
                         r"[%GXYDMIJ*]", remainder):
                     logical_lines.insert(line_index, remainder)
                 continue
-            if any(
-                "%AB*%" in later
-                for later in logical_lines[line_index:]
-            ):
+            # 后文闭合 token 须足够深度归零才进吞噬：嵌套
+            # 缺闭合时进状态会把其后真几何整段吞掉，维持
+            # SA 无闭合旧口径披露。
+            later_depth = ab_depth
+            for later in logical_lines[line_index:]:
+                for token in re.finditer(
+                        r"%AB(?:D\d+)?\*%", later):
+                    later_depth += (
+                        1 if token.group(0).startswith("%ABD")
+                        else -1
+                    )
+                    if later_depth == 0:
+                        break
+                if later_depth == 0:
+                    break
+            if later_depth == 0:
                 swallow_until = "AB"
                 continue
+            ab_depth = 0
             # 无闭合：不进状态，落回下方前缀拆行/旧口径；
             # 已入表条目保留（定义本身成立）。
+        if re.match(r"%AM[^*\s]+\*", line) and "*%" in line:
+            # 单行 %AM 体内含 "%"（Round SB）：注释图元含
+            # 百分号时 RZ [^%]* 门使同行余段整吞（分行
+            # 正常）。宏体终结符是 "*%" 对，逐个扫描其
+            # 出现位置，首个余段过块首门（或行尾）者为
+            # 终结：注释内 "*%" 后为续文（非块首）不误
+            # 拆；注释内 "*%" 后恰为块首字样与真终结+
+            # 余段不可区分，按终结口径（规范上即终结）。
+            # %TF/%TA/%TD 属性值歧义门不变。
+            for end in (m.start() for m in re.finditer(
+                    r"\*%", line)):
+                remainder = line[end + 2:].strip()
+                if not remainder or re.match(
+                        r"[%GXYDMIJ*]", remainder):
+                    if remainder:
+                        logical_lines.insert(line_index, remainder)
+                    line = line[:end + 2]
+                    break
         prefix = re.match(
             r"(%(?:FS[^*]*|MO(?:MM|IN)|LP[CD]|SR[^*]*"
             r"|ADD\d+[A-Za-z][^*%]*)\*%)(.+)$",
@@ -3024,6 +3127,11 @@ def parse_gerber(text: str, path: str) -> GerberLayer:
                         clear_region_rings is not None,
                     )
                 )
+            elif _deprecated_command_unapplied(line):
+                # 弃用扩展命令非恒等语义不应用、逐条计数
+                # 披露（Round SB，见字段注释）；恒等形态与
+                # %IN/%LN 命名落入下方无状态口径不计数。
+                unapplied_deprecated_command_count += 1
             else:
                 # ADD 入表泛化（Round SA）：此前只有纯字母形状
                 # +逗号参数入表，宏无参/宏名含数字符号/标准
@@ -3463,6 +3571,9 @@ def parse_gerber(text: str, path: str) -> GerberLayer:
             step_repeat_unexpanded_clear_primitive_count
         ),
         arc_bbox_points=tuple(arc_bbox_points),
+        unapplied_deprecated_command_count=(
+            unapplied_deprecated_command_count
+        ),
     )
 # ---------------------------------------------------------------------------
 # Gerber 输出包选择 / 钻孔
@@ -3555,9 +3666,18 @@ def _parse_drill_text(text: str, source: str) -> list[DrillPoint]:
                 # 超大有限直径（T1C1e308，Round RR）不入工具表。
                 continue
             try:
-                tools[int(m.group(1))] = diameter
+                code = int(m.group(1))
             except ValueError:
                 continue
+            if diameter <= 0:
+                # 非正直径不入工具表（Round SB）：此前 T1C0/
+                # T1C-0.5 原样入表，点直径 0/负进对账与
+                # summary。重定义为非正时移除既有条目，
+                # 后续点 diameter=None 既有降级披露，不
+                # 沿用旧直径猜测。
+                tools.pop(code, None)
+            else:
+                tools[code] = diameter
     points: list[DrillPoint] = []
     current_tool: int | None = None
     for line in text.splitlines():
