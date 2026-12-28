@@ -1001,8 +1001,14 @@ def test_parser_rejects_nonfinite_inline_fields_and_keeps_clean_fixtures():
     assert [(pad.at.x, pad.at.y) for pad in board.pads] == [(1.0, 1.0), (2.0, 2.0)]
     assert all(pad.footprint_angle == 0.0 and pad.pad_angle == 0.0
                for pad in board.pads)
-    assert len(board.vias) == 1
+    # Round RQ: malformed via drill (nan) falls back to None and
+    # the via copper element is kept (pad drill caliber); only
+    # malformed diameter (inf/huge) drops the via whole.
+    assert len(board.vias) == 2
     via = board.vias[0]
+    assert (via.center.x, via.center.y) == (6.0, 6.0)
+    assert (via.diameter_mm, via.drill_mm) == (0.6, None)
+    via = board.vias[1]
     assert (via.center.x, via.center.y) == (7.0, 7.0)
     assert (via.diameter_mm, via.drill_mm) == (0.6, 0.3)
     assert kicad.summarize_board(kicad.parse_kicad_pcb(ACCIDENT)) == {
@@ -1011,6 +1017,34 @@ def test_parser_rejects_nonfinite_inline_fields_and_keeps_clean_fixtures():
     assert kicad.summarize_board(kicad.parse_kicad_pcb(FIXED)) == {
         "pads": 8, "traces": 8, "vias": 0, "nets": 5, "copper_layers": 2,
     }
+
+
+def test_rq_pad_via_drill_inf_and_huge_fall_back_none():
+    # Round RQ (step 88): pad/via drill inf+huge pin. Drill
+    # malformed falls back None, element kept; diameter/size
+    # malformed still drops the element whole.
+    huge = "9" * 400
+    src = f"""(kicad_pcb (version 20211014) (generator "test")
+  (layers (0 "F.Cu" signal) (31 "B.Cu" signal))
+  (net 0 "") (net 1 "A")
+  (footprint "X" (layer "F.Cu") (at 0 0)
+    (pad "1" thru_hole circle (at 1 1) (size 1.0 1.0) (drill inf) (net 1 "A") (layers "*.Cu"))
+    (pad "2" thru_hole circle (at 2 2) (size 1.0 1.0) (drill {huge}) (net 1 "A") (layers "*.Cu"))
+    (pad "3" thru_hole circle (at 3 3) (size 1.0 1.0) (drill 0.5) (net 1 "A") (layers "*.Cu")))
+  (via (at 5 5) (size 0.6 inf) (layers "F.Cu" "B.Cu") (net 1))
+  (via (at 6 6) (size 0.6 {huge}) (layers "F.Cu" "B.Cu") (net 1))
+  (via (at 7 7) (size 0.6 0.3) (layers "F.Cu" "B.Cu") (net 1))
+  (via (at 8 8) (size inf 0.3) (layers "F.Cu" "B.Cu") (net 1))
+  (via (at 9 9) (size {huge} 0.3) (layers "F.Cu" "B.Cu") (net 1)))
+"""
+    with tempfile.TemporaryDirectory() as tmp:
+        path = Path(tmp) / "drill.kicad_pcb"
+        path.write_text(src, encoding="utf-8")
+        board = kicad.parse_kicad_pcb(path)
+    assert [pad.drill for pad in board.pads] == [None, None, 0.5]
+    assert [(v.center.x, v.diameter_mm, v.drill_mm)
+            for v in board.vias] == [
+        (5.0, 0.6, None), (6.0, 0.6, None), (7.0, 0.6, 0.3)]
 
 
 def _run_all():
