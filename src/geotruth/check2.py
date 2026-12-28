@@ -89,6 +89,16 @@
   才带 ``malformed_check2_pin_coordinate_inputs`` /
   ``malformed_check2_component_coordinate_inputs``），不加入
   几何；合法输入字节不变。
+- PCB PAD/COMPONENT 坐标形态（Round QV 钉住）：PAD
+  ``centerX``/``centerY`` 与 PCB COMPONENT ``x``/``y`` 复用
+  同一严格有限判定（合法形态同 QU）；缺失/``None``/bool/
+  容器/非数字串/NaN/inf/溢出大整数整条跳过并计数一次
+  （PAD 逐记录、COMPONENT 逐构造；空 body 为删除墓碑、
+  跳过不计数；``coverage`` 非零才带
+  ``malformed_check2_pad_coordinate_inputs`` /
+  ``malformed_check2_pcb_component_coordinate_inputs``），
+  不再默认 0.0、静默 skip 或 ``float()`` 崩溃；合法输入
+  字节不变。
 - PAD ``num`` 形态（Round PH 钉住）：只认字符串（沿 ``_as_text``
   去首尾空白、空串视为缺失）；缺失/``None`` 视为未设不计数。
   在场但非字符串（int/bool/float/list/dict 等）不猜编号，只计数
@@ -1945,10 +1955,23 @@ def _load_pcb_components(path: str | Path,
                 "malformed_check2_pcb_pad_id_inputs")
             if not pad_id:
                 continue
-            try:
-                center_x = float(body.get("centerX", 0.0))
-                center_y = float(body.get("centerY", 0.0))
-            except (TypeError, ValueError):
+            if not body:
+                # 空 body 是删除墓碑（Round QU 教训）：删去先前
+                # 同 id 定义、跳过不计数，不再以默认 0,0 构造。
+                pad_defs.pop(pad_id, None)
+                continue
+            # centerX/centerY 严格有限判定（Round QV，复用 QS
+            # helper）：缺失/None/bool/容器/非数字串/NaN/inf/
+            # 溢出大整数整条跳过并逐记录计数一次，不再默认
+            # 0.0、静默 skip 或 OverflowError 崩溃。
+            center_x = _line_endpoint_coordinate(body.get("centerX"))
+            center_y = _line_endpoint_coordinate(body.get("centerY"))
+            if center_x is None or center_y is None:
+                if stats is not None:
+                    stats["malformed_check2_pad_coordinate_inputs"] = \
+                        stats.get(
+                            "malformed_check2_pad_coordinate_inputs",
+                            0) + 1
                 continue
             pad_defs[pad_id] = {
                 "center_x": center_x,
@@ -1976,6 +1999,23 @@ def _load_pcb_components(path: str | Path,
 
     result: list[_PcbComponent] = []
     for component_id, body in components.items():
+        if not body:
+            # 空 body 是删除墓碑（Round QU 教训）：跳过不计数，
+            # 不再以默认 0,0 构造组件。
+            continue
+        # x/y 严格有限判定（Round QV，复用 QS helper）：先于
+        # angle/mirror/designator/model 读取判定，畸形整条
+        # 跳过并逐构造计数一次，不再默认 0.0 或 float()
+        # 崩溃/静默接受 bool/NaN/inf。
+        x = _line_endpoint_coordinate(body.get("x"))
+        y = _line_endpoint_coordinate(body.get("y"))
+        if x is None or y is None:
+            if stats is not None:
+                stats["malformed_check2_pcb_component_coordinate_inputs"] = \
+                    stats.get(
+                        "malformed_check2_pcb_component_coordinate_inputs",
+                        0) + 1
+            continue
         a = attrs.get(component_id, {})
         body_attrs = body.get("attrs", {})
         if not isinstance(body_attrs, dict):
@@ -1985,8 +2025,6 @@ def _load_pcb_components(path: str | Path,
             body.get("angle", body.get("rotation", 0.0)), stats)
         mirror = _transform_mirror(
             body.get("isMirror", body.get("mirror", False)), stats)
-        x = float(body.get("x", 0.0))
-        y = float(body.get("y", 0.0))
         rad = math.radians(angle)
 
         pads: dict[str, _PcbPad] = {}
