@@ -24,6 +24,7 @@ from geotruth.check4 import (
     _parse_length_mm, _parse_source_pour_ring, _parse_source_arc_pour_probe,
     _is_number, _decode_axis, _pad_center, _pad_size, _pad_hole_size,
     _parse_step_repeat_params, parse_gerber,
+    _parse_drill_text, _aperture_size_mm,
 )
 from geotruth import cli
 from geotruth.report_html import normalize_level
@@ -5284,6 +5285,63 @@ def test_pad_and_string_numeric_sites_reject_non_finite_and_overflow():
     )
     points = [p for stroke in layer.pad_strokes for p in stroke.points]
     assert points == [1.0, 1.0, 3.0, 3.0], points
+
+
+def test_drill_and_aperture_numeric_sites_reject_non_finite_and_overflow():
+    # Round RG（queue H step 78）：钻孔工具表直径与坐标的超长
+    # 数字串 float() 静默得 inf 并进入 DrillPoint；超长工具/光圈
+    # 编号 int() 未捕获 ValueError 中断整批；aperture 必需参数
+    # 已有 isfinite 守卫，但 inch 缩放后溢出 inf 漏网。
+    huge = "9" * 400 + ".0"
+    # 工具直径 inf 不入表：点照常记录、diameter=None 既有回退；
+    # 正常工具不受影响。
+    points = _parse_drill_text(
+        f"METRIC\nT1C{huge}\nT2C0.8\nT1\nX1.0Y2.0\nT2\nX3.0Y4.0\n",
+        "t.drl",
+    )
+    assert [(p.x, p.y, p.diameter) for p in points] == [
+        (1.0, 2.0, None), (3.0, 4.0, 0.8)], points
+    # 坐标 inf（metric/inch、X/Y 任一轴）整点不记录，后续正常点照常。
+    points = _parse_drill_text(
+        f"METRIC\nT1C0.8\nT1\nX{huge}Y2.0\nX1.0Y-{huge}\nX1.0Y2.0\n",
+        "t.drl",
+    )
+    assert [(p.x, p.y, p.diameter) for p in points] == [
+        (1.0, 2.0, 0.8)], points
+    points = _parse_drill_text(
+        f"T1C0.8\nT1\nX{huge}Y2.0\nX25.4Y50.8\n", "t.drl")
+    assert [(p.x, p.y) for p in points] == [(1.0, 2.0)], points
+    # 超长工具编号（定义与选用）不中断解析，diameter 回退 None。
+    big_id = "9" * 5000
+    points = _parse_drill_text(
+        f"METRIC\nT{big_id}C0.8\nT1C0.6\nT{big_id}\nX1.0Y2.0\n"
+        "T1\nX3.0Y4.0\n",
+        "t.drl",
+    )
+    assert [(p.x, p.y, p.diameter) for p in points] == [
+        (1.0, 2.0, None), (3.0, 4.0, 0.6)], points
+    # aperture：必需参数 inf/nan/超长串已有守卫（pin 不改）；
+    # 额外参数 inf 忽略（既有口径）；inch 缩放溢出降级；
+    # 正常 mm/inch 值不变。
+    def _size(raw, shape="C", units="MM"):
+        layer = parse_gerber(
+            f"%MO{units}*%\n%ADD10{shape},{raw}*%\n", "t.gbr")
+        return _aperture_size_mm(layer, 10)
+
+    for raw in ("inf", "nan", huge, "-1", "True"):
+        assert _size(raw) == (None, "unparsable_aperture_params"), raw
+    assert _size("0.5Xinf", "R") == (None, "unparsable_aperture_params")
+    assert _size("0.5X0.5Xinf", "R") == ((0.5, 0.5), "")
+    assert _size("1e308", "C", "IN") == (
+        None, "unparsable_aperture_params")
+    assert _size("1e308X0.5", "R", "IN") == (
+        None, "unparsable_aperture_params")
+    assert _size("0.5") == ((0.5, 0.5), "")
+    assert _size("1.0", "C", "IN") == ((25.4, 25.4), "")
+    # 超长光圈编号定义跳过、不中断，后续正常定义照常。
+    layer = parse_gerber(
+        f"%MOMM*%\n%ADD{big_id}C,0.5*%\n%ADD10C,0.5*%\n", "t.gbr")
+    assert _aperture_size_mm(layer, 10) == ((0.5, 0.5), "")
 
 
 if __name__ == "__main__":
