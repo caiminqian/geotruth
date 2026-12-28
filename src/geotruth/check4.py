@@ -2732,9 +2732,23 @@ def parse_gerber(text: str, path: str) -> GerberLayer:
     # 计入者（extra）其后逐个失败时不再重复计。
     ab_counted_extra = 0
 
+    def strip_g04_comment(segment: str) -> str:
+        # G04 注释至首个 "*"（Round SF）：块内注释行含
+        # %AB*%/%ABDnn*% 字样此前被当真闭/开 token，
+        # 误闭外层泄漏模板几何、误开嵌套计未闭合。
+        # 注释段不参与 token 扫描，注释后余段照常。
+        index = segment.find("G04")
+        if index < 0:
+            return segment
+        star = segment.find("*", index)
+        if star < 0:
+            return segment[:index]
+        return segment[:index] + segment[star + 1:]
+
     def scan_ab_tokens(segment: str, depth: int) -> tuple[int, str | None]:
         # 逐个扫描 %ABDnn*% 开块 / %AB*% 闭块 token 调整
         # 深度；深度归零返回其后余段，未归零返回 None。
+        segment = strip_g04_comment(segment)
         for token in re.finditer(r"%AB(?:D(\d+))?\*%", segment):
             if token.group(1) is not None:
                 try:
@@ -2773,7 +2787,17 @@ def parse_gerber(text: str, path: str) -> GerberLayer:
             if remainder and re.match(r"[%GXYDMIJ*]", remainder):
                 logical_lines.insert(line_index, remainder)
             continue
-        if re.match(r"%AM[^*\s]+\*", line) and "*%" not in line:
+        # %AM 开行形态变体（Round SF）：此前开行正则
+        # %AM[^*\s]+\* 只认无空格非空宏名+*，空格/空名
+        # （%AMFOO BAR*/%AM*）与无 * 终结（%AMFOO%/
+        # %AMFOO 整行）不进前瞻，闭合宏首行坐标泄漏
+        # 幻影 via、未闭合零计数。现名段放宽至任意非
+        # "*%" 字符（含空格/符号/空名），无 * 整行同走
+        # 前瞻+计数口径；符号名（-/./_/$）此前已认。
+        if (
+            re.match(r"%AM[^*%]*\*", line)
+            or re.match(r"%AM[^*%]*%?$", line)
+        ) and "*%" not in line:
             # 前瞻限定（Round SC，SA 交叉残留）：此前 any()
             # 扫全部后续行，未闭合 %AM 后文任意无关 "*%"
             # （如 %ADD 定义行）即进吞噬、中间真命令整段
@@ -2832,6 +2856,17 @@ def parse_gerber(text: str, path: str) -> GerberLayer:
             # ——泄漏的幻影几何由此可归因，不另设键猜测
             # 区分真未闭合与误判。
             unclosed_macro_block_count += 1
+        am_bare_remainder = re.match(
+            r"%AM[^*%]*%([%GXYDMIJ*].*)$", line)
+        if am_bare_remainder:
+            # 无 * 开行+同行余段（Round SF）：%AMFOO%X..
+            # 此前名段吞余段至其 *、判未闭合且余段真
+            # 坐标整吞。现计未闭合一、余段过块首门插回
+            # 救援，与未闭合后真命令救援同口径。
+            unclosed_macro_block_count += 1
+            logical_lines.insert(
+                line_index, am_bare_remainder.group(1).strip())
+            continue
         ab_open = re.match(r"%ABD(\d+)\*%(.*)$", line)
         if ab_open:
             # 开行余段连同开块 token 一并深度扫描（Round
@@ -2851,7 +2886,8 @@ def parse_gerber(text: str, path: str) -> GerberLayer:
             later_depth = ab_depth
             for later in logical_lines[line_index:]:
                 for token in re.finditer(
-                        r"%AB(?:D\d+)?\*%", later):
+                        r"%AB(?:D\d+)?\*%",
+                        strip_g04_comment(later)):
                     later_depth += (
                         1 if token.group(0).startswith("%ABD")
                         else -1
@@ -2879,7 +2915,7 @@ def parse_gerber(text: str, path: str) -> GerberLayer:
             # 无闭合：不进状态，落回下方前缀拆行/旧口径；
             # 已入表条目保留（定义本身成立）。
         if (
-            re.match(r"%AM[^*\s]+\*", line)
+            re.match(r"%AM[^*%]*\*", line)
             or re.match(r"%T[AFDO](?:\.|\*)", line)
         ) and "*%" in line:
             # 单行 %AM 体内含 "%"（Round SB）：注释图元含
@@ -3756,14 +3792,31 @@ def _parse_drill_text(text: str, source: str) -> list[DrillPoint]:
         r"(?<![A-Za-z])T(\d+)\s*"
         r"((?:[A-BD-SU-Z][+-]?(?:\d+(?:\.\d*)?|\.\d+)"
         r"(?:[eE][+-]?\d+)?(?![0-9.])\s*)*)"
+        # C 后参数类排除 C（Round SF，SE 交叉验证）：
+        # 此前 [A-SU-Z] 含 C，T1C0.5C0.6 第二直径被当
+        # 参数吞、未降级；现 C 尾随进垃圾组移除。空格
+        # 分隔纯数字/点号垃圾（T1C0.5 .5/123）此前空格
+        # 兜底只认字母起未降级，现任意非空 token（下一
+        # T 编号定义除外）。直径后点号垃圾 T1C0.5.5
+        # 此前直径前瞻使整式不匹配、畸形重定义沿用旧
+        # 条目；现直径照捕、.5 进垃圾组移除。无 C 畸形
+        # 重定义 T1GARBAGE 此前第二式须含 C 不匹配沿用
+        # 旧条目；现字母尾非合法参数/坐标序列者同移除，
+        # 合法选择参数（T1F00S00）与选择+坐标
+        # （T1X3Y4）不误移除。
         r"C\s*(?:([+-]?(?:\d+(?:\.\d*)?|\.\d+)"
-        r"(?:[eE][+-]?\d*)?)(?![0-9.])"
+        r"(?:[eE][+-]?\d*)?)"
         r"|(?![+-]?(?:\d|\.\d)))"
-        r"((?:\s*[A-SU-Z][+-]?(?:\d+(?:\.\d*)?|\.\d+)"
+        r"((?:\s*[A-BD-SU-Z][+-]?(?:\d+(?:\.\d*)?|\.\d+)"
         r"(?:[eE][+-]?\d+)?(?![0-9.]))*)"
         r"((?:(?![Tt]\d)[^\s]+)?)"
-        r"(?:\s+(?![Tt]\d)([A-Za-z][^\s]*))?"
-        r"|(?<![A-Za-z])T(\d+)[A-Za-z][^\s]*?[Cc][^\s]*",
+        r"(?:\s+(?![Tt]\d)([^\s]+))?"
+        r"|(?<![A-Za-z])T(\d+)"
+        r"(?!(?:[A-BD-SU-Z][+-]?(?:\d+(?:\.\d*)?|\.\d+)"
+        r"(?:[eE][+-]?\d+)?\s*)*"
+        r"(?:[XY][+-]?(?:\d+(?:\.\d*)?|\.\d+)"
+        r"(?:[eE][+-]?\d*)?\s*){0,2}(?:\s|$))"
+        r"(?:[A-Za-z][^\s]*|\.[^\s]*)",
         re.IGNORECASE,
     )
     # 超长数字串 float() 静默得 inf、超长编号 int() 抛 ValueError
@@ -3840,19 +3893,65 @@ def _parse_drill_text(text: str, source: str) -> list[DrillPoint]:
         value = line.strip().split(";", 1)[0].strip()
         if not value or value.startswith("%"):
             continue
-        tm = re.search(r"\bT(\d+)\b", value, re.IGNORECASE)
-        if tm:
-            try:
-                current_tool = int(tm.group(1))
-            except ValueError:
-                current_tool = None
         cm = re.search(
             r"X\s*([+-]?(?:\d+(?:\.\d*)?|\.\d+)"
             r"(?:[eE][+-]?\d*)?)\s*Y\s*"
             r"([+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d*)?)",
             value,
         )
+        # 工具选择行参数畸形与同行坐标（Round SF）：
+        # 此前 \bT(\d+)\b 只认裸选择，T1F00/T1XYZ/
+        # T1Fabc/T1X3Y4 连写不切换、沿用旧直径静默
+        # 错账，T1.5 却误切换，坐标后 "X1Y2 T2" 提前
+        # 对本点生效。现行首选择参数须字母+有限数值
+        # 序列（定义行 T..C.. 不切换、同行坐标点沿用
+        # 当前工具，与分行等价），合法参数/连写坐标
+        # 切换，畸形选择降级 current=None 不沿用旧
+        # 直径；坐标后选择延至下一点。
+        pending_tool: int | None = None
+        has_pending_tool = False
+        start_tool = re.match(r"T(\d+)(.*)$", value, re.IGNORECASE)
+        if start_tool and not re.match(
+                r"(?:\s*[A-BD-SU-Z][+-]?(?:\d+(?:\.\d*)?"
+                r"|\.\d+)(?:[eE][+-]?\d+)?)*\s*C",
+                start_tool.group(2), re.IGNORECASE):
+            rest = start_tool.group(2)
+            rest_coord = re.search(
+                r"X\s*[+-]?(?:\d+(?:\.\d*)?|\.\d+)"
+                r"(?:[eE][+-]?\d*)?\s*Y\s*"
+                r"[+-]?(?:\d+(?:\.\d*)?|\.\d+)"
+                r"(?:[eE][+-]?\d*)?",
+                rest, re.IGNORECASE)
+            pre = rest[:rest_coord.start()] if rest_coord else rest
+            valid_params = re.fullmatch(
+                r"(?:\s*[A-BD-SU-Z][+-]?(?:\d+(?:\.\d*)?"
+                r"|\.\d+)(?:[eE][+-]?\d+)?)*\s*",
+                pre, re.IGNORECASE) and all(
+                    math.isfinite(float(param))
+                    for param in re.findall(
+                        r"[A-Za-z]([+-]?(?:\d+(?:\.\d*)?"
+                        r"|\.\d+)(?:[eE][+-]?\d+)?)", pre))
+            try:
+                current_tool = (
+                    int(start_tool.group(1)) if valid_params
+                    else None)
+            except ValueError:
+                current_tool = None
+        elif not start_tool:
+            tm = re.search(r"\bT(\d+)\b", value, re.IGNORECASE)
+            if tm:
+                try:
+                    selected = int(tm.group(1))
+                except ValueError:
+                    selected = None
+                if cm and tm.start() > cm.start():
+                    pending_tool = selected
+                    has_pending_tool = True
+                else:
+                    current_tool = selected
         if not cm:
+            if has_pending_tool:
+                current_tool = pending_tool
             continue
         try:
             x = float(cm.group(1))
@@ -3860,8 +3959,12 @@ def _parse_drill_text(text: str, source: str) -> list[DrillPoint]:
         except ValueError:
             # 不完整指数坐标（"X1eY2"，Round RQ）：整点跳过
             # 降级，不截断尾数进几何。
+            if has_pending_tool:
+                current_tool = pending_tool
             continue
         if not (math.isfinite(x) and math.isfinite(y)):
+            if has_pending_tool:
+                current_tool = pending_tool
             continue
         if not metric:
             x /= 25.4
@@ -3871,9 +3974,13 @@ def _parse_drill_text(text: str, source: str) -> list[DrillPoint]:
             # 判界在英制换算后（Round RT）：此前原始单位判界
             # 比毫米口径严 25.4 倍，X2e9（换算 7.87e7mm、界内）
             # 被误拒。含界 1e9mm 合法。
+            if has_pending_tool:
+                current_tool = pending_tool
             continue
         diameter = tools.get(current_tool)
         points.append(DrillPoint(x, y, diameter, source))
+        if has_pending_tool:
+            current_tool = pending_tool
     return points
 
 
