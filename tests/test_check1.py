@@ -394,12 +394,17 @@ def test_malformed_transform_inputs_counted_not_guessed():
         stats = {"malformed_rotation_inputs": 0,
                  "malformed_mirror_inputs": 0}
         check_connectivity(tmp, stats)  # 此前 "abc" 在此抛 ValueError
+        # 变异给空 COMPONENT 墓碑补了非空 body（仍缺 x/y）：Round QW
+        # 起按非空坐标畸形记录计一次，rotation/mirror 计数不变。
         assert stats == {"malformed_rotation_inputs": n,
-                         "malformed_mirror_inputs": n}, (bad_angle, stats)
+                         "malformed_mirror_inputs": n,
+                         "malformed_check1_component_coordinate_inputs": 1}, \
+            (bad_angle, stats)
         stats2 = {"malformed_rotation_inputs": 0,
                   "malformed_mirror_inputs": 0}
         got = placements(tmp, stats2)
-        assert stats2 == stats, (bad_angle, stats2)
+        assert stats2 == {"malformed_rotation_inputs": n,
+                          "malformed_mirror_inputs": n}, (bad_angle, stats2)
         assert all(p.rotation == 0.0 and p.mirror is False
                    for p in got), got
     # None 视为未设：不计数、不抛错（此前 float(None) 抛 TypeError）。
@@ -407,7 +412,8 @@ def test_malformed_transform_inputs_counted_not_guessed():
     stats = {"malformed_rotation_inputs": 0, "malformed_mirror_inputs": 0}
     check_connectivity(tmp, stats)
     assert stats == {"malformed_rotation_inputs": 0,
-                     "malformed_mirror_inputs": 0}, stats
+                     "malformed_mirror_inputs": 0,
+                     "malformed_check1_component_coordinate_inputs": 1}, stats
     assert all(p.rotation == 0.0 and p.mirror is False
                for p in placements(tmp))
     # 合法布尔 true 是真镜像，不计数。
@@ -861,6 +867,119 @@ def test_qt_line_endpoint_inputs_counted_not_guessed():
     assert result.get(key) == 2, result
 
 
+
+def test_qw_pin_component_coordinate_inputs_counted_not_guessed():
+    # Round QW：PIN/COMPONENT 的 x/y 严格有限判定（复用 QT/QV 同款
+    # helper）：有限 int/float（排除 bool）与可 float() 为有限数的
+    # 数字字符串合法、不计数；缺失/None/bool/容器/非数字串/NaN/inf/
+    # 溢出大整数整条跳过并逐记录计数一次（空 body 墓碑跳过不计数），
+    # 畸形不消费 partId/head id/rotation/mirror/designator/net_name。
+    pin_key = "malformed_check1_pin_coordinate_inputs"
+    comp_key = "malformed_check1_component_coordinate_inputs"
+
+    def probe(typ, body, extra=()):
+        rec = ({"type": typ, "id": "r1"}, body)
+        st = {}
+        insts, segs, pins = check1_mod._load(
+            _write_records([rec, *extra]), st)
+        return insts, pins, st
+
+    # 合法输入：int/float/数字字符串保持接受（不计数）。
+    for typ, body in (
+        ("PIN", {"x": 5, "y": 6, "partId": "P1"}),
+        ("PIN", {"x": 5.5, "y": -6.25, "partId": "P1"}),
+        ("PIN", {"x": "5", "y": "6.5", "partId": "P1"}),
+        ("PIN", {"x": "0", "y": "0", "partId": "P1"}),
+        ("COMPONENT", {"x": 1, "y": 2, "partId": "P1"}),
+        ("COMPONENT", {"x": 1.5, "y": -2.75, "partId": "P1"}),
+        ("COMPONENT", {"x": "1", "y": "2.5", "partId": "P1"}),
+    ):
+        insts, pins, st = probe(typ, body)
+        assert pin_key not in st and comp_key not in st, (typ, body, st)
+        if typ == "PIN":
+            assert pins == {"P1": [(float(body["x"]), float(body["y"]))]}
+            assert insts == []
+        else:
+            assert [(i.x, i.y) for i in insts] == \
+                [(float(body["x"]), float(body["y"]))]
+            assert pins == {}
+
+    # 空 body 删除墓碑：两站点均跳过、不计数。
+    for typ in ("PIN", "COMPONENT"):
+        insts, pins, st = probe(typ, {})
+        assert insts == [] and pins == {} and st == {}, (typ, st)
+
+    # 畸形坐标（两站点各 19 种形态）：整条跳过并逐记录计数一次。
+    bads = [
+        {"x": None, "y": 0, "partId": "P1"},
+        {"x": 0, "y": None, "partId": "P1"},
+        {"y": 0, "partId": "P1"},
+        {"x": 0, "partId": "P1"},
+        {"x": True, "y": 0, "partId": "P1"},
+        {"x": False, "y": 0, "partId": "P1"},
+        {"x": [0], "y": 0, "partId": "P1"},
+        {"x": {"a": 1}, "y": 0, "partId": "P1"},
+        {"x": "abc", "y": 0, "partId": "P1"},
+        {"x": "", "y": 0, "partId": "P1"},
+        {"x": "nan", "y": 0, "partId": "P1"},
+        {"x": "inf", "y": 0, "partId": "P1"},
+        {"x": "-inf", "y": 0, "partId": "P1"},
+        {"x": "Infinity", "y": 0, "partId": "P1"},
+        {"x": float("nan"), "y": 0, "partId": "P1"},
+        {"x": float("inf"), "y": 0, "partId": "P1"},
+        {"x": float("-inf"), "y": 0, "partId": "P1"},
+        {"x": 10 ** 400, "y": 0, "partId": "P1"},
+        {"x": None, "y": None, "partId": "P1"},
+    ]
+    for typ, key in (("PIN", pin_key), ("COMPONENT", comp_key)):
+        for bad in bads:
+            insts, pins, st = probe(typ, bad)
+            assert insts == [] and pins == {}, (typ, bad, insts, pins)
+            assert st == {key: 1}, (typ, bad, st)
+
+    # 多条畸形逐条计数；合法记录仍解码（PIN/COMPONENT 混合各计各键）。
+    insts, pins, st = probe(
+        "PIN", {"x": 1, "y": 2, "partId": "P1"},
+        extra=(({"type": "PIN", "id": "p2"},
+                {"x": None, "y": 0, "partId": "P1"}),
+               ({"type": "COMPONENT", "id": "c1"},
+                {"x": "bad", "y": 0, "partId": "P1"}),
+               ({"type": "COMPONENT", "id": "c2"},
+                {"x": 3, "y": 4, "partId": "P2"})))
+    assert pins == {"P1": [(1.0, 2.0)]}, pins
+    assert [(i.x, i.y) for i in insts] == [(3.0, 4.0)], insts
+    assert st == {pin_key: 1, comp_key: 1}, st
+
+    # 坐标门先于 partId/head id/transform 读取：畸形坐标不消费这些字段。
+    recs = [
+        ({"type": "PIN", "id": "p1"},
+         {"x": None, "y": 0, "partId": 123}),
+        ({"type": "COMPONENT", "id": 123},
+         {"x": None, "y": 0, "partId": 456, "rotation": "bad",
+          "isMirror": "bad"}),
+    ]
+    st = {}
+    insts, _, pins = check1_mod._load(_write_records(recs), st)
+    assert insts == [] and pins == {}, (insts, pins)
+    assert st == {pin_key: 1, comp_key: 1}, st
+
+    # cli.check1：零畸形不出现动态键；非零才带对应计数键。
+    baseline = cli.check1(str(FIXTURE))
+    assert pin_key not in baseline and comp_key not in baseline, \
+        baseline.keys()
+    tmp = _write_records([
+        ({"type": "PIN", "id": "p1"},
+         {"x": "abc", "y": 0, "partId": "P1"}),
+        ({"type": "PIN", "id": "p2"},
+         {"x": 0, "y": True, "partId": "P1"}),
+        ({"type": "COMPONENT", "id": "c1"},
+         {"x": None, "y": 0, "partId": "P1"}),
+    ])
+    result = cli.check1(str(tmp))
+    assert result.get(pin_key) == 2, result
+    assert result.get(comp_key) == 1, result
+
+
 if __name__ == "__main__":
     test_good_fixture_zero_findings()
     test_missing_vcc_stub_flag_unattached()
@@ -882,4 +1001,5 @@ if __name__ == "__main__":
     test_qp_placement_part_id_strict_coercion()
     test_qp_scan_dynamic_key_and_check1_unaffected()
     test_qt_line_endpoint_inputs_counted_not_guessed()
-    print("20 check1 tests passed")
+    test_qw_pin_component_coordinate_inputs_counted_not_guessed()
+    print("21 check1 tests passed")
