@@ -25,6 +25,7 @@ from geotruth.check4 import (
     _is_number, _decode_axis, _pad_center, _pad_size, _pad_hole_size,
     _parse_step_repeat_params, parse_gerber, _layer_id,
     _parse_drill_text, _aperture_size_mm, parse_pick_and_place,
+    _gerber_multi_ring_arc_region_metrics,
 )
 from geotruth import cli
 from geotruth.report_html import normalize_level
@@ -5681,6 +5682,64 @@ def test_gerber_d_code_and_int_sites_reject_overlong():
     assert _layer_id(float("nan")) == ""
     assert _layer_id(1.0) == "1"
     assert _layer_id(10 ** 400) == "1" + "0" * 400
+
+
+def test_cli_numeric_options_reject_nonfinite_and_negative():
+    # Round RK（队列 H step 82，RH §4 候选 (c)）：CLI 全部数值
+    # 参数站点审计。修复前实测：--tolerance inf/nan/-1/1e999/
+    # 超长数字串放行后 check_production ValueError 裸抛
+    # traceback（rc=1）；--min-spacing inf/1e999 在网格分桶
+    # 裸抛、nan 静默变 0 阈值且 JSON 输出 NaN；--pour-clearance
+    # nan 静默变 0 keepout（HARD 可误降 WARN）、inf 静默放行。
+    # 现统一归 rc=2 用法错误（既有 usage 文案）；负值 check3
+    # 此前已 rc=2，一并 pin。report 经 _parse_check3_options
+    # 同口径，且 rc=2 时不写输出文件。
+    bad = ("inf", "-inf", "nan", "-1", "1e999", "9" * 5000, "abc")
+    for value in bad:
+        assert cli.main(["check4", str(PRODUCTION), str(PCB),
+                         "--tolerance", value]) == 2, value
+        assert cli.main(["check4", str(PRODUCTION), str(PCB),
+                         f"--tolerance={value}"]) == 2, value
+        assert cli.main(["check3", str(PCB),
+                         "--min-spacing", value]) == 2, value
+        assert cli.main(["check3", str(PCB),
+                         f"--min-spacing={value}"]) == 2, value
+        assert cli.main(["check3", str(PCB),
+                         "--pour-clearance", value]) == 2, value
+        assert cli.main(["check3", str(PCB),
+                         f"--pour-clearance={value}"]) == 2, value
+    assert cli.main(["check4", str(PRODUCTION), str(PCB),
+                     "-t", "inf"]) == 2
+    assert cli.main(["check3", str(PCB), "-s", "nan"]) == 2
+    assert cli.main(["check3", str(PCB), "-p", "inf"]) == 2
+    with tempfile.TemporaryDirectory() as tmpdir:
+        out = Path(tmpdir) / "r.html"
+        assert cli.main(["report", str(PCB), "-o", str(out),
+                         "--min-spacing", "nan"]) == 2
+        assert cli.main(["report", str(PCB), "-o", str(out),
+                         "--pour-clearance=inf"]) == 2
+        assert not out.exists()
+    # 合法值不变：0/-0.0 与超大有限值（用户显式阈值）放行；
+    # _parse_min_spacing 无调用方（死代码）同守卫 pin。
+    assert cli._parse_tolerance(["--tolerance", "0"]) == 0.0
+    assert cli._parse_tolerance(["--tolerance=-0.0"]) == 0.0
+    assert cli._parse_tolerance(["--tolerance", "1e308"]) == 1e308
+    assert cli._parse_check3_options(
+        ["--min-spacing", "0", "--pour-clearance=1e308"]) == (0.0, 1e308)
+    assert cli._parse_min_spacing(["--min-spacing", "inf"]) is None
+    assert cli._parse_min_spacing(["--min-spacing=-1"]) is None
+    assert cli._parse_min_spacing(["-s", "6"]) == 6.0
+    # 超大有限 tolerance 平方：乘法溢出 inf 比较恒真，不再
+    # ** 2 的 OverflowError 裸抛（多环弧边 region 面积门）。
+    layer = parse_gerber(
+        "%FSLAX45Y45*%\n%MOMM*%\nG75*\nG36*\n"
+        "G01X200000Y0D02*\nG03X200000Y0I-200000J0D01*\n"
+        "G01X150000Y0D02*\nG02X150000Y0I-100000J0D01*\n"
+        "G37*\nM02*\n", "probe.gtl")
+    assert _gerber_multi_ring_arc_region_metrics(
+        layer.regions[0], 0.01) is not None
+    assert _gerber_multi_ring_arc_region_metrics(
+        layer.regions[0], 1e308) is None
 
 
 if __name__ == "__main__":
