@@ -403,8 +403,12 @@ def test_malformed_transform_inputs_counted_not_guessed():
         stats2 = {"malformed_rotation_inputs": 0,
                   "malformed_mirror_inputs": 0}
         got = placements(tmp, stats2)
+        # Round QX：同一墓碑补 body 记录在 placements 侧亦计一次
+        # 坐标畸形，rotation/mirror 计数不变。
         assert stats2 == {"malformed_rotation_inputs": n,
-                          "malformed_mirror_inputs": n}, (bad_angle, stats2)
+                          "malformed_mirror_inputs": n,
+                          "malformed_placement_coordinate_inputs": 1}, \
+            (bad_angle, stats2)
         assert all(p.rotation == 0.0 and p.mirror is False
                    for p in got), got
     # None 视为未设：不计数、不抛错（此前 float(None) 抛 TypeError）。
@@ -980,6 +984,82 @@ def test_qw_pin_component_coordinate_inputs_counted_not_guessed():
     assert result.get(comp_key) == 1, result
 
 
+def test_qx_placement_coordinate_inputs_counted_not_guessed():
+    # Round QX：extract.placements COMPONENT 坐标只认有限数字
+    # （int/float 非 bool）与可 float() 为有限数的数字字符串；
+    # 缺失/None/bool/容器/非数字串/NaN/inf/溢出大整数整条跳过
+    # 并逐记录计数一次；空 body 墓碑跳过不计数；坐标门先于
+    # partId/rotation/mirror 读取，畸形记录不消费这些字段。
+    key = "malformed_placement_coordinate_inputs"
+
+    def probe(recs):
+        st = {}
+        got = placements(_write_records(recs), st)
+        return [(p.part_id, p.x, p.y) for p in got], st
+
+    # 合法输入：int/float/数字字符串保持接受（不计数）。
+    for body, want in (
+        ({"x": 1, "y": 2, "partId": "P1"}, [("P1", 1.0, 2.0)]),
+        ({"x": 1.5, "y": -2.5, "partId": "P1"}, [("P1", 1.5, -2.5)]),
+        ({"x": "5", "y": "1.5", "partId": "P1"}, [("P1", 5.0, 1.5)]),
+        ({"x": 0, "y": 0}, [("", 0.0, 0.0)]),
+    ):
+        got, st = probe([({"type": "COMPONENT", "id": "c1"}, body)])
+        assert got == want, (body, got)
+        assert key not in st, (body, st)
+
+    # 空 body 墓碑：跳过不计数。
+    got, st = probe([({"type": "COMPONENT", "id": "c1"}, {})])
+    assert got == [] and key not in st, (got, st)
+
+    # 畸形坐标：整条跳过逐记录计数一次；双坐标同时畸形也只计一次；
+    # partId/rotation/mirror 畸形值不被消费（不产生对应计数）。
+    bads = [
+        {"y": 1}, {"x": 1},
+        {"x": None, "y": 1}, {"x": 1, "y": None},
+        {"x": [], "y": 1}, {"x": {"a": 1}, "y": 1},
+        {"x": "abc", "y": 1}, {"x": "", "y": 1},
+        {"x": True, "y": 1}, {"x": False, "y": 1},
+        {"x": "nan", "y": 1}, {"x": "inf", "y": 1},
+        {"x": "-inf", "y": 1}, {"x": 10 ** 400, "y": 1},
+        {"x": None, "y": "abc"},
+    ]
+    for bad in bads:
+        body = {**bad, "partId": 123, "rotation": "abc",
+                "isMirror": "false"}
+        got, st = probe([({"type": "COMPONENT", "id": "c1"}, body)])
+        assert got == [], (bad, got)
+        assert st == {key: 1}, (bad, st)
+        # stats 缺省不抛错，仍整条跳过。
+        assert placements(_write_records(
+            [({"type": "COMPONENT", "id": "c1"}, body)])) == [], bad
+
+    # 多条混合逐条计数，合法记录保留。
+    recs = [
+        ({"type": "COMPONENT", "id": "c1"},
+         {"x": 1, "y": 1, "partId": "P1"}),
+        ({"type": "COMPONENT", "id": "c2"}, {"x": None, "y": 1}),
+        ({"type": "COMPONENT", "id": "c3"}, {}),
+        ({"type": "COMPONENT", "id": "c4"}, {"x": "nan", "y": 1}),
+        ({"type": "COMPONENT", "id": "c5"},
+         {"x": "3", "y": 4, "partId": "P2"}),
+    ]
+    got, st = probe(recs)
+    assert got == [("P1", 1.0, 1.0), ("P2", 3.0, 4.0)], got
+    assert st == {key: 2}, st
+
+    # cli.scan：零畸形不出现动态键；非零才带计数键；
+    # check1 走 _load 不读 placements，不出现 placement 坐标键。
+    baseline = cli.scan(str(FIXTURE))
+    assert key not in baseline, baseline.keys()
+    tmp = _write_records(recs)
+    sc = cli.scan(str(tmp))
+    assert sc.get(key) == 2, sc.keys()
+    assert [p["part_id"] for p in sc["placements"]] == ["P1", "P2"], sc
+    c1 = cli.check1(str(tmp))
+    assert key not in c1, c1.keys()
+
+
 if __name__ == "__main__":
     test_good_fixture_zero_findings()
     test_missing_vcc_stub_flag_unattached()
@@ -1002,4 +1082,5 @@ if __name__ == "__main__":
     test_qp_scan_dynamic_key_and_check1_unaffected()
     test_qt_line_endpoint_inputs_counted_not_guessed()
     test_qw_pin_component_coordinate_inputs_counted_not_guessed()
-    print("21 check1 tests passed")
+    test_qx_placement_coordinate_inputs_counted_not_guessed()
+    print("22 check1 tests passed")
