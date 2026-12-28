@@ -6012,6 +6012,70 @@ def test_rv_gerber_inch_full_geometry_scale():
     assert _decode_axis("5000000000000", 5, 25.4) is None
 
 
+def test_rw_aperture_defined_units_pinned():
+    # Round RW（step 94）：aperture 定义时单位钉住。改前
+    # _aperture_size_mm 按 layer 最终 units 缩放全部光圈，
+    # %ADD 后中途 %MO 切换把先定义光圈误缩放 25.4 倍：
+    # mm 定义 C1.016 后切 inch 得 25.8064、R2X1 得
+    # (50.8, 25.4)；inch 定义 C0.04 后切 mm 得 0.04。
+    # 判界亦双向翻转（见下）。现定义时单位入平行表
+    # aperture_units（apertures 字典/schema 不变），判界
+    # 仍缩放后 mm 口径。
+    layer = parse_gerber(
+        "%FSLAX25Y25*%\n%MOMM*%\n%ADD10C,1.016*%\n"
+        "%ADD11R,2X1*%\n%MOIN*%\n%ADD12C,0.04*%\nM02*\n",
+        "mm-in.gtl")
+    assert layer.units == "inch"
+    assert layer.aperture_units == {10: "mm", 11: "mm", 12: "inch"}
+    # schema 不变：apertures 仍只有 shape/raw（直出 summary）。
+    assert layer.apertures[10] == {"shape": "C", "raw": "1.016"}
+    assert _aperture_size_mm(layer, 10) == ((1.016, 1.016), "")
+    assert _aperture_size_mm(layer, 11) == ((2.0, 1.0), "")
+    assert _aperture_size_mm(layer, 12) == ((1.016, 1.016), "")
+    # 反向：inch 先定义、切 mm 后定义，同真值。
+    layer = parse_gerber(
+        "%FSLAX25Y25*%\n%MOIN*%\n%ADD10C,0.04*%\n"
+        "%ADD11R,0.1X0.05*%\n%MOMM*%\n%ADD12C,1.016*%\nM02*\n",
+        "in-mm.gtl")
+    assert layer.units == "mm"
+    assert layer.aperture_units == {10: "inch", 11: "inch", 12: "mm"}
+    assert _aperture_size_mm(layer, 10) == ((1.016, 1.016), "")
+    assert _aperture_size_mm(layer, 11) == ((2.54, 1.27), "")
+    assert _aperture_size_mm(layer, 12) == ((1.016, 1.016), "")
+    # 同号重定义覆盖单位表：后定义口径为准。
+    layer = parse_gerber(
+        "%MOMM*%\n%ADD10C,25.4*%\n%MOIN*%\n%ADD10C,0.04*%\nM02*\n",
+        "redef.gtl")
+    assert layer.aperture_units == {10: "inch"}
+    assert _aperture_size_mm(layer, 10) == ((1.016, 1.016), "")
+    layer = parse_gerber(
+        "%MOIN*%\n%ADD10C,1*%\n%MOMM*%\n%ADD10C,1.016*%\nM02*\n",
+        "redef2.gtl")
+    assert layer.aperture_units == {10: "mm"}
+    assert _aperture_size_mm(layer, 10) == ((1.016, 1.016), "")
+    # %ADD 前无 %MO：按初始 mm 钉住，后切 inch 不回溯。
+    layer = parse_gerber("%ADD10C,1.016*%\n%MOIN*%\nM02*\n", "nomo.gtl")
+    assert layer.aperture_units == {10: "mm"}
+    assert _aperture_size_mm(layer, 10) == ((1.016, 1.016), "")
+    # 判界换算后 mm、按定义时单位：改前 mm 定义 5e7 切
+    # inch 被误拒、inch 定义 5e7（真值 1.27e9mm）切 mm
+    # 被误放行 5e7；现两向均按真值判。
+    layer = parse_gerber(
+        "%MOMM*%\n%ADD10C,50000000*%\n%MOIN*%\nM02*\n", "b1.gtl")
+    assert _aperture_size_mm(layer, 10) == ((50000000.0, 50000000.0), "")
+    layer = parse_gerber(
+        "%MOIN*%\n%ADD10C,50000000*%\n%MOMM*%\nM02*\n", "b2.gtl")
+    assert _aperture_size_mm(layer, 10) == (
+        None, "unparsable_aperture_params")
+    # 手工构造未填 aperture_units：回退 layer.units 既有口径。
+    manual = GerberLayer(
+        path="", display_name="", units="inch", decimal_places=5,
+        apertures={10: {"shape": "C", "raw": "0.04"}},
+        pad_strokes=(), pad_section_present=False)
+    assert manual.aperture_units == {}
+    assert _aperture_size_mm(manual, 10) == ((1.016, 1.016), "")
+
+
 if __name__ == "__main__":
     _tests = [
         fn for name, fn in sorted(globals().items())
