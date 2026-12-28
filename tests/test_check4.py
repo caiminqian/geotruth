@@ -7195,6 +7195,93 @@ def test_sg_am_percent_name_drill_sequence_and_comment_bounds():
         assert [p.diameter for p in points] == diameters, text
 
 
+def test_sh_drill_zero_definition_concat_and_comment_bounds():
+    # Round SH（step 105）之一：钻孔 G93 零点/G90 坐标
+    # 行选择与定义段连写。改前 G93X10Y10 幻影点入账
+    # 且后续不偏移、T1T2C0.6/T1C0.9T2 整行降级
+    # None；现 G93 只设零点后续减偏移、尾随选择延至
+    # 下一点，G90 坐标行入点不变，定义段连写以末个
+    # 选择段为准、纯定义不切换（SF 口径）。
+    for text, points in (
+        ("METRIC\nT1C0.5\nT1\nG93X10Y10\nX11Y12\n",
+         [(1.0, 2.0, 0.5)]),
+        ("METRIC\nT1C0.5\nG93X10Y10T1\nX11Y12\n",
+         [(1.0, 2.0, 0.5)]),
+        ("METRIC\nT1C0.5\nT1\nG90X11Y12\n",
+         [(11.0, 12.0, 0.5)]),
+        ("METRIC\nT1C0.5\nT1T2C0.6\nX1Y2\nT2\nX3Y4\n",
+         [(1.0, 2.0, 0.5), (3.0, 4.0, 0.6)]),
+        ("METRIC\nT1C0.5\nT2C0.6\nT1C0.9T2\nX1Y2\n",
+         [(1.0, 2.0, 0.6)]),
+        ("METRIC\nT1C0.5\nT2C0.6\nT1T2C0.9X1Y2\n",
+         [(1.0, 2.0, 0.5)]),
+        ("METRIC\nT2C0.6\nT2\nX1Y2\nT1C0.5X3Y4\n"
+         "T1\nX5Y6\n",
+         [(1.0, 2.0, 0.6), (3.0, 4.0, 0.6),
+          (5.0, 6.0, 0.5)]),
+    ):
+        parsed = _parse_drill_text(text, "sh.drl")
+        assert [(p.x, p.y, p.diameter) for p in parsed] \
+            == points, text
+
+    # 之二：%AM 同行 G04 体段豁免与无 "*" 注释吞噬。
+    # 改前同行 G04 段消耗首行豁免、次行坐标泄漏计
+    # 未闭合；无 "*" G04 次行触发门计未闭合。现同行
+    # 全 G04 段不消耗豁免（含图元段照常消耗），无
+    # "*" G04 不触发门不消耗豁免；带 "*" G04 次行门
+    # 不变（SF pin）。
+    # 之三：%AB 三段注释与嵌套块注释深度（改前已
+    # 正确、pin 住）：三段注释内假开/闭 token 不计
+    # 深度、嵌套块内注释假闭不误闭外层、真闭合后
+    # 几何照常、内外光圈皆入表。
+    def via(body):
+        return parse_gerber(
+            "%FSLAX25Y25*%\nG04 Via Start*\n" + body
+            + "G04 Via End*\nM02*\n", "sh.gtl")
+
+    for body, vias, count in (
+        ("%AMFOO*G04 note*\nX300000Y400000D03*\n"
+         "1,1,1,0,0,0*%\nX100000Y200000D03*\n",
+         ((1.0, 2.0),), 0),
+        ("%AMFOO*G04 note*1,1,1,0,0,0*\n"
+         "X300000Y400000D03*\n2,1,1,0,0,0*%\n"
+         "X100000Y200000D03*\n",
+         ((3.0, 4.0), (1.0, 2.0)), 1),
+        ("%AMFOO*\n0 c*\nG04 note\n"
+         "1,1,1,0,0,0*%\nX100000Y200000D03*\n",
+         ((1.0, 2.0),), 0),
+        ("%AMFOO*\nG04 note\nX300000Y400000D03*\n"
+         "1,1,1,0,0,0*%\nX100000Y200000D03*\n",
+         ((1.0, 2.0),), 0),
+        ("%AMFOO*\n0 c*\nG04 note*\n"
+         "1,1,1,0,0,0*%\nX100000Y200000D03*\n",
+         ((1.0, 2.0),), 1),
+        ("%ABD10*%G04 a*G04 b*G04 %AB*% c*"
+         "X300000Y400000D03*\n%AB*%\n"
+         "X100000Y200000D03*\n", ((1.0, 2.0),), 0),
+        ("%ABD10*%\n%ABD11*%\n"
+         "G04 a*G04 b*G04 %AB*% c*\n"
+         "X300000Y400000D03*\n%AB*%\n%AB*%\n"
+         "X100000Y200000D03*\n", ((1.0, 2.0),), 0),
+        ("%ABD10*%\n%ABD11*%\n"
+         "G04 a*G04 %ABD12*% b*G04 c*\n"
+         "X300000Y400000D03*\n%AB*%\n%AB*%\n"
+         "X100000Y200000D03*\n", ((1.0, 2.0),), 0),
+    ):
+        layer = via(body)
+        assert layer.via_points == vias, body
+        assert layer.unreconciled_counts == (
+            {"unclosed_macro_blocks": count} if count else {}
+        ), body
+    assert via(
+        "%ABD10*%\n%ABD11*%\nG04 a*G04 %ABD12*% b*"
+        "G04 c*\nX300000Y400000D03*\n%AB*%\n%AB*%\n"
+        "X100000Y200000D03*\n"
+    ).apertures == {
+        10: {"shape": "AB", "raw": ""},
+        11: {"shape": "AB", "raw": ""}}
+
+
 if __name__ == "__main__":
     _tests = [
         fn for name, fn in sorted(globals().items())
