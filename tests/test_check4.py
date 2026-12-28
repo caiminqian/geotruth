@@ -20,7 +20,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
 from geotruth.check4 import (
     check_production, load_pcb, DEFAULT_TOLERANCE_MM,
-    GerberLayer, _is_copper_source_layer, _map_copper_layer,
+    GerberLayer, _float, _is_copper_source_layer, _map_copper_layer,
 )
 from geotruth import cli
 from geotruth.report_html import normalize_level
@@ -5204,6 +5204,17 @@ def test_malformed_check4_component_id_counted_not_guessed():
     assert dirty["coverage"][key] == 2, dirty["coverage"]
     assert cli.check4(str(PRODUCTION), str(
         dirty_path))["coverage"][key] == 2
+
+
+def test_float_rejects_bool_and_overflow():
+    assert _float(True) == 0.0
+    assert _float(False) == 0.0
+    assert _float(10 ** 400) == 0.0
+    assert _float("inf") == 0.0
+    assert _float(float("nan")) == 0.0
+    assert _float("2.5") == 2.5
+    assert _float(None) == 0.0
+    assert _float(True, 1.5) == 1.5
 
 
 if __name__ == "__main__":
