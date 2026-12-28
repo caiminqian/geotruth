@@ -951,12 +951,19 @@ def _transform_angle(value: object,
     """
     if value is None:
         return 0.0
-    if (isinstance(value, bool) or not isinstance(value, (int, float))
-            or not math.isfinite(value)):
+    result: float | None = None
+    if not isinstance(value, bool) and isinstance(value, (int, float)):
+        try:
+            result = float(value)
+        except OverflowError:
+            # 超大 int（10**400）：math.isfinite/float 均溢出，
+            # 按畸形计数回退，不让未捕获溢出中断解析（Round RF）。
+            result = None
+    if result is None or not math.isfinite(result):
         if stats is not None:
             stats[key] = stats.get(key, 0) + 1
         return 0.0
-    return float(value)
+    return result
 
 
 def _pad_center(value: object,
@@ -2256,20 +2263,33 @@ def _section_after_comment(comment: str, current: str | None) -> str | None:
     return current
 
 
-def _decode_axis(raw: str, decimals: int) -> float:
+def _decode_axis(raw: str, decimals: int) -> float | None:
+    """解码 Gerber 轴值；超长数字串溢出为 inf 时返回 None。
+
+    调用方正则只放行数字/小数点，inf/nan/bool 字面量进不来，
+    但 ``float("9"*400 + ".0")`` 静默得 inf（Round RF 实测曾进
+    pad_strokes 几何）。非有限一律 None，由调用方沿用既有
+    降级（step-repeat 畸形、I/J 缺失退弦、坐标行不记录），
+    不猜 0 坐标。正常值不变。
+    """
     text = raw.strip()
     negative = text.startswith("-")
     if text[:1] in ("+", "-"):
         text = text[1:]
-    if "." in text:
-        value = float(text)
-    elif len(text) <= decimals:
-        value = int(text) / (10 ** decimals)
-    else:
-        value = (
-            float(text[:-decimals])
-            + int(text[-decimals:] or "0") / (10 ** decimals)
-        )
+    try:
+        if "." in text:
+            value = float(text)
+        elif len(text) <= decimals:
+            value = int(text) / (10 ** decimals)
+        else:
+            value = (
+                float(text[:-decimals])
+                + int(text[-decimals:] or "0") / (10 ** decimals)
+            )
+    except OverflowError:
+        return None
+    if not math.isfinite(value):
+        return None
     return -value if negative else value
 
 
@@ -2299,8 +2319,12 @@ def _parse_step_repeat_params(
     if repeats_x < 1 or repeats_y < 1:
         return None
     scale = 25.4 if units == "inch" else 1.0
-    step_i = _decode_axis(match.group(3), decimals) * scale
-    step_j = _decode_axis(match.group(4), decimals) * scale
+    decoded_i = _decode_axis(match.group(3), decimals)
+    decoded_j = _decode_axis(match.group(4), decimals)
+    if decoded_i is None or decoded_j is None:
+        return None
+    step_i = decoded_i * scale
+    step_j = decoded_j * scale
     if not (math.isfinite(step_i) and math.isfinite(step_j)):
         return None
     if repeats_x > 1 and step_i <= 0:
@@ -2840,9 +2864,9 @@ def parse_gerber(text: str, path: str) -> GerberLayer:
         for ij_match in re.finditer(
             r"([IJ])\s*([+-]?(?:\d+(?:\.\d*)?|\.\d+))", line
         ):
-            ij_values[ij_match.group(1)] = _decode_axis(
-                ij_match.group(2), decimals
-            )
+            ij_decoded = _decode_axis(ij_match.group(2), decimals)
+            if ij_decoded is not None:
+                ij_values[ij_match.group(1)] = ij_decoded
         operation_match = re.search(
             r"D0?([123])(?!\d)", line, re.IGNORECASE
         )
@@ -2959,9 +2983,15 @@ def parse_gerber(text: str, path: str) -> GerberLayer:
             previous = point
             current_points.append(point)
 
+        coordinate_invalid = False
         for match in re.finditer(r"([XY])\s*([+-]?(?:\d+(?:\.\d*)?|\.\d+))", line):
             axis = match.group(1)
             value = _decode_axis(match.group(2), decimals)
+            if value is None:
+                # 非有限坐标（超长数字串）：整行不记录、不更新
+                # 该轴 modal 状态，不猜坐标（Round RF）。
+                coordinate_invalid = True
+                continue
             if axis == "X":
                 coordinate_x = value
                 last_x = value
@@ -2974,7 +3004,9 @@ def parse_gerber(text: str, path: str) -> GerberLayer:
                 coordinate_y = None
         # Modal 坐标：单轴行省略的另一轴继承上一坐标值（Gerber 允许省略
         # 未变轴）；尚无上一值时无法补全，仍丢弃该行。
-        if coordinate_x is not None and last_y is not None:
+        if coordinate_invalid:
+            pass
+        elif coordinate_x is not None and last_y is not None:
             record_point((coordinate_x, last_y))
         elif coordinate_y is not None and last_x is not None:
             record_point((last_x, coordinate_y))
