@@ -5940,6 +5940,78 @@ def test_ru_check4_pad_via_center_skip_and_sr_pitch_bound():
         "%SRX2Y2I1000000001.0J1.0*%", 5, "mm") is None
 
 
+def test_rv_gerber_inch_full_geometry_scale():
+    # Round RV（step 93）：Gerber 英制全几何缩放。改前坐标/IJ
+    # 原始值进 mm 几何（小 25.4 倍），aperture/SR 步距已缩放，
+    # SR 展开 via 为未缩放基点+已缩放步距的混合值 (26.4, 3.0)；
+    # 坐标判界原始单位，5e7 inch（真值 1.27e9mm）放行。现坐标/
+    # IJ/SR 基点（即块内坐标）统一 ×25.4，判界换算后 mm 口径。
+    layer = parse_gerber(
+        "%FSLAX25Y25*%\n%MOIN*%\n%ADD10C,0.04*%\n"
+        "G04 Pad Start*\nD10*\n"
+        "X100000Y200000D02*\nX200000Y200000D01*\nG04 Pad End*\n"
+        "G04 Via Start*\nX300000Y100000D03*\nG04 Via End*\n"
+        "G04 Track Start*\nX0Y0D02*\n"
+        "G02X100000Y100000I100000J0D01*\nG04 Track End*\n"
+        "%SRX2Y1I1.0J0*%\n"
+        "G04 Via Start*\nX100000Y300000D03*\nG04 Via End*\n"
+        "%SR*%\nM02*\n",
+        "probe.gtl",
+    )
+    assert layer.units == "inch"
+    assert layer.pad_endpoints == [(25.4, 50.8), (50.8, 50.8)]
+    # via：基础 (76.2, 25.4)；SR 基点 (25.4, 76.2) + 步距
+    # 25.4mm 展开 (50.8, 76.2)，计数对账 expanded=1。
+    assert [(round(x, 6), round(y, 6)) for x, y in layer.via_points] == [
+        (76.2, 25.4), (25.4, 76.2), (50.8, 76.2)]
+    assert layer.step_repeat_expanded_via_point_count == 1
+    assert layer.step_repeat_pitches_mm == ((25.4, 0.0),)
+    assert layer.track_segments == (((0.0, 0.0), (25.4, 25.4)),)
+    drawn = layer.drawn_track_segments
+    assert len(drawn) == 1 and drawn[0].center_offset == (25.4, 0.0)
+    # 弧 bbox 采样随 IJ/坐标缩放（半径 25.4mm，隆起至 y≈25.4）。
+    assert layer.arc_bbox_points
+    assert abs(max(y for _, y in layer.arc_bbox_points) - 25.4) < 0.1
+    # aperture 既有缩放不变：0.04 inch = 1.016mm。
+    assert _aperture_size_mm(layer, 10) == ((1.016, 1.016), "")
+    # modal 单轴继承 mm 值：X 省略继承 25.4，Y=1 inch=25.4。
+    layer = parse_gerber(
+        "%FSLAX25Y25*%\n%MOIN*%\nG04 Via Start*\n"
+        "X100000Y200000D03*\nY100000D03*\nG04 Via End*\nM02*\n",
+        "modal.gtl",
+    )
+    assert layer.via_points == ((25.4, 50.8), (25.4, 25.4))
+    # 判界换算后 mm：5e7 inch=1.27e9mm 与 4e7 inch=1.016e9mm
+    # 整行不记录，39370078.74015 inch≈1e9mm 含界保留。
+    layer = parse_gerber(
+        "%FSLAX25Y25*%\n%MOIN*%\nG04 Via Start*\n"
+        "X5000000000000Y0D03*\nX3937007874015Y0D03*\n"
+        "X4000000000000Y0D03*\nG04 Via End*\nM02*\n",
+        "big.gtl",
+    )
+    assert len(layer.via_points) == 1
+    assert abs(layer.via_points[0][0] - 1e9) < 0.01
+    # IJ 超界（5e7 inch）缺失退弦：center_offset None 不猜。
+    layer = parse_gerber(
+        "%FSLAX25Y25*%\n%MOIN*%\nG04 Track Start*\nX0Y0D02*\n"
+        "G02X100000Y100000I5000000000000J0D01*\nG04 Track End*\nM02*\n",
+        "arc.gtl",
+    )
+    assert layer.drawn_track_segments[0].center_offset is None
+    # 公制口径不变：坐标原样、含界 1e9 合法、超界不记录。
+    layer = parse_gerber(
+        "%FSLAX25Y25*%\n%MOMM*%\nG04 Via Start*\n"
+        "X100000Y200000D03*\nX100000000000000Y0D03*\n"
+        "X100000000100000Y0D03*\nG04 Via End*\nM02*\n",
+        "mm.gtl",
+    )
+    assert layer.via_points == ((1.0, 2.0), (1e9, 0.0))
+    # _decode_axis scale 直调：默认 1.0 不变，英制缩放后判界。
+    assert _decode_axis("100000", 5) == 1.0
+    assert _decode_axis("100000", 5, 25.4) == 25.4
+    assert _decode_axis("5000000000000", 5, 25.4) is None
+
+
 if __name__ == "__main__":
     _tests = [
         fn for name, fn in sorted(globals().items())
