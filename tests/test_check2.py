@@ -5269,6 +5269,160 @@ def test_malformed_check2_pcb_pad_net_counted_not_guessed():
     assert dirty["coverage"][link_key] == 1, dirty["coverage"]
 
 
+def test_malformed_check2_padnet_link_segments_counted_not_guessed():
+    # Round QN：PAD_NET head-id 三段（元件段/号段/焊盘段）只认
+    # 字符串原样（不 strip，焊盘段沿用既有 strip 真值门）；
+    # None 为未设不计数回退 ""；在场非字符串按段独立计数、
+    # 不猜值、不伪造 join 键。
+    pkey = "malformed_check2_padnet_pad_id_inputs"
+    ckey = "malformed_check2_padnet_component_id_inputs"
+    nkey = "malformed_check2_padnet_number_inputs"
+    netkey = "malformed_check2_padnet_pad_net_inputs"
+    miss = object()
+
+    def link_record(parts, pad_net="NET1", head_id=miss):
+        head = {"type": "PAD_NET"}
+        head["id"] = json.dumps(parts) if head_id is miss else head_id
+        return _join(head, {"padNet": pad_net})
+
+    def build(comp="c1", pad="p1", seg1=miss, seg2=miss, seg3=miss,
+              pad_net="NET1", attach=True, extra=()):
+        parts = ["PAD_NET",
+                 "c1" if seg1 is miss else seg1,
+                 "1" if seg2 is miss else seg2,
+                 "p1" if seg3 is miss else seg3]
+        lines = []
+        if attach:
+            lines += [
+                _join({"type": "COMPONENT", "id": comp}, {"x": 0, "y": 0}),
+                _join({"type": "ATTR", "id": "a"},
+                      {"parentId": comp, "key": "Designator",
+                       "value": "R1"}),
+                _join({"type": "PAD", "id": pad},
+                      {"num": "1", "centerX": 0, "centerY": 0}),
+            ]
+        lines += [link_record(parts, pad_net)] + list(extra)
+        stats = {"malformed_rotation_inputs": 0,
+                 "malformed_mirror_inputs": 0}
+        comps = _load_pcb_components(_write_tmp(lines, ".epcb2"), stats)
+        summary = [(c.component_id, c.designator,
+                    sorted((k, v.number, v.net)
+                           for k, v in c.pads.items()))
+                   for c in comps]
+        return summary, {k: v for k, v in stats.items() if v}
+
+    joined = [("c1", "R1", [("p1", "1", "NET1")])]
+    no_pad = [("c1", "R1", [])]
+
+    # 干净合成基线与真夹具零畸形均无键。
+    assert build() == (joined, {})
+    clean = check_pin_mapping(SCHEMATIC, PCB, references=[])
+    assert pkey not in clean["coverage"], clean["coverage"]
+    assert ckey not in clean["coverage"], clean["coverage"]
+    assert nkey not in clean["coverage"], clean["coverage"]
+
+    # 合法字符串逐字保留（焊盘段键不 strip）：带空白可匹配同字面。
+    assert build(comp=" c1 ", seg1=" c1 ") == \
+        ([(" c1 ", "R1", [("p1", "1", "NET1")])], {})
+    assert build(pad=" p1 ", seg3=" p1 ") == \
+        ([("c1", "R1", [(" p1 ", "1", "NET1")])], {})
+    assert build(seg3=" ") == (no_pad, {})
+    assert build(seg3="") == (no_pad, {})
+
+    # None 各段为未设、不计数：元件段 "" 不匹配、号段 "" 仍挂、
+    # 焊盘段 "" 被 strip 空门丢弃整条链接。
+    assert build(seg1=None) == (no_pad, {})
+    assert build(seg2=None) == (joined, {})
+    assert build(seg3=None) == (no_pad, {})
+
+    # 焊盘段畸形：计 pkey 一次、回退 "" 丢弃整条链接，
+    # 同记录元件段/号段/padNet 不再读不计数（不双计）。
+    for bad in (123, 0, False, True, [], {}, 1.5):
+        assert build(seg3=bad) == (no_pad, {pkey: 1}), bad
+        assert build(seg3=bad, seg1=123, seg2=0, pad_net=123) == \
+            (no_pad, {pkey: 1}), bad
+    # 字面量劫持拆除：非字符串焊盘段不再命中合法同字面 PAD id。
+    for bad, literal in ((123, "123"), (True, "True"), ([], "[]"),
+                         (["p1"], "['p1']")):
+        assert build(pad=literal, seg3=bad) == \
+            (no_pad, {pkey: 1}), bad
+
+    # 元件段畸形：计 ckey 一次、回退 "" 不挂任何元件；
+    # 不再命中合法同字面 COMPONENT id；号段/padNet 照读不遮蔽。
+    for bad in (123, 0, False, True, [], {}, 1.5):
+        assert build(seg1=bad) == (no_pad, {ckey: 1}), bad
+    for bad, literal in ((123, "123"), (True, "True"), ([], "[]")):
+        assert build(comp=literal, seg1=bad) == \
+            ([(literal, "R1", [])], {ckey: 1}), bad
+
+    # 号段畸形：计 nkey 一次、链接仍按合法焊盘/元件挂上，
+    # 不因号段畸形丢链接，也不伪造号段。
+    for bad in (0, 1, False, True, [], {}, 1.5):
+        assert build(seg2=bad) == (joined, {nkey: 1}), bad
+
+    # 三段独立判定：焊盘段合法非空时其余各段可同记录各计一次。
+    assert build(seg1=123, seg2=0) == \
+        (no_pad, {ckey: 1, nkey: 1})
+    assert build(seg1=123, seg2=0, pad_net=123) == \
+        (no_pad, {ckey: 1, nkey: 1, netkey: 1})
+
+    # 同焊盘段键后写覆盖：合法链接后至的畸形焊盘段记录不覆盖、
+    # 单独计数；畸形元件段先写已取用仍计数，合法后写覆盖网络。
+    assert build(extra=[link_record(["PAD_NET", "c1", "1", 123])]) == \
+        (joined, {pkey: 1})
+    assert build(extra=[link_record(["PAD_NET", "c1", "1", "p1"],
+                                   pad_net="NET2")]) == \
+        ([("c1", "R1", [("p1", "1", "NET2")])], {})
+    assert build(extra=[
+        link_record(["PAD_NET", 123, "1", "p1"], pad_net="BADNET"),
+        link_record(["PAD_NET", "c1", "1", "p1"], pad_net="NET2"),
+    ]) == ([("c1", "R1", [("p1", "1", "NET2")])], {ckey: 1})
+
+    # 结构门先行跳过不计数：head id 非字符串/不以 [ 开头/
+    # JSON 失败/非 list/段数 < 4；畸形 padNet 亦不读。
+    for hid in (123, None, ["PAD_NET", 123, 0, []], "PAD_NET",
+                "not-json", "[bad", '{"a":1}'):
+        stats = {}
+        p = _write_tmp([link_record([], pad_net=123, head_id=hid)],
+                       ".epcb2")
+        assert _load_pcb_components(p, stats) == [] and \
+            {k: v for k, v in stats.items() if v} == {}, hid
+    for short in (["PAD_NET"], ["PAD_NET", "c1"],
+                  ["PAD_NET", "c1", "1"]):
+        stats = {}
+        p = _write_tmp([link_record(short, pad_net=123)], ".epcb2")
+        assert _load_pcb_components(p, stats) == [] and \
+            {k: v for k, v in stats.items() if v} == {}, short
+
+    # 孤儿链接（元件/焊盘不存在）在摄入读点照常计数：
+    # 焊盘段畸形只计 pkey；焊盘段合法时元件段与号段各计一次。
+    stats = {}
+    p = _write_tmp([link_record(["PAD_NET", 123, 0, 123])], ".epcb2")
+    assert _load_pcb_components(p, stats) == []
+    assert {k: v for k, v in stats.items() if v} == {pkey: 1}
+    stats = {}
+    p = _write_tmp([link_record(["PAD_NET", 123, 0, "p1"])], ".epcb2")
+    assert _load_pcb_components(p, stats) == []
+    assert {k: v for k, v in stats.items() if v} == \
+        {ckey: 1, nkey: 1}
+
+    # cli check2 直通 coverage：动态键非零才出现。
+    dirty = check_pin_mapping(
+        SCHEMATIC,
+        _write_tmp([link_record(["PAD_NET", 123, 0, "p1"])], ".epcb2"),
+        references=[])
+    assert dirty["coverage"][ckey] == 1, dirty["coverage"]
+    assert dirty["coverage"][nkey] == 1, dirty["coverage"]
+    assert pkey not in dirty["coverage"], dirty["coverage"]
+    dirty = check_pin_mapping(
+        SCHEMATIC,
+        _write_tmp([link_record(["PAD_NET", "c1", "1", 123])], ".epcb2"),
+        references=[])
+    assert dirty["coverage"][pkey] == 1, dirty["coverage"]
+    assert ckey not in dirty["coverage"] and \
+        nkey not in dirty["coverage"], dirty["coverage"]
+
+
 if __name__ == "__main__":
     test_baseline_is_handoff_clean()
     test_duplicate_designator_is_reported_not_silently_skipped()
@@ -5311,4 +5465,5 @@ if __name__ == "__main__":
     test_malformed_check2_pin_name_counted_not_guessed()
     test_malformed_check2_device_name_counted_not_guessed()
     test_malformed_check2_pcb_pad_net_counted_not_guessed()
-    print("41 check2 tests passed")
+    test_malformed_check2_padnet_link_segments_counted_not_guessed()
+    print("42 check2 tests passed")
