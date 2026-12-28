@@ -162,47 +162,300 @@ class _Segment:
     b: Point
 
 
+def _attr_parent_id(value: object,
+                    stats: dict[str, int] | None = None) -> str:
+    """ATTR body ``parentId`` 严格判定（Round QO）。
+
+    返回值是 ``attrs`` 的元件 head id 键，与 COMPONENT head id
+    （``_component_head_id``）join。此前 ``str(pid)`` 静默强制：
+    真值畸形 ``123`` 变 ``"123"``，可命中合法字符串 head id
+    ``"123"`` 的元件、伪造源文件未写为字符串的 ATTR→元件 join；
+    ``["c1"]`` 变 ``"['c1']"`` 等永不命中的形态静默丢标签；
+    假值畸形 ``0``/``False``/``[]`` 经既有真值门与缺失/``None``
+    同被跳过、无披露。现与 QN/QM 同口径：只认字符串原样返回
+    （不 strip，``" c1 "`` 与今日一致）；合法空串 ``""`` 为空
+    父键、门控关闭、不计数；缺失/``None`` 视为未设、返回 ``""``
+    不计数；在场但非字符串（含 ``0``/``False``/``[]``）逐 ATTR
+    记录计数 ``malformed_check1_attr_parent_id_inputs`` 并回退
+    ``""``，不猜父键、不按强制结果成链。回退 ``""`` 关闭同记录
+    写入，畸形记录不覆盖既有合法标签。
+    """
+    if isinstance(value, str):
+        return value
+    if value is None:
+        return ""
+    if stats is not None:
+        stats["malformed_check1_attr_parent_id_inputs"] = \
+            stats.get("malformed_check1_attr_parent_id_inputs", 0) + 1
+    return ""
+
+
+def _attr_key(value: object,
+              stats: dict[str, int] | None = None) -> str:
+    """ATTR body ``key`` 严格判定（Round QO）。
+
+    返回值是 ``attrs[parentId]`` 的键，随后由实例化处按
+    ``"Designator"`` / ``"Global Net Name"`` 读取。此前
+    ``str(b["key"])`` 静默强制：真值畸形 ``123`` 变 ``"123"``，
+    能命中同名字面键或永不命中并静默丢标签；假值畸形
+    ``0``/``False``/``[]`` 经既有真值门与缺失/``None`` 同跳过。
+    现与 QN 同口径：只认字符串原样返回（不 strip）；合法空串
+    ``""`` 门控关闭、不计数；缺失/``None`` 未设返回 ``""``
+    不计数；在场非字符串（含 ``0``/``False``/``[]``）逐 ATTR
+    记录计数 ``malformed_check1_attr_key_inputs`` 并回退 ``""``。
+    ``parentId`` 先读、``key`` 独立读取（parent 缺失/畸形时
+    畸形 key 仍计数，同 QN 的 check3 ATTR 读序）；回退 ``""``
+    使同记录不写入、不覆盖既有合法标签。
+    """
+    if isinstance(value, str):
+        return value
+    if value is None:
+        return ""
+    if stats is not None:
+        stats["malformed_check1_attr_key_inputs"] = \
+            stats.get("malformed_check1_attr_key_inputs", 0) + 1
+    return ""
+
+
+def _pin_part_id(value: object,
+                 stats: dict[str, int] | None = None) -> str:
+    """PIN body ``partId`` 严格判定（Round QO）。
+
+    返回值是 ``pin_templates`` 的键，与 COMPONENT ``part_id``
+    （``_component_part_id``）join。此前 ``str(b["partId"])``
+    静默强制：真值畸形 ``123`` 变 ``"123"``，可命中合法字符串
+    ``partId="123"`` 的元件、把引脚模板伪造挂到别的器件上；
+    假值畸形经既有真值门跳过无披露。现只认字符串原样返回
+    （不 strip）；合法空串 ``""`` 门控关闭、不计数；缺失/
+    ``None`` 未设返回 ``""`` 不计数；在场非字符串（含
+    ``0``/``False``/``[]``）逐 PIN 记录计数
+    ``malformed_check1_pin_part_id_inputs`` 并回退 ``""``，不猜
+    partId、不建模板。本字段仅在既有 x/y 存在门通过后读取
+    （x 或 y 缺失的 PIN 不读 partId、不计数）。
+    """
+    if isinstance(value, str):
+        return value
+    if value is None:
+        return ""
+    if stats is not None:
+        stats["malformed_check1_pin_part_id_inputs"] = \
+            stats.get("malformed_check1_pin_part_id_inputs", 0) + 1
+    return ""
+
+
+def _component_head_id(value: object,
+                       stats: dict[str, int] | None = None) -> str:
+    """COMPONENT head ``id`` 严格判定（Round QO）。
+
+    返回值是 ``attrs`` 查表键，与 ATTR ``parentId`` join。此前
+    ``str(rec.head.get("id", ""))`` 静默强制：真值畸形 ``123``
+    变 ``"123"``，可命中合法字符串 ``parentId="123"`` 的 ATTR、
+    伪造标签；缺失/``None`` 此处 ``None`` 曾变 ``"None"``，
+    可命中 ``parentId`` 字符串 ``"None"``。现只认字符串原样
+    返回；缺失/``None`` 未设返回 ``""`` 不计数；在场非字符串
+    （含 ``0``/``False``/``[]``）逐 COMPONENT 记录计数
+    ``malformed_check1_component_head_id_inputs`` 并回退 ``""``。
+    仅在既有 x/y 与合法非空 partId 门通过后读取（被跳过的
+    COMPONENT 不读 head id、不计数）。
+    """
+    if isinstance(value, str):
+        return value
+    if value is None:
+        return ""
+    if stats is not None:
+        stats["malformed_check1_component_head_id_inputs"] = \
+            stats.get("malformed_check1_component_head_id_inputs", 0) + 1
+    return ""
+
+
+def _component_part_id(value: object,
+                       stats: dict[str, int] | None = None) -> str:
+    """COMPONENT body ``partId`` 严格判定（Round QO）。
+
+    返回值存入实例 ``part_id``，与 PIN ``partId`` 模板 join。
+    此前读取两次且均 ``str()`` 强制（门控处真值、实例化处
+    ``str(b["partId"])``）：真值畸形可命中合法字符串 partId
+    的 PIN 模板、伪造引脚几何，假值畸形经门控跳过无披露。
+    现只认字符串原样返回（不 strip）；合法空串 ``""`` 门控
+    关闭、不计数；缺失/``None`` 未设返回 ``""`` 不计数；在场
+    非字符串（含 ``0``/``False``/``[]``）逐 COMPONENT 记录
+    计数一次 ``malformed_check1_component_part_id_inputs`` 并
+    回退 ``""``（同一严格值存入实例，不在实例化处重复读/计）。
+    仅在既有 x/y 存在门通过后读取。
+    """
+    if isinstance(value, str):
+        return value
+    if value is None:
+        return ""
+    if stats is not None:
+        stats["malformed_check1_component_part_id_inputs"] = \
+            stats.get("malformed_check1_component_part_id_inputs", 0) + 1
+    return ""
+
+
+def _line_group(value: object,
+                stats: dict[str, int] | None = None) -> str:
+    """LINE body ``lineGroup`` 严格判定（Round QO）。
+
+    返回值是线段 ``wire_id``（仅用于 FLOATING_WIRE/近失 detail
+    标示，不参与连通性 join）。此前 ``str(b.get("lineGroup",""))``
+    静默强制：``123`` 变 ``"123"``、``None`` 变 ``"None"``，
+    标签失真无披露。现只认字符串原样返回；缺失/``None`` 未设
+    返回 ``""`` 不计数；在场非字符串（含 ``0``/``False``/``[]``）
+    逐 LINE 记录计数 ``malformed_check1_line_group_inputs`` 并
+    回退 ``""``（与未设同形，不猜组名）。每条 LINE 均读取，
+    线段几何仍按原样加入。
+    """
+    if isinstance(value, str):
+        return value
+    if value is None:
+        return ""
+    if stats is not None:
+        stats["malformed_check1_line_group_inputs"] = \
+            stats.get("malformed_check1_line_group_inputs", 0) + 1
+    return ""
+
+
+def _line_endpoint_coordinate(value: object) -> float | None:
+    """LINE 端点坐标严格判定（Round QT，与 check2 Round QS 同口径）。
+
+    合法：有限 JSON 数字（int/float，排除 bool）与可 ``float()``
+    解析为有限数的字符串（数字字符串为既有合法接受行为，保持不变）。
+    缺失/``None``/bool/list/dict/非数字串/NaN/inf/溢出大整数返回
+    ``None``，由 LINE 分支整条跳过并计数一次
+    ``malformed_check1_line_endpoint_inputs``。
+    """
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, (int, float)):
+        try:
+            number = float(value)
+        except OverflowError:
+            return None
+    elif isinstance(value, str):
+        try:
+            number = float(value)
+        except ValueError:
+            return None
+    else:
+        return None
+    if not math.isfinite(number):
+        return None
+    return number
+
+
+def _designator(value: object,
+                stats: dict[str, int] | None = None) -> str | None:
+    """ATTR ``Designator`` 标签值严格判定（Round QO）。
+
+    在实例化时逐实例读取合并后的 ``attrs`` 值。此前
+    ``str(a["Designator"]) if a.get("Designator") else None``：
+    真值畸形 ``123`` 变 ``"123"``、``["R1"]`` 变 ``"['R1']"``，
+    伪造位号并进入 finding message/detail；假值畸形经既有
+    真值门落 None、无披露。现只认字符串原样返回（不 strip；
+    合法空串沿既有真值门落 ``None`` 不计数）；缺失/``None``
+    未设落 ``None`` 不计数；在场非字符串（含 ``0``/``False``/
+    ``[]``）逐实例读取计数 ``malformed_check1_designator_inputs``
+    并回退 ``None``，不猜位号。回退 ``None`` 与未设同义：
+    该实例不再作为器件引脚报 PIN_UNCONNECTED（拆除伪造标签
+    的已披露代价）。重复 ATTR 后写覆盖语义不变。
+    """
+    if value is None:
+        return None
+    if isinstance(value, str):
+        return value or None
+    if stats is not None:
+        stats["malformed_check1_designator_inputs"] = \
+            stats.get("malformed_check1_designator_inputs", 0) + 1
+    return None
+
+
+def _global_net_name(value: object,
+                     stats: dict[str, int] | None = None) -> str | None:
+    """ATTR ``Global Net Name`` 标签值严格判定（Round QO）。
+
+    在实例化时逐实例读取合并后的 ``attrs`` 值；非空返回值使
+    实例成为网络标号。此前 ``str(...) if a.get(...) else None``：
+    真值畸形 ``123`` 变 ``"123"``、``["GND"]`` 变 ``"['GND']"``，
+    伪造网络标号与 NET_FLAG_UNATTACHED/SAME_NET_DISCONNECTED_
+    ISLANDS 发现；假值畸形经既有真值门落 None、无披露。现只
+    认字符串原样返回（不 strip；合法空串沿既有真值门落
+    ``None`` 不计数）；缺失/``None`` 未设落 ``None`` 不计数；
+    在场非字符串（含 ``0``/``False``/``[]``）逐实例读取计数
+    ``malformed_check1_global_net_name_inputs`` 并回退
+    ``None``，不猜网络名。回退 ``None`` 与未设同义：畸形记录
+    不再成为网络标号，既不伪造也不保留标号。重复 ATTR 后写
+    覆盖语义不变。
+    """
+    if value is None:
+        return None
+    if isinstance(value, str):
+        return value or None
+    if stats is not None:
+        stats["malformed_check1_global_net_name_inputs"] = \
+            stats.get("malformed_check1_global_net_name_inputs", 0) + 1
+    return None
+
+
 def _load(path: str | Path,
           stats: dict[str, int] | None = None
           ) -> tuple[list[_Instance], list[_Segment],
                      dict[str, list[Point]]]:
     attrs: dict[str, dict[str, object]] = {}
     pin_templates: dict[str, list[Point]] = {}
-    raw_components: list[tuple[str, dict]] = []
+    raw_components: list[tuple[str, str, dict]] = []
     segments: list[_Segment] = []
     for rec in iter_records(path):
         b = rec.body
         if rec.type == "ATTR":
-            pid = b.get("parentId")
-            if pid and b.get("key") and b.get("value") is not None:
-                attrs.setdefault(str(pid), {})[str(b["key"])] = b["value"]
+            pid = _attr_parent_id(b.get("parentId"), stats)
+            key = _attr_key(b.get("key"), stats)
+            if pid and key and b.get("value") is not None:
+                attrs.setdefault(pid, {})[key] = b["value"]
         elif rec.type == "PIN":
-            if "x" in b and "y" in b and b.get("partId"):
-                pin_templates.setdefault(str(b["partId"]), []).append(
-                    (float(b["x"]), float(b["y"])))
+            if "x" in b and "y" in b:
+                part_id = _pin_part_id(b.get("partId"), stats)
+                if part_id:
+                    pin_templates.setdefault(part_id, []).append(
+                        (float(b["x"]), float(b["y"])))
         elif rec.type == "COMPONENT":
             # ATTR 与 COMPONENT 在文件中的先后不保证，实例化推迟到读完后
-            if "x" in b and "y" in b and b.get("partId"):
-                raw_components.append((str(rec.head.get("id", "")), b))
+            if "x" in b and "y" in b:
+                part_id = _component_part_id(b.get("partId"), stats)
+                if part_id:
+                    head_id = _component_head_id(
+                        rec.head.get("id"), stats)
+                    raw_components.append((head_id, part_id, b))
         elif rec.type == "LINE":
+            wire_id = _line_group(b.get("lineGroup"), stats)
+            start_x = _line_endpoint_coordinate(b.get("startX"))
+            start_y = _line_endpoint_coordinate(b.get("startY"))
+            end_x = _line_endpoint_coordinate(b.get("endX"))
+            end_y = _line_endpoint_coordinate(b.get("endY"))
+            if (start_x is None or start_y is None
+                    or end_x is None or end_y is None):
+                if stats is not None:
+                    stats["malformed_check1_line_endpoint_inputs"] = \
+                        stats.get(
+                            "malformed_check1_line_endpoint_inputs", 0) + 1
+                continue
             segments.append(_Segment(
-                wire_id=str(b.get("lineGroup", "")),
-                a=(float(b["startX"]), float(b["startY"])),
-                b=(float(b["endX"]), float(b["endY"])),
+                wire_id=wire_id,
+                a=(start_x, start_y),
+                b=(end_x, end_y),
             ))
     instances: list[_Instance] = []
-    for inst_id, b in raw_components:
+    for inst_id, part_id, b in raw_components:
         a = attrs.get(inst_id, {})
         instances.append(_Instance(
             inst_id=inst_id,
-            part_id=str(b["partId"]),
+            part_id=part_id,
             x=float(b["x"]), y=float(b["y"]),
             rotation=_transform_angle(b.get("rotation", 0.0), stats),
             mirror=_transform_mirror(b.get("isMirror", False), stats),
-            designator=(str(a["Designator"])
-                        if a.get("Designator") else None),
-            net_name=(str(a["Global Net Name"])
-                      if a.get("Global Net Name") else None),
+            designator=_designator(a.get("Designator"), stats),
+            net_name=_global_net_name(
+                a.get("Global Net Name"), stats),
         ))
     return instances, segments, pin_templates
 
