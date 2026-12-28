@@ -581,6 +581,66 @@ def test_qy_board_numeric_inputs_counted_not_guessed():
         assert bad_result.get(width_key) == 1, bad_result.keys()
 
 
+def test_ra_layer_head_id_strict_finite_and_counted():
+    # Round RA：LAYER head id JSON 列表末位解析与 QY 严格有限判定同口径。
+    # 有限 int/float/数字字符串接受（int(float()) 取整）；bool/缺失/None/
+    # 非数字串/NaN/inf/溢出大整数一律拒绝并并入既有层号畸形计数，不抛错。
+    layer_key = "malformed_report_layer_id_inputs"
+    doc = ({"type": "DOCHEAD"}, {"docType": "PCB"})
+
+    def collect(head_id_marker, body=None):
+        if body is None:
+            body = {"layerName": "Head"}
+        head = {"type": "LAYER"}
+        if head_id_marker is not _MISSING:
+            head["id"] = head_id_marker
+        with _tempdir() as tmp:
+            path = _write_board_records(tmp, [doc, (head, body)])
+            st = {}
+            board = collect_board(path, elements=[], stats=st)
+            return board, st
+
+    _MISSING = object()
+
+    # 合法 head id：有限数字与数字字符串，取整口径 int(float()) 保持。
+    for marker, expected in [
+        ("[10]", 10), ("[4.9]", 4), ('["5.5"]', 5), ("[-3]", -3),
+    ]:
+        board, st = collect(marker)
+        assert board["layer_names"] == {expected: "Head"}, (marker, board)
+        assert st == {}, (marker, st)
+
+    # 畸形 head id：逐条拒绝、不抛错、层跳过、并入既有计数键。
+    bad_markers = [
+        "[true]", "[false]", "[null]", '["abc"]', "[NaN]",
+        "[Infinity]", "[-Infinity]", '["inf"]', '["-inf"]',
+        "[1" + "0" * 400 + "]",
+        "[1e999]", "", "[", "[]", "[1, null]",
+    ]
+    for marker in bad_markers:
+        board, st = collect(marker)
+        assert board["layer_names"] == {}, (marker[:30], board["layer_names"])
+        assert st == {layer_key: 1}, (marker[:30], st)
+
+    # 缺失 head id（无 id 键）同样计入既有计数键。
+    board, st = collect(_MISSING)
+    assert board["layer_names"] == {} and st == {layer_key: 1}, st
+
+    # head 畸形但 body layerId 合法：回退 body，不计数。
+    board, st = collect("[Infinity]", {"layerId": 7, "layerName": "Fallback"})
+    assert board["layer_names"] == {7: "Fallback"} and st == {}, (board, st)
+
+    # build_report 管线：head 畸形计入既有键，不新增键。
+    with _tempdir() as tmp:
+        path = _write_board_records(tmp, [
+            doc,
+            ({"type": "LAYER", "id": "[1" + "0" * 400 + "]"}, {"layerName": "Huge"}),
+            ({"type": "LAYER", "id": '["inf"]'}, {"layerName": "Inf"}),
+            ({"type": "LAYER", "id": "[true]"}, {"layerName": "Bool"}),
+        ])
+        result, _ = build_report(path)
+    assert result.get(layer_key) == 3, result.keys()
+
 if __name__ == "__main__":
     import traceback
 
