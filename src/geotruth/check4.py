@@ -2277,7 +2277,11 @@ def _decode_axis(raw: str, decimals: int) -> float | None:
     if text[:1] in ("+", "-"):
         text = text[1:]
     try:
-        if "." in text:
+        if "." in text or decimals == 0:
+            # decimals==0（%FSLAX40Y40*%）时 text[:-0] 为空串，
+            # float("") 裸抛 ValueError（Round RJ 实测）：零小数
+            # 位即整数单位，直接 float(text)，超长串溢出 inf
+            # 由下方有限守卫降级 None。
             value = float(text)
         elif len(text) <= decimals:
             value = int(text) / (10 ** decimals)
@@ -2286,7 +2290,7 @@ def _decode_axis(raw: str, decimals: int) -> float | None:
                 float(text[:-decimals])
                 + int(text[-decimals:] or "0") / (10 ** decimals)
             )
-    except OverflowError:
+    except (OverflowError, ValueError):
         return None
     if not math.isfinite(value):
         return None
@@ -2911,7 +2915,17 @@ def parse_gerber(text: str, path: str) -> GerberLayer:
             previous = None
 
         for match in re.finditer(r"D(\d+)", line):
-            value = int(match.group(1))
+            try:
+                value = int(match.group(1))
+            except ValueError:
+                # 超长 D 码编号 int() 抛 ValueError（int 字符串
+                # 转换上限，Round RJ）：仿钻孔超长工具选用
+                # （Round RG）置 None 走 missing_aperture 既有
+                # 降级，不保留旧光圈误归因、不中断整批解析。
+                if current_section == "pad" and current_points:
+                    flush_stroke()
+                current_aperture = None
+                break
             if value >= 4:
                 if current_section == "pad" and current_points and current_aperture != value:
                     flush_stroke()
