@@ -2314,8 +2314,13 @@ def _parse_step_repeat_params(
     match = _STEP_REPEAT_RE.match(line)
     if match is None:
         return None
-    repeats_x = int(match.group(1))
-    repeats_y = int(match.group(2))
+    try:
+        repeats_x = int(match.group(1))
+        repeats_y = int(match.group(2))
+    except ValueError:
+        # 超长重复数 int() 抛 ValueError（int 字符串转换上限，
+        # Round RH）：畸形降级 None，不中断整批解析。
+        return None
     if repeats_x < 1 or repeats_y < 1:
         return None
     scale = 25.4 if units == "inch" else 1.0
@@ -2587,25 +2592,46 @@ def parse_gerber(text: str, path: str) -> GerberLayer:
                             step_repeat_expansion_downgraded_block_count += 1
                             step_repeat_track_suppression_required = True
                         else:
-                            for repeat_x in range(repeats_x):
+                            # 空块无可展开对象时不进网格循环：超大
+                            # 重复数（未超 int 上限）否则空转死循环
+                            # 中断整批（Round RH）；实例/pitch 入账
+                            # 与未展开披露口径不变。
+                            for repeat_x in range(
+                                repeats_x if base_objects else 0
+                            ):
                                 for repeat_y in range(repeats_y):
                                     if repeat_x == 0 and repeat_y == 0:
                                         continue
                                     offset_x = repeat_x * step_i
                                     offset_y = repeat_y * step_j
+                                    # 有限基点/步距展开仍可溢出 inf
+                                    # （1e308+1e308，Round RH）：非有限
+                                    # 展开端点/via 点整点不记录，不猜
+                                    # 坐标（同 RF/RG 口径），计数随
+                                    # 实际入账点数。
                                     step_repeat_expanded_endpoints.extend(
-                                        (
-                                            point[0] + offset_x,
-                                            point[1] + offset_y,
+                                        point
+                                        for point in (
+                                            (
+                                                base[0] + offset_x,
+                                                base[1] + offset_y,
+                                            )
+                                            for base in base_endpoints
                                         )
-                                        for point in base_endpoints
+                                        if math.isfinite(point[0])
+                                        and math.isfinite(point[1])
                                     )
                                     expanded_via = [
-                                        (
-                                            point[0] + offset_x,
-                                            point[1] + offset_y,
+                                        point
+                                        for point in (
+                                            (
+                                                base[0] + offset_x,
+                                                base[1] + offset_y,
+                                            )
+                                            for base in base_via_points
                                         )
-                                        for point in base_via_points
+                                        if math.isfinite(point[0])
+                                        and math.isfinite(point[1])
                                     ]
                                     via_points.extend(expanded_via)
                                     step_repeat_expanded_via_point_count += (
@@ -5689,7 +5715,9 @@ def check_production(
         raise FileNotFoundError(production_path)
     try:
         tolerance = float(tolerance_mm)
-    except (TypeError, ValueError) as exc:
+    except (TypeError, ValueError, OverflowError) as exc:
+        # 超大 int（10**400）float() 抛 OverflowError（Round RH），
+        # 与其他非数字入参同走既有 ValueError，不裸抛中断调用方。
         raise ValueError("tolerance_mm 必须是数字") from exc
     if not math.isfinite(tolerance) or tolerance < 0:
         raise ValueError("tolerance_mm 必须是非负有限数")
@@ -5828,13 +5856,25 @@ def check_production(
         raw_positions = pnp_info.get("positions_mm", {})
         if isinstance(raw_positions, dict):
             for designator, value in raw_positions.items():
+                # 生产方 _parse_length_mm 已守卫有限值；入账处再严
+                # 判（Round RH）：bool（int 子类）/数值字符串不认，
+                # inf/nan 不入账（nan 否则 deviation 比较恒假、掩盖
+                # 缺失），超大 int float() OverflowError 不中断整批。
+                # 未入账者沿用既有 PICKPLACE_DEVICE_MISSING 降级。
                 if (
                     isinstance(value, (list, tuple))
                     and len(value) >= 2
-                    and isinstance(value[0], (int, float))
-                    and isinstance(value[1], (int, float))
+                    and type(value[0]) in (int, float)
+                    and type(value[1]) in (int, float)
                 ):
-                    pnp_positions[designator] = (float(value[0]), float(value[1]))
+                    try:
+                        position = (float(value[0]), float(value[1]))
+                    except OverflowError:
+                        continue
+                    if math.isfinite(position[0]) and math.isfinite(
+                        position[1]
+                    ):
+                        pnp_positions[designator] = position
         for designator in sorted(source_ids - set(pnp_positions)):
             _append_finding(
                 findings,
