@@ -23,7 +23,7 @@ from geotruth.check4 import (
     GerberLayer, _float, _is_copper_source_layer, _map_copper_layer,
     _parse_length_mm, _parse_source_pour_ring, _parse_source_arc_pour_probe,
     _is_number, _decode_axis, _pad_center, _pad_size, _pad_hole_size,
-    _parse_step_repeat_params, parse_gerber,
+    _parse_step_repeat_params, parse_gerber, _layer_id,
     _parse_drill_text, _aperture_size_mm, parse_pick_and_place,
 )
 from geotruth import cli
@@ -5615,6 +5615,72 @@ def test_step_repeat_drawn_region_expansion_reject_non_finite():
         )
         assert list(getattr(layer, attr)) == [(0.0, 1.0), (1e308, 1.0)], (
             section, getattr(layer, attr))
+
+
+def test_gerber_d_code_and_int_sites_reject_overlong():
+    # Round RJ（queue H step 81）：check4 全部 int() 站点审计。
+    # 真洞一：D 码选用 int(match.group(1)) 超长编号未捕获
+    # ValueError 中断整批；仿钻孔超长工具选用（RG）置 None
+    # 走 missing_aperture，不保留旧光圈误归因。
+    big = "9" * 5000
+    head = ("%FSLAX25Y25*%\n%MOMM*%\n%ADD10C,0.5*%\n"
+            "G04 Pad Start*\n")
+    layer = parse_gerber(
+        head + "D10*\nX100000Y100000D03*\n"
+        + f"D{big}*\nX200000Y100000D03*\nM02*\n", "t.gbr")
+    assert [s.aperture for s in layer.pad_strokes] == [10, None], (
+        layer.pad_strokes)
+    assert _aperture_size_mm(
+        layer, layer.pad_strokes[1].aperture) == (
+            None, "missing_aperture")
+    assert layer.pad_endpoints == [(1.0, 1.0), (2.0, 1.0)], (
+        layer.pad_endpoints)
+    # 坐标行内超长 D 码同样降级、点照常记录，后续正常选用恢复。
+    layer = parse_gerber(
+        head + f"X100000Y100000D{big}*\n"
+        "D10*\nX200000Y100000D03*\nM02*\n", "t.gbr")
+    assert [s.aperture for s in layer.pad_strokes] == [None, 10], (
+        layer.pad_strokes)
+    assert layer.pad_endpoints == [(1.0, 1.0), (2.0, 1.0)], (
+        layer.pad_endpoints)
+    # 前导零超长串同属 int 上限类（值虽为 10 仍抛），同降级 pin。
+    layer = parse_gerber(
+        head + "D" + "0" * 5000 + "10*\nX100000Y100000D03*\nM02*\n",
+        "t.gbr")
+    assert [s.aperture for s in layer.pad_strokes] == [None], (
+        layer.pad_strokes)
+    # 真洞二：FS 小数位 0（%FSLAX40Y40*%）时 _decode_axis
+    # text[:-0] 为空串 float("") 裸抛；零小数位即整数单位，
+    # 超长串溢出 inf 降级 None、该坐标行不记录、后续照常。
+    assert _decode_axis("12", 0) == 12.0
+    assert _decode_axis("-3", 0) == -3.0
+    assert _decode_axis("1.5", 0) == 1.5
+    assert _decode_axis(big, 0) is None
+    layer = parse_gerber(
+        "%FSLAX40Y40*%\n%MOMM*%\n%ADD10C,0.5*%\n"
+        "G04 Pad Start*\nD10*\nX12Y3D03*\nM02*\n", "t.gbr")
+    assert layer.pad_endpoints == [(12.0, 3.0)], layer.pad_endpoints
+    layer = parse_gerber(
+        "%FSLAX40Y40*%\n%MOMM*%\nG04 Pad Start*\n"
+        + f"X{big}Y3D03*\nX12Y3D03*\nM02*\n", "t.gbr")
+    assert layer.pad_endpoints == [(12.0, 3.0)], layer.pad_endpoints
+    # 已守卫/有界站点 pin：FS decimals 单数字（X29Y29 为 9 位
+    # 小数）、G 插补码正则单字符有界（超长 G 行不崩、不改
+    # 选用）、_layer_id 的 int(float) 先经有限判定、超大 int
+    # 层号原样规范化。光圈定义/工具定义与选用/SR 重复数超长
+    # 已有 RG/RH pin（见 drill/aperture 与 candidate 两测）。
+    layer = parse_gerber(
+        "%FSLAX29Y29*%\n%MOMM*%\nG04 Pad Start*\n"
+        "X1000000000Y2000000000D03*\nM02*\n", "t.gbr")
+    assert layer.pad_endpoints == [(1.0, 2.0)], layer.pad_endpoints
+    layer = parse_gerber(
+        head + f"G{big}*\nD10*\nX100000Y100000D03*\nM02*\n", "t.gbr")
+    assert [s.aperture for s in layer.pad_strokes] == [10], (
+        layer.pad_strokes)
+    assert _layer_id(float("inf")) == ""
+    assert _layer_id(float("nan")) == ""
+    assert _layer_id(1.0) == "1"
+    assert _layer_id(10 ** 400) == "1" + "0" * 400
 
 
 if __name__ == "__main__":
