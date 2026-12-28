@@ -1188,9 +1188,13 @@ def _float(value: object, default: float = 0.0) -> float:
     return out
 
 
+_COORDINATE_BOUND = 1e9
+
+
 def _transform_angle(value: object,
                      stats: dict[str, int] | None = None,
-                     key: str = "malformed_rotation_inputs") -> float:
+                     key: str = "malformed_rotation_inputs",
+                     bound: float | None = None) -> float:
     """变换角只认有限 JSON 数字（int/float，非 bool）。
 
     ``None`` 视为未设（语料 ATTR rotation 有 null 形态），不计数；
@@ -1211,7 +1215,11 @@ def _transform_angle(value: object,
             result = float(value)
         except OverflowError:
             result = None
-    if result is None or not math.isfinite(result):
+    if result is None or not math.isfinite(result) \
+            or (bound is not None and abs(result) > bound):
+        # bound（Round RP）：坐标/几何量入口钳制，超大有限值进
+        # 几何乘法/平方溢出 inf、叉积 nan 误判；超界与畸形同
+        # 口径计数回退 0.0。角度站点不传 bound，行为不变。
         if stats is not None:
             stats[key] = stats.get(key, 0) + 1
         return 0.0
@@ -1238,7 +1246,8 @@ def _component_position(value: object,
     独立（``malformed_position_inputs``，按坐标逐个计），避免与
     旋转/镜像/padAngle 混口径；回退值仍为既有默认 0.0。
     """
-    return _transform_angle(value, stats, "malformed_position_inputs")
+    return _transform_angle(value, stats, "malformed_position_inputs",
+                            _COORDINATE_BOUND)
 
 
 def _pad_center(value: object,
@@ -1251,7 +1260,8 @@ def _pad_center(value: object,
     避免与旋转/镜像/padAngle/器件位置混口径；回退值仍为既有默认
     0.0，``None`` 视为未设不计数。
     """
-    return _transform_angle(value, stats, "malformed_pad_center_inputs")
+    return _transform_angle(value, stats, "malformed_pad_center_inputs",
+                            _COORDINATE_BOUND)
 
 
 def _pad_size(value: object,
@@ -1263,7 +1273,8 @@ def _pad_size(value: object,
     （``malformed_pad_size_inputs``，按字段逐个计）；回退值仍为
     既有默认 0.0，``None`` 视为未设不计数。
     """
-    return _transform_angle(value, stats, "malformed_pad_size_inputs")
+    return _transform_angle(value, stats, "malformed_pad_size_inputs",
+                            _COORDINATE_BOUND)
 
 
 def _pad_hole_size(value: object,
@@ -1275,7 +1286,8 @@ def _pad_hole_size(value: object,
     ``None`` 视为未设不计数。只对实际读取的字段判定：hole width
     未设时 height 不读、亦不计数（既有链语义不变）。
     """
-    return _transform_angle(value, stats, "malformed_pad_hole_inputs")
+    return _transform_angle(value, stats, "malformed_pad_hole_inputs",
+                            _COORDINATE_BOUND)
 
 
 def _via_center(value: object,
@@ -1288,7 +1300,8 @@ def _via_center(value: object,
     既有默认 0.0，``None`` 视为未设不计数。只对带 netName 且直径
     合法为正的 VIA 判定（其余记录不进几何、亦不计数）。
     """
-    return _transform_angle(value, stats, "malformed_via_center_inputs")
+    return _transform_angle(value, stats, "malformed_via_center_inputs",
+                            _COORDINATE_BOUND)
 
 
 def _via_diameter(value: object,
@@ -1300,7 +1313,8 @@ def _via_diameter(value: object,
     跳过，与此前垃圾值行为一致，只是现在计数披露），``None``
     视为未设不计数。无 netName 的 VIA 记录不进几何、亦不计数。
     """
-    return _transform_angle(value, stats, "malformed_via_diameter_inputs")
+    return _transform_angle(value, stats, "malformed_via_diameter_inputs",
+                            _COORDINATE_BOUND)
 
 
 def _line_endpoint(value: object,
@@ -1315,7 +1329,8 @@ def _line_endpoint(value: object,
     （a == b）检查之前读取，故回退致退化被丢弃的 netted LINE
     端点仍计数披露（与 OJ 直径同口径）。
     """
-    return _transform_angle(value, stats, "malformed_line_endpoint_inputs")
+    return _transform_angle(value, stats, "malformed_line_endpoint_inputs",
+                            _COORDINATE_BOUND)
 
 
 def _line_width(value: object,
@@ -1327,7 +1342,8 @@ def _line_width(value: object,
     计数。width 在退化（a == b）检查之后才读：退化 LINE 不进
     几何，其 width 不读、亦不计数（既有读序不变）。
     """
-    return _transform_angle(value, stats, "malformed_line_width_inputs")
+    return _transform_angle(value, stats, "malformed_line_width_inputs",
+                            _COORDINATE_BOUND)
 
 
 def _polyline_token(value: object,
@@ -1341,7 +1357,8 @@ def _polyline_token(value: object,
     并回退既有默认 0.0。同一 token 只读一次，故 ARC 采样不重复计数；
     只对已通过网名/铜层过滤、真正进入几何解析的记录计数（读序不变）。
     """
-    return _transform_angle(value, stats, "malformed_path_token_inputs")
+    return _transform_angle(value, stats, "malformed_path_token_inputs",
+                            _COORDINATE_BOUND)
 
 
 def _layer_id(value: object,
