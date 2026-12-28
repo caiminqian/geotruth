@@ -373,15 +373,25 @@ def _coord(node: Sequence | None) -> Point | None:
     if node is None or len(node) < 3:
         return None
     try:
-        return Point(float(node[1]), float(node[2]))
-    except (TypeError, ValueError):
+        x = float(node[1])
+        y = float(node[2])
+    except (TypeError, ValueError, OverflowError):
         return None
+    if not (math.isfinite(x) and math.isfinite(y)):
+        return None
+    return Point(x, y)
 
 
 def _layer_id(value: object) -> int | None:
     try:
-        return int(float(value))
-    except (TypeError, ValueError):
+        number = float(value)
+    except (TypeError, ValueError, OverflowError):
+        return None
+    if not math.isfinite(number):
+        return None
+    try:
+        return int(number)
+    except (TypeError, ValueError, OverflowError):
         return None
 
 
@@ -521,7 +531,10 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
             try:
                 diameter = float(size_child[1])
                 drill = float(size_child[2]) if len(size_child) > 2 else None
-            except (TypeError, ValueError):
+            except (TypeError, ValueError, OverflowError):
+                continue
+            if not math.isfinite(diameter) or (
+                    drill is not None and not math.isfinite(drill)):
                 continue
             nid = _net_id(net_child)
             net = _net_name(net_child, nets) if nid is not None else None
@@ -549,8 +562,11 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
             if at is not None and len(at) > 3:
                 try:
                     angle = float(at[3])
-                except (TypeError, ValueError):
+                except (TypeError, ValueError, OverflowError):
                     angle = 0.0
+                else:
+                    if not math.isfinite(angle):
+                        angle = 0.0
             for pad_child in _children(child, "pad"):
                 if len(pad_child) < 4:
                     continue
@@ -567,15 +583,20 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
                 try:
                     width = float(size_child[1])
                     height = float(size_child[2])
-                except (TypeError, ValueError):
+                except (TypeError, ValueError, OverflowError):
+                    continue
+                if not (math.isfinite(width) and math.isfinite(height)):
                     continue
                 drill_child = _first_child(pad_child, "drill")
                 drill = None
                 if drill_child is not None and len(drill_child) > 1:
                     try:
                         drill = float(drill_child[1])
-                    except (TypeError, ValueError):
+                    except (TypeError, ValueError, OverflowError):
                         drill = None
+                    else:
+                        if not math.isfinite(drill):
+                            drill = None
                 net_child = _first_child(pad_child, "net")
                 nid = _net_id(net_child)
                 net = _net_name(net_child, nets) if nid is not None else None
@@ -594,8 +615,11 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
                 if at_child is not None and len(at_child) > 3:
                     try:
                         pad_angle = float(at_child[3])
-                    except (TypeError, ValueError):
+                    except (TypeError, ValueError, OverflowError):
                         pad_angle = 0.0
+                    else:
+                        if not math.isfinite(pad_angle):
+                            pad_angle = 0.0
                 pads.append(Pad(
                     id=pad_id,
                     shape=shape,
