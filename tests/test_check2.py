@@ -5660,6 +5660,102 @@ def test_malformed_check2_component_part_id_counted_not_guessed():
     assert stats == {} and comps == [], (stats, comps)
 
 
+def test_malformed_check2_line_endpoint_counted_not_guessed():
+    # Round QS: 原理图 LINE 端点只认有限数字（int/float 非 bool）
+    # 与可 float() 为有限数的数字字符串；缺失/None/bool/容器/非数字串/
+    # NaN/inf 整条 LINE 跳过一次并计数，线段不入几何（挂点引脚无网名）。
+    key = "malformed_check2_line_endpoint_inputs"
+
+    def probe(line_body, extra=()):
+        lines = [
+            _qr_rec("LINE", "l1", line_body),
+            *extra,
+            _qr_rec("COMPONENT", "cl", {"x": 5, "y": 0,
+                                        "partId": "LBL.1"}),
+            _qr_rec("ATTR", "a0", {"parentId": "cl",
+                                   "key": "Global Net Name",
+                                   "value": "NETX"}),
+            _qr_rec("COMPONENT", "cp", {"x": 5, "y": 0,
+                                        "partId": "P.1"}),
+            _qr_rec("PIN", "p1", {"partId": "P.1", "x": 0, "y": 0}),
+            _qr_rec("ATTR", "a1", {"parentId": "cp",
+                                   "key": "Designator",
+                                   "value": "R1"}),
+        ]
+        comps, stats = _qr_load(lines)
+        return comps[-1].pins[0].net, stats
+
+    # 合法输入：int/float/数字字符串保持接受（不计数、线段保留挂上 NETX）。
+    for legal in (
+        {"startX": 0, "startY": 0, "endX": 10, "endY": 0},
+        {"startX": 0.0, "startY": 0.0, "endX": 10.5, "endY": 0.0},
+        {"startX": "0", "startY": "0", "endX": "10", "endY": "0"},
+        {"startX": "0.0", "startY": "0.0", "endX": "10.5",
+         "endY": "0.0"},
+    ):
+        net, stats = probe(legal)
+        assert net == "NETX" and stats == {}, (legal, net, stats)
+
+    # 退化线段（start == end）照旧丢弃、不计数。
+    net, stats = probe({"startX": 5, "startY": 0,
+                        "endX": 5, "endY": 0})
+    assert net is None and stats == {}, (net, stats)
+    net, stats = probe({"startX": "5", "startY": "0",
+                        "endX": "5", "endY": "0"})
+    assert net is None and stats == {}, (net, stats)
+
+    # 畸形端点：整条 LINE 跳过（不挂网）并逐记录计数一次；
+    # 多端点同时畸形也只计一次；bool 明确拒绝（True/False 均计数）。
+    bads = [
+        {},
+        {"startX": 0, "startY": 0, "endX": 10},  # 缺 endY
+        {"startX": None, "startY": 0, "endX": 10, "endY": 0},
+        {"startX": 0, "startY": None, "endX": 10, "endY": 0},
+        {"startX": [0], "startY": 0, "endX": 10, "endY": 0},
+        {"startX": {"a": 1}, "startY": 0, "endX": 10, "endY": 0},
+        {"startX": "abc", "startY": 0, "endX": 10, "endY": 0},
+        {"startX": "", "startY": 0, "endX": 10, "endY": 0},
+        {"startX": True, "startY": 0, "endX": 10, "endY": 0},
+        {"startX": False, "startY": 0, "endX": 10, "endY": 0},
+        {"startX": "nan", "startY": 0, "endX": 10, "endY": 0},
+        {"startX": "inf", "startY": 0, "endX": 10, "endY": 0},
+        {"startX": "-inf", "startY": 0, "endX": 10, "endY": 0},
+        {"startX": "Infinity", "startY": 0, "endX": 10, "endY": 0},
+        {"startX": float("nan"), "startY": 0, "endX": 10, "endY": 0},
+        {"startX": float("inf"), "startY": 0, "endX": 10, "endY": 0},
+        {"startX": float("-inf"), "startY": 0, "endX": 10, "endY": 0},
+        {"startX": None, "startY": None, "endX": None, "endY": None},
+    ]
+    for bad in bads:
+        net, stats = probe(bad)
+        assert net is None and stats == {key: 1}, (bad, net, stats)
+
+    # 多条畸形 LINE 逐条计数（l2 不参与几何，l1 仍解码）。
+    net, stats = probe(
+        {"startX": 0, "startY": 0, "endX": 10, "endY": 0},
+        extra=(_qr_rec("LINE", "l2",
+                       {"startX": None, "startY": 0,
+                        "endX": 10, "endY": 0}),),
+    )
+    assert net == "NETX" and stats == {key: 1}, (net, stats)
+    net, stats = probe(
+        {"startX": "x", "startY": 0, "endX": 10, "endY": 0},
+        extra=(_qr_rec("LINE", "l2", {"startX": 0, "startY": 0,
+                                      "endX": [], "endY": 0}),),
+    )
+    assert net is None and stats == {key: 2}, (net, stats)
+
+    # 零畸形不出现 coverage 键；check_pin_mapping 透传非零计数。
+    baseline = check_pin_mapping(SCHEMATIC, PCB, references=[])
+    assert key not in baseline["coverage"]
+    tmp = _write_tmp(
+        [_qr_rec("LINE", "l1",
+                 {"startX": None, "startY": 0, "endX": 10, "endY": 0})],
+        ".esch2")
+    result = check_pin_mapping(tmp, PCB, references=[])
+    assert result["coverage"][key] == 1, result["coverage"]
+
+
 if __name__ == "__main__":
     test_baseline_is_handoff_clean()
     test_duplicate_designator_is_reported_not_silently_skipped()
@@ -5707,4 +5803,5 @@ if __name__ == "__main__":
     test_malformed_check2_attr_pin_part_id_counted_not_guessed()
     test_malformed_check2_pin_part_id_counted_not_guessed()
     test_malformed_check2_component_part_id_counted_not_guessed()
-    print("46 check2 tests passed")
+    test_malformed_check2_line_endpoint_counted_not_guessed()
+    print("47 check2 tests passed")
