@@ -2748,10 +2748,16 @@ def parse_gerber(text: str, path: str) -> GerberLayer:
             else:
                 m = re.match(r"%ADD(\d+)([A-Za-z]+)\s*,\s*(.+?)\*%$", line)
                 if m:
-                    apertures[int(m.group(1))] = {
-                        "shape": m.group(2),
-                        "raw": m.group(3),
-                    }
+                    try:
+                        apertures[int(m.group(1))] = {
+                            "shape": m.group(2),
+                            "raw": m.group(3),
+                        }
+                    except ValueError:
+                        # 超长光圈编号 int() 抛 ValueError（Round RG）：
+                        # 跳过该定义（后续 undefined_aperture 降级），
+                        # 不中断整批解析。
+                        pass
             continue
 
         if line.startswith("G04"):
@@ -3165,7 +3171,18 @@ def _parse_drill_text(text: str, source: str) -> list[DrillPoint]:
     tool_re = re.compile(
         r"\bT(\d+)\s*C\s*([+-]?(?:\d+(?:\.\d*)?|\.\d+))", re.IGNORECASE
     )
-    tools = {int(m.group(1)): float(m.group(2)) for m in tool_re.finditer(text)}
+    # 超长数字串 float() 静默得 inf、超长编号 int() 抛 ValueError
+    # （Round RG）：非有限直径不入工具表（后续 diameter=None 既有
+    # 回退），超长编号的工具定义跳过，均不中断整批解析。
+    tools: dict[int, float] = {}
+    for m in tool_re.finditer(text):
+        diameter = float(m.group(2))
+        if not math.isfinite(diameter):
+            continue
+        try:
+            tools[int(m.group(1))] = diameter
+        except ValueError:
+            continue
     points: list[DrillPoint] = []
     current_tool: int | None = None
     for line in text.splitlines():
@@ -3174,7 +3191,10 @@ def _parse_drill_text(text: str, source: str) -> list[DrillPoint]:
             continue
         tm = re.search(r"\bT(\d+)\b", value, re.IGNORECASE)
         if tm:
-            current_tool = int(tm.group(1))
+            try:
+                current_tool = int(tm.group(1))
+            except ValueError:
+                current_tool = None
         cm = re.search(
             r"X\s*([+-]?(?:\d+(?:\.\d*)?|\.\d+))\s*Y\s*"
             r"([+-]?(?:\d+(?:\.\d*)?|\.\d+))",
@@ -3184,6 +3204,8 @@ def _parse_drill_text(text: str, source: str) -> list[DrillPoint]:
             continue
         x = float(cm.group(1))
         y = float(cm.group(2))
+        if not (math.isfinite(x) and math.isfinite(y)):
+            continue
         if not metric:
             x /= 25.4
             y /= 25.4
@@ -3552,9 +3574,15 @@ def _aperture_size_mm(
     ):
         return None, "unparsable_aperture_params"
     scale = 25.4 if layer.units == "inch" else 1.0
+    # 有限参数 inch 缩放后仍可溢出 inf（1e308×25.4，Round RG），
+    # 缩放结果须再验有限，沿用既有降级原因。
     if shape == "R":
-        return (params[0] * scale, params[1] * scale), ""
-    return (params[0] * scale, params[0] * scale), ""
+        size = (params[0] * scale, params[1] * scale)
+    else:
+        size = (params[0] * scale, params[0] * scale)
+    if not all(math.isfinite(value) for value in size):
+        return None, "unparsable_aperture_params"
+    return size, ""
 
 
 def _match_pad_endpoints(
