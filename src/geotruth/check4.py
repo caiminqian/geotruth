@@ -803,14 +803,16 @@ def _parse_length_mm(value: object) -> float | None:
     # 指数段须整段捕获（Round RO）：此前 "1e999" 只匹配尾数
     # "1"、静默变 1.0mm 进 PnP 几何；现 float 得 inf 由下方
     # 有限守卫降级 None，有限指数（"1e5"）按真值解析。
+    # 不完整指数（"1e"/"1e+"，Round RQ）同整段捕获，float
+    # 抛 ValueError 降级 None，不截断尾数。
     match = re.search(
-        r"[-+]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?",
+        r"[-+]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d*)?",
         text.replace(",", "."))
     if not match:
         return None
     try:
         number = float(match.group(0))
-    except OverflowError:
+    except (OverflowError, ValueError):
         return None
     if not math.isfinite(number):
         return None
@@ -2307,8 +2309,8 @@ def _decode_axis(raw: str, decimals: int) -> float | None:
 
 _STEP_REPEAT_RE = re.compile(
     r"%SRX(\d+)Y(\d+)"
-    r"I([+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?)"
-    r"J([+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?)\*%$"
+    r"I([+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d*)?)"
+    r"J([+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d*)?)\*%$"
 )
 
 
@@ -2953,7 +2955,7 @@ def parse_gerber(text: str, path: str) -> GerberLayer:
         ij_values: dict[str, float] = {}
         for ij_match in re.finditer(
             r"([IJ])\s*([+-]?(?:\d+(?:\.\d*)?|\.\d+)"
-            r"(?:[eE][+-]?\d+)?)", line
+            r"(?:[eE][+-]?\d*)?)", line
         ):
             ij_decoded = _decode_axis(ij_match.group(2), decimals)
             if ij_decoded is not None:
@@ -3074,27 +3076,38 @@ def parse_gerber(text: str, path: str) -> GerberLayer:
             previous = point
             current_points.append(point)
 
+        # 整行先校验后记录（Round RQ）：此前边解码边记录，
+        # 同行重复轴先出现有效对、后出现非有限轴时有效点已
+        # 记录，与「整行不记录」口径不符（RF 交叉验证残留）。
+        # 现全行解码完：任一轴非有限则本行零记录；有效轴
+        # modal 状态照常更新、无效轴不更新（RF 口径不变）。
+        decoded_axes: list[tuple[str, float]] = []
         coordinate_invalid = False
         for match in re.finditer(
             r"([XY])\s*([+-]?(?:\d+(?:\.\d*)?|\.\d+)"
-            r"(?:[eE][+-]?\d+)?)", line):
+            r"(?:[eE][+-]?\d*)?)", line):
             axis = match.group(1)
             value = _decode_axis(match.group(2), decimals)
             if value is None:
-                # 非有限坐标（超长数字串）：整行不记录、不更新
-                # 该轴 modal 状态，不猜坐标（Round RF）。
+                # 非有限/不完整指数坐标：整行不记录、不更新
+                # 该轴 modal 状态，不猜坐标（Round RF/RQ）。
                 coordinate_invalid = True
                 continue
+            decoded_axes.append((axis, value))
             if axis == "X":
-                coordinate_x = value
                 last_x = value
             else:
-                coordinate_y = value
                 last_y = value
-            if coordinate_x is not None and coordinate_y is not None:
-                record_point((coordinate_x, coordinate_y))
-                coordinate_x = None
-                coordinate_y = None
+        if not coordinate_invalid:
+            for axis, value in decoded_axes:
+                if axis == "X":
+                    coordinate_x = value
+                else:
+                    coordinate_y = value
+                if coordinate_x is not None and coordinate_y is not None:
+                    record_point((coordinate_x, coordinate_y))
+                    coordinate_x = None
+                    coordinate_y = None
         # Modal 坐标：单轴行省略的另一轴继承上一坐标值（Gerber 允许省略
         # 未变轴）；尚无上一值时无法补全，仍丢弃该行。
         if coordinate_invalid:
@@ -3259,14 +3272,19 @@ def _parse_drill_text(text: str, source: str) -> list[DrillPoint]:
         # 指数段整段捕获（Round RO）：此前 "T1C1e999" 直径
         # 截断为 1.0 进 DrillPoint；现 inf 不入工具表降级。
         r"\bT(\d+)\s*C\s*([+-]?(?:\d+(?:\.\d*)?|\.\d+)"
-        r"(?:[eE][+-]?\d+)?)", re.IGNORECASE
+        r"(?:[eE][+-]?\d*)?)", re.IGNORECASE
     )
     # 超长数字串 float() 静默得 inf、超长编号 int() 抛 ValueError
     # （Round RG）：非有限直径不入工具表（后续 diameter=None 既有
     # 回退），超长编号的工具定义跳过，均不中断整批解析。
     tools: dict[int, float] = {}
     for m in tool_re.finditer(text):
-        diameter = float(m.group(2))
+        try:
+            diameter = float(m.group(2))
+        except ValueError:
+            # 不完整指数（"T1C1e"，Round RQ）：整段捕获后
+            # float 失败，不入工具表降级，不截断尾数。
+            continue
         if not math.isfinite(diameter):
             continue
         try:
@@ -3287,14 +3305,19 @@ def _parse_drill_text(text: str, source: str) -> list[DrillPoint]:
                 current_tool = None
         cm = re.search(
             r"X\s*([+-]?(?:\d+(?:\.\d*)?|\.\d+)"
-            r"(?:[eE][+-]?\d+)?)\s*Y\s*"
-            r"([+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?)",
+            r"(?:[eE][+-]?\d*)?)\s*Y\s*"
+            r"([+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d*)?)",
             value,
         )
         if not cm:
             continue
-        x = float(cm.group(1))
-        y = float(cm.group(2))
+        try:
+            x = float(cm.group(1))
+            y = float(cm.group(2))
+        except ValueError:
+            # 不完整指数坐标（"X1eY2"，Round RQ）：整点跳过
+            # 降级，不截断尾数进几何。
+            continue
         if not (math.isfinite(x) and math.isfinite(y)):
             continue
         if not metric:
