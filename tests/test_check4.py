@@ -6959,6 +6959,127 @@ def test_se_am_unclosed_drill_params_and_blank_first_line():
         assert [p.diameter for p in points] == [0.5, 0.6], text
 
 
+def test_sf_am_variants_drill_selection_and_block_comments():
+    # Round SF（step 103）之一：%AM 开行形态变体。
+    # 改前空格/空名/无 * 开行不进前瞻，闭合宏首行
+    # 坐标泄漏幻影 via (3,4)、未闭合零计数，单行
+    # 空格名 % 注释余段整吞；现名段放宽、无 * 整行
+    # 同走前瞻+计数，符号名口径不变。
+    def via(body):
+        return parse_gerber(
+            "%FSLAX25Y25*%\nG04 Via Start*\n" + body
+            + "G04 Via End*\nM02*\n", "sf.gtl")
+
+    for body, vias, count in (
+        ("%AMFOO BAR*\nX300000Y400000D03*\n"
+         "1,1,1,0,0,0*%\nX100000Y200000D03*\n",
+         ((1.0, 2.0),), 0),
+        ("%AM*\nX300000Y400000D03*\n1,1,1,0,0,0*%\n"
+         "X100000Y200000D03*\n", ((1.0, 2.0),), 0),
+        ("%AMFOO%\nX300000Y400000D03*\n1,1,1,0,0,0*%\n"
+         "X100000Y200000D03*\n", ((1.0, 2.0),), 0),
+        ("%AMFOO\nX300000Y400000D03*\n1,1,1,0,0,0*%\n"
+         "X100000Y200000D03*\n", ((1.0, 2.0),), 0),
+        ("%AMFOO-BAR*\nX300000Y400000D03*\n"
+         "1,1,1,0,0,0*%\nX100000Y200000D03*\n",
+         ((1.0, 2.0),), 0),
+        ("%AMFOO BAR*0 100% note*%X100000Y200000D03*\n",
+         ((1.0, 2.0),), 0),
+        ("%AMFOO%\n0 c*\n%ADD10C,1.0*%\n"
+         "X100000Y200000D03*\n", ((1.0, 2.0),), 1),
+        ("%AMFOO BAR*\n0 c*\n%ADD10C,1.0*%\n"
+         "X100000Y200000D03*\n", ((1.0, 2.0),), 1),
+        ("%AM*\n0 c*\n%ADD10C,1.0*%\n"
+         "X100000Y200000D03*\n", ((1.0, 2.0),), 1),
+        ("%AMFOO%X100000Y200000D03*\n",
+         ((1.0, 2.0),), 1),
+        # 之三：%AB/%AM 块内空行与注释行。空行不扰
+        # 深度/终结；%AB 注释内开/闭 token 不计深度
+        # （改前误闭泄漏 (3,4)/误开计未闭合），注释后
+        # 真闭合同行照常；仅注释闭合者判未闭合计 1、
+        # 几何旧口径。%AM G04 次行门与计数口径不变
+        # （SD/SE 不可区分不猜），首行注释豁免不变。
+        ("%ABD10*%\n\nG04 note*\nX300000Y400000D03*\n"
+         "\n%AB*%\nX100000Y200000D03*\n",
+         ((1.0, 2.0),), 0),
+        ("%ABD10*%\nG04 %AB*% note*\n"
+         "X300000Y400000D03*\n%AB*%\n"
+         "X100000Y200000D03*\n", ((1.0, 2.0),), 0),
+        ("%ABD10*%\nG04 %ABD11*% note*\n"
+         "X300000Y400000D03*\n%AB*%\n"
+         "X100000Y200000D03*\n", ((1.0, 2.0),), 0),
+        ("%ABD10*%\nX300000Y400000D03*\nG04 note*%AB*%\n"
+         "X100000Y200000D03*\n", ((1.0, 2.0),), 0),
+        ("%AMFOO*\n0 c*\n\n1,1,1,0,0,0*%\n"
+         "X100000Y200000D03*\n", ((1.0, 2.0),), 0),
+        ("%AMFOO*\nG04 note*\n1,1,1,0,0,0*%\n"
+         "X100000Y200000D03*\n", ((1.0, 2.0),), 0),
+        ("%AMFOO*\n0 c*\nG04 note*\n"
+         "1,1,1,0,0,0*%\nX100000Y200000D03*\n",
+         ((1.0, 2.0),), 1),
+    ):
+        layer = via(body)
+        assert layer.via_points == vias, body
+        assert layer.unreconciled_counts == (
+            {"unclosed_macro_blocks": count} if count else {}
+        ), body
+    layer = via(
+        "%ABD10*%\nX300000Y400000D03*\nG04 %AB*%\n"
+        "X100000Y200000D03*\n")
+    assert layer.via_points == ((3.0, 4.0), (1.0, 2.0))
+    assert layer.unreconciled_counts == {
+        "unclosed_aperture_blocks": 1}
+    assert via(
+        "%ABD10*%\nG04 %ABD11*% note*\n"
+        "X300000Y400000D03*\n%AB*%\nX100000Y200000D03*\n"
+    ).apertures == {10: {"shape": "AB", "raw": ""}}
+
+    # 之二：钻孔选择行参数畸形与定义行同行坐标。
+    # 改前连写选择不切换沿用旧直径、T1.5 误切换、
+    # 坐标后 T 提前生效；现合法参数/连写坐标切换，
+    # 畸形选择降级 None，定义+坐标分行等价（点沿
+    # 用当前工具、定义照常入表），坐标后选择延后。
+    for text, diameters in (
+        ("METRIC\nT1C0.5\nT2C0.6\nT2\nX1Y2\n"
+         "T1F00S00\nX3Y4\n", [0.6, 0.5]),
+        ("METRIC\nT1C0.5\nT2C0.6\nT2\nX1Y2\n"
+         "T1XYZ\nX3Y4\n", [0.6, None]),
+        ("METRIC\nT1C0.5\nT2C0.6\nT2\nX1Y2\n"
+         "T1Fabc\nX3Y4\n", [0.6, None]),
+        ("METRIC\nT1C0.5\nT2C0.6\nT2\nX1Y2\n"
+         "T1.5\nX3Y4\n", [0.6, None]),
+        ("METRIC\nT1C0.5\nT2C0.6\nT2\nX1Y2\n"
+         "T1 GARBAGE\nX3Y4\n", [0.6, None]),
+        ("METRIC\nT1C0.5\nT2C0.6\nT2\nX1Y2\n"
+         "T1X3Y4\n", [0.6, 0.5]),
+        ("METRIC\nT1C0.5\nT2C0.6\nT1\nX1Y2 T2\n"
+         "X3Y4\n", [0.5, 0.6]),
+        ("METRIC\nT2C0.6\nT2\nX1Y2\nT1C0.5X3Y4\n"
+         "T1\nX5Y6\n", [0.6, 0.6, 0.5]),
+        ("METRIC\nT2C0.6\nT2\nX1Y2\nT1C0.5 X3Y4\n"
+         "T1\nX5Y6\n", [0.6, 0.6, 0.5]),
+        # 追加（SE 交叉验证）：C 后参数含 C、空格
+        # 数字/点号垃圾、畸形重定义沿用旧条目三窄
+        # 残留，同畸形移除口径；合法选择参数/坐标与
+        # 空格下一定义不误伤。
+        ("METRIC\nT1C0.9\nT1C0.5C0.6\nT1\nX1Y2\n",
+         [None]),
+        ("METRIC\nT1C0.9\nT1C0.5 .5\nT1\nX1Y2\n",
+         [None]),
+        ("METRIC\nT1C0.9\nT1C0.5 123\nT1\nX1Y2\n",
+         [None]),
+        ("METRIC\nT1C0.9\nT1C0.5.5\nT1\nX1Y2\n",
+         [None]),
+        ("METRIC\nT1C0.9\nT1GARBAGE\nT1\nX1Y2\n",
+         [None]),
+        ("METRIC\nT1C0.5 T2C0.6\nT1\nX1Y2\n"
+         "T2\nX3Y4\n", [0.5, 0.6]),
+        ("METRIC\nT1C0.5\nT1F00S00\nX1Y2\n", [0.5]),
+    ):
+        points = _parse_drill_text(text, "sf.drl")
+        assert [p.diameter for p in points] == diameters, text
+
+
 if __name__ == "__main__":
     _tests = [
         fn for name, fn in sorted(globals().items())
