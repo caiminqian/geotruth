@@ -2752,9 +2752,13 @@ def parse_gerber(text: str, path: str) -> GerberLayer:
             # "%AB*% 0 note*G04 note*X.." 的空格 0 注释
             # 不剥，假闭误闭泄漏模板几何、余段几何因
             # 块首门整吞；现 "*"/"%" 后空白再 0 同剥，
-            # G04/0 混合注释余段照常救回。
+            # G04/0 混合注释余段照常救回。段首前导空白
+            # 同认（Round SL）：%AB 开块后文深度前瞻对
+            # 未 strip 的原始行扫描，前导空格 0 注释此前
+            # 不剥、注释内假开 token 计深度致外层误判
+            # 未闭合、模板几何泄漏；现段首空白后 0 同剥。
             zero = re.search(
-                r"(?:^|(?<=[*%])[ \t]*)0[ \t]", segment)
+                r"(?:^[ \t]*|(?<=[*%])[ \t]*)0[ \t]", segment)
             if zero and (index < 0 or zero.start() < index):
                 index = zero.start()
             if index < 0:
@@ -2792,8 +2796,13 @@ def parse_gerber(text: str, path: str) -> GerberLayer:
                 # 余段续文者为注释内 "*%"，跳过继续。
                 if segment.startswith("*%", comment_end):
                     remainder = segment[comment_end + 2:].strip()
+                    # 注释段尾 "*%" 后两字母为 % 扩展命令
+                    # 被 "*%" 切开的余段（0 note*%ADD..，
+                    # Round SL）：同作候选终结，调用方以
+                    # "%"+余段救援并计未闭合，不把 %ADD
+                    # 自身 "*%" 当宏终结吞命令。
                     if not remainder or re.match(
-                            r"[%GXYDMIJ*]", remainder):
+                            r"[%GXYDMIJ*]|(?:ADD\d|LP[CD]\*|FS|MO(?:MM|IN)|SR|T[AFDO](?:\.|\*)|AM|AB(?:D\d|\*)|IR|IP|OF|MI|IN|LN)", remainder):
                         return comment_end
                 index = comment_end + 1
                 continue
@@ -2809,6 +2818,27 @@ def parse_gerber(text: str, path: str) -> GerberLayer:
                 return index
             index += 1
         return -1
+
+    def am_comment_chain_residual(segment: str) -> str:
+        # %AM 注释链余段（Round SL）：逐段消费 G04/0
+        # 注释段（"*" 分隔），返回其后余段。注释链后
+        # 紧跟 % 扩展命令（G04 note*0 note*%ADD..）是
+        # 未闭合救援而非宏终结——此前 find_am_
+        # terminator 把注释段尾 "*" 或 %ADD 自身 "*%"
+        # 当终结，%ADD/%LP 被吞且未闭合零计数，与
+        # 注释链后分行 % 命令救援+计数不一致。余段
+        # 为 "%" 单独（0 note*% 真终结）或 % 后坐标
+        # 字样（0 note*%X..）不属扩展命令救援。
+        parts = segment.split("*")
+        index = 0
+        while index < len(parts):
+            part = parts[index].strip()
+            if part.startswith("G04") or re.match(
+                    r"0(?:[ \t]|$)", part):
+                index += 1
+                continue
+            break
+        return "*".join(parts[index:]).strip()
 
     def scan_ab_tokens(segment: str, depth: int) -> tuple[int, str | None]:
         # 逐个扫描 %ABDnn*% 开块 / %AB*% 闭块 token 调整
@@ -2841,6 +2871,8 @@ def parse_gerber(text: str, path: str) -> GerberLayer:
                 continue
             swallow_until = None
             remainder = line[end + 2:].strip()
+            if re.match(r"(?:ADD\d|LP[CD]\*|FS|MO(?:MM|IN)|SR|T[AFDO](?:\.|\*)|AM|AB(?:D\d|\*)|IR|IP|OF|MI|IN|LN)", remainder):
+                remainder = "%" + remainder
             if remainder and re.match(r"[%GXYDMIJ*]", remainder):
                 logical_lines.insert(line_index, remainder)
             continue
@@ -2945,6 +2977,13 @@ def parse_gerber(text: str, path: str) -> GerberLayer:
                 # 合后 %ADD 救援不变）。SH「带 * G04 次
                 # 行门不变」口径随豁免链定版更新。
                 if stripped.startswith("G04"):
+                    # 注释链同行 % 扩展命令救援（Round
+                    # SL，见 am_comment_chain_residual）：
+                    # 触发门判未闭合，% 命令落回逐行救援。
+                    if re.match(
+                            r"%[A-Za-z]{2}",
+                            am_comment_chain_residual(stripped)):
+                        break
                     if find_am_terminator(stripped) >= 0:
                         am_closed = True
                         break
@@ -2957,6 +2996,10 @@ def parse_gerber(text: str, path: str) -> GerberLayer:
                 # 真终结判闭合，后续图元行仍享豁免、
                 # 真命令仍触发门救援。
                 if re.match(r"0(?:[ \t]|$)", stripped):
+                    if re.match(
+                            r"%[A-Za-z]{2}",
+                            am_comment_chain_residual(stripped)):
+                        break
                     if find_am_terminator(stripped) >= 0:
                         am_closed = True
                         break
@@ -3076,12 +3119,39 @@ def parse_gerber(text: str, path: str) -> GerberLayer:
                     r"\*%", line)]
             for end in ends:
                 remainder = line[end + 2:].strip()
+                if line.startswith("%AM") and re.match(
+                        r"(?:ADD\d|LP[CD]\*|FS|MO(?:MM|IN)|SR|T[AFDO](?:\.|\*)|AM|AB(?:D\d|\*)|IR|IP|OF|MI|IN|LN)", remainder):
+                    remainder = "%" + remainder
                 if not remainder or re.match(
                         r"[%GXYDMIJ*]", remainder):
+                    # 开行同行注释链后 % 扩展命令（Round
+                    # SL）：%AMFOO*G04 note*0 note*%ADD..
+                    # 此前余段救援但未闭合零计数，与注释
+                    # 链后分行 % 命令不一致。体段全为注释
+                    # 段且余段为 % 扩展命令者计未闭合一；
+                    # 含图元段真终结（..0,0*%ADD）不计。
+                    if line.startswith("%AM") and re.match(
+                            r"%[A-Za-z]{2}", remainder):
+                        am_body = re.match(
+                            r"%AM[^*]*\*(.*)$", line[:end + 2])
+                        if am_body and am_comment_chain_residual(
+                                am_body.group(1)) in ("", "%"):
+                            unclosed_macro_block_count += 1
                     if remainder:
                         logical_lines.insert(line_index, remainder)
                     line = line[:end + 2]
                     break
+        # 注释链同行 % 扩展命令救援（Round SL）：此前
+        # G04 note*0 note*%ADD.. 整行进 G04 分支吞，
+        # 0 note*%ADD.. 同吞，% 命令不入表与分行救援
+        # 不一致。现注释链余段为 % 扩展命令者插回
+        # 逻辑行链式解析，注释段本身不入账。
+        if line.startswith("G04") or re.match(
+                r"0(?:[ \t]|$)", line):
+            chain_residual = am_comment_chain_residual(line)
+            if re.match(r"%[A-Za-z]{2}", chain_residual):
+                logical_lines.insert(line_index, chain_residual)
+                continue
         prefix = re.match(
             r"(%(?:FS[^*]*|MO(?:MM|IN)|LP[CD]|SR[^*]*"
             r"|ADD\d+[A-Za-z][^*%]*)\*%)(.+)$",
@@ -3899,11 +3969,24 @@ def _parse_drill_text(text: str, source: str) -> list[DrillPoint]:
     # （既有默认）。
     metric: bool | None = None
     fallback_metric = False
+
+    def strip_drill_g04(code: str) -> str:
+        # G04 注释不参与单位/工具表解析（Round SL）：
+        # 此前仅坐标扫描剥 G04，注释内 T1C9.9 入表
+        # 覆盖真直径、定义行尾 G04 注释重定义直径、
+        # 空格分隔 G04 尾段作垃圾移除条目、G04
+        # METRIC 注释触发公制回退。现首个独立 G04
+        # 起至行尾为注释先剥，与坐标扫描同口径。
+        return re.split(
+            r"(?<![A-Za-z])G04(?!\d)", code,
+            flags=re.IGNORECASE)[0]
+
     for raw_line in text.splitlines():
         stripped = raw_line.strip()
         if not stripped or stripped.startswith(";"):
             continue
-        code = stripped.split(";", 1)[0].strip()
+        code = strip_drill_g04(
+            stripped.split(";", 1)[0]).strip()
         declaration = re.match(r"(METRIC|INCH)(?=$|[\s,])", code,
                                re.IGNORECASE)
         if declaration:
@@ -3976,7 +4059,7 @@ def _parse_drill_text(text: str, source: str) -> list[DrillPoint]:
     # 定义时直径凭空出现。现逐行只取 ";" 前代码段匹配，
     # 与 RX 单位判定同口径。
     for raw_line in text.splitlines():
-        code = raw_line.split(";", 1)[0]
+        code = strip_drill_g04(raw_line.split(";", 1)[0])
         for m in tool_re.finditer(code):
             try:
                 tool_code = int(m.group(1) or m.group(7))
@@ -4074,12 +4157,16 @@ def _parse_drill_text(text: str, source: str) -> list[DrillPoint]:
         # 以末个选择段为准与分行等价；纯定义段无选
         # 择返回 (True, None) 不切换；任一段畸形整行
         # 无效降级。直径入表仍由 tool_re 全文口径。
+        # 参数字母排除 G（Round SL）：此前 T1G91X.. 的
+        # G91 被当工具参数吞、模式不切换；G 码由选择
+        # 行解析单独认（见 start_tool 处），与尾段
+        # segment_re 排除 G 同口径。
         segment_re = re.compile(
-            r"T(\d+)((?:\s*[A-BD-SU-Z][+-]?"
+            r"T(\d+)((?:\s*[A-BD-FH-SU-Z][+-]?"
             r"(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?)*)"
             r"(\s*C\s*[+-]?(?:\d+(?:\.\d*)?|\.\d+)"
             r"(?:[eE][+-]?\d+)?"
-            r"(?:\s*[A-BD-SU-Z][+-]?"
+            r"(?:\s*[A-BD-FH-SU-Z][+-]?"
             r"(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?)*)?"
             r"\s*",
             re.IGNORECASE)
@@ -4142,8 +4229,12 @@ def _parse_drill_text(text: str, source: str) -> list[DrillPoint]:
         # X20R2Y5T2 的重复整段不认（偏移当坐标/并入
         # 单轴点），尾随选择/模式亦丢。现 R 段后可带
         # T 选择/G04 注释/G90/G91/G93 尾段，pending
-        # 口径同坐标后尾段（延至下一点）；G85 在 R 后
-        # 的槽孔序不猜、不认重复（维持旧口径）。
+        # 口径同坐标后尾段（延至下一点）。R 后 G85
+        # 槽孔序定版（Round SL，SK 交叉验证）：此前
+        # X1Y1R2X2Y0G85X3Y3 整段不认、重复点与槽
+        # 第二端点一并丢失。现 R 段后 G85 端点与基点
+        # 成槽孔两端点整组逐轮同偏移，与 G85+R 序
+        # 等价；端点畸形/重复轴整槽跳过不猜。
         # R 无偏移/重复轴降级（Round SK，SJ 交叉
         # 验证）：此前 X10Y10R2T2 的 R2 无偏移整段
         # 不认、尾随 T2 静默丢弃；R2X5X6 重复轴
@@ -4155,6 +4246,9 @@ def _parse_drill_text(text: str, source: str) -> list[DrillPoint]:
             r"(?<![A-Za-z])R(\d+)((?:\s*[XY]\s*"
             r"[+-]?(?:\d+(?:\.\d*)?|\.\d+)"
             r"(?:[eE][+-]?\d*)?){0,4})"
+            r"(?:\s*G85\s*((?:[XY]\s*"
+            r"[+-]?(?:\d+(?:\.\d*)?|\.\d+)"
+            r"(?:[eE][+-]?\d*)?){1,2}))?"
             r"(\s*(?:T\d|G(?:90|91|93)(?!\d)).*)?$",
             value, re.IGNORECASE)
         main_value = (value[:repeat_match.start()]
@@ -4182,14 +4276,27 @@ def _parse_drill_text(text: str, source: str) -> list[DrillPoint]:
         # 中段与 R 后尾段按序合并走同一尾段解析，
         # pending 延至下一点，重复点本身不受影响。
         mid_tail = ""
+        slot_spec: dict[str, str] | None = None
+        slot_malformed = False
         if repeat_match:
             if coord_start < 0:
                 coord_start = repeat_match.start()
             elif coord_end >= 0:
                 mid_tail = value[coord_end:repeat_match.start()]
-            coord_end = (repeat_match.start(3)
-                         if repeat_match.group(3)
+            coord_end = (repeat_match.start(4)
+                         if repeat_match.group(4)
                          else len(value))
+            if repeat_match.group(3):
+                slot_tokens = list(axis_re.finditer(
+                    repeat_match.group(3)))
+                slot_axes = [
+                    t.group(1).upper() for t in slot_tokens]
+                if len(set(slot_axes)) == len(slot_axes):
+                    slot_spec = {
+                        t.group(1).upper(): t.group(2)
+                        for t in slot_tokens}
+                else:
+                    slot_malformed = True
             try:
                 repeat_count = int(repeat_match.group(1))
             except ValueError:
@@ -4255,11 +4362,6 @@ def _parse_drill_text(text: str, source: str) -> list[DrillPoint]:
             # 逐段认 G 码/工具段（任意序连写/空格），
             # 全段消费才 pending 至下一点，畸形尾段
             # 不猜（落回旧口径）。
-            tail_code = mid_tail + value[coord_end:]
-            pos = 0
-            codes: list[int] = []
-            tool_text = ""
-            tail_ok = bool(tail_code.strip())
             segment_re = re.compile(
                 r"T\d+(?:\s*[A-BD-FH-SU-Z][+-]?"
                 r"(?:\d+(?:\.\d*)?|\.\d+)"
@@ -4270,23 +4372,43 @@ def _parse_drill_text(text: str, source: str) -> list[DrillPoint]:
                 r"(?:\d+(?:\.\d*)?|\.\d+)"
                 r"(?:[eE][+-]?\d+)?)*)?",
                 re.IGNORECASE)
-            while tail_ok and pos < len(tail_code):
-                if tail_code[pos].isspace():
-                    pos += 1
-                    continue
-                g_match = re.match(
-                    r"G(\d+)", tail_code[pos:],
-                    re.IGNORECASE)
-                if g_match:
-                    codes.append(int(g_match.group(1)))
-                    pos += g_match.end()
-                    continue
-                t_match = segment_re.match(tail_code, pos)
-                if t_match and t_match.end() > pos:
-                    tool_text += t_match.group(0)
-                    pos = t_match.end()
-                    continue
-                tail_ok = False
+
+            def parse_tail_segments(text):
+                pos = 0
+                codes: list[int] = []
+                tool_text = ""
+                ok = bool(text.strip())
+                while ok and pos < len(text):
+                    if text[pos].isspace():
+                        pos += 1
+                        continue
+                    g_match = re.match(
+                        r"G(\d+)", text[pos:], re.IGNORECASE)
+                    if g_match:
+                        codes.append(int(g_match.group(1)))
+                        pos += g_match.end()
+                        continue
+                    t_match = segment_re.match(text, pos)
+                    if t_match and t_match.end() > pos:
+                        tool_text += t_match.group(0)
+                        pos = t_match.end()
+                        continue
+                    ok = False
+                return ok, codes, tool_text
+
+            # R 中段畸形（Round SL）：此前坐标与 R 段
+            # 之间垃圾中段（X10Y10 ZZ R2X5Y0）重复照常
+            # 执行、pending 静默丢，与无空格形态
+            # （ZZR 前瞻字母阻断 R 匹配、重复不认）
+            # 不一致。现中段须全段为 T/G 序列才认重复，
+            # 畸形中段重复整段不猜（基点照常入账，
+            # 同畸形重复降级口径）。
+            if repeat_spec and mid_tail.strip() and not (
+                    parse_tail_segments(mid_tail)[0]):
+                repeat_spec = None
+            tail_code = mid_tail + value[coord_end:]
+            tail_ok, codes, tool_text = parse_tail_segments(
+                tail_code)
             if tail_ok and (codes or tool_text):
                 valid, selected = (
                     parse_tool_sequence(tool_text)
@@ -4318,11 +4440,32 @@ def _parse_drill_text(text: str, source: str) -> list[DrillPoint]:
             rest = start_tool.group(1)
             rest_coord = axis_re.search(rest)
             pre = rest[:rest_coord.start()] if rest_coord else rest
-            valid, selected = parse_tool_sequence(pre.strip())
+            # 选择段后 G 码（Round SL）：T1G93X10Y10/
+            # T1G91X1Y1 此前 G 码被当工具参数吞，零点/
+            # 增量不生效、坐标当普通点入账。现 pre 中
+            # G90/G91/G93 逐个抽出（序列合法才生效，
+            # 畸形选择整行降级不猜），90/91 立即切换、
+            # 93 待坐标判定，与行首 G 码序列同口径。
+            pre_codes = [
+                int(code) for code in re.findall(
+                    r"(?<![A-Za-z])G(90|91|93)(?!\d)",
+                    pre, re.IGNORECASE)]
+            pre_clean = re.sub(
+                r"(?<![A-Za-z])G(?:90|91|93)(?!\d)", " ",
+                pre, flags=re.IGNORECASE)
+            valid, selected = parse_tool_sequence(pre_clean.strip())
             if not valid:
                 current_tool = None
-            elif selected is not None:
-                current_tool = selected
+            else:
+                for code in pre_codes:
+                    if code == 90:
+                        incremental = False
+                    elif code == 91:
+                        incremental = True
+                    elif code == 93:
+                        has_g93 = True
+                if selected is not None:
+                    current_tool = selected
         elif not start_tool and not tail_parsed:
             # 非行首选择：坐标前裸 T（既有口径）或坐标
             # 后选择序列 pending。坐标后尾段须为可选
@@ -4403,6 +4546,27 @@ def _parse_drill_text(text: str, source: str) -> list[DrillPoint]:
                 break
             resolved.append(point)
             base_x, base_y = point
+        if slot_malformed or (
+                slot_spec is not None and len(coord_specs) > 1):
+            # R 后 G85 端点重复轴/已有槽孔再叠 G85：
+            # 整槽跳过不猜（Round SL 定版）。
+            resolved = []
+        elif slot_spec is not None and not coord_specs:
+            # 无坐标 R+G85：当前点为槽首端点整组重复。
+            resolved = [(last_x, last_y)]
+            slot_point = resolve_spec(slot_spec, last_x, last_y)
+            if slot_point is None:
+                resolved = []
+            else:
+                resolved.append(slot_point)
+                base_x, base_y = slot_point
+        elif slot_spec is not None and resolved:
+            slot_point = resolve_spec(slot_spec, base_x, base_y)
+            if slot_point is None:
+                resolved = []
+            else:
+                resolved.append(slot_point)
+                base_x, base_y = slot_point
         if has_g93:
             # G93 零点行（Round SH/SJ）：首组坐标（单轴
             # 继承）设零点不入点，槽孔/重复余段不猜；
@@ -4410,6 +4574,12 @@ def _parse_drill_text(text: str, source: str) -> list[DrillPoint]:
             if resolved:
                 zero_x, zero_y = resolved[0]
                 last_x, last_y = resolved[0]
+            elif not coord_specs:
+                # G93+R 无坐标行（Round SL）：此前
+                # G93R2X5Y0 重复与设零一并丢弃。现同
+                # G93 无坐标口径以当前点为零点，重复
+                # 段不猜不执行。
+                zero_x, zero_y = last_x, last_y
             apply_pending_codes()
             if has_pending_tool:
                 current_tool = pending_tool
