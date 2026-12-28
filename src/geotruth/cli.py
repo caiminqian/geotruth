@@ -44,6 +44,7 @@ def _add_malformed_transform_keys(result: dict,
     # 零畸形输出与严格化前逐字节一致。
     for key in ("malformed_rotation_inputs", "malformed_mirror_inputs",
                 "malformed_placement_part_id_inputs",
+                "malformed_placement_coordinate_inputs",
                 "malformed_check1_attr_parent_id_inputs",
                 "malformed_check1_attr_key_inputs",
                 "malformed_check1_pin_part_id_inputs",
@@ -93,7 +94,8 @@ def _add_malformed_transform_keys(result: dict,
 def scan(path: str) -> dict:
     p = Path(path)
     stats = {"malformed_rotation_inputs": 0, "malformed_mirror_inputs": 0,
-             "malformed_placement_part_id_inputs": 0}
+             "malformed_placement_part_id_inputs": 0,
+             "malformed_placement_coordinate_inputs": 0}
     result = {
         "file": str(p),
         "inventory": inventory(p),
