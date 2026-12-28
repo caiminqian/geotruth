@@ -6309,12 +6309,11 @@ def test_rz_unknown_prefix_g04_and_add_macro_same_line():
         "X100000Y200000D03*\n")
     assert layer.apertures == {10: {"shape": "Donut", "raw": "1.0"}}
     assert layer.via_points == ((1.0, 2.0),)
-    # 歧义不拆披露：值含 "%"、宏注释含 "%"、余段数字
-    # 开头，整行吞既有口径（%IR 已随 SA 泛化拆行）。
+    # 歧义不拆披露：属性值含 "%"、余段数字开头，整行
+    # 吞既有口径（%IR 已随 SA 泛化拆行；单行 %AM 宏
+    # 注释含 "%" 已于 Round SB 扫描拆行，见 SB pin）。
     for body in (
         "%TF.Note,50%*%X100000Y200000D03*\n",
-        "%AMM*0 50% coverage*1,1,2.0,0,0,0*%"
-        "X100000Y200000D03*\n",
         "%TF.Note,a*%3 note*X100000Y200000D03*\n",
     ):
         assert via(body).via_points == (), body
@@ -6515,14 +6514,14 @@ def test_sa_multiline_macro_unknown_prefix_and_macro_add():
     assert layer.via_points == ()
     assert [s.points for s in layer.pad_strokes] == [(1.0, 2.0)]
     # 歧义不拆披露：余段数字开头、体内含 "%"、空代码；
-    # %TF/%AM 的 RZ 歧义门不被泛化绕过。
+    # %TF 的 RZ 歧义门不被泛化绕过。单行 %AM 体内含
+    # "%" 余段整吞已于 Round SB 扫描拆行修复（见 SB
+    # pin），此处不再 pin 旧口径。
     for body in (
         "%IR90*%3X100000Y200000D03*\n",
         "%ZZ50%*%X100000Y200000D03*\n",
         "%*%X100000Y200000D03*\n",
         "%TF.Note,50%*%X100000Y200000D03*\n",
-        "%AMM*0 50% coverage*1,1,2.0,0,0,0*%"
-        "X100000Y200000D03*\n",
     ):
         assert via(body).via_points == (), body
 
@@ -6572,6 +6571,123 @@ def test_sa_multiline_macro_unknown_prefix_and_macro_add():
     assert layer.apertures == {10: {"shape": "C", "raw": "0.04"}}
     assert layer.aperture_units == {10: "inch"}
     assert _aperture_size_mm(layer, 10) == ((1.016, 1.016), "")
+
+
+def test_sb_deprecated_ab_nested_am_single_and_drill_nonpositive():
+    # Round SB（step 99）之一：弃用扩展命令语义。改前
+    # 非恒等形态静默不应用且零披露：IR90 点 (1,2) 不
+    # 旋转（真值 (-2,1)）、IPNEG 极性不反、OFA1B2
+    # 不偏移、MIA1 不镜像，对账偏差无从归因。现语义
+    # 仍不应用（变换交互面大、不猜），逐条计数进
+    # unreconciled_counts 动态披露；恒等形态与 %IN/%LN
+    # 命名不计数，零案例 schema 不变。计数对账逐例。
+    def via(body):
+        return parse_gerber(
+            "%FSLAX25Y25*%\nG04 Via Start*\n" + body
+            + "G04 Via End*\nM02*\n", "sb.gtl")
+
+    for prefix, count in (
+        ("%IR90*%", 1), ("%IR-90*%", 1), ("%IR180*%", 1),
+        ("%IRabc*%", 1), ("%IPNEG*%", 1),
+        ("%OFA1.0B2.0*%", 1), ("%OFX1Y0*%", 1),
+        ("%IOA0B1*%", 1), ("%MIA1B0*%", 1),
+        ("%MIA0B1*%", 1), ("%MIfoo*%", 1),
+        ("%IR0*%", 0), ("%IR360*%", 0), ("%IPPOS*%", 0),
+        ("%OFA0B0*%", 0), ("%OFX0Y0*%", 0),
+        ("%MIA0B0*%", 0), ("%INLayer1*%", 0),
+        ("%LNTop*%", 0),
+    ):
+        for body in (prefix + "\n", prefix):
+            layer = via(body + "X100000Y200000D03*\n")
+            assert layer.via_points == ((1.0, 2.0),), body
+            assert layer.unapplied_deprecated_command_count == count, body
+            assert layer.unreconciled_counts == (
+                {"unapplied_deprecated_commands": count}
+                if count else {}), body
+    layer = via("%IR90*%%IPNEG*%\nX100000Y200000D03*\n")
+    assert layer.unapplied_deprecated_command_count == 2
+    assert layer.via_points == ((1.0, 2.0),)
+
+    # 之二：%AB flash 几何边界。块内模板几何不入板上
+    # 图元（SR/region/%LP 同吞，不进状态）；flash 引用
+    # 块光圈点位入账、尺寸判 unknown 披露。嵌套 %AB
+    # 改前首个闭合误闭外层、内层后几何泄漏幻影 via
+    # (5,6) 且内层光圈不入表；现深度计数、内外光圈
+    # 皆入表。嵌套缺闭合维持旧口径不整段吞真几何。
+    for body in (
+        "%ABD10*%\n%SRX2Y1I1.0J0*%\nX300000Y400000D03*\n"
+        "%SR*%\n%AB*%\nX100000Y200000D03*\n",
+        "%ABD10*%\nG36*\nX300000Y400000D02*\n"
+        "X500000Y400000D01*\nG37*\n%AB*%\n"
+        "X100000Y200000D03*\n",
+        "%ABD10*%\n%LPC*%\nX300000Y400000D03*\n%AB*%\n"
+        "X100000Y200000D03*\nX300000Y200000D03*\n",
+    ):
+        layer = via(body)
+        assert layer.via_points == (
+            ((1.0, 2.0), (3.0, 2.0))
+            if "%LPC" in body else ((1.0, 2.0),)), body
+        assert layer.region_count == 0, body
+        assert layer.unreconciled_counts == {}, body
+    layer = via(
+        "%ABD10*%\nX300000Y400000D03*\n%AB*%\n"
+        "D10*\nX100000Y200000D03*\n")
+    assert layer.via_points == ((1.0, 2.0),)
+    assert _aperture_size_mm(layer, 10) == (
+        None, "unknown_aperture_shape")
+    for body in (
+        "%ABD10*%\n%ABD11*%\nX300000Y400000D03*\n%AB*%\n"
+        "X500000Y600000D03*\n%AB*%\nX100000Y200000D03*\n",
+        "%ABD10*%%ABD11*%X300000Y400000D03*%AB*%"
+        "X500000Y600000D03*%AB*%X100000Y200000D03*\n",
+        "%ABD10*%\n%ABD11*%\nX300000Y400000D03*\n%AB*%\n"
+        "X100000Y200000D03*\n",
+    ):
+        layer = via(body)
+        assert layer.via_points == ((1.0, 2.0),), body
+        assert sorted(layer.apertures) == [10, 11], body
+
+    # 之三：单行 %AM 歧义。改前体内含 "%"（注释百分
+    # 号）同行余段整吞 via 空、分行正常；现逐个扫描
+    # "*%"、首个余段过块首门者为终结，注释内 "*%" 后
+    # 续文不误拆，余段链式（ADD）救回。%TF 属性值
+    # 歧义门不变；余段数字开头不拆披露不变。
+    for body in (
+        "%AMDonut*0 50% coverage*1,1,2.0,0,0,0*%"
+        "X100000Y200000D03*\n",
+        "%AMM*0 note *% still comment*1,1,1,0,0,0*%"
+        "X100000Y200000D03*\n",
+        "%AMMy.Macro-1*1,1,2.0,0,0,0*%"
+        "X100000Y200000D03*\n",
+    ):
+        assert via(body).via_points == ((1.0, 2.0),), body
+    layer = via(
+        "%AMM*0 50%*1,1,1,0,0,0*%%ADD10C,1.0*%"
+        "X100000Y200000D03*\n")
+    assert layer.via_points == ((1.0, 2.0),)
+    assert layer.apertures == {10: {"shape": "C", "raw": "1.0"}}
+    assert via(
+        "%TF.Note,50%*%X100000Y200000D03*\n"
+    ).via_points == ()
+    assert via(
+        "%AMM*1,1,1*%3X100000Y200000D03*\n"
+        "X300000Y200000D03*\n").via_points == ((3.0, 2.0),)
+
+    # 之四：钻孔直径非正降级。改前 T1C0/T1C-0.5 原样
+    # 入表、点直径 0/-0.5 进对账；现不入表 diameter
+    # =None 既有降级，重定义为非正移除旧条目不沿用，
+    # 其后正直径重定义恢复。英制同口径。
+    for text, diameter in (
+        ("METRIC\nT1C0\nT1\nX1Y2\n", None),
+        ("METRIC\nT1C-0.5\nT1\nX1Y2\n", None),
+        ("METRIC\nT1C0.5\nT1C0\nT1\nX1Y2\n", None),
+        ("METRIC\nT1C0\nT1C0.5\nT1\nX1Y2\n", 0.5),
+        ("INCH\nT1C0\nT1\nX25.4Y50.8\n", None),
+        ("METRIC\nT1C0.5\nT1\nX1Y2\n", 0.5),
+    ):
+        points = _parse_drill_text(text, "sb.drl")
+        assert len(points) == 1, text
+        assert points[0].diameter == diameter, text
 
 
 if __name__ == "__main__":
