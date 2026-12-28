@@ -20,6 +20,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
+from geotruth import check3 as check3_mod
 from geotruth.check3 import (Circle, Polygon, Segment, _float,
                              annotate_dispositions, check_spacing,
                              disclose_foreign_lt4_clusters,
@@ -6192,6 +6193,22 @@ def test_rn_check3_float_sites_overflow_and_overlong_strings():
     json.dumps(out)
 
 
+def test_rp_coordinate_bound_entry_clamp():
+    # Round RP（step 87）：坐标/几何量 helper 传 bound=1e9，
+    # 超界计数回退 0.0；角度站点不钳制、行为不变。
+    stats = {}
+    assert check3_mod._pad_center(1e9, stats) == 1e9
+    assert check3_mod._pad_center(1e308, stats) == 0.0
+    assert check3_mod._component_position(-1e308, stats) == 0.0
+    assert check3_mod._line_endpoint(1e9 + 1, stats) == 0.0
+    assert check3_mod._polyline_token(1e308, stats) == 0.0
+    assert stats == {"malformed_pad_center_inputs": 1,
+                     "malformed_position_inputs": 1,
+                     "malformed_line_endpoint_inputs": 1,
+                     "malformed_path_token_inputs": 1}, stats
+    assert check3_mod._transform_angle(1e308, stats) == 1e308
+
+
 if __name__ == "__main__":
     test_clean_fixture_has_no_foreign_net_short()
     test_clean_fixture_models_expected_elements()
@@ -6248,4 +6265,5 @@ if __name__ == "__main__":
     test_annotate_malformed_clearance_does_not_raise()
     test_malformed_component_huge_int_counted_not_dropped()
     test_rn_check3_float_sites_overflow_and_overlong_strings()
-    print("55 check3 tests passed")
+    test_rp_coordinate_bound_entry_clamp()
+    print("56 check3 tests passed")
