@@ -1325,17 +1325,19 @@ def _pad_hole_size(value: object,
 
 
 def _via_center(value: object,
-                stats: dict[str, int] | None = None) -> float:
-    """VIA 中心 centerX/centerY 严格判定（Round OJ）。
+                stats: dict[str, int] | None = None) -> float | None:
+    """VIA 中心 centerX/centerY 严格判定（Round OJ，RU 整 via 跳过）。
 
     此前走 ``_float`` 静默回退：``"1000"`` 被当 1000、``True`` 被当
     1、垃圾值静默变 0，均无披露。计数键独立
-    （``malformed_via_center_inputs``，按坐标逐个计）；回退值仍为
-    既有默认 0.0，``None`` 视为未设不计数。只对带 netName 且直径
+    （``malformed_via_center_inputs``，按坐标逐个计）；``None`` 视为
+    未设回退 0.0 不计数。已计数畸形/超界返回 ``None``，由 loader
+    整 via 跳过（Round RU，与 RS 器件/RT 焊盘同口径）：此前回退
+    0.0 把过孔搬到原点，合成量化实测几何同合法零中心、与原点
+    异网过孔造 1 条假 FOREIGN_NET_SHORT。只对带 netName 且直径
     合法为正的 VIA 判定（其余记录不进几何、亦不计数）。
     """
-    return _transform_angle(value, stats, "malformed_via_center_inputs",
-                            _COORDINATE_BOUND)
+    return _strict_coordinate(value, stats, "malformed_via_center_inputs")
 
 
 def _via_diameter(value: object,
@@ -2767,8 +2769,14 @@ def _load_elements(path: str | Path,
             diameter = _via_diameter(body.get("viaDiameter"), stats)
             if diameter <= 0:
                 continue
-            center = (_via_center(body.get("centerX"), stats),
-                      _via_center(body.get("centerY"), stats))
+            # 先全部求值再决定入模（Round RU）：计数逐坐标不变；
+            # 任一中心已计数畸形/超界（None）整 via 跳过，不回退
+            # 0.0 搬原点造假 SHORT；id 随之不读、不计数。
+            center_x = _via_center(body.get("centerX"), stats)
+            center_y = _via_center(body.get("centerY"), stats)
+            if center_x is None or center_y is None:
+                continue
+            center = (center_x, center_y)
             # 目前 EDA 记录没有可靠的盲孔/埋孔层字段；VIA 按贯穿铜柱处理，
             # 覆盖全部铜层。不得的 blind/buried via 以后另行建模。
             layers = tuple(sorted(copper_ids))
