@@ -65,9 +65,10 @@
   覆盖）、``reference_pins_unmatched``（已配对器件的参照编号不在符号∪焊盘
   编号中）、``symbol_pins_without_reference``（已配对且有参照时符号编号不在
   参照表中）；全零时不带这些键，基线输出逐字节不变。
-- 变换输入形态（Round NT 钉住）：``rotation``/``angle`` 只认有限
-  JSON 数字，``isMirror`` 只认 JSON 布尔 ``true``；``None`` 视为
-  未设。字符串数字/``"false"``、bool 角、NaN/inf 等畸形值不猜
+- 变换输入形态（Round NT 钉住，RM 补超大 int）：``rotation``/
+  ``angle`` 只认有限 JSON 数字，``isMirror`` 只认 JSON 布尔
+  ``true``；``None`` 视为未设。字符串数字/``"false"``、bool 角、
+  NaN/inf、溢出超大 int 等畸形值不猜
   几何，只计数披露（``coverage`` 非零才带
   ``malformed_rotation_inputs`` / ``malformed_mirror_inputs``），
   并回退既有默认（角 0.0、非镜像）。变换合成顺序为先镜像
@@ -607,16 +608,25 @@ def _transform_angle(value: object,
     ``None`` 视为未设（语料 ATTR rotation 有 null 形态），不计数；
     字符串数字、bool、NaN/inf 等畸形值不猜角度：计数披露并回退
     既有默认 0.0。此前 ``float()`` 会静默接受 ``"90"``，且 NaN/inf
-    直接进几何产生 NaN 坐标。
+    直接进几何产生 NaN 坐标。超大 int（``10**400``）的
+    ``math.isfinite``/``float`` 均抛 ``OverflowError``（Round RM，
+    与 check1 RL/check4 RF 同款）：先转换再判有限，按畸形计数
+    回退，不让未捕获溢出中断整批。
     """
     if value is None:
         return 0.0
-    if (isinstance(value, bool) or not isinstance(value, (int, float))
-            or not math.isfinite(value)):
+    result: float | None = None
+    if not isinstance(value, bool) and isinstance(value, (int, float)):
+        try:
+            result = float(value)
+        except OverflowError:
+            result = None
+    if result is None or not math.isfinite(result):
         if stats is not None:
-            stats["malformed_rotation_inputs"] += 1
+            stats["malformed_rotation_inputs"] = \
+                stats.get("malformed_rotation_inputs", 0) + 1
         return 0.0
-    return float(value)
+    return result
 
 
 def _transform_mirror(value: object,
