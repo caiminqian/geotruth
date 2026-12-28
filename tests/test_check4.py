@@ -6243,12 +6243,13 @@ def test_ry_same_line_prefix_remainder_and_drill_comment_tools():
     assert layer.step_repeat_instance_count == 2
     assert layer.step_repeat_malformed_block_count == 0
     assert layer.via_points == ((1.0, 2.0), (2.0, 2.0), (3.0, 2.0))
-    # 未知 % 前缀（%TF）不拆：整行吞既有口径披露钉住。
+    # 未知 % 前缀（%TF）RY 时不拆、整行吞；RZ 已窄修
+    # 拆行（见 test_rz），此处断言随之更新为余段入账。
     layer = parse_gerber(
         "%FSLAX25Y25*%\nG04 Via Start*\n"
         "%TF.FileFunction,Copper*%X100000Y200000D03*\n"
         "G04 Via End*\nM02*\n", "ry-sameline-tf.gtl")
-    assert layer.via_points == ()
+    assert layer.via_points == ((1.0, 2.0),)
 
     # 之二：钻孔注释不参与工具表/工具选择。改前 tool_re
     # 全文 finditer，注释行/行尾 ";T1C9.9" 覆盖真直径 1.0、
@@ -6276,6 +6277,107 @@ def test_ry_same_line_prefix_remainder_and_drill_comment_tools():
         "METRIC\nT1C1.0\nT2C2.0\n%\nT1\n"
         "X1.0Y2.0 ;T2\nX3.0Y4.0\n"
     ) == [(1.0, 2.0, 1.0), (3.0, 4.0, 1.0)]
+
+
+def test_rz_unknown_prefix_g04_and_add_macro_same_line():
+    # Round RZ（step 97）之一：%TF/%TA/%TD/%AM 前缀+余段。
+    # 改前整行吞（via 空）。终结符是 "*%" 对：%AM 宏体
+    # "*" 分隔图元、属性值含 "*" 皆不截断；体内含 "%"
+    # 或余段数字开头时终结/续文歧义，不拆披露；其余
+    # 未知 % 前缀（%IR）不拆。计数对账：每例 via 逐一。
+    def via(body):
+        layer = parse_gerber(
+            "%FSLAX25Y25*%\nG04 Via Start*\n" + body
+            + "G04 Via End*\nM02*\n", "rz.gtl")
+        return layer
+
+    for body in (
+        "%TF.FileFunction,Copper,L1,Top*%X100000Y200000D03*\n",
+        "%TA.AperFunction,SMDPad,CuDef*%X100000Y200000D03*\n",
+        "%TD.AperFunction*%X100000Y200000D03*\n",
+        "%TD*%X100000Y200000D03*\n",
+        "%AMDonut*1,1,2.0,0,0,0*1,0,1.0,0,0,0*%"
+        "X100000Y200000D03*\n",
+        # 属性值含 "*": 按 "*%" 拆不截断。
+        "%TF.Note,2*3*%X100000Y200000D03*\n",
+    ):
+        assert via(body).via_points == ((1.0, 2.0),), body
+    # AM+ADD 链式：宏前缀拆后 ADD 入表、坐标入账。
+    layer = via(
+        "%AMDonut*1,1,2.0,0,0,0*%%ADD10Donut,1.0*%"
+        "X100000Y200000D03*\n")
+    assert layer.apertures == {10: {"shape": "Donut", "raw": "1.0"}}
+    assert layer.via_points == ((1.0, 2.0),)
+    # 歧义/未知不拆披露：值含 "%"、宏注释含 "%"、余段
+    # 数字开头、%IR 未知前缀，整行吞既有口径。
+    for body in (
+        "%TF.Note,50%*%X100000Y200000D03*\n",
+        "%AMM*0 50% coverage*1,1,2.0,0,0,0*%"
+        "X100000Y200000D03*\n",
+        "%TF.Note,a*%3 note*X100000Y200000D03*\n",
+        "%IR90*%X100000Y200000D03*\n",
+    ):
+        assert via(body).via_points == (), body
+
+    # 之二：G04 注释+余段。改前整行 continue 吞坐标。
+    # 按首个 "*" 拆、余段块首门同上；节名先切区段。
+    layer = parse_gerber(
+        "%FSLAX25Y25*%\nG04 Via Start*X100000Y200000D03*\n"
+        "G04 Via End*\nM02*\n", "rz-g04-section.gtl")
+    assert layer.via_points == ((1.0, 2.0),)
+    assert via("G04 hello*X100000Y200000D03*\n").via_points == (
+        (1.0, 2.0),)
+    assert via("G04*X100000Y200000D03*\n").via_points == (
+        (1.0, 2.0),)
+    # 链式 TF+G04+坐标、G04+TF+坐标逐个拆。
+    layer = parse_gerber(
+        "%FSLAX25Y25*%\n%TF.FileFunction,Copper*%"
+        "G04 Via Start*X100000Y200000D03*\n"
+        "G04 Via End*\nM02*\n", "rz-chain-tf-g04.gtl")
+    assert layer.via_points == ((1.0, 2.0),)
+    assert via(
+        "G04 hello*%TF.FileFunction,Copper*%"
+        "X100000Y200000D03*\n").via_points == ((1.0, 2.0),)
+    # 注释含 "*" 后数字续文、无 "*" 注释带坐标文本：
+    # 歧义不拆披露，整行吞。
+    assert via(
+        "G04 2*3 note*X100000Y200000D03*\n").via_points == ()
+    assert via(
+        "G04 hello X100000Y200000D03*\n").via_points == ()
+
+    # 之三：双坐标/D 代码+坐标同行改前已正确，补 pin。
+    assert via(
+        "X100000Y200000D03*X300000Y200000D03*\n"
+    ).via_points == ((1.0, 2.0), (3.0, 2.0))
+    assert via(
+        "X100000Y200000D03*Y300000D03*\n"
+    ).via_points == ((1.0, 2.0), (1.0, 3.0))
+    for select in ("D10*X100000Y200000D03*\n",
+                   "G54D10*X100000Y200000D03*\n"):
+        layer = parse_gerber(
+            "%FSLAX25Y25*%\n%ADD10C,1.0*%\nG04 Pad Start*\n"
+            + select + "G04 Pad End*\nM02*\n", "rz-dcode.gtl")
+        assert [(s.points, s.aperture)
+                for s in layer.pad_strokes] == [((1.0, 2.0), 10)]
+
+    # 之四：ADD 宏形态前缀泛化拆行（RY 交叉残留）。改前
+    # 无参宏/宏名含数字符号时正则不匹配、余段整吞而分行
+    # 正常。现只拆行救回余段，入表仍原分支判：宏形态
+    # 不入表与分行一致；无形状 %ADD10*% 不拆披露。
+    for body in (
+        "%ADD10MyMacro*%X100000Y200000D03*\n",
+        "%ADD10Rect1,2.0X3.0*%X100000Y200000D03*\n",
+        "%ADD10My_Macro-1,2.0*%X100000Y200000D03*\n",
+        "%ADD10C*%X100000Y200000D03*\n",
+    ):
+        layer = via(body)
+        assert layer.via_points == ((1.0, 2.0),), body
+        assert layer.apertures == {}, body
+    layer = via(
+        "%ADD10MyMacro*%%ADD11C,1.0*%X100000Y200000D03*\n")
+    assert layer.apertures == {11: {"shape": "C", "raw": "1.0"}}
+    assert layer.via_points == ((1.0, 2.0),)
+    assert via("%ADD10*%X100000Y200000D03*\n").via_points == ()
 
 
 if __name__ == "__main__":
