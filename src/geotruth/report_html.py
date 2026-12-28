@@ -102,11 +102,54 @@ def count_levels(findings: list[dict]) -> dict[str, int]:
     return counts
 
 
-def collect_board(path: str | Path, elements: list | None = None) -> dict:
+_LAYER_ID_MALFORMED_KEY = "malformed_report_layer_id_inputs"
+_LINE_WIDTH_MALFORMED_KEY = "malformed_report_line_width_inputs"
+
+
+def _board_finite_number(value: object) -> float | None:
+    """渲染层数值严格有限判定（Round QY，与 check1/check2 QS-QX 同口径）。
+
+    合法：有限 JSON 数字（int/float，排除 bool）与可 ``float()`` 解析为
+    有限数的数字字符串（数字字符串为既有合法接受行为，保持不变）。
+    缺失/``None``/bool/容器/非数字串/NaN/inf（含字符串形态）/溢出大整数
+    返回 ``None``，由调用方计数披露并回退/跳过。
+    """
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, (int, float)):
+        try:
+            number = float(value)
+        except OverflowError:
+            return None
+    elif isinstance(value, str):
+        try:
+            number = float(value)
+        except ValueError:
+            return None
+    else:
+        return None
+    if not math.isfinite(number):
+        return None
+    return number
+
+
+def _board_layer_id(value: object) -> int | None:
+    """层号严格判定：有限数字/数字字符串后取整（保持 int(float()) 口径）。"""
+    number = _board_finite_number(value)
+    if number is None:
+        return None
+    return int(number)
+
+
+def collect_board(path: str | Path, elements: list | None = None,
+                  stats: dict[str, int] | None = None) -> dict:
     """收集渲染所需的板几何：元素、板框、走线宽度、层名。
 
     ``elements`` 可传入已加载的 ``load_elements`` 结果避免重复解析。
     板框只认 PCB 块 ``layerId=11``（OUTLINE）的 POLY；封装丝印 POLY 不算。
+    渲染层 LAYER/POLY ``layerId`` 与 LINE ``width`` 严格有限判定（Round QY）：
+    畸形值不猜几何，回退/跳过并逐记录计数一次（``stats`` 动态键，
+    空 body 墓碑跳过不计数）。
     """
     path = Path(path)
     if elements is None:
@@ -125,6 +168,9 @@ def collect_board(path: str | Path, elements: list | None = None) -> dict:
             continue
         if doc_type != "PCB":
             continue
+        if kind in ("LAYER", "LINE", "POLY") and not body:
+            # 空 body 为删除墓碑：跳过不计数（既有行为保持）。
+            continue
         if kind == "LAYER":
             # 层号在 head id 的 JSON 列表末位（与 check3 同口径），
             # body 通常没有 layerId 字段。
@@ -138,25 +184,31 @@ def collect_board(path: str | Path, elements: list | None = None) -> dict:
                 except (json.JSONDecodeError, TypeError, ValueError):
                     layer_id = None
             if layer_id is None:
-                try:
-                    layer_id = int(float(body.get("layerId")))
-                except (TypeError, ValueError):
+                layer_id = _board_layer_id(body.get("layerId"))
+                if layer_id is None:
+                    if stats is not None:
+                        stats[_LAYER_ID_MALFORMED_KEY] = \
+                            stats.get(_LAYER_ID_MALFORMED_KEY, 0) + 1
                     continue
             layer_names[layer_id] = str(body.get("layerName") or f"Layer {layer_id}")
             if str(body.get("layerType") or "") in ("TOP", "BOTTOM", "SIGNAL"):
                 copper_ids.add(layer_id)
         elif kind == "LINE":
             pid = str(rec.head.get("id", ""))
-            try:
-                width = float(body.get("width"))
-            except (TypeError, ValueError):
+            width = _board_finite_number(body.get("width"))
+            if width is None:
+                if stats is not None:
+                    stats[_LINE_WIDTH_MALFORMED_KEY] = \
+                        stats.get(_LINE_WIDTH_MALFORMED_KEY, 0) + 1
                 width = 0.0
             if pid and math.isfinite(width) and width > 0:
                 line_widths[pid] = width
         elif kind == "POLY" and outline is None:
-            try:
-                layer_id = int(float(body.get("layerId")))
-            except (TypeError, ValueError):
+            layer_id = _board_layer_id(body.get("layerId"))
+            if layer_id is None:
+                if stats is not None:
+                    stats[_LAYER_ID_MALFORMED_KEY] = \
+                        stats.get(_LAYER_ID_MALFORMED_KEY, 0) + 1
                 continue
             if layer_id == 11 or str(body.get("polyType") or "") == "BOARD_OUTLINE":
                 poly = _parse_polyline(body.get("path"))
@@ -662,7 +714,10 @@ def build_report(board_path: str | Path,
         "findings": [f.to_dict() for f in findings],
     }
     disclose_foreign_lt4_clusters(result, findings)
-    board = collect_board(path, elements=elements)
+    board_stats: dict[str, int] = {}
+    board = collect_board(path, elements=elements, stats=board_stats)
+    # 动态畸形键零计数不出现，零畸形结果与严格化前逐字节一致。
+    result.update(board_stats)
     return result, render_html(result, board)
 
 
