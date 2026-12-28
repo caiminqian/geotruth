@@ -5451,6 +5451,172 @@ def test_candidate_point_tolerance_pnp_numeric_sites_reject_non_finite():
         check4_module.parse_pick_and_place = original
 
 
+def test_step_repeat_drawn_region_expansion_reject_non_finite():
+    # Round RI（queue H step 80，RH §4 候选 (a)）：RH 只修了
+    # candidate/point 两路；drawn 段/region 环展开溢出 inf
+    # 原样进 drawn_track_segments/regions，污染 track 匹配
+    # （EXTRA finding x=inf）、bbox（inf）与 pour 计数。
+    # 口径同 RH：非有限整段/整 region 不记录、不猜坐标，
+    # 展开计数随实际入账数，实例数入账不变。
+    from geotruth.check4 import (
+        PcbModel, PourSource, TrackSource, _match_pour_regions,
+        _match_track_segments, _top_layer_summary,
+    )
+
+    big = "1" + "0" * 308 + ".0"  # 有限 1e308
+    head = "%FSLAX25Y25*%\n%MOMM*%\n"
+    track_body = (
+        "G04 Track Start*\nG54D13*\nG01X0Y0D02*\nG01X200000Y0D01*\n"
+        "G04 Track End*\n"
+    )
+    # 偏移本身溢出（2*1e308=inf）：第 3 实例整段不记录，
+    # 第 2 实例（1e308 有限）照常入账；bbox/finding 无 inf。
+    layer = parse_gerber(
+        head + f"%SRX3Y1I{big}J0*%\n" + track_body + "%SR*%\nM02*\n",
+        "t.gbr",
+    )
+    assert [(seg.start, seg.end) for seg in layer.drawn_track_segments] == [
+        ((0.0, 0.0), (2.0, 0.0)),
+        ((1e308, 0.0), (1e308, 0.0)),
+    ], layer.drawn_track_segments
+    assert layer.step_repeat_expanded_track_segment_count == 1
+    assert layer.step_repeat_instance_count == 3
+    assert _top_layer_summary(layer)["bbox_mm"] == [0.0, 0.0, 1e308, 0.0]
+    model = PcbModel(
+        path="probe.epcb2", components={}, pads=[], holes=[],
+        lines=[TrackSource("1", "N1", (0.0, 0.0), (2.0, 0.0), 0.254)],
+    )
+    findings, notes = _match_track_segments(
+        model, [(layer, "1", "TOP:Top Layer")], 0.01
+    )
+    assert findings == [], findings
+    assert notes["extra_count"] == 0, notes
+    # 单端点溢出（start inf、end 有限）整段不记录。
+    layer = parse_gerber(
+        head + f"%SRX2Y1I{big}J0*%\n"
+        "G04 Track Start*\nG54D13*\n"
+        f"G01X{big}Y100000D02*\nG01X100000Y100000D01*\n"
+        "G04 Track End*\n%SR*%\nM02*\n",
+        "t.gbr",
+    )
+    assert [(seg.start, seg.end) for seg in layer.drawn_track_segments] == [
+        ((1e308, 1.0), (1.0, 1.0))
+    ], layer.drawn_track_segments
+    assert layer.step_repeat_expanded_track_segment_count == 0
+    assert "step_repeat_expanded_track_segments" not in (
+        layer.unreconciled_counts)
+    # 同实例混合：有限段保留、溢出段丢弃，逐段判。
+    layer = parse_gerber(
+        head + f"%SRX2Y1I{big}J0*%\n"
+        "G04 Track Start*\nG54D13*\nG01X0Y0D02*\nG01X200000Y0D01*\n"
+        f"G01X{big}Y0D02*\nG01X{big}Y100000D01*\n"
+        "G04 Track End*\n%SR*%\nM02*\n",
+        "t.gbr",
+    )
+    assert [(seg.start, seg.end) for seg in layer.drawn_track_segments] == [
+        ((0.0, 0.0), (2.0, 0.0)),
+        ((1e308, 0.0), (1e308, 1.0)),
+        ((1e308, 0.0), (1e308, 0.0)),
+    ], layer.drawn_track_segments
+    assert layer.step_repeat_expanded_track_segment_count == 1
+    # 弧段同口径；center_offset 为相对圆心、原样保留 pin。
+    layer = parse_gerber(
+        head + f"%SRX3Y1I{big}J0*%\n"
+        "G04 Track Start*\nG54D13*\nG01X0Y0D02*\n"
+        "G03X200000Y0I100000J0D01*\nG04 Track End*\n%SR*%\nM02*\n",
+        "t.gbr",
+    )
+    assert len(layer.drawn_track_segments) == 2
+    assert all(
+        seg.arc and seg.center_offset == (1.0, 0.0)
+        for seg in layer.drawn_track_segments
+    ), layer.drawn_track_segments
+    assert layer.step_repeat_expanded_track_segment_count == 1
+    # 正常 drawn 展开不受影响。
+    layer = parse_gerber(
+        head + "%SRX2Y1I300000J0*%\n" + track_body + "%SR*%\nM02*\n",
+        "t.gbr",
+    )
+    assert [(seg.start, seg.end) for seg in layer.drawn_track_segments] == [
+        ((0.0, 0.0), (2.0, 0.0)),
+        ((3.0, 0.0), (5.0, 0.0)),
+    ], layer.drawn_track_segments
+    assert layer.step_repeat_expanded_track_segment_count == 1
+
+    ring = (
+        "G36*\nG01X0Y0D02*\nG01X500000Y0D01*\nG01X500000Y500000D01*\n"
+        "G01X0Y500000D01*\nG01X0Y0D01*\nG37*\n"
+    )
+    # region 偏移溢出：整 region 不记录，region_count 与展开
+    # 计数随实际入账（2 而非 3），pour 计数无 inf 环。
+    layer = parse_gerber(
+        head + f"%SRX3Y1I{big}J0*%\n" + ring + "%SR*%\nM02*\n",
+        "t.gbr",
+    )
+    assert len(layer.regions) == 2, layer.regions
+    assert layer.region_count == 2
+    assert layer.step_repeat_expanded_region_count == 1
+    assert layer.step_repeat_instance_count == 3
+    pour = PcbModel(
+        path="probe.epcb2", components={}, pads=[], holes=[],
+        pours=[PourSource(
+            "1", "GND", "POUR", ((0, 0), (5, 0), (5, 5), (0, 5)))],
+    )
+    notes = _match_pour_regions(
+        pour, [(layer, "1", "TOP:Top Layer")], 0.01
+    )
+    assert notes["gerber_region_count"] == 2, notes
+    assert notes["matched_count"] == 1, notes
+    # 环点部分溢出（部分 inf、部分有限）整 region 不记录，
+    # 不保留残环。
+    big_ring = (
+        f"G36*\nG01X{big}Y0D02*\nG01X{big}Y500000D01*\n"
+        "G01X0Y500000D01*\nG01X0Y0D01*\n"
+        f"G01X{big}Y0D01*\nG37*\n"
+    )
+    layer = parse_gerber(
+        head + f"%SRX2Y1I{big}J0*%\n" + big_ring + "%SR*%\nM02*\n",
+        "t.gbr",
+    )
+    assert len(layer.regions) == 1, layer.regions
+    assert layer.region_count == 1
+    assert layer.step_repeat_expanded_region_count == 0
+    # 同实例混合 region：有限环保留、溢出环丢弃，逐个判。
+    layer = parse_gerber(
+        head + f"%SRX2Y1I{big}J0*%\n" + ring + big_ring + "%SR*%\nM02*\n",
+        "t.gbr",
+    )
+    assert len(layer.regions) == 3, layer.regions
+    assert layer.region_count == 3
+    assert layer.step_repeat_expanded_region_count == 1
+    # 正常 region 展开不受影响；clear region 不展开 pin
+    # （溢出步距下亦无 inf clear 环、未展开计数不变）。
+    layer = parse_gerber(
+        head + "%SRX2Y2I1000000J1000000*%\n" + ring + "%SR*%\nM02*\n",
+        "t.gbr",
+    )
+    assert len(layer.regions) == 4
+    assert layer.region_count == 4
+    assert layer.step_repeat_expanded_region_count == 3
+    layer = parse_gerber(
+        head + f"%SRX3Y1I{big}J0*%\n%LPC*%\n" + ring
+        + "%LPD*%\n%SR*%\nM02*\n",
+        "t.gbr",
+    )
+    assert len(layer.clear_regions) == 1
+    assert layer.region_count == 1
+    assert layer.step_repeat_unexpanded_clear_primitive_count == 1
+    # RH 已守卫两路对偏移本身溢出同样有效 pin。
+    for section, attr in (("Pad", "pad_endpoints"), ("Via", "via_points")):
+        layer = parse_gerber(
+            head + f"G04 {section} Start*\n%SRX3Y1I{big}J0*%\n"
+            "X0Y100000D03*\n%SR*%\nM02*\n",
+            "t.gbr",
+        )
+        assert list(getattr(layer, attr)) == [(0.0, 1.0), (1e308, 1.0)], (
+            section, getattr(layer, attr))
+
+
 if __name__ == "__main__":
     _tests = [
         fn for name, fn in sorted(globals().items())
