@@ -1415,16 +1415,20 @@ def test_malformed_pad_angle_counted_not_guessed():
 def test_malformed_position_counted_not_guessed():
     # Round OF（NT/NW caveat 最后一项）：COMPONENT x/y 此前走 _float
     # 静默回退，"1000" 被当 1000、True 被当 1、垃圾值静默变 0，均无
-    # 披露。现与变换角同口径严格判定，计数键独立、按坐标逐个计；
-    # 合法值几何不变。回退几何参照为合法 x=0/y=0（基线位置非零）。
+    # 披露。现严格判定，计数键独立、按坐标逐个计；合法值几何不变。
+    # Round RS 语义变更：已计数畸形坐标整器件跳过（不再回退 0.0
+    # 搬原点），PAD_NET 不可解析、PAD 不进几何；计数不变。
+    # None 未设仍回退合法零位几何（下方）。
     baseline = _geometry_signature(FIXTURE)
     zero = _geometry_signature(
         _write_tmp(_mutate_components(_read_lines(), x=0, y=0)))
     assert zero != baseline
+    no_pad = [s for s in baseline if "kind='PAD'" not in s]
+    assert len(no_pad) == len(baseline) - 4
     for bad in ("1000", True, "junk", float("nan")):
         stats = _fresh_stats()
         lines = _mutate_components(_read_lines(), x=bad, y=bad)
-        assert _geometry_signature(_write_tmp(lines), stats) == zero
+        assert _geometry_signature(_write_tmp(lines), stats) == no_pad
         # 2 个 COMPONENT × x/y 两坐标 = 4。
         assert stats["malformed_position_inputs"] == 4, (bad, stats)
         assert stats["malformed_rotation_inputs"] == 0, (bad, stats)
@@ -6030,21 +6034,21 @@ def test_malformed_component_huge_int_counted_not_dropped():
     # Round RC (queue H step 74) 曾把 COMPONENT 超大 int 的
     # OverflowError 在构造 try 里捕获、整行丢弃并计
     # malformed_check3_component_inputs。Round RN 修 helper 后
-    # 超大 int 与其余畸形形态（字符串/bool/NaN/inf）同口径：
-    # 按字段计数（malformed_position_inputs）回退 0.0、器件
-    # 保留，不再整行丢弃；构造 try 与丢弃计数键保留作防御，
+    # 超大 int 与其余畸形形态同口径按字段计数；Round RS 起
+    # 已计数畸形坐标整器件跳过（PAD 不进几何），计数键仍为
+    # malformed_position_inputs，构造 try 丢弃键保留作防御，
     # 零畸形不新增键。
     from geotruth import cli
     clean = cli.check3(str(FIXTURE))
     assert "malformed_check3_component_inputs" not in clean, clean
     assert "malformed_position_inputs" not in clean, clean
     # 两行 COMPONENT 的 x 都改成 10**400：不抛错，逐坐标计 2，
-    # 几何同合法 x=0，元素数不减。
-    zero = _geometry_signature(
-        _write_tmp(_mutate_components(_read_lines(), x=0)))
+    # 两器件整条跳过，PAD 全不进几何。
+    baseline = _geometry_signature(FIXTURE)
+    no_pad = [s for s in baseline if "kind='PAD'" not in s]
     stats = _fresh_stats()
     lines = _mutate_components(_read_lines(), x=10 ** 400)
-    assert _geometry_signature(_write_tmp(lines), stats) == zero
+    assert _geometry_signature(_write_tmp(lines), stats) == no_pad
     assert stats["malformed_position_inputs"] == 2, stats
     assert "malformed_check3_component_inputs" not in stats, stats
     out = cli.check3(str(_write_tmp(lines)))
@@ -6199,7 +6203,8 @@ def test_rp_coordinate_bound_entry_clamp():
     stats = {}
     assert check3_mod._pad_center(1e9, stats) == 1e9
     assert check3_mod._pad_center(1e308, stats) == 0.0
-    assert check3_mod._component_position(-1e308, stats) == 0.0
+    # Round RS：器件坐标超界返回 None 整器件跳过（非回退 0.0）。
+    assert check3_mod._component_position(-1e308, stats) is None
     assert check3_mod._line_endpoint(1e9 + 1, stats) == 0.0
     assert check3_mod._polyline_token(1e308, stats) == 0.0
     assert stats == {"malformed_pad_center_inputs": 1,
@@ -6221,6 +6226,48 @@ def test_rr_angle_bound_prevents_double_angle_overflow():
         -1e308, stats, bound=check3_mod._COORDINATE_BOUND) == 0.0
     assert stats == {"malformed_pad_angle_inputs": 1,
                      "malformed_rotation_inputs": 1}, stats
+
+
+def test_rs_malformed_component_position_skips_device():
+    # Round RS（step 90）：回退 0.0 原点假阳性合成量化——改前
+    # 双器件 x/y 畸形（junk/1e308）几何同合法零位，造 1 条假
+    # FOREIGN_NET_SHORT（clearance 0.0）；仅 x 畸形造 3 条
+    # （clearance -5.0/0.0）。现已计数畸形/超界坐标整器件跳过：
+    # PAD_NET 不可解析、PAD 不进几何、假 SHORT 消除，计数逐
+    # 坐标不变；None 未设仍回退 0.0 不计数（既有口径）。
+    from geotruth import cli
+    baseline = _geometry_signature(FIXTURE)
+    no_pad = [s for s in baseline if "kind='PAD'" not in s]
+    for changes, count in ((dict(x="junk", y=1e308), 4),
+                           (dict(x="junk"), 2),
+                           (dict(y=float("inf")), 2)):
+        stats = _fresh_stats()
+        lines = _mutate_components(_read_lines(), **changes)
+        path = _write_tmp(lines)
+        assert _geometry_signature(path, stats) == no_pad, changes
+        assert stats["malformed_position_inputs"] == count, stats
+        assert check_spacing(path) == [], changes
+        out = cli.check3(str(path))
+        assert out["malformed_position_inputs"] == count, out
+        assert out["findings"] == [], out
+    # helper 直调：None 未设 0.0 不计数；含界合法；畸形/超界 None。
+    stats = {}
+    assert check3_mod._component_position(None, stats) == 0.0
+    assert check3_mod._component_position(1e9, stats) == 1e9
+    assert stats == {}, stats
+    for bad in ("1000", True, float("nan"), 10 ** 400, -1e308):
+        assert check3_mod._component_position(bad, stats) is None, bad
+    assert stats == {"malformed_position_inputs": 5}, stats
+    # 同 id 畸形行不覆盖既有合法记录：复制首个 COMPONENT 行改
+    # x 畸形追加在后，几何仍同基线，计数 +1。
+    lines = _read_lines()
+    comp = next(line for line in lines
+                if _split(line)[0].get("type") == "COMPONENT")
+    head, body = _split(comp)
+    stats = _fresh_stats()
+    dup = lines + [_join(head, dict(body, x="junk"))]
+    assert _geometry_signature(_write_tmp(dup), stats) == baseline
+    assert stats["malformed_position_inputs"] == 1, stats
 
 
 if __name__ == "__main__":
@@ -6281,4 +6328,5 @@ if __name__ == "__main__":
     test_rn_check3_float_sites_overflow_and_overlong_strings()
     test_rp_coordinate_bound_entry_clamp()
     test_rr_angle_bound_prevents_double_angle_overflow()
-    print("57 check3 tests passed")
+    test_rs_malformed_component_position_skips_device()
+    print("58 check3 tests passed")
