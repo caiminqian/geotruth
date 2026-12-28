@@ -1,14 +1,17 @@
-# GeoTruth 演示视频脚本（v3，Round OG 刷新，2026-12-27，目标时长 9–10 分钟）
+# GeoTruth 演示视频脚本（v4，Round MAT1 刷新，2026-12-28，目标时长 9–10 分钟）
+
+#嘉立创EDA AI生态热身赛
 
 > 用途：嘉立创 EDA AI 生态热身赛提交材料。演示对象是一块可公开的 KiCad 事故板与仓库中的 Demo 语料；不制作任何“AI 自动修复成功”的虚构结果。
 >
-> 录制原则：所有终端命令、读数与报表均在本仓库当前 checkout 中跑出；示意图只用于解释方法，不用于代替实测数字。需要时在右下角显示基线 commit `bd8a76d`（Round OF；语料 census 数字为 Round MY 去重口径，语料不在仓内、未重测）。
+> 录制原则：所有终端命令、读数与报表均在本仓库当前 checkout 中跑出；示意图只用于解释方法，不用于代替实测数字。需要时在右下角显示基线 commit `6887f21`（Round QX；语料 census 数字为 Round MY 去重口径，语料不在仓内、未重测）。
 
 ## 0. 片头与定位（0:00–0:40）
 
 - **画面**：片名「几何真源 · 把 CAM 级核验前置到设计源头」；副标题「GeoTruth —— 在下单前，用两条正交口径裁决一块板」。
 - **旁白**：AI/Agent 可以很快生成网表，网表自洽也不代表几何可制造。AI 画出的板子可能网表通过、DRC 全绿，却仍存在断路、引脚对调，或“符号与焊盘只在坐标上重合”的问题。
 - **关键句**：GeoTruth 不判断原理图“声明对不对”，它判断实现是否与工程自身声明一致；最终制造包仍需另行对账。
+- **前 30 秒总账（必落）**：15 块真实板 raw HARD 23,349 全分类——异网 2,333（<4 mil 224 + 4–6 mil 2,109）、多标签岛 19,149、多标签+POUR 1,867；异网类内 SHORT=0（全类 HARD SHORT 8,170 全属多标签/POUR，限定词必带）；confirmed=0；T4 25/25。
 - **结束提示**：后面先看一次真实事故板，再看五类注入故障的可复现测试。
 
 ## 1. 问题把判断留在哪（0:40–2:00）
@@ -44,7 +47,7 @@
 - **旁白**：五类故障——开路、异网短路、引脚对调、过孔失效、生产包漂移——每类固定 5 例，共 25 例；当前固定合成集为 `25/25`，五类各自都是 5/5。阈值在跑之前写死：单类 ≥80%、整体 ≥90%，不按结果挑阈值。
 - **画面**：只展示 `summary` 中的原始计数，不写“100% 全胜”；用「25/25」而不是「约 100%」。
 - **旁白**：这些样本是程序注入的临时副本，不是真实事故板；`25/25` 证明的是这套固定探针可复现，不承诺真实生产缺陷的召回率。
-- **测试**：如果时间允许，跑 `for t in tests/test_*.py; do PYTHONPATH=src python3 "$t"; done`，屏幕只显示 20 个脚本的退出码；或展示 295 个测试函数全部 exit 0 这个数字（Round OG 实测），并说明本机没有 `pytest`，逐脚本直接运行。
+- **测试**：如果时间允许，跑 `for t in tests/test_*.py; do PYTHONPATH=src python3 "$t"; done`，屏幕只显示 20 个脚本的退出码；或展示 372 个测试函数全部 exit 0 这个数字（2026-12-28 实测，check1 22 / check2 49 / check3 51 / check4 43），并说明本机没有 `pytest`，逐脚本直接运行。
 
 ## 5. 诚实总账（7:30–8:30）
 
@@ -52,7 +55,7 @@
 - **旁白**：23,349 是铜包络口径下几何断言的总数（Round MY 去重后），不是已确认的短路；其中 `foreign_net_hard` 2,333 条（10.0%），19,149 条是多标签铜岛复核，1,867 条同时带 POUR 外框未解析。整批没有被改名成 WARN；3 类账单合计为 23,349，不存在“其余”或空类。另有 16,876 条 `pour-clearance-assumed` WARN，不计入 HARD 分母。
 - **异网分带与类内限定**：`foreign_net_hard` 按 clearance 分布为 `<4 mil` 224 条、`4–6 mil` 2,109 条（限定词必带：铜包络口径、正 clearance、非零接触、非 confirmed short；分带仅为报告层，阈值仍 6.0 mil）。`foreign_net_hard` 类内 `FOREIGN_NET_SHORT` = 0（最小 clearance 0.001 mil）；全 finding 的 `FOREIGN_NET_SHORT` 合计 25,046（HARD 8,170 + WARN 16,876），其中 8,170 条 HARD 全部来自多标签岛/POUR 未解析类，不属于 foreign 类，不能只写“SHORT=0”。
 - **LT4 聚类补充**：Round MY 去重后 `<4 mil` 异网 finding 为 224 个 distinct 几何 pair（26 条重复发射来自 16 个重复几何）；去重前 250 条的聚类表归为 125 个 cluster（56 个多 finding cluster 覆盖 181 条 + 69 个孤立 pair），在 `docs/FOREIGN_LT4_LEDGER.md` 中标为 pre-dedup 证据；簇排名/verdict 仅 pre-dedup 证据分类（最大 C001 cooleasy-pico2 18 条 `SINGLE_HUB_FANOUT`、C002 candis-esp32s31 13 条 `SINGLE_HUB_FANOUT`、C003 gd32e230 8 条塌缩 2 几何 `DUPLICATE_GEOMETRY`），不是 confirmed-short 升级。
-- **畸形输入披露**：rotation/mirror/padAngle/COMPONENT x·y 若为畸形值，工具不静默猜测——按既有默认值回退并逐项计数，cli 仅在非零时输出 `malformed_rotation_inputs` / `malformed_mirror_inputs` / `malformed_pad_angle_inputs` / `malformed_position_inputs`；干净输入无新键、findings/verdict 不变。
+- **畸形输入披露**：四项检查与 placements/report 层已逐站点覆盖坐标、id、netName、transform 等字段——畸形值不静默猜测、不崩溃，严格校验后逐项计数（动态 `malformed_*` 键，非零才出现），空 body 删除墓碑跳过不计数；干净输入输出逐字节不变。
 - **关键澄清**：当前没有任何一条 finding 有逐条的人工/编辑器铜皮裁决，所以「confirmed short = 0」是观测状态，不是「几何上没问题」。反过来，它也不是把 23,349 条判成误报。
 - **可选**：如果提前播放事故板的修复版，最好在这里再回到那一帧，形成“发现—修复—复核”闭环。
 - **画面右下角字幕（mirror 边界）**：变换矩阵的 mirror 分支（只翻 x 约定）、rotation 90/270/45 及组合属于 convention-only，仅证明三模块实现一致与代数不变量；仓内夹具 `isMirror` 全为 false，不能称为 fixture 已验证事实。
@@ -61,7 +64,7 @@
 
 - **画面**：仓库首页一句话定位、`README.md` 徽章（含 `#嘉立创EDA AI生态热身赛` 标签）、测试命令；不弹出联系方式或夸张的“已实现完整 DRC”。
 - **旁白**：GeoTruth 可以接入 CI / Agent 工作流；短板同样明确——依赖工程声明的表面解析、语料覆盖与零误报证据还有限，运行时与本机详见 README 与验收文档。欢迎拿一块公开工程来复核。
-- **结束**：明确写一句“本视频数据截止 2026-12-27，基线 commit `bd8a76d`（census 数字为 Round MY 去重口径）”，避免剪辑后的数字被误读成随版本漂移的结果。
+- **结束**：明确写一句“本视频数据截止 2026-12-28，基线 commit `6887f21`（census 数字为 Round MY 去重口径）”，避免剪辑后的数字被误读成随版本漂移的结果。
 
 ## 剪辑与素材备注
 
