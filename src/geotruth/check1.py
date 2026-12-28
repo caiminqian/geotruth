@@ -112,16 +112,25 @@ def _transform_angle(value: object,
     ``None`` 视为未设，不计数；字符串数字、bool、NaN/inf 等畸形值
     不猜角度：计数披露并回退既有默认 0.0。此前无 try 的 ``float()``
     对 ``"abc"``/``None`` 直接抛错，对 ``"90"``/``True`` 静默接受，
-    NaN/inf 直接进几何产生 NaN 坐标。
+    NaN/inf 直接进几何产生 NaN 坐标。超大 int（``10**400``）的
+    ``math.isfinite``/``float`` 均抛 ``OverflowError``（Round RL，
+    与 check4 Round RF 同款）：先转换再判有限，按畸形计数回退，
+    不让未捕获溢出中断整批。
     """
     if value is None:
         return 0.0
-    if (isinstance(value, bool) or not isinstance(value, (int, float))
-            or not math.isfinite(value)):
+    result: float | None = None
+    if not isinstance(value, bool) and isinstance(value, (int, float)):
+        try:
+            result = float(value)
+        except OverflowError:
+            result = None
+    if result is None or not math.isfinite(result):
         if stats is not None:
-            stats["malformed_rotation_inputs"] += 1
+            stats["malformed_rotation_inputs"] = \
+                stats.get("malformed_rotation_inputs", 0) + 1
         return 0.0
-    return float(value)
+    return result
 
 
 def _transform_mirror(value: object,
