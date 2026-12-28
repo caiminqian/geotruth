@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import re
 import shutil
 import zipfile
@@ -119,6 +120,41 @@ def _read_lines(path: Path) -> list[str]:
     return path.read_text(encoding="utf-8", errors="replace").splitlines()
 
 
+def _finite_number(value: object, field: str) -> float:
+    """严格有限数值判定（Round QZ，与 check1/check2/report_html QS-QY 同口径）。
+
+    合法：有限 JSON 数字（int/float，排除 bool）与可 ``float()`` 解析为
+    有限数的数字字符串（数字字符串为既有合法接受行为）。缺失/``None``/
+    bool/容器/非数字串/NaN/inf（含字符串形态）/溢出大整数一律抛出带字段名
+    的 ``ValueError``，不静默回退或跳过。
+    """
+    if isinstance(value, bool):
+        raise ValueError(f"{field} 须为有限数值（不接受 bool），实际 {value!r}")
+    if isinstance(value, (int, float)):
+        try:
+            number = float(value)
+        except OverflowError:
+            raise ValueError(
+                f"{field} 须为有限数值（溢出），实际 {value!r}") from None
+    elif isinstance(value, str):
+        try:
+            number = float(value)
+        except ValueError:
+            raise ValueError(
+                f"{field} 须为有限数值，实际 {value!r}") from None
+    else:
+        raise ValueError(f"{field} 须为有限数值，实际 {value!r}")
+    if not math.isfinite(number):
+        raise ValueError(f"{field} 须为有限数值，实际 {value!r}")
+    return number
+
+
+def _require_finite(body: Mapping, field: str) -> float:
+    if field not in body:
+        raise ValueError(f"{field} 缺失或非有限数值")
+    return _finite_number(body[field], field)
+
+
 def _split_record_line(line: str) -> tuple[dict, dict] | None:
     if "||" not in line:
         return None
@@ -198,8 +234,10 @@ def _inject_open_circuit(workspace: Path, lines: Sequence[str]) -> list[Injectio
     cases: list[InjectionCase] = []
 
     def endpoints(body: Mapping) -> list[list[float]]:
-        return [[float(body["startX"]), float(body["startY"])],
-                [float(body["endX"]), float(body["endY"])]]
+        return [[_require_finite(body, "startX"),
+                 _require_finite(body, "startY")],
+                [_require_finite(body, "endX"),
+                 _require_finite(body, "endY")]]
 
     def make_case(case_id: str, mechanism: str, target_id: str,
                   target: dict[str, Any], magnitude: dict[str, Any],
@@ -308,20 +346,17 @@ def _line_record_objects(lines: Sequence[str]) -> list[dict]:
         if parts is None:
             continue
         head, body = parts
-        if head.get("type") != "LINE" or not body.get("netName"):
+        if head.get("type") != "LINE" or not body:
             continue
-        try:
-            start = [float(body["startX"]), float(body["startY"])]
-            end = [float(body["endX"]), float(body["endY"])]
-        except (KeyError, TypeError, ValueError):
+        if not body.get("netName"):
             continue
+        start = [_require_finite(body, "startX"),
+                 _require_finite(body, "startY")]
+        end = [_require_finite(body, "endX"),
+               _require_finite(body, "endY")]
         if start == end:
             continue
-        layer = body.get("layerId")
-        try:
-            layer = int(float(layer)) if layer is not None else None
-        except (TypeError, ValueError):
-            layer = None
+        layer = int(_require_finite(body, "layerId"))
         records.append({
             "index": index,
             "id": str(head.get("id", "")),
@@ -599,20 +634,13 @@ def _via_records(lines: Sequence[str]) -> list[dict]:
         if parts is None:
             continue
         head, body = parts
-        if head.get("type") != "VIA":
+        if head.get("type") != "VIA" or not body:
             continue
-        diameter = body.get("holeDiameter")
-        try:
-            diameter = float(diameter) if diameter is not None else 0.0
-        except (TypeError, ValueError):
-            diameter = 0.0
+        diameter = _require_finite(body, "holeDiameter")
         if diameter <= 0:
             continue
-        try:
-            center = [float(body.get("centerX", 0.0)),
-                      float(body.get("centerY", 0.0))]
-        except (TypeError, ValueError):
-            continue
+        center = [_require_finite(body, "centerX"),
+                  _require_finite(body, "centerY")]
         records.append({
             "index": index,
             "id": str(head.get("id", "")),
