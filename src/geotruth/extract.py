@@ -36,16 +36,25 @@ def _transform_angle(value: object,
 
     ``None`` 视为未设，不计数；畸形值计数披露并回退默认 0.0。
     此前无 try 的 ``float()`` 对 ``"abc"``/``None`` 直接抛错，
-    对 ``"90"``/``True`` 静默接受，NaN/inf 直接进几何。
+    对 ``"90"``/``True`` 静默接受，NaN/inf 直接进几何；超大
+    int（10**400）的 ``math.isfinite``/``float`` 均抛
+    OverflowError（Round RO），先转换捕获再判有限，同
+    check1 RL/check4 RF 口径按畸形计数回退。
     """
     if value is None:
         return 0.0
-    if (isinstance(value, bool) or not isinstance(value, (int, float))
-            or not math.isfinite(value)):
+    result: float | None = None
+    if not isinstance(value, bool) and isinstance(value, (int, float)):
+        try:
+            result = float(value)
+        except OverflowError:
+            result = None
+    if result is None or not math.isfinite(result):
         if stats is not None:
-            stats["malformed_rotation_inputs"] += 1
+            stats["malformed_rotation_inputs"] = \
+                stats.get("malformed_rotation_inputs", 0) + 1
         return 0.0
-    return float(value)
+    return result
 
 
 def _transform_mirror(value: object,
@@ -60,7 +69,8 @@ def _transform_mirror(value: object,
     if value is False or value is None:
         return False
     if stats is not None:
-        stats["malformed_mirror_inputs"] += 1
+        stats["malformed_mirror_inputs"] = \
+            stats.get("malformed_mirror_inputs", 0) + 1
     return False
 
 
