@@ -16,6 +16,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
 from geotruth import cli
+from geotruth import check1 as check1_mod
 from geotruth.check1 import check_connectivity
 from geotruth.extract import placements
 from geotruth.report_html import normalize_level
@@ -436,6 +437,329 @@ def test_cli_malformed_transform_dynamic_keys_only_when_nonzero():
                for p in result_scan["placements"])
 
 
+_QO_KEYS = (
+    "malformed_rotation_inputs", "malformed_mirror_inputs",
+    "malformed_check1_attr_parent_id_inputs",
+    "malformed_check1_attr_key_inputs",
+    "malformed_check1_pin_part_id_inputs",
+    "malformed_check1_component_head_id_inputs",
+    "malformed_check1_component_part_id_inputs",
+    "malformed_check1_line_group_inputs",
+    "malformed_check1_designator_inputs",
+    "malformed_check1_global_net_name_inputs",
+)
+
+
+def _qo_stats() -> dict:
+    return {k: 0 for k in _QO_KEYS}
+
+
+def _write_records(records: list[tuple[dict, dict]]) -> Path:
+    return _write_tmp([_join(h, b) for h, b in records])
+
+
+def test_qo_attr_parent_id_key_strict_coercion():
+    # Round QO：ATTR parentId/key 只认字符串，畸形计数不猜 join。
+    comp = ({"type": "COMPONENT", "id": "123"},
+            {"x": 0, "y": 0, "partId": "P1"})
+    legal = ({"type": "ATTR", "id": "a1"},
+             {"parentId": "123", "key": "Designator", "value": "R9"})
+    st = _qo_stats()
+    insts, segs, pins = check1_mod._load(_write_records([comp, legal]), st)
+    assert [i.inst_id for i in insts] == ["123"]
+    assert insts[0].designator == "R9"
+    assert all(st[k] == 0 for k in _QO_KEYS), st
+    # 真值/假值非字符串 parentId 均计数、不伪造到合法字符串 id "123"。
+    for bad in (123, True, False, 0, [], {}):
+        attr = ({"type": "ATTR", "id": "a1"},
+                {"parentId": bad, "key": "Designator", "value": "R9"})
+        st = _qo_stats()
+        insts, _, _ = check1_mod._load(_write_records([comp, attr]), st)
+        assert insts[0].designator is None, (bad, insts[0])
+        assert st["malformed_check1_attr_parent_id_inputs"] == 1, (bad, st)
+        assert st["malformed_check1_attr_key_inputs"] == 0, (bad, st)
+    # 缺失/None 未设不计数。
+    for attr_body in ({"key": "Designator", "value": "R9"},
+                      {"parentId": None, "key": "Designator",
+                       "value": "R9"}):
+        attr = ({"type": "ATTR", "id": "a1"}, attr_body)
+        st = _qo_stats()
+        insts, _, _ = check1_mod._load(_write_records([comp, attr]), st)
+        assert insts[0].designator is None
+        assert st["malformed_check1_attr_parent_id_inputs"] == 0, st
+    # key 同样严格；parentId 缺失时畸形 key 仍独立读取计数（QN 读序）。
+    for bad in (123, True, False, 0, [], {}):
+        attr = ({"type": "ATTR", "id": "a1"},
+                {"parentId": "123", "key": bad, "value": "R9"})
+        st = _qo_stats()
+        insts, _, _ = check1_mod._load(_write_records([comp, attr]), st)
+        assert insts[0].designator is None, (bad, insts[0])
+        assert st["malformed_check1_attr_key_inputs"] == 1, (bad, st)
+        assert st["malformed_check1_attr_parent_id_inputs"] == 0, (bad, st)
+    attr = ({"type": "ATTR", "id": "a1"},
+            {"key": bad, "value": "R9"})
+    st = _qo_stats()
+    check1_mod._load(_write_records([comp, attr]), st)
+    assert st["malformed_check1_attr_key_inputs"] == 1, st
+    for key_body in ({}, {"parentId": "123", "value": "R9"},
+                     {"parentId": "123", "key": None, "value": "R9"}):
+        attr = ({"type": "ATTR", "id": "a1"}, key_body)
+        st = _qo_stats()
+        insts, _, _ = check1_mod._load(_write_records([comp, attr]), st)
+        assert insts[0].designator is None
+        assert st["malformed_check1_attr_key_inputs"] == 0, st
+
+
+def test_qo_pin_component_part_id_head_id_strict_coercion():
+    # Round QO：PIN/COMPONENT partId 与 COMPONENT head id 严格 join。
+    comp = ({"type": "COMPONENT", "id": "c1"},
+            {"x": 0, "y": 0, "partId": "P1"})
+    pin = ({"type": "PIN", "id": "p1"}, {"x": 5, "y": 5, "partId": "P1"})
+    st = _qo_stats()
+    insts, _, pins = check1_mod._load(_write_records([comp, pin]), st)
+    assert pins == {"P1": [(5.0, 5.0)]}, pins
+    assert all(st[k] == 0 for k in _QO_KEYS), st
+    # PIN partId=123 不得强制成 "123" 命中合法字符串 partId="123"。
+    comp123 = ({"type": "COMPONENT", "id": "c1"},
+               {"x": 0, "y": 0, "partId": "123"})
+    for bad in (123, True, False, 0, [], {}):
+        badpin = ({"type": "PIN", "id": "p1"},
+                  {"x": 5, "y": 5, "partId": bad})
+        st = _qo_stats()
+        insts, _, pins = check1_mod._load(
+            _write_records([comp123, badpin]), st)
+        assert pins == {}, (bad, pins)
+        assert st["malformed_check1_pin_part_id_inputs"] == 1, (bad, st)
+    for pin_body in ({"x": 5, "y": 5}, {"x": 5, "y": 5, "partId": None}):
+        badpin = ({"type": "PIN", "id": "p1"}, pin_body)
+        st = _qo_stats()
+        check1_mod._load(_write_records([comp, badpin]), st)
+        assert st["malformed_check1_pin_part_id_inputs"] == 0, st
+    # x/y 缺失门先于 partId：不读 partId、不计数。
+    nopos = ({"type": "PIN", "id": "p1"}, {"partId": 123})
+    st = _qo_stats()
+    check1_mod._load(_write_records([comp, nopos]), st)
+    assert st["malformed_check1_pin_part_id_inputs"] == 0, st
+    # COMPONENT partId 畸形计数一次且不建实例（PIN 合法也不成 join）。
+    legal_pin = ({"type": "PIN", "id": "p1"},
+                 {"x": 5, "y": 5, "partId": "123"})
+    for bad in (123, True, False, 0, [], {}):
+        badcomp = ({"type": "COMPONENT", "id": "c1"},
+                   {"x": 0, "y": 0, "partId": bad})
+        st = _qo_stats()
+        insts, _, _ = check1_mod._load(
+            _write_records([badcomp, legal_pin]), st)
+        assert insts == [], (bad, insts)
+        assert st["malformed_check1_component_part_id_inputs"] == 1, (bad, st)
+        assert st["malformed_check1_component_head_id_inputs"] == 0, (bad, st)
+    for comp_body in ({"x": 0, "y": 0}, {"x": 0, "y": 0, "partId": None}):
+        badcomp = ({"type": "COMPONENT", "id": "c1"}, comp_body)
+        st = _qo_stats()
+        insts, _, _ = check1_mod._load(_write_records([badcomp]), st)
+        assert insts == []
+        assert st["malformed_check1_component_part_id_inputs"] == 0, st
+    # COMPONENT head id 畸形：计数且不与合法 parentId "123" 成 join。
+    attr = ({"type": "ATTR", "id": "a1"},
+            {"parentId": "123", "key": "Designator", "value": "R9"})
+    for bad in (123, True, False, 0, [], {}):
+        badcomp = ({"type": "COMPONENT", "id": bad},
+                   {"x": 0, "y": 0, "partId": "P1"})
+        st = _qo_stats()
+        insts, _, _ = check1_mod._load(_write_records([badcomp, attr]), st)
+        assert [i.inst_id for i in insts] == [""]
+        assert insts[0].designator is None, (bad, insts[0])
+        assert st["malformed_check1_component_head_id_inputs"] == 1, (bad, st)
+    for head in ({}, {"id": None}):
+        tr = ({"type": "COMPONENT", **head}, {"x": 0, "y": 0, "partId": "P1"})
+        st = _qo_stats()
+        insts, _, _ = check1_mod._load(_write_records([tr]), st)
+        assert [i.inst_id for i in insts] == [""]
+        assert st["malformed_check1_component_head_id_inputs"] == 0, st
+    # partId 门关掉的 COMPONENT 不读 head id、不计数。
+    skip = ({"type": "COMPONENT", "id": 123}, {"x": 0, "y": 0})
+    st = _qo_stats()
+    check1_mod._load(_write_records([skip]), st)
+    assert st["malformed_check1_component_head_id_inputs"] == 0, st
+
+
+def test_qo_line_group_strict_coercion():
+    # Round QO：LINE lineGroup 只认字符串，畸形计数回退 ""。
+    for bad in (123, True, False, 0, [], {}):
+        rec = ({"type": "LINE", "id": "l1"},
+               {"startX": 0, "startY": 0, "endX": 10, "endY": 0,
+                "lineGroup": bad})
+        st = _qo_stats()
+        _, segs, _ = check1_mod._load(_write_records([rec]), st)
+        assert [s.wire_id for s in segs] == [""], (bad, segs)
+        assert st["malformed_check1_line_group_inputs"] == 1, (bad, st)
+    for body in ({"startX": 0, "startY": 0, "endX": 10, "endY": 0},
+                 {"startX": 0, "startY": 0, "endX": 10, "endY": 0,
+                  "lineGroup": None}):
+        rec = ({"type": "LINE", "id": "l1"}, body)
+        st = _qo_stats()
+        _, segs, _ = check1_mod._load(_write_records([rec]), st)
+        assert [s.wire_id for s in segs] == [""]
+        assert st["malformed_check1_line_group_inputs"] == 0, st
+    # 合法字符串原样（不 strip），不计数。
+    rec = ({"type": "LINE", "id": "l1"},
+           {"startX": 0, "startY": 0, "endX": 10, "endY": 0,
+            "lineGroup": " g1 "})
+    st = _qo_stats()
+    _, segs, _ = check1_mod._load(_write_records([rec]), st)
+    assert [s.wire_id for s in segs] == [" g1 "]
+    assert st["malformed_check1_line_group_inputs"] == 0, st
+
+
+def test_qo_designator_global_net_name_strict_coercion():
+    # Round QO：设计符/网络名标签值只认字符串，畸形计数回退 None。
+    comp = ({"type": "COMPONENT", "id": "c1"},
+            {"x": 0, "y": 0, "partId": "P1"})
+    for key, counter, field in (
+            ("Designator", "malformed_check1_designator_inputs",
+             "designator"),
+            ("Global Net Name",
+             "malformed_check1_global_net_name_inputs", "net_name")):
+        attr = ({"type": "ATTR", "id": "a1"},
+                {"parentId": "c1", "key": key, "value": "X1"})
+        st = _qo_stats()
+        insts, _, _ = check1_mod._load(_write_records([comp, attr]), st)
+        assert getattr(insts[0], field) == "X1"
+        assert st[counter] == 0, st
+        for bad in (123, True, False, 0, [], {}):
+            attr = ({"type": "ATTR", "id": "a1"},
+                    {"parentId": "c1", "key": key, "value": bad})
+            st = _qo_stats()
+            insts, _, _ = check1_mod._load(
+                _write_records([comp, attr]), st)
+            assert getattr(insts[0], field) is None, (key, bad, insts[0])
+            assert st[counter] == 1, (key, bad, st)
+        # 缺失/None 与合法空串（既有真值门）不计数、落 None。
+        for body in ({"parentId": "c1", "key": key},
+                     {"parentId": "c1", "key": key, "value": None},
+                     {"parentId": "c1", "key": key, "value": ""}):
+            attr = ({"type": "ATTR", "id": "a1"}, body)
+            st = _qo_stats()
+            insts, _, _ = check1_mod._load(
+                _write_records([comp, attr]), st)
+            assert getattr(insts[0], field) is None, (key, body)
+            assert st[counter] == 0, (key, body, st)
+    # 逐实例计数：两个合法 COMPONENT 共享 head id 各读一次。
+    attr = ({"type": "ATTR", "id": "a1"},
+            {"parentId": "c1", "key": "Designator", "value": 7})
+    st = _qo_stats()
+    insts, _, _ = check1_mod._load(
+        _write_records([comp, comp, attr]), st)
+    assert len(insts) == 2
+    assert st["malformed_check1_designator_inputs"] == 2, st
+
+
+def test_qo_cli_dynamic_keys_and_scan_unaffected():
+    # 八站点畸形各自只带非零动态键；scan 不走 _load，不受影响。
+    recs = [
+        ({"type": "COMPONENT", "id": "c1"},
+         {"x": 0, "y": 0, "partId": "P1"}),
+        ({"type": "ATTR", "id": "a1"},
+         {"parentId": "c1", "key": "Designator", "value": 7}),
+        ({"type": "ATTR", "id": "a2"},
+         {"parentId": "c1", "key": "Global Net Name", "value": 8}),
+        ({"type": "COMPONENT", "id": 123},
+         {"x": 1, "y": 1, "partId": "P1"}),
+        ({"type": "COMPONENT", "id": "c2"},
+         {"x": 2, "y": 2, "partId": 456}),
+        ({"type": "PIN", "id": "p1"},
+         {"x": 3, "y": 3, "partId": 789}),
+        ({"type": "ATTR", "id": "a3"},
+         {"parentId": 11, "key": 22, "value": "v"}),
+        ({"type": "LINE", "id": "l1"},
+         {"startX": 0, "startY": 0, "endX": 10, "endY": 0,
+          "lineGroup": 33}),
+    ]
+    tmp = _write_records(recs)
+    result = cli.check1(str(tmp))
+    expected = {
+        "malformed_check1_attr_parent_id_inputs": 1,
+        "malformed_check1_attr_key_inputs": 1,
+        "malformed_check1_pin_part_id_inputs": 1,
+        "malformed_check1_component_head_id_inputs": 1,
+        "malformed_check1_component_part_id_inputs": 1,
+        "malformed_check1_line_group_inputs": 1,
+        "malformed_check1_designator_inputs": 1,
+        "malformed_check1_global_net_name_inputs": 1,
+    }
+    for k, v in expected.items():
+        assert result.get(k) == v, (k, result.get(k), result.keys())
+    scan_result = cli.scan(str(tmp))
+    # Round QP：scan 现在有自己的 placement partId 计数键（COMPONENT
+    # partId=456 计 1）；check1 的畸形键仍不出现在 scan 输出。
+    assert scan_result.get("malformed_placement_part_id_inputs") == 1, \
+        scan_result.keys()
+    assert not any(k != "malformed_placement_part_id_inputs"
+                   and ("malformed" in k or k.endswith("_inputs"))
+                   for k in scan_result), scan_result.keys()
+
+
+def test_qp_placement_part_id_strict_coercion():
+    # Round QP：COMPONENT partId 只认字符串原样；缺失/None 不计数回退 ""；
+    # 在场非字符串（含 0/False/[]/{}）逐放置记录计数一次并回退 ""。
+    legal_recs = [
+        ({"type": "COMPONENT", "id": "c1"}, {"x": 1, "y": 1, "partId": "P1"}),
+        ({"type": "COMPONENT", "id": "c2"},
+         {"x": 2, "y": 1, "partId": " padded "}),
+        ({"type": "COMPONENT", "id": "c3"}, {"x": 3, "y": 1, "partId": ""}),
+        ({"type": "COMPONENT", "id": "c4"}, {"x": 4, "y": 1}),
+        ({"type": "COMPONENT", "id": "c5"}, {"x": 5, "y": 1, "partId": None}),
+    ]
+    st = {"malformed_placement_part_id_inputs": 0}
+    got = placements(_write_records(legal_recs), st)
+    assert [p.part_id for p in got] == ["P1", " padded ", "", "", ""], got
+    assert st["malformed_placement_part_id_inputs"] == 0, st
+    for bad in (123, True, False, 0, [1], {"a": 1}, 1.5):
+        recs = [
+            ({"type": "COMPONENT", "id": "c1"},
+             {"x": 1, "y": 1, "partId": "P1"}),
+            ({"type": "COMPONENT", "id": "c2"},
+             {"x": 2, "y": 1, "partId": bad}),
+            ({"type": "COMPONENT", "id": "c3"},
+             {"x": 3, "y": 1, "partId": bad}),
+        ]
+        st = {"malformed_placement_part_id_inputs": 0}
+        got = placements(_write_records(recs), st)
+        assert [p.part_id for p in got] == ["P1", "", ""], (bad, got)
+        assert st["malformed_placement_part_id_inputs"] == 2, (bad, st)
+        # stats 缺省不抛错，仍回退 ""。
+        assert [p.part_id for p in placements(_write_records(recs))] == \
+            ["P1", "", ""], bad
+
+
+def test_qp_scan_dynamic_key_and_check1_unaffected():
+    # Boxed scalar / list / dict / null / missing: scan 动态键只在非零时出现，
+    # check1 走 _load 不读 placements，不出现 placement 计数键。
+    recs = [
+        ({"type": "COMPONENT", "id": "c1"},
+         {"x": 1, "y": 1, "partId": "P1"}),
+        ({"type": "COMPONENT", "id": "c2"},
+         {"x": 2, "y": 1, "partId": 123}),
+        ({"type": "COMPONENT", "id": "c3"},
+         {"x": 3, "y": 1, "partId": False}),
+        ({"type": "COMPONENT", "id": "c4"},
+         {"x": 4, "y": 1, "partId": [1]}),
+        ({"type": "COMPONENT", "id": "c5"},
+         {"x": 5, "y": 1, "partId": None}),
+        ({"type": "COMPONENT", "id": "c6"}, {"x": 6, "y": 1}),
+    ]
+    tmp = _write_records(recs)
+    sc = cli.scan(str(tmp))
+    assert sc["malformed_placement_part_id_inputs"] == 3, sc.keys()
+    assert [p["part_id"] for p in sc["placements"]] == \
+        ["P1", "", "", "", "", ""], sc["placements"]
+    c1 = cli.check1(str(tmp))
+    assert "malformed_placement_part_id_inputs" not in c1, c1.keys()
+    # 零畸形合成文件：scan 无该动态键。
+    tmp_ok = _write_records(recs[:1])
+    sc_ok = cli.scan(str(tmp_ok))
+    assert "malformed_placement_part_id_inputs" not in sc_ok, sc_ok.keys()
+
+
 if __name__ == "__main__":
     test_good_fixture_zero_findings()
     test_missing_vcc_stub_flag_unattached()
@@ -449,4 +773,11 @@ if __name__ == "__main__":
     test_net_flag_unattached_detail_exact_kind_and_fields()
     test_malformed_transform_inputs_counted_not_guessed()
     test_cli_malformed_transform_dynamic_keys_only_when_nonzero()
-    print("12 check1 tests passed")
+    test_qo_attr_parent_id_key_strict_coercion()
+    test_qo_pin_component_part_id_head_id_strict_coercion()
+    test_qo_line_group_strict_coercion()
+    test_qo_designator_global_net_name_strict_coercion()
+    test_qo_cli_dynamic_keys_and_scan_unaffected()
+    test_qp_placement_part_id_strict_coercion()
+    test_qp_scan_dynamic_key_and_check1_unaffected()
+    print("19 check1 tests passed")
