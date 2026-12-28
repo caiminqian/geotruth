@@ -6025,6 +6025,34 @@ def test_annotate_malformed_clearance_does_not_raise():
     assert finding.detail["pour_outline_unresolved"] is False
 
 
+def test_malformed_component_rows_counted_not_silently_dropped():
+    # Round RC (queue H step 74)：COMPONENT 构造异常此前被
+    # "except (TypeError, ValueError): pass" 静默吞掉，畸形行
+    # 整行消失且无披露；超大 int 在 math.isfinite 抛
+    # OverflowError 更是未捕获。现一并捕获并按丢弃行计数
+    # （malformed_check3_component_inputs），零畸形不新增键。
+    from geotruth import cli
+    clean = cli.check3(str(FIXTURE))
+    assert "malformed_check3_component_inputs" not in clean, clean
+    # 两行 COMPONENT 的 x 都改成 10**400：不抛错，逐行计 2。
+    lines = _mutate_components(_read_lines(), x=10 ** 400)
+    out = cli.check3(str(_write_tmp(lines)))
+    assert out["malformed_check3_component_inputs"] == 2, out
+    # 只坏一行：计 1（逐行计，不是一键布尔）。
+    one = []
+    hit = 0
+    for line in _read_lines():
+        head, body = _split(line)
+        if head.get("type") == "COMPONENT" and hit == 0:
+            body = dict(body, x=10 ** 400)
+            line = _join(head, body)
+            hit += 1
+        one.append(line)
+    assert hit == 1
+    out = cli.check3(str(_write_tmp(one)))
+    assert out["malformed_check3_component_inputs"] == 1, out
+
+
 if __name__ == "__main__":
     test_clean_fixture_has_no_foreign_net_short()
     test_clean_fixture_models_expected_elements()
@@ -6079,4 +6107,5 @@ if __name__ == "__main__":
     test_foreign_lt4_saved_corpus_rank_divergence_pin()
     test_float_rejects_bool_and_overflow()
     test_annotate_malformed_clearance_does_not_raise()
-    print("53 check3 tests passed")
+    test_malformed_component_rows_counted_not_silently_dropped()
+    print("54 check3 tests passed")
