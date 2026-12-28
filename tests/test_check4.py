@@ -21,6 +21,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 from geotruth.check4 import (
     check_production, load_pcb, DEFAULT_TOLERANCE_MM,
     GerberLayer, _float, _is_copper_source_layer, _map_copper_layer,
+    _parse_length_mm, _parse_source_pour_ring, _parse_source_arc_pour_probe,
+    _is_number,
 )
 from geotruth import cli
 from geotruth.report_html import normalize_level
@@ -5215,6 +5217,28 @@ def test_float_rejects_bool_and_overflow():
     assert _float("2.5") == 2.5
     assert _float(None) == 0.0
     assert _float(True, 1.5) == 1.5
+
+
+def test_gerber_numeric_sites_reject_non_finite_and_overflow():
+    assert _parse_length_mm("9" * 400) is None
+    assert _parse_length_mm("1.5mil") == 1.5 * 0.0254
+    assert _is_number(10 ** 400) is False
+    assert _is_number(float("nan")) is False
+    assert _is_number(float("inf")) is False
+    assert _is_number(True) is False
+    assert _is_number(1.5) is True
+    good = [[0, 0, "L", 1, 0, "L", 1, 1, "L", 0, 1, "L", 0, 0]]
+    assert _parse_source_pour_ring(good) is not None
+    for bad in (float("inf"), float("nan"), 10 ** 400):
+        ring = [[0, 0, "L", bad, 0, "L", 1, 1, "L", 0, 1, "L", 0, 0]]
+        assert _parse_source_pour_ring(ring) is None
+    arc_good = [[0, 0, "L", 2, 0, "ARC", 90, 0, 2, "L", 0, 2, "L", 0, 0]]
+    assert _parse_source_arc_pour_probe(arc_good) is not None
+    for bad in (float("inf"), float("nan"), 10 ** 400):
+        arc = [[0, 0, "L", 2, 0, "ARC", bad, 0, 2, "L", 0, 2, "L", 0, 0]]
+        assert _parse_source_arc_pour_probe(arc) is None
+        arc_pt = [[0, 0, "L", bad, 0, "ARC", 90, 0, 2, "L", 0, 2, "L", 0, 0]]
+        assert _parse_source_arc_pour_probe(arc_pt) is None
 
 
 if __name__ == "__main__":
