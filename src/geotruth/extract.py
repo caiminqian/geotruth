@@ -20,6 +20,8 @@ from pathlib import Path
 
 from .parse import iter_records
 
+_COORDINATE_BOUND = 1e9
+
 
 @dataclass
 class Placement:
@@ -49,7 +51,10 @@ def _transform_angle(value: object,
             result = float(value)
         except OverflowError:
             result = None
-    if result is None or not math.isfinite(result):
+    if result is None or not math.isfinite(result) \
+            or abs(result) > _COORDINATE_BOUND:
+        # 超大有限角（1e308，Round RR）与 check3 角度站点同
+        # 阈值钳制：下游双角相加溢出 inf 抛 ValueError。
         if stats is not None:
             stats["malformed_rotation_inputs"] = \
                 stats.get("malformed_rotation_inputs", 0) + 1
@@ -125,7 +130,9 @@ def _placement_coordinate(value: object) -> float | None:
             return None
     else:
         return None
-    if not math.isfinite(number):
+    if not math.isfinite(number) or abs(number) > _COORDINATE_BOUND:
+        # 超大有限坐标（1e308，Round RR）与 check1/2/3 入口
+        # 同阈值钳制，整条跳过计数，不进放置几何。
         return None
     return number
 
