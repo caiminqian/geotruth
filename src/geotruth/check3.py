@@ -1219,7 +1219,9 @@ def _transform_angle(value: object,
             or (bound is not None and abs(result) > bound):
         # bound（Round RP）：坐标/几何量入口钳制，超大有限值进
         # 几何乘法/平方溢出 inf、叉积 nan 误判；超界与畸形同
-        # 口径计数回退 0.0。角度站点不传 bound，行为不变。
+        # 口径计数回退 0.0。角度站点 Round RR 起同传 bound：
+        # comp.angle+pad.angle 双角各 1e308 相加溢出 inf，
+        # math.cos(radians(inf)) 抛 ValueError 中断整批。
         if stats is not None:
             stats[key] = stats.get(key, 0) + 1
         return 0.0
@@ -1234,7 +1236,8 @@ def _pad_angle(value: object,
     1°、垃圾值静默变 0°，均无披露（NW caveat）。计数键与器件
     变换分开（``malformed_pad_angle_inputs``），避免混口径。
     """
-    return _transform_angle(value, stats, "malformed_pad_angle_inputs")
+    return _transform_angle(value, stats, "malformed_pad_angle_inputs",
+                            _COORDINATE_BOUND)
 
 
 def _component_position(value: object,
@@ -2564,7 +2567,8 @@ def _load_elements(path: str | Path,
                     # angle 在场时 rotation 不读，isMirror 在场时
                     # mirror 不读（既有链语义不变）。
                     angle=_transform_angle(
-                        body.get("angle", body.get("rotation", 0)), stats),
+                        body.get("angle", body.get("rotation", 0)), stats,
+                        bound=_COORDINATE_BOUND),
                     mirror=_transform_mirror(
                         body.get("isMirror", body.get("mirror", False)),
                         stats))
