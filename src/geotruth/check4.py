@@ -4710,7 +4710,7 @@ def _gerber_multi_ring_arc_region_metrics(
         metrics = _gerber_ring_signed_metrics(
             ring, arc_by_edge, tolerance_mm
         )
-        if metrics is None or abs(metrics[0]) <= tolerance_mm ** 2:
+        if metrics is None or abs(metrics[0]) <= tolerance_mm * tolerance_mm:
             return None
         polyline = _ring_polyline(
             ring, arc_by_edge, tolerance_mm, sagitta
@@ -4796,7 +4796,7 @@ def _gerber_multi_ring_arc_region_metrics(
         net_moment_y += depth_sign * orientation_sign * moment_y
         perimeter += ring_perimeter
         arc_count += arcs
-    if net_area <= tolerance_mm ** 2 or perimeter == 0:
+    if net_area <= tolerance_mm * tolerance_mm or perimeter == 0:
         return None
     centroid = (net_moment_x / net_area, net_moment_y / net_area)
     return net_area, perimeter, arc_count, centroid, len(region.rings)
@@ -4931,7 +4931,7 @@ def _match_pour_regions(
                             "centroid_y_mm": round(probe[3][1], 6),
                         }
                     )
-                    if probe[0] <= tolerance_mm ** 2:
+                    if probe[0] <= tolerance_mm * tolerance_mm:
                         counts["degenerate_region_count"] += 1
                     gerber_metrics.append((probe[0], probe[1], probe[3]))
                     gerber_vertex_counts.append(probe[4])
@@ -4956,7 +4956,7 @@ def _match_pour_regions(
                 gerber_is_arc.append(False)
             else:
                 metrics = _ring_metrics(region.rings[0])
-                if metrics is None or metrics[0] <= tolerance_mm ** 2:
+                if metrics is None or metrics[0] <= tolerance_mm * tolerance_mm:
                     counts["degenerate_region_count"] += 1
                 gerber_metrics.append(metrics)
                 gerber_vertex_counts.append(len(region.rings[0]))
@@ -4966,7 +4966,7 @@ def _match_pour_regions(
                 continue
             probe = _gerber_arc_region_metrics(region, tolerance_mm)
             if probe is not None:
-                if probe[0] <= tolerance_mm ** 2:
+                if probe[0] <= tolerance_mm * tolerance_mm:
                     # 退化 clear 弧边 region：保留 clear_region_count
                     # 降级，不披露零面积/不猜。
                     continue
@@ -5010,7 +5010,7 @@ def _match_pour_regions(
         decidable_gerber = [
             index
             for index, metrics in enumerate(gerber_metrics)
-            if metrics is not None and metrics[0] > tolerance_mm ** 2
+            if metrics is not None and metrics[0] > tolerance_mm * tolerance_mm
         ]
         if any(source_is_arc[index] for index in decidable_source) or any(
             gerber_is_arc[index] for index in decidable_gerber
@@ -5771,6 +5771,9 @@ def check_production(
         raise ValueError("tolerance_mm 必须是数字") from exc
     if not math.isfinite(tolerance) or tolerance < 0:
         raise ValueError("tolerance_mm 必须是非负有限数")
+    # 超大有限 tolerance（如 1e308）合法：各面积比较点平方用
+    # 乘法而非 **，溢出得 inf 使比较恒真，不抛 OverflowError
+    # 裸中断（Round RK 实测 ** 2 对 1e200 以上即抛）。
 
     model = load_pcb(pcb_path)
     package = _read_gerber_package(production_path)
