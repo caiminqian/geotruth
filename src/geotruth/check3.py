@@ -2532,8 +2532,12 @@ def _load_elements(path: str | Path,
                     mirror=_transform_mirror(
                         body.get("isMirror", body.get("mirror", False)),
                         stats))
-            except (TypeError, ValueError):
-                pass
+            except (TypeError, ValueError, OverflowError):
+                # 构造失败（含超大 int 的 OverflowError）的畸形
+                # COMPONENT 行整行丢弃：不静默，逐行计数披露。
+                if stats is not None:
+                    stats["malformed_check3_component_inputs"] = \
+                        stats.get("malformed_check3_component_inputs", 0) + 1
             continue
         if kind == "ATTR" and doc_type == "PCB":
             # Footprint 是“元件实例 → 封装文档”的链接。本 fixture 的 value
