@@ -287,7 +287,9 @@ class BohriumAttributionModel:
         self.model = str(model or DEFAULT_BOHRIUM_MODEL)
         try:
             timeout_value = float(timeout)
-        except OverflowError as exc:
+        except (TypeError, ValueError, OverflowError) as exc:
+            # None/非法字符串此前裸抛 TypeError/ValueError
+            # （Round RR），与非有限/溢出同口径包装配置错误。
             raise AttributionModelConfigError("invalid timeout") from exc
         if not math.isfinite(timeout_value):
             raise AttributionModelConfigError("invalid timeout")
