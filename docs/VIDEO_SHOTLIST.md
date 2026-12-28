@@ -1,6 +1,8 @@
-# GeoTruth 视频镜头证据表（Round F，2026-12-20；Round OG 刷新，2026-12-27）
+# GeoTruth 视频镜头证据表（Round MAT1 刷新，2026-12-28）
 
-基线：`bd8a76d`（Round OF 完成并验证；语料 census 数字仍为 Round MY 去重口径，语料不在仓内、本轮未重测）。本表把 `docs/VIDEO_SCRIPT.md` 中每个屏上数字/口径映射到仓库内证据文件与可复现命令；不新增任何代码、阈值或语料改动。
+#嘉立创EDA AI生态热身赛
+
+基线：`6887f21`（Round QX 完成并验证；语料 census 数字仍为 Round MY 去重口径，语料不在仓内、本轮未重测）。本表把 `docs/VIDEO_SCRIPT.md` 中每个屏上数字/口径映射到仓库内证据文件与可复现命令；不新增任何代码、阈值或语料改动。
 
 ## 1. 镜头与证据映射
 
@@ -14,13 +16,13 @@
 | `foreign_net_hard` 类内 `FOREIGN_NET_SHORT` = 0（最小 clearance 0.001 mil）；全 finding `FOREIGN_NET_SHORT` 25,046（HARD 8,170 + WARN 16,876），HARD 8,170 全属多标签岛/POUR 未解析 | `docs/ADJUDICATION.md`、`docs/ACCEPTANCE.md`、`docs/FOREIGN_LT4_LEDGER.md` §1 | 重跑 census 核对 `foreign_net_hard` 下 SHORT=0 与 `short_findings`/`short_hard` |
 | confirmed short = 0（观测状态，不是几何无问题，也不是把 23,349 判成误报） | `docs/ACCEPTANCE.md` §7 口径、`docs/ADJUDICATION.md`、`docs/metrics.md` §7 | 静态核对文档；无 finding 进入 confirmed 状态的逐条裁决记录 |
 | T4 固定注入 25/25，五类各 5/5 | `reports/t4-20261213-v2.json`、`README.md`、`docs/metrics.md` §4 | `PYTHONPATH=src python3 tools/run_t4.py --help` 查看用法后重跑（输出写 `/tmp`，勿覆盖仓库证据） |
-| 20 个测试脚本、295 个测试函数、逐脚本 exit 0（Round OG 实测） | `tests/test_*.py`、`ROUND_OG_REPORT.md` | `grep -c "def test_" tests/test_*.py`；`for t in tests/test_*.py; do PYTHONPATH=src python3 "$t" || exit 1; done` |
+| 20 个测试脚本、372 个测试函数（check1 22 / check2 49 / check3 51 / check4 43）、逐脚本 exit 0（2026-12-28 实测） | `tests/test_*.py`、`ROUND_QX_REPORT.md` | `grep -c "def test_" tests/test_*.py`；`for t in tests/test_*.py; do PYTHONPATH=src python3 "$t" || exit 1; done` |
 | 事故板 `sht40-bare-accident.kicad_pcb` 默认 6 mil 给出 2 HARD（1 `FOREIGN_NET_SHORT` + 1 `SPACING_VIOLATION`），修复版 0 finding | `docs/ACCEPTANCE.md` T1 行、`T1_REPORT.md`、`tests/test_kicad.py` | `PYTHONPATH=src python3 -m geotruth.cli check3 tests/fixtures/kicad/sht40-bare-accident.kicad_pcb --min-spacing 6`；修复版同命令换 `sht40-mod-fixed.kicad_pcb` |
 | `check4` 已解析全部铜层 Gerber（Top/Bottom），基线 0 findings；仅覆盖 `not_covered` 所列之外的项目 | `ROUND_C_REPORT.md` §1–§3、`src/geotruth/check4.py` docstring、`CHECK4_REPORT.md` | `PYTHONPATH=src python3 -m geotruth.cli check4 tests/fixtures/production tests/fixtures/pcb_wired/PCB2.epcb2` |
 | 变换矩阵 mirror 分支 / rotation 90/270/45 / 组合为 convention-only，不是 fixture 已验证事实 | `ROUND_E_REPORT.md` §4、`tests/test_transform_matrix.py` | `PYTHONPATH=src python3 tests/test_transform_matrix.py`；静态 grep 夹具 `isMirror` 全 false |
 | `pin_refs` 共 4 条（仓内证据上限，未用无证据器件填充） | `ROUND_D_REPORT.md` §2–§3、`src/geotruth/pin_refs.json`、`tests/test_check2.py` | `python3 -c "import json;print(len(json.load(open('src/geotruth/pin_refs.json'))))"`（或看 JSON 条目数）；`PYTHONPATH=src python3 tests/test_check2.py` |
-| 畸形输入计数披露（已落地）：rotation/mirror/padAngle/COMPONENT x·y 畸形值不静默猜测，按既有默认值回退并逐项计数，cli 仅在非零时输出 `malformed_rotation_inputs` / `malformed_mirror_inputs` / `malformed_pad_angle_inputs` / `malformed_position_inputs`，干净输入无新键、findings/verdict 不变 | `src/geotruth/check3.py`、`src/geotruth/cli.py`、`tests/test_check3.py`、`ROUND_OF_REPORT.md` | `PYTHONPATH=src python3 tests/test_check3.py`（29 passed） |
-| 片尾日期 2026-12-27 / 基线 commit `bd8a76d`（census 数字为 Round MY 去重口径） | 本文件、`ROUND_OG_REPORT.md`、`git log` | `git log --oneline -1 bd8a76d` |
+| 畸形输入计数披露（已落地）：四项检查与 placements/report 层逐站点严格校验+计数（动态 `malformed_*` 键，非零才出现），空 body 墓碑跳过不计数，干净输入输出逐字节不变 | `ROUND_QX_REPORT.md` 及各轮 ROUND_*_REPORT.md | `PYTHONPATH=src python3 tests/test_check1.py`（22 passed）等四脚本 |
+| 片尾日期 2026-12-28 / 基线 commit `6887f21`（census 数字为 Round MY 去重口径） | 本文件、`ROUND_QX_REPORT.md`、`git log` | `git log --oneline -1 6887f21` |
 
 ## 2. 录制口径提醒
 
