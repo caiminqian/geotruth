@@ -6174,6 +6174,110 @@ def test_rx_drill_unit_header_anchor_and_same_line_mo():
     assert layer.via_points == ((1.0, 2.0), (1.0, 25.4), (50.8, 25.4))
 
 
+def test_ry_same_line_prefix_remainder_and_drill_comment_tools():
+    # Round RY（step 96）之一：RX 同行余段口径推广到
+    # %FS/%ADD/%LP/%SR 前缀。改前整行进 % 分支 continue：
+    # FS 小数位与余段全吞（via 空）、ADD 光圈与坐标全吞、
+    # ADD+ADD 时 10 号 raw 被污染为 "1.0*%%ADD11R,2.0X3.0"
+    # 且 11 号丢失、LP clear 图元计数丢（0 vs 分行 1）、
+    # SR 开块参数因余段解析失败计 malformed 且实例 0、
+    # %SR*% 闭块+坐标被当新开块（块 2/malformed 2）。
+    # 现已知前缀与余段拆两条逻辑行，同行与分行等价。
+    layer = parse_gerber(
+        "%FSLAX22Y22*%G04 Via Start*\nX100Y200D03*\n"
+        "G04 Via End*\nM02*\n", "ry-sameline-fs.gtl")
+    assert layer.via_points == ((1.0, 2.0),)
+    layer = parse_gerber(
+        "%FSLAX25Y25*%\nG04 Via Start*\n"
+        "%ADD10C,1.0*%X100000Y200000D03*\n"
+        "G04 Via End*\nM02*\n", "ry-sameline-add.gtl")
+    assert layer.apertures == {10: {"shape": "C", "raw": "1.0"}}
+    assert layer.aperture_units == {10: "mm"}
+    assert layer.via_points == ((1.0, 2.0),)
+    layer = parse_gerber(
+        "%FSLAX25Y25*%\n%ADD10C,1.0*%%ADD11R,2.0X3.0*%\nM02*\n",
+        "ry-sameline-add-add.gtl")
+    assert layer.apertures == {
+        10: {"shape": "C", "raw": "1.0"},
+        11: {"shape": "R", "raw": "2.0X3.0"},
+    }
+    # 链式 FS+ADD+G04：小数位与光圈先行、余段节名生效。
+    layer = parse_gerber(
+        "%FSLAX22Y22*%%ADD10C,1.0*%G04 Via Start*\n"
+        "X100Y200D03*\nG04 Via End*\nM02*\n",
+        "ry-sameline-chain.gtl")
+    assert layer.apertures == {10: {"shape": "C", "raw": "1.0"}}
+    assert layer.via_points == ((1.0, 2.0),)
+    # ADD 在 MO 之前：定义时单位为旧单位（顺序语义不变）。
+    layer = parse_gerber(
+        "%FSLAX25Y25*%\n%ADD10C,1.0*%%MOIN*%G04 Via Start*\n"
+        "X100000Y100000D03*\nG04 Via End*\nM02*\n",
+        "ry-sameline-add-mo.gtl")
+    assert layer.units == "inch"
+    assert layer.aperture_units == {10: "mm"}
+    assert layer.via_points == ((25.4, 25.4),)
+    # LP 同行：极性边界先行，clear 图元计数与分行一致（1），
+    # clear 点不入 via、后续 dark 点入 via。
+    layer = parse_gerber(
+        "%FSLAX25Y25*%\nG04 Via Start*\n"
+        "%LPC*%X100000Y200000D03*\n%LPD*%\nX300000Y200000D03*\n"
+        "G04 Via End*\nM02*\n", "ry-sameline-lp.gtl")
+    assert layer.clear_primitive_count == 1
+    assert layer.via_points == ((3.0, 2.0),)
+    # SR 开块同行：块内点展开（实例 2、malformed 0）；
+    # SR 闭块同行：闭块先行、余段点在块外不展开。
+    layer = parse_gerber(
+        "%FSLAX25Y25*%\nG04 Via Start*\n"
+        "%SRX2Y1I100000J0*%X100000Y200000D03*\n%SR*%\n"
+        "G04 Via End*\nM02*\n", "ry-sameline-sr-open.gtl")
+    assert layer.step_repeat_block_count == 1
+    assert layer.step_repeat_instance_count == 2
+    assert layer.step_repeat_malformed_block_count == 0
+    assert layer.via_points == ((1.0, 2.0), (2.0, 2.0))
+    layer = parse_gerber(
+        "%FSLAX25Y25*%\nG04 Via Start*\n"
+        "%SRX2Y1I100000J0*%\nX100000Y200000D03*\n"
+        "%SR*%X300000Y200000D03*\n"
+        "G04 Via End*\nM02*\n", "ry-sameline-sr-close.gtl")
+    assert layer.step_repeat_block_count == 1
+    assert layer.step_repeat_instance_count == 2
+    assert layer.step_repeat_malformed_block_count == 0
+    assert layer.via_points == ((1.0, 2.0), (2.0, 2.0), (3.0, 2.0))
+    # 未知 % 前缀（%TF）不拆：整行吞既有口径披露钉住。
+    layer = parse_gerber(
+        "%FSLAX25Y25*%\nG04 Via Start*\n"
+        "%TF.FileFunction,Copper*%X100000Y200000D03*\n"
+        "G04 Via End*\nM02*\n", "ry-sameline-tf.gtl")
+    assert layer.via_points == ()
+
+    # 之二：钻孔注释不参与工具表/工具选择。改前 tool_re
+    # 全文 finditer，注释行/行尾 ";T1C9.9" 覆盖真直径 1.0、
+    # 仅注释定义时直径凭空 9.9；坐标行尾 ";T2" 还切换当前
+    # 工具、本点直径先错。现逐行只取 ";" 前代码段。
+    # 计数对账：每例点数与直径逐一钉住。
+    def drill(text):
+        return [(p.x, p.y, p.diameter)
+                for p in _parse_drill_text(text, "ry.drl")]
+
+    assert drill(
+        "METRIC\nT1C1.0\n;T1C9.9\n%\nT1\nX1.0Y2.0\n"
+    ) == [(1.0, 2.0, 1.0)]
+    assert drill(
+        "METRIC\nT1C1.0 ;T1C9.9\n%\nT1\nX1.0Y2.0\n"
+    ) == [(1.0, 2.0, 1.0)]
+    assert drill(
+        "METRIC\n;T1C9.9\n%\nT1\nX1.0Y2.0\n"
+    ) == [(1.0, 2.0, None)]
+    assert drill(
+        "METRIC\nT1C1.0 ; T2C9.9\nT2C2.0\n%\n"
+        "T1\nX1.0Y2.0\nT2\nX3.0Y4.0\n"
+    ) == [(1.0, 2.0, 1.0), (3.0, 4.0, 2.0)]
+    assert drill(
+        "METRIC\nT1C1.0\nT2C2.0\n%\nT1\n"
+        "X1.0Y2.0 ;T2\nX3.0Y4.0\n"
+    ) == [(1.0, 2.0, 1.0), (3.0, 4.0, 1.0)]
+
+
 if __name__ == "__main__":
     _tests = [
         fn for name, fn in sorted(globals().items())
