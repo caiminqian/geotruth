@@ -1582,6 +1582,41 @@ def _schematic_pin_name(value: object,
     return None
 
 
+def _schematic_part_id(value: object,
+                       stats: dict[str, int] | None = None,
+                       stats_key: str = "") -> str | None:
+    """原理图 ``partId`` 严格判定（Round QR，四处共用）。
+
+    原理图侧 ``partId`` 有四个读点：ATTR ``Symbol`` 型号表键
+    （``symbol_models``）、ATTR ``Pin Number``/``Pin Name``
+    属性桶键（``pin_attrs``）、PIN 模板 ``partId``、COMPONENT
+    实例 ``partId``。此前四处均静默强制或门控吞值：两 ATTR
+    读点直接 ``str(partId)`` 作字典键（``0`` -> ``"0"``、
+    ``False`` -> ``"False"``、``123`` -> ``"123"``、
+    ``["A"]`` -> ``"['A']"``、``{}`` -> ``"{}"``），可命中
+    合法字符串 partId 的条目而伪造链接；PIN/COMPONENT 经
+    ``body.get("partId")`` 真值门静默跳过假值畸形，真值再
+    ``str()`` 强制造键。四处均无披露计数。现与 check1 Round
+    QO 同口径：只认字符串原样返回（不 strip，合法空串保持
+    原样）；缺失/``None`` 未设返回 ``None`` 不计数；在场但
+    非字符串的畸形值（含 ``0``/``False``/``[]``/``{}``）逐
+    该读点记录计数一次（``stats_key``：四处分别
+    ``malformed_check2_attr_symbol_part_id_inputs``、
+    ``malformed_check2_attr_pin_part_id_inputs``、
+    ``malformed_check2_pin_part_id_inputs``、
+    ``malformed_check2_component_part_id_inputs``，动态键
+    非零才出现）并回退 ``None``（不猜 partId、不建键/不
+    链接），输出对合法输入不变。
+    """
+    if isinstance(value, str):
+        return value
+    if value is None:
+        return None
+    if stats is not None and stats_key:
+        stats[stats_key] = stats.get(stats_key, 0) + 1
+    return None
+
+
 def _load_schematic(path: str | Path,
                     stats: dict[str, int] | None = None
                     ) -> list[_SchematicComponent]:
@@ -1590,7 +1625,7 @@ def _load_schematic(path: str | Path,
     symbol_models: dict[str, str] = {}
     symbol_models_by_doc: dict[str, str] = {}
     current_doc_uuid: str | None = None
-    raw_components: list[tuple[str, dict]] = []
+    raw_components: list[tuple[str, str, dict]] = []
     raw_pins: list[tuple[str, str, dict]] = []
     segments: list[tuple[tuple[float, float], tuple[float, float]]] = []
 
@@ -1604,35 +1639,50 @@ def _load_schematic(path: str | Path,
             parent = _attr_parent_id(body.get("parentId"), stats)
             if parent and key and body.get("value") is not None:
                 attrs.setdefault(parent, {})[key] = body["value"]
-            symbol_part = body.get("partId")
-            if key == "Symbol" and symbol_part is not None:
+            if key == "Symbol" and body.get("partId") is not None:
+                symbol_part = _schematic_part_id(
+                    body.get("partId"), stats,
+                    "malformed_check2_attr_symbol_part_id_inputs")
                 value = _schematic_symbol_model(body.get("value"), stats)
-                if value:
-                    symbol_models[str(symbol_part)] = value
+                if value and symbol_part is not None:
+                    symbol_models[symbol_part] = value
                     if current_doc_uuid:
                         symbol_models_by_doc[current_doc_uuid] = value
             if (key in (_PIN_NUMBER_KEY, _PIN_NAME_KEY) and parent is not None
                     and body.get("partId") is not None):
-                pin_attrs.setdefault(
-                    (str(body.get("partId")), parent), {})[key] = \
-                    body.get("value")
+                pin_part = _schematic_part_id(
+                    body.get("partId"), stats,
+                    "malformed_check2_attr_pin_part_id_inputs")
+                if pin_part is not None:
+                    pin_attrs.setdefault(
+                        (pin_part, parent), {})[key] = \
+                        body.get("value")
         elif rec.type == "PIN":
-            if "x" in body and "y" in body and body.get("partId"):
-                raw_pins.append((
-                    _schematic_record_id(
-                        rec.head.get("id"), stats,
-                        "malformed_check2_pin_id_inputs"),
-                    str(body.get("partId")),
-                    body,
-                ))
+            if "x" in body and "y" in body:
+                pin_part = _schematic_part_id(
+                    body.get("partId"), stats,
+                    "malformed_check2_pin_part_id_inputs")
+                if pin_part:
+                    raw_pins.append((
+                        _schematic_record_id(
+                            rec.head.get("id"), stats,
+                            "malformed_check2_pin_id_inputs"),
+                        pin_part,
+                        body,
+                    ))
         elif rec.type == "COMPONENT":
             # ATTR 与 COMPONENT 在文件中的先后不保证；实例化推迟到读完。
-            if "x" in body and "y" in body and body.get("partId"):
-                raw_components.append((
-                    _schematic_record_id(
-                        rec.head.get("id"), stats,
-                        "malformed_check2_component_id_inputs"),
-                    body))
+            if "x" in body and "y" in body:
+                comp_part = _schematic_part_id(
+                    body.get("partId"), stats,
+                    "malformed_check2_component_part_id_inputs")
+                if comp_part:
+                    raw_components.append((
+                        _schematic_record_id(
+                            rec.head.get("id"), stats,
+                            "malformed_check2_component_id_inputs"),
+                        comp_part,
+                        body))
         elif rec.type == "LINE":
             try:
                 start = (float(body["startX"]), float(body["startY"]))
@@ -1665,8 +1715,7 @@ def _load_schematic(path: str | Path,
         pins_by_part.setdefault(pin.part_id, []).append(pin)
 
     components: list[_SchematicComponent] = []
-    for component_id, body in raw_components:
-        part_id = str(body.get("partId") or "")
+    for component_id, part_id, body in raw_components:
         a = attrs.get(component_id, {})
         rotation = _transform_angle(body.get("rotation", 0.0), stats)
         # 同一符号模板可被多个实例复用。网络是逐实例推导的，不能让各实例
