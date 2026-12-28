@@ -370,6 +370,37 @@
   组件构造不读不计数；被后写覆盖的畸形值不计数；body ``attrs``
   非 dict 的既有清零回退不变（另案未计）。同一文件同时作两参数
   时原理图加载器不读 ``DeviceName``，只计 PCB 侧构造读点。
+- PCB 焊盘网络名形态（Round QM 钉住）：``_load_pcb_components``
+  两站各读一个源并合成一个焊盘网络字段——PAD body ``netName``
+  （存 ``pad_defs``）与 PAD_NET body ``padNet``（存 ``pad_links``），
+  消费处仍按 ``(link_net or pad_net or None)`` 既有真值链先
+  PAD_NET 后 PAD。此前两站均经 ``_as_text``：非字符串强制
+  ``str()`` 成伪造网络名（``123`` -> ``"123"``、``["GND"]`` ->
+  ``"['GND']"``、``0`` -> ``"0"``、``[]`` -> ``"[]"``），bool 则
+  被静默吞为未设，均无披露。现只认字符串（沿既有 ``_as_text``
+  去首尾空白，纯字符串合法形态逐字节不变）：PAD ``netName``
+  缺失/``None``/``""``/纯空白为未设不计数回退 ``None``；
+  PAD_NET ``padNet`` 缺失/``None``/``""``/纯空白为未设不计数回退
+  ``""``（消费处真值链照旧落到 PAD 网络，不遮蔽）。在场但非
+  字符串的畸形值（含 ``0``/``False``/``True``/``[]``）不猜网络
+  名，各按本站记录计数并回退各自未设形态：畸形 PAD ``netName``
+  计 ``malformed_check2_pad_net_name_inputs`` 回退 ``None``；
+  畸形 PAD_NET ``padNet`` 计 ``malformed_check2_padnet_pad_net_inputs``
+  回退 ``""``（不伪造网络；消费处照既有回退链落到合法 PAD
+  ``netName``，无 PAD 网络则 ``None``，与 ``_symbol_lookup_key``
+  畸形收敛未设、走既有回退链同口径）。两键按记录类型/存储源
+  拆分（同 Designator 两侧、COMPONENT/PAD id 拆分先例）。计数
+  在各自摄入分支取用点逐记录：PAD 净名在 pad_id 非空且 center
+  float 通过后读、入 ``pad_defs``（同 pad_id 后写覆盖先写仍
+  计，未挂 PAD_NET 的孤儿 PAD 亦计，沿 PH 先例）；PAD_NET 在
+  head id 为 ``[`` 开头合法 JSON 且段数 ``>= 4``、焊盘段非空
+  后读（非法链接不读不计；component/pad 不存在的孤儿链接已
+  取用仍计，沿 check3/check4 ``padNet`` 先例；同链接 id 后写
+  覆盖先写仍计）。两源独立判定，PAD_NET 合法时畸形 PAD
+  ``netName`` 仍计数（被遮蔽源照读），反之亦然。后果方向：
+  焊盘网络喂 ``PIN_NET_COLLAPSE`` 相等比较（拆除伪造后不再
+  因字面同串误报）、``POLARITY_NET_SUSPECT`` 网络分类（伪造
+  字面可落电源/地类）、``pcb_pads`` 摘要 ``net``。
 - 不把焊盘几何图形与引用表联结；引脚功能/极性判断只使用编号、名称与网络名。
 - 两焊脚器件的两个焊盘同接同一网络时单独报 ``PIN_NET_COLLAPSE``（HARD）；
   这是网络落点本身的旁路，不依赖功能名或极性，也不会用于对称电阻
@@ -581,6 +612,88 @@ def _pad_num(value: object,
         stats["malformed_check2_pad_num_inputs"] = \
             stats.get("malformed_check2_pad_num_inputs", 0) + 1
     return None
+
+
+def _pcb_pad_net_name(value: object,
+                      stats: dict[str, int] | None = None
+                      ) -> str | None:
+    """PCB PAD body ``netName`` 严格判定（Round QM）。
+
+    ``_load_pcb_components`` 的 PAD 分支在 pad_id 非空且
+    centerX/centerY 可 float 后读本站一次，存入
+    ``pad_defs[pad_id]["net"]``；消费处
+    ``(link_net or pad_net or None)`` 在 PAD_NET 网络为空
+    时回退到本站。此前 ``_as_text(body.get("netName"))``
+    把非字符串经 ``str()`` 强制成伪造网络名（``123`` ->
+    ``"123"``、``["GND"]`` -> ``"['GND']"``、``0`` ->
+    ``"0"``、``[]`` -> ``"[]"``），bool 被静默吞为
+    ``None``，均无披露。现只认字符串（沿 ``_as_text``
+    去首尾空白、空串/纯空白 -> ``None``，合法字符串除
+    既有 strip 外逐字保留）；缺失/``None`` 同为未设
+    不计数回退 ``None``。在场但非字符串的畸形值（含
+    ``0``/``False``/``True``/``[]``）不猜网络名，逐取用
+    PAD 记录计数（``malformed_check2_pad_net_name_inputs``，
+    动态键非零才出现）并回退 ``None``（未设形态；
+    ``""`` 在消费真值链下同归未设，但会与合法空串混同，
+    故不用，沿 QD/QE/QF 收敛口径）。计数在摄入分支读点：
+    同 pad_id 后写覆盖先写记录已读仍逐条计数；未挂
+    PAD_NET 的孤儿 PAD 照常计数（沿 PH ``num`` 先例）；
+    pad_id 空或 center 不可 float 的记录先行跳过不读
+    不计数；被 PAD_NET 合法网络遮蔽的 PAD 值照读照
+    计数（两源独立判定）。
+    """
+    if isinstance(value, str):
+        return _as_text(value)
+    if value is None:
+        return None
+    if stats is not None:
+        stats["malformed_check2_pad_net_name_inputs"] = \
+            stats.get("malformed_check2_pad_net_name_inputs", 0) + 1
+    return None
+
+
+def _pcb_padnet_pad_net(value: object,
+                        stats: dict[str, int] | None = None
+                        ) -> str:
+    """PCB PAD_NET body ``padNet`` 严格判定（Round QM）。
+
+    ``_load_pcb_components`` 的 PAD_NET 分支在 head id 为
+    ``[`` 开头、解析为段数 ``>= 4`` 且焊盘段 strip 后
+    非空的合法链接后读本站一次，存入 ``pad_links`` 第三
+    项；消费处 ``(link_net or pad_net or None)`` 让非空
+    PAD_NET 网络优先于 PAD ``netName``，空/未设则落到
+    PAD 网络。此前 ``_as_text(body.get("padNet")) or ""``
+    把非字符串经 ``str()`` 强制成伪造网络名（``123`` ->
+    ``"123"``、``["GND"]`` -> ``"['GND']"``、``0`` ->
+    ``"0"``、``[]`` -> ``"[]"``），bool 被静默吞为
+    ``""``，均无披露。现只认字符串（沿既有 ``_as_text``
+    去首尾空白、空串/纯空白 -> ``""``，合法字符串除既有
+    strip 外逐字保留）；缺失/``None`` 同为未设不计数
+    回退 ``""``（消费真值链照旧落到 PAD 网络，与空串
+    同形不遮蔽）。在场但非字符串的畸形值（含 ``0``/
+    ``False``/``True``/``[]``）不猜网络名，逐取用
+    PAD_NET 记录计数
+    （``malformed_check2_padnet_pad_net_inputs``，动态
+    键非零才出现）并回退 ``""``：不伪造网络；消费处
+    照既有回退链落到合法 PAD ``netName``，无 PAD 网络
+    则 ``None``（与 ``_symbol_lookup_key`` 畸形回退未设
+    形态、走既有回退链同口径，沿 check3/check4
+    ``padNet`` 口径）。计数在摄入分支读点：链接结构
+    非法（head id 非 ``[`` 开头、JSON 解析失败、段数
+    ``< 4``、焊盘段 strip 为空）先行跳过不读不计数；
+    已取用的孤儿链接（component/pad 不存在）照常计数；
+    同链接 id 后写覆盖先写记录已读仍逐条计数；与 PAD
+    ``netName`` 独立判定（被空回退遮蔽或遮蔽对侧均照
+    读照计数）。
+    """
+    if isinstance(value, str):
+        return _as_text(value) or ""
+    if value is None:
+        return ""
+    if stats is not None:
+        stats["malformed_check2_padnet_pad_net_inputs"] = \
+            stats.get("malformed_check2_padnet_pad_net_inputs", 0) + 1
+    return ""
 
 
 def _attr_key(value: object,
@@ -1602,7 +1715,7 @@ def _load_pcb_components(path: str | Path,
                 "center_x": center_x,
                 "center_y": center_y,
                 "number": _pad_num(body.get("num"), stats),
-                "net": _as_text(body.get("netName")),
+                "net": _pcb_pad_net_name(body.get("netName"), stats),
             }
         elif rec.type == "PAD_NET":
             raw_id = rec.head.get("id")
@@ -1617,7 +1730,7 @@ def _load_pcb_components(path: str | Path,
                 pad_links[str(link_parts[3])] = (
                     str(link_parts[1]),
                     str(link_parts[2]) if link_parts[2] is not None else "",
-                    _as_text(body.get("padNet")) or "",
+                    _pcb_padnet_pad_net(body.get("padNet"), stats),
                 )
 
     result: list[_PcbComponent] = []
