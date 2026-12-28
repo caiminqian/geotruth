@@ -295,6 +295,28 @@ def test_bohrium_model_sends_constrained_request_and_parses_code_fenced_json():
     assert candidate["evidence_ids"] == ["ev-geometry", "ev-nets"]
 
 
+def test_bohrium_model_rejects_non_finite_and_overflow_timeout():
+    for bad in (float("inf"), float("nan"), "inf", "nan", "9" * 400):
+        try:
+            attribute.BohriumAttributionModel(
+                api_key="test-key", base_url="https://example.test/v1",
+                timeout=bad,
+            )
+        except attribute.AttributionModelConfigError:
+            pass
+        else:
+            raise AssertionError(f"timeout {bad!r} should be rejected")
+    try:
+        attribute.BohriumAttributionModel(
+            api_key="test-key", base_url="https://example.test/v1",
+            timeout=10 ** 400,
+        )
+    except attribute.AttributionModelConfigError:
+        pass
+    else:
+        raise AssertionError("overflowing timeout should be rejected")
+
+
 def test_model_candidates_are_added_without_changing_finding_attributes():
     finding = _finding(
         kind="FOREIGN_NET_SHORT",
