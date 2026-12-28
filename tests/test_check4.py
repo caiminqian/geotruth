@@ -24,7 +24,7 @@ from geotruth.check4 import (
     _parse_length_mm, _parse_source_pour_ring, _parse_source_arc_pour_probe,
     _is_number, _decode_axis, _pad_center, _pad_size, _pad_hole_size,
     _parse_step_repeat_params, parse_gerber,
-    _parse_drill_text, _aperture_size_mm,
+    _parse_drill_text, _aperture_size_mm, parse_pick_and_place,
 )
 from geotruth import cli
 from geotruth.report_html import normalize_level
@@ -5342,6 +5342,113 @@ def test_drill_and_aperture_numeric_sites_reject_non_finite_and_overflow():
     layer = parse_gerber(
         f"%MOMM*%\n%ADD{big_id}C,0.5*%\n%ADD10C,0.5*%\n", "t.gbr")
     assert _aperture_size_mm(layer, 10) == ((0.5, 0.5), "")
+
+
+def test_candidate_point_tolerance_pnp_numeric_sites_reject_non_finite():
+    # Round RH（queue H step 79）：candidate/point 本身恒为 float
+    # （基点经 _decode_axis 有限守卫），真洞在 step-repeat 展开
+    # 算术溢出 inf 进 pad_endpoints/via_points；tolerance 超大
+    # int 裸抛 OverflowError；PnP 生产方已守卫、入账守卫不严。
+    big = "1" + "0" * 308 + ".0"  # 有限 1e308，展开相加溢出 inf
+    for section, attr in (("Pad", "pad_endpoints"), ("Via", "via_points")):
+        layer = parse_gerber(
+            "%FSLAX25Y25*%\n%MOMM*%\n"
+            f"G04 {section} Start*\n"
+            f"%SRX2Y1I{big}J0*%\n"
+            f"X{big}Y100000D03*\n"
+            "%SR*%\nM02*\n",
+            "t.gbr",
+        )
+        points = list(getattr(layer, attr))
+        assert points == [(1e308, 1.0)], (section, points)
+        assert not any(
+            key.startswith("step_repeat_expanded")
+            for key in layer.unreconciled_counts
+        ), (section, layer.unreconciled_counts)
+    # 正常展开不受影响（端点/via 各展开 1 个）。
+    layer = parse_gerber(
+        "%FSLAX25Y25*%\n%MOMM*%\nG04 Pad Start*\n"
+        "%SRX2Y1I100000J0*%\nX100000Y100000D03*\n%SR*%\nM02*\n",
+        "t.gbr",
+    )
+    assert layer.pad_endpoints == [(1.0, 1.0), (2.0, 1.0)], (
+        layer.pad_endpoints)
+    # 超长重复数 int() ValueError 畸形降级、不中断；空块超大
+    # 重复数（未超 int 上限）不空转死循环。
+    assert _parse_step_repeat_params(
+        f"%SRX{'9' * 5000}Y1I1J0*%", 5, "mm") is None
+    layer = parse_gerber(
+        "%MOMM*%\n%SRX99999999999999999999Y1I1J0*%\n%SR*%\nM02*\n",
+        "t.gbr",
+    )
+    assert layer.step_repeat_instance_count == 99999999999999999999
+    # tolerance：inf/nan/超长数字串/负/None/超大 int 统一
+    # ValueError（既有口径）；bool/数值字符串的 float() 强转
+    # 为既有 API 口径，pin 不改。
+    for bad in (float("inf"), float("nan"), "9" * 400, -1, None,
+                10 ** 400):
+        try:
+            check_production(PRODUCTION, PCB, tolerance_mm=bad)
+        except ValueError:
+            pass
+        else:
+            raise AssertionError(f"tolerance {bad!r} 未拒")
+    assert check_production(
+        PRODUCTION, PCB, tolerance_mm=True)["tolerance_mm"] == 1.0
+    assert check_production(
+        PRODUCTION, PCB, tolerance_mm="0.01")["tolerance_mm"] == 0.01
+    # PnP 生产方守卫 pin：inf/nan/True/超长数字串不入 positions，
+    # 正常 mm/mil 值不变（mil 缩放只缩小、有限恒有限）。
+    huge = "9" * 400
+    for bad in ("inf", "nan", "True", huge):
+        assert _parse_length_mm(bad) is None, bad
+    assert _parse_length_mm("10 mil") == 0.254
+    with tempfile.TemporaryDirectory() as tmp:
+        pnp_path = Path(tmp) / "PickAndPlace_t.csv"
+        pnp_path.write_text(
+            "Designator\tMid X\tMid Y\n"
+            f"D1\t{huge}\t1.0\n"
+            "R1\tinf\tnan\n"
+            "U1\t1.5\t2.5\n",
+            encoding="utf-8",
+        )
+        info = parse_pick_and_place(pnp_path)
+    assert info["positions_mm"] == {"U1": [1.5, 2.5]}, info
+    # PnP 入账守卫：bool/inf/nan/超大 int/数值字符串不入账，
+    # 沿用既有 DEVICE_MISSING 降级、不中断、不掩盖缺失；
+    # 正常位置照常对账（与源中心重合无 deviation/missing）。
+    from geotruth import check4 as check4_module
+
+    center = load_pcb(PCB).components
+    d1_center = next(
+        c.center_mm for c in center.values() if c.designator == "D1")
+    original = check4_module.parse_pick_and_place
+    try:
+        for bad in (True, float("inf"), float("nan"), 10 ** 400, "1.0"):
+            check4_module.parse_pick_and_place = (
+                lambda path, bad=bad: {
+                    "designators": ["D1"],
+                    "positions_mm": {"D1": [bad, 0.0]},
+                }
+            )
+            result = check_production(PRODUCTION, PCB)
+            kinds = [
+                f["kind"] for f in result["findings"]
+                if f["detail"].get("designator") == "D1"
+            ]
+            assert kinds == ["PICKPLACE_DEVICE_MISSING"], (bad, kinds)
+        check4_module.parse_pick_and_place = lambda path: {
+            "designators": ["D1"],
+            "positions_mm": {"D1": list(d1_center)},
+        }
+        result = check_production(PRODUCTION, PCB)
+        kinds = [
+            f["kind"] for f in result["findings"]
+            if f["detail"].get("designator") == "D1"
+        ]
+        assert kinds == [], kinds
+    finally:
+        check4_module.parse_pick_and_place = original
 
 
 if __name__ == "__main__":
