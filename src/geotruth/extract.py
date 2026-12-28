@@ -6,8 +6,10 @@ COMPONENT 记录给出 partId / x / y / rotation（画布绝对坐标与姿态�
 
 变换输入严格化（与 check1/check2 同口径）：rotation 只认有限 JSON
 数字（非 bool），isMirror 只认 JSON 布尔 true；partId 只认 JSON 字符串
-原样（Round QP）；None/缺失视为未设不计数；畸形值不猜值/不猜几何，
-计数披露（stats）并回退既有默认（角 0.0、非镜像、partId 空串）。
+原样（Round QP）；坐标 x/y 只认有限数字与数字字符串（Round QX）；
+None/缺失视为未设不计数（坐标除外，见 placements）；畸形值不猜值/
+不猜几何，计数披露（stats）并回退既有默认（角 0.0、非镜像、
+partId 空串、坐标畸形整条跳过）。
 """
 
 from __future__ import annotations
@@ -87,6 +89,37 @@ def _placement_part_id(value: object,
     return ""
 
 
+def _placement_coordinate(value: object) -> float | None:
+    """COMPONENT 坐标严格判定（Round QX，与 check1 QT/QW 同口径）。
+
+    合法：有限 JSON 数字（int/float，排除 bool）与可 ``float()``
+    解析为有限数的字符串（数字字符串为既有合法接受行为，保持不变）。
+    缺失/``None``/bool/list/dict/非数字串/NaN/inf/溢出大整数返回
+    ``None``，由 placements 整条跳过并逐记录计数一次
+    ``malformed_placement_coordinate_inputs``（空 body 墓碑跳过不计数）。
+    此前无守卫 ``float(b["x"])`` 对 ``None``/list 抛 ``TypeError``、
+    非数字串 ``ValueError``、``10**400`` ``OverflowError``，
+    bool/NaN/inf 静默进放置几何，缺失 x/y 静默跳过无披露。
+    """
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, (int, float)):
+        try:
+            number = float(value)
+        except OverflowError:
+            return None
+    elif isinstance(value, str):
+        try:
+            number = float(value)
+        except ValueError:
+            return None
+    else:
+        return None
+    if not math.isfinite(number):
+        return None
+    return number
+
+
 def placements(path: str | Path,
                stats: dict[str, int] | None = None) -> list[Placement]:
     out: list[Placement] = []
@@ -94,13 +127,23 @@ def placements(path: str | Path,
         if rec.type != "COMPONENT":
             continue
         b = rec.body
-        if "x" not in b or "y" not in b:
+        if not b:
+            # 空 body 为删除墓碑：跳过不计数（既有行为保持）。
+            continue
+        # 坐标门先于 partId/rotation/mirror 读取：畸形记录不消费
+        # 这些字段，整条跳过并逐记录计数一次。
+        x = _placement_coordinate(b.get("x"))
+        y = _placement_coordinate(b.get("y"))
+        if x is None or y is None:
+            if stats is not None:
+                stats["malformed_placement_coordinate_inputs"] = \
+                    stats.get("malformed_placement_coordinate_inputs", 0) + 1
             continue
         out.append(
             Placement(
                 part_id=_placement_part_id(b.get("partId", ""), stats),
-                x=float(b["x"]),
-                y=float(b["y"]),
+                x=x,
+                y=y,
                 rotation=_transform_angle(b.get("rotation", 0.0), stats),
                 mirror=_transform_mirror(b.get("isMirror", False), stats),
             )
