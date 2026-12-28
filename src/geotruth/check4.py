@@ -2742,6 +2742,14 @@ def parse_gerber(text: str, path: str) -> GerberLayer:
         # 泄漏模板几何、假开 token 计未闭合且光圈入表。
         while True:
             index = segment.find("G04")
+            # 块内 0 注释段同剥（Round SJ）：此前
+            # 0 note %AB*% fake* 段内假闭 token 误闭
+            # 外层泄漏模板几何。0 注释须段首/"*"/"%"
+            # 后且后随空白（宏注释图元规范形态），
+            # 剥至首个 "*"，注释后余段照常。
+            zero = re.search(r"(?:^|(?<=[*%]))0[ \t]", segment)
+            if zero and (index < 0 or zero.start() < index):
+                index = zero.start()
             if index < 0:
                 return segment
             star = segment.find("*", index)
@@ -2929,6 +2937,18 @@ def parse_gerber(text: str, path: str) -> GerberLayer:
                 # "*" 的 G04 次行门不变（SF pin）。
                 if stripped.startswith("G04") \
                         and "*" not in stripped:
+                    continue
+                # 次行 0 注释不消耗豁免（Round SJ）：此前
+                # %AMFOO* 后 0 note* 首体行消耗豁免、次行
+                # 坐标字样触发门计未闭合泄漏幻影 via，
+                # 与同行 0 注释（SI）不一致。0 注释是宏
+                # 注释图元本身，含图元字样亦然；其段内
+                # 真终结判闭合，后续图元行仍享豁免、
+                # 真命令仍触发门救援。
+                if re.match(r"0(?:[ \t]|$)", stripped):
+                    if find_am_terminator(stripped) >= 0:
+                        am_closed = True
+                        break
                     continue
                 is_first_body_line = am_first_body_line
                 am_first_body_line = False
@@ -4091,12 +4111,61 @@ def _parse_drill_text(text: str, source: str) -> list[DrillPoint]:
         value = line.strip().split(";", 1)[0].strip()
         if not value or value.startswith("%"):
             continue
-        cm = re.search(
-            r"X\s*([+-]?(?:\d+(?:\.\d*)?|\.\d+)"
-            r"(?:[eE][+-]?\d*)?)\s*Y\s*"
-            r"([+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d*)?)",
-            value,
-        )
+        # 单轴 modal 继承/R 重复/G85 槽孔（Round SJ）：
+        # 此前坐标须 X..Y.. 成对，单轴行整点丢失、
+        # R3X5Y0 的偏移被当坐标点 (5,0) 入账、G85
+        # 槽孔第二端点丢失。现轴 token 逐个分组：
+        # 单轴绝对口径继承当前点另一轴（初始原点）、
+        # 增量口径另一轴增量为零，YX 序同认；G85
+        # 分隔的第二组为槽孔另一端点，两端点同入账
+        # （任一端畸形整槽跳过），无 G85 的连写第二
+        # 组维持旧口径忽略；行尾 R<count>X<dx>Y<dy>
+        # 为重复步距（单轴步距另一轴零），以当前点
+        # 为基逐个累加，次数超 10000/畸形整段跳过
+        # 不猜，累加超界止于界内末点。G93 单轴同
+        # 继承设零（SI 单轴不设零口径随 modal 继承
+        # 定版更新）。
+        axis_re = re.compile(
+            r"([XY])\s*([+-]?(?:\d+(?:\.\d*)?|\.\d+)"
+            r"(?:[eE][+-]?\d*)?)", re.IGNORECASE)
+        repeat_match = re.search(
+            r"(?<![A-Za-z])R(\d+)((?:\s*[XY]\s*"
+            r"[+-]?(?:\d+(?:\.\d*)?|\.\d+)"
+            r"(?:[eE][+-]?\d*)?){1,2})\s*$",
+            value, re.IGNORECASE)
+        main_value = (value[:repeat_match.start()]
+                      if repeat_match else value)
+        coord_specs: list[dict[str, str]] = []
+        coord_start = coord_end = -1
+        for token in axis_re.finditer(main_value):
+            axis = token.group(1).upper()
+            if coord_specs and axis in coord_specs[-1]:
+                if len(coord_specs) == 1 and re.search(
+                        r"G85", value[:token.start()],
+                        re.IGNORECASE):
+                    coord_specs.append({})
+                else:
+                    break
+            if not coord_specs:
+                coord_specs.append({})
+                coord_start = token.start()
+            coord_specs[-1][axis] = token.group(2)
+            coord_end = token.end()
+        repeat_spec: tuple[int, dict[str, str]] | None = None
+        if repeat_match:
+            if coord_start < 0:
+                coord_start = repeat_match.start()
+            coord_end = len(value)
+            try:
+                repeat_count = int(repeat_match.group(1))
+            except ValueError:
+                repeat_count = 0
+            if 0 < repeat_count <= 10000:
+                repeat_spec = (repeat_count, {
+                    t.group(1).upper(): t.group(2)
+                    for t in axis_re.finditer(
+                        repeat_match.group(2))})
+        has_coord = bool(coord_specs or repeat_match)
         # 工具选择行参数畸形与同行坐标（Round SF）：
         # 此前 \bT(\d+)\b 只认裸选择，T1F00/T1XYZ/
         # T1Fabc/T1X3Y4 连写不切换、沿用旧直径静默
@@ -4135,15 +4204,62 @@ def _parse_drill_text(text: str, source: str) -> list[DrillPoint]:
                 incremental = True
         has_g93 = 93 in leading_codes
         pending_codes: list[int] = []
-        if cm:
-            tail_match = re.fullmatch(
-                r"\s*((?:G\d+\s*)+)(?:T\d+.*)?",
-                value[cm.end():], re.IGNORECASE)
-            if tail_match:
-                pending_codes = [
-                    int(code) for code in re.findall(
-                        r"G(\d+)", tail_match.group(1),
-                        re.IGNORECASE)]
+        pending_tool: int | None = None
+        has_pending_tool = False
+        tail_parsed = False
+        if has_coord:
+            # 尾段 T/G 任意序+G04 注释尾（Round SJ，
+            # SI 交叉验证）：此前尾段须 G 码在前，
+            # X1Y2T1G91 的 G91 静默丢弃、次点不增量；
+            # X1Y2G91G04note 注释尾使整尾不匹配丢
+            # pending。现 G04 注释至行尾先剥，余段
+            # 逐段认 G 码/工具段（任意序连写/空格），
+            # 全段消费才 pending 至下一点，畸形尾段
+            # 不猜（落回旧口径）。
+            tail_code = re.split(
+                r"G04", value[coord_end:],
+                flags=re.IGNORECASE)[0]
+            pos = 0
+            codes: list[int] = []
+            tool_text = ""
+            tail_ok = bool(tail_code.strip())
+            segment_re = re.compile(
+                r"T\d+(?:\s*[A-BD-FH-SU-Z][+-]?"
+                r"(?:\d+(?:\.\d*)?|\.\d+)"
+                r"(?:[eE][+-]?\d+)?)*"
+                r"(?:\s*C\s*[+-]?(?:\d+(?:\.\d*)?"
+                r"|\.\d+)(?:[eE][+-]?\d+)?"
+                r"(?:\s*[A-BD-FH-SU-Z][+-]?"
+                r"(?:\d+(?:\.\d*)?|\.\d+)"
+                r"(?:[eE][+-]?\d+)?)*)?",
+                re.IGNORECASE)
+            while tail_ok and pos < len(tail_code):
+                if tail_code[pos].isspace():
+                    pos += 1
+                    continue
+                g_match = re.match(
+                    r"G(\d+)", tail_code[pos:],
+                    re.IGNORECASE)
+                if g_match:
+                    codes.append(int(g_match.group(1)))
+                    pos += g_match.end()
+                    continue
+                t_match = segment_re.match(tail_code, pos)
+                if t_match and t_match.end() > pos:
+                    tool_text += t_match.group(0)
+                    pos = t_match.end()
+                    continue
+                tail_ok = False
+            if tail_ok and (codes or tool_text):
+                valid, selected = (
+                    parse_tool_sequence(tool_text)
+                    if tool_text else (True, None))
+                if valid:
+                    tail_parsed = True
+                    pending_codes = codes
+                    if selected is not None:
+                        pending_tool = selected
+                        has_pending_tool = True
 
         def apply_pending_codes() -> None:
             nonlocal incremental, zero_x, zero_y
@@ -4155,8 +4271,6 @@ def _parse_drill_text(text: str, source: str) -> list[DrillPoint]:
                 elif code == 93:
                     zero_x, zero_y = last_x, last_y
 
-        pending_tool: int | None = None
-        has_pending_tool = False
         start_tool = re.match(
             r"(?:G\d+\s*)*(T\d+.*)$", value, re.IGNORECASE)
         if start_tool:
@@ -4165,25 +4279,20 @@ def _parse_drill_text(text: str, source: str) -> list[DrillPoint]:
             # 选择+定义/定义+选择以末个选择段为准，
             # 畸形序列整行降级 None。
             rest = start_tool.group(1)
-            rest_coord = re.search(
-                r"X\s*[+-]?(?:\d+(?:\.\d*)?|\.\d+)"
-                r"(?:[eE][+-]?\d*)?\s*Y\s*"
-                r"[+-]?(?:\d+(?:\.\d*)?|\.\d+)"
-                r"(?:[eE][+-]?\d*)?",
-                rest, re.IGNORECASE)
+            rest_coord = axis_re.search(rest)
             pre = rest[:rest_coord.start()] if rest_coord else rest
             valid, selected = parse_tool_sequence(pre.strip())
             if not valid:
                 current_tool = None
             elif selected is not None:
                 current_tool = selected
-        elif not start_tool:
+        elif not start_tool and not tail_parsed:
             # 非行首选择：坐标前裸 T（既有口径）或坐标
             # 后选择序列 pending。坐标后尾段须为可选
             # G 前缀+工具序列（参数同校验），畸形尾段
             # 不猜、不切换。
             tm = re.search(r"\bT(\d+)\b", value, re.IGNORECASE)
-            tail = value[cm.end():] if cm else ""
+            tail = value[coord_end:] if has_coord else ""
             tail_tool = re.fullmatch(
                 r"\s*(?:G\d+\s*)*(T\d+.*)",
                 tail, re.IGNORECASE) if tail.strip() else None
@@ -4198,74 +4307,111 @@ def _parse_drill_text(text: str, source: str) -> list[DrillPoint]:
                     selected = int(tm.group(1))
                 except ValueError:
                     selected = None
-                if cm and tm.start() > cm.start():
+                if has_coord and tm.start() > coord_start:
                     pending_tool = selected
                     has_pending_tool = True
                 else:
                     current_tool = selected
-        if not cm:
+        if not has_coord:
             # G93 无坐标行（Round SI）：当前点为零点；
-            # 单轴残坐标不猜、不设零（见 zero_x 注释）。
+            # 裸轴残坐标不设零（Round SJ，SI 交叉
+            # 验证）：G93X/G93Y- 无数字此前被判无
+            # 坐标设零，残坐标不猜、零点不变。
             if has_g93 and not re.search(
-                    r"[XY]\s*[+-]?(?:\d|\.\d)", value,
+                    r"[XY](?!\s*[+-]?(?:\d|\.\d))",
+                    re.sub(r"^(?:G\d+\s*)+", "", value,
+                           flags=re.IGNORECASE),
                     re.IGNORECASE):
                 zero_x, zero_y = last_x, last_y
             if has_pending_tool:
                 current_tool = pending_tool
             continue
-        try:
-            x = float(cm.group(1))
-            y = float(cm.group(2))
-        except ValueError:
-            # 不完整指数坐标（"X1eY2"，Round RQ）：整点跳过
-            # 降级，不截断尾数进几何。
-            apply_pending_codes()
-            if has_pending_tool:
-                current_tool = pending_tool
-            continue
-        if not (math.isfinite(x) and math.isfinite(y)):
-            apply_pending_codes()
-            if has_pending_tool:
-                current_tool = pending_tool
-            continue
-        if not metric:
-            x /= 25.4
-            y /= 25.4
-        if abs(x) > _COORDINATE_BOUND or abs(y) > _COORDINATE_BOUND:
-            # 超大有限钻孔坐标（X1e308，Round RR）整点跳过；
-            # 判界在英制换算后（Round RT）：此前原始单位判界
-            # 比毫米口径严 25.4 倍，X2e9（换算 7.87e7mm、界内）
-            # 被误拒。含界 1e9mm 合法。
-            apply_pending_codes()
-            if has_pending_tool:
-                current_tool = pending_tool
-            continue
-        # 增量累加（Round SI）：当前点为基，累加结果
-        # 同判界（增量本身界内、累加超界整点跳过且
-        # 当前点不更新）；绝对口径当前点即坐标本身。
-        abs_x = last_x + x if incremental else x
-        abs_y = last_y + y if incremental else y
-        if abs(abs_x) > _COORDINATE_BOUND \
-                or abs(abs_y) > _COORDINATE_BOUND:
-            apply_pending_codes()
-            if has_pending_tool:
-                current_tool = pending_tool
-            continue
+
+        def resolve_spec(spec, base_x, base_y):
+            # 单轴继承（Round SJ，见 coord_specs 注释）：
+            # 指定轴换算/有限/判界同成对口径（英制换算
+            # 后判界 RT、含界合法、不完整指数 RQ 整点
+            # 跳过）；未指定轴绝对口径继承基点、增量
+            # 口径增量零。累加超界整点跳过基点不更新。
+            values = {}
+            for axis, raw in spec.items():
+                try:
+                    number = float(raw)
+                except ValueError:
+                    return None
+                if not math.isfinite(number):
+                    return None
+                if not metric:
+                    number /= 25.4
+                if abs(number) > _COORDINATE_BOUND:
+                    return None
+                values[axis] = number
+            if incremental:
+                abs_x = base_x + values.get("X", 0.0)
+                abs_y = base_y + values.get("Y", 0.0)
+            else:
+                abs_x = values.get("X", base_x)
+                abs_y = values.get("Y", base_y)
+            if abs(abs_x) > _COORDINATE_BOUND \
+                    or abs(abs_y) > _COORDINATE_BOUND:
+                return None
+            return abs_x, abs_y
+
+        resolved: list[tuple[float, float]] = []
+        base_x, base_y = last_x, last_y
+        for spec in coord_specs:
+            point = resolve_spec(spec, base_x, base_y)
+            if point is None:
+                resolved = []
+                break
+            resolved.append(point)
+            base_x, base_y = point
         if has_g93:
-            # G93 零点行（Round SH，见 zero_x 注释）：
-            # 只设零点不入点（增量口径零点为累加后
-            # 当前点），尾随选择/G 码 pending 照常延
-            # 至下一点；G90 坐标行入点不变。
-            zero_x, zero_y = abs_x, abs_y
-            last_x, last_y = abs_x, abs_y
+            # G93 零点行（Round SH/SJ）：首组坐标（单轴
+            # 继承）设零点不入点，槽孔/重复余段不猜；
+            # 畸形坐标不设零。尾随 pending 照常延后。
+            if resolved:
+                zero_x, zero_y = resolved[0]
+                last_x, last_y = resolved[0]
             apply_pending_codes()
             if has_pending_tool:
                 current_tool = pending_tool
             continue
+        if repeat_spec and (resolved or not coord_specs):
+            # R 重复（Round SJ）：步距恒为增量（与
+            # G90/G91 无关），单轴步距另一轴零；步距
+            # 畸形整段跳过，累加超界止于界内末点。
+            count, offsets = repeat_spec
+            step = {}
+            valid_step = True
+            for axis, raw in offsets.items():
+                try:
+                    number = float(raw)
+                except ValueError:
+                    valid_step = False
+                    break
+                if not math.isfinite(number):
+                    valid_step = False
+                    break
+                if not metric:
+                    number /= 25.4
+                step[axis] = number
+            if valid_step:
+                for _ in range(count):
+                    cand_x = base_x + step.get("X", 0.0)
+                    cand_y = base_y + step.get("Y", 0.0)
+                    if abs(cand_x) > _COORDINATE_BOUND \
+                            or abs(cand_y) > _COORDINATE_BOUND:
+                        break
+                    resolved.append((cand_x, cand_y))
+                    base_x, base_y = cand_x, cand_y
         diameter = tools.get(current_tool)
-        points.append(DrillPoint(
-            abs_x - zero_x, abs_y - zero_y, diameter, source))
-        last_x, last_y = abs_x, abs_y
+        for abs_x, abs_y in resolved:
+            points.append(DrillPoint(
+                abs_x - zero_x, abs_y - zero_y,
+                diameter, source))
+        if resolved:
+            last_x, last_y = resolved[-1]
         apply_pending_codes()
         if has_pending_tool:
             current_tool = pending_tool
