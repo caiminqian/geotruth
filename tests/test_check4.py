@@ -5774,6 +5774,53 @@ def test_ro_check4_exponent_tokens_strict_finite():
     assert layer.track_segments == ()
 
 
+def test_rq_repeated_axis_and_incomplete_exponent_degrade_whole():
+    # Round RQ (step 88): RF/RO cross-validation residuals.
+    # Repeated axis: valid pair followed by oversized axis on the
+    # same line previously recorded the valid point before the
+    # invalid axis was seen; whole line now records nothing,
+    # while valid-axis modal state still updates (RF caliber).
+    huge = "9" * 400
+
+    def pad(*lines):
+        layer = parse_gerber(
+            "%FSLAX45Y45*%\n%MOMM*%\nG04 Pad Start*\n"
+            + "\n".join(lines) + "\nM02*\n", "t.gbr")
+        return layer.pad_endpoints
+
+    assert pad("X200000Y200000D03*") == [(2.0, 2.0)]
+    assert pad(f"X200000Y200000X{huge}D03*") == []
+    assert pad(f"X{huge}Y200000D03*") == []
+    assert pad(
+        "X100000Y100000D03*",
+        f"X200000Y200000X{huge}D03*",
+        "Y300000D03*",
+    ) == [(1.0, 1.0), (2.0, 3.0)]
+    # Incomplete exponent tokens degrade whole, never truncate
+    # to the mantissa (previously "1e" parsed as 1.0 / 1e-5).
+    assert pad("X1eY200000D03*") == []
+    assert pad("X1e+Y200000D03*") == []
+    assert _parse_length_mm("1e") is None
+    assert _parse_length_mm("1e+") is None
+    assert _parse_length_mm("2.5e") is None
+    assert _parse_length_mm("1e5") == 100000.0
+    assert _parse_length_mm("1.5mm") == 1.5
+    pts = _parse_drill_text(
+        "METRIC\nT1C1e\nT2C0.5\nT1\nX1Y2\nX1eY3\n"
+        "T2\nX4Y5\n", "d")
+    assert [(p.x, p.y, p.diameter) for p in pts] == \
+        [(1.0, 2.0, None), (4.0, 5.0, 0.5)], pts
+    assert _parse_step_repeat_params(
+        "%SRX2Y2I1eJ100000*%", 5, "mm") is None
+    assert _parse_step_repeat_params(
+        "%SRX2Y2I100000J100000*%", 5, "mm") == (2, 2, 1.0, 1.0)
+    layer = parse_gerber(
+        "%FSLAX45Y45*%\n%MOMM*%\nG04 Track Start*\n"
+        "X0Y0D02*\nG02X100000Y0I1eJ0D01*\nM02*\n", "t.gbr")
+    assert [seg.center_offset for seg in layer.drawn_track_segments] \
+        == [None]
+
+
 if __name__ == "__main__":
     _tests = [
         fn for name, fn in sorted(globals().items())
