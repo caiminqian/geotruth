@@ -339,6 +339,37 @@
   （无 x/y、partId 缺失/假值）不构造不计数，
   partId 真值畸形的 ``str()`` 键强制转换延后、
   value 独立判定。
+- PCB 元件 ``DeviceName`` 属性形态（Round QL 钉住）：
+  ``_load_pcb_components`` 在构造每个 PCB COMPONENT（``components``
+  字典按 id 去重后）时读一次，值取自
+  ``body_attrs.get("DeviceName", attrs[component_id].get("DeviceName"))``
+  （``body_attrs`` 键在场即优先，值为 ``None``/``""``/纯空白也
+  遮蔽 ``attrs`` 回退；``attrs`` 的 ``value: None`` 不存入），
+  成为 PCB 元件型号身份，供参照表查找在原理图型号未命中时兜底。
+  合法形态逐字保留（除既有 strip）：纯字符串去首尾空白、空串/
+  纯空白 -> ``None``，合法 ``"123"``/``"None"`` 是普通型号；
+  JSON 对象字符串（以 ``"{"`` 开头且解析为 dict）与顶层 dict
+  取内部 ``"name"``（夹具导出形态），内层合法字符串去首尾空白，
+  缺失/``None``/``""``/纯空白同为未设不计数；以 ``"{"`` 开头但
+  解析失败/非 dict 的字符串按普通字符串原样返回（既有行为）。
+  顶层在场但非字符串非 dict 的畸形值（含 ``0``/``False``/``[]``
+  与此前被 ``_as_text`` 静默吞为 ``None`` 的 bool）、以及容器内
+  非字符串的畸形 ``name``（含 dict/JSON 字符串里的数字/列表/
+  bool，此前被强制转换一层），均不猜型号，计一次披露
+  （``coverage`` 非零才带 ``malformed_check2_device_name_inputs``，
+  内外层共用一个键、每被构造组件至多计一次）并回退 ``None``。
+  此前非字符串经 ``str()`` 变字面型号（``123`` -> ``"123"``、
+  ``["X"]`` -> ``"['X']"``、``0`` -> ``"0"``、``[]`` -> ``"[]"``）
+  伪造 PCB 型号身份，参照查找可在原理图型号未命中时误命中伪造
+  型号；拆除后 PCB 侧无型号，参照查找只走原理图型号（仍未命中
+  即 ``NO_REFERENCE``），组件摘要 ``pcb_model`` 与 unmatched 列表
+  的 ``model`` 随之变 ``None``。计数按被构造的 PCB COMPONENT
+  一次读值（实例化读点，同 QF/QG/QE 先例）：重复 COMPONENT id
+  在 ``components`` 字典中后写覆盖、只构造最终记录一次；ATTR
+  阶段同键后写覆盖只判最终值；孤儿 ``attrs[component_id]`` 无
+  组件构造不读不计数；被后写覆盖的畸形值不计数；body ``attrs``
+  非 dict 的既有清零回退不变（另案未计）。同一文件同时作两参数
+  时原理图加载器不读 ``DeviceName``，只计 PCB 侧构造读点。
 - 不把焊盘几何图形与引用表联结；引脚功能/极性判断只使用编号、名称与网络名。
 - 两焊脚器件的两个焊盘同接同一网络时单独报 ``PIN_NET_COLLAPSE``（HARD）；
   这是网络落点本身的旁路，不依赖功能名或极性，也不会用于对称电阻
@@ -1453,24 +1484,74 @@ def _load_schematic(path: str | Path,
     return components
 
 
-def _model_from_device_name(value: object) -> str | None:
+def _device_name_model_text(value: object,
+                            stats: dict[str, int] | None = None
+                            ) -> str | None:
+    """``DeviceName`` 容器内 ``name`` 值的严格判定（Round QL 内部辅助）。"""
+    if value is None:
+        return None
+    if isinstance(value, str):
+        return _as_text(value)
+    if stats is not None:
+        stats["malformed_check2_device_name_inputs"] = \
+            stats.get("malformed_check2_device_name_inputs", 0) + 1
+    return None
+
+
+def _model_from_device_name(value: object,
+                            stats: dict[str, int] | None = None
+                            ) -> str | None:
+    """PCB ``DeviceName`` 属性值的严格判定（Round QL）。
+
+    ``_load_pcb_components`` 在逐个构造 PCB COMPONENT（``components``
+    字典按 id 去重后）时读本站一次：值取自
+    ``body_attrs.get("DeviceName", attrs[component_id].get("DeviceName"))``
+    （``body_attrs`` 键在场即优先，值为 ``None``/``""``/纯空白也
+    遮蔽 ``attrs`` 回退），成为 PCB 元件型号身份，供参照表查找
+    在原理图型号未命中时兜底。合法形态逐字保留（除既有 strip）：
+    纯字符串去首尾空白、空串/纯空白 -> ``None``；JSON 对象字符串
+    （``text`` 以 ``"{"`` 开头且 ``json.loads`` 为 dict）取内部
+    ``"name"``；顶层 dict 取 ``"name"``（夹具实测导出形态为
+    ``{"name":"...",...}`` 的 JSON 字符串）。容器内合法字符串
+    去首尾空白，缺失/``None``/``""``/纯空白同为未设不计数；
+    容器内非字符串畸形（含 bool、数字、列表、dict）不猜型号，
+    计一次（``malformed_check2_device_name_inputs``，动态键非零
+    才出现）并回退 ``None``，不再经 ``_as_text`` 向下一层强制
+    转换。顶层在场但非字符串非 dict 的畸形（数字、列表、bool
+    等，含此前被静默吞掉的 ``True``/``False``）同样计一次并回退
+    ``None``，不猜型号。此前非字符串经 ``_as_text``/``str()``
+    变字面型号（``123`` -> ``"123"``、``["X"]`` -> ``"['X']"``、
+    ``0`` -> ``"0"``、``[]`` -> ``"[]"``），dict/JSON 的畸形
+    ``name`` 也被强制一层（``{"name":123}`` -> ``"123"``），
+    伪造型号身份参与参照查找/输出。以 ``"{"`` 开头但 JSON 解析
+    失败/非 dict 的字符串按普通字符串原样返回。计数单位是被
+    构造的 PCB COMPONENT 一次读值（同一组件 id 后写覆盖先写
+    记录，只构造最终记录一次；ATTR 摄入阶段后写覆盖同理只判
+    最终值；孤儿 ``attrs[component_id]`` 无 COMPONENT 构造不读
+    不计数）；同一畸形内层 ``name`` 与外层共用一个计数、每
+    组件至多计一次。dismantled 后 PCB 侧型号为 ``None``，
+    参照查找只走原理图型号（未命中即 ``NO_REFERENCE``）。
+    """
     if value is None:
         return None
     if isinstance(value, dict):
-        return _as_text(value.get("name"))
-    if not isinstance(value, str):
-        return _as_text(value)
-    text = value.strip()
-    if not text:
-        return None
-    if text.startswith("{"):
-        try:
-            parsed = json.loads(text)
-        except (json.JSONDecodeError, TypeError):
-            parsed = None
-        if isinstance(parsed, dict):
-            return _as_text(parsed.get("name"))
-    return text
+        return _device_name_model_text(value.get("name"), stats)
+    if isinstance(value, str):
+        text = value.strip()
+        if not text:
+            return None
+        if text.startswith("{"):
+            try:
+                parsed = json.loads(text)
+            except (json.JSONDecodeError, TypeError):
+                parsed = None
+            if isinstance(parsed, dict):
+                return _device_name_model_text(parsed.get("name"), stats)
+        return text
+    if stats is not None:
+        stats["malformed_check2_device_name_inputs"] = \
+            stats.get("malformed_check2_device_name_inputs", 0) + 1
+    return None
 
 
 def _load_pcb_components(path: str | Path,
@@ -1578,7 +1659,7 @@ def _load_pcb_components(path: str | Path,
         result.append(_PcbComponent(
             component_id=component_id,
             designator=_pcb_designator(a.get("Designator"), stats),
-            model=_model_from_device_name(device_name),
+            model=_model_from_device_name(device_name, stats),
             x=x,
             y=y,
             angle=angle,
@@ -1854,22 +1935,22 @@ def check_pin_mapping(schematic_path: str | Path, pcb_path: str | Path,
     # 畸形输入（rotation/angle/isMirror/PAD num/两侧 ATTR
     # key、parentId 与 Designator/Global Net Name/原理图
     # DOCHEAD uuid 与 Symbol 查表/型号/Pin Number/Name/
-    # PCB COMPONENT/PAD id）只计数披露、不猜：非零才进
-    # coverage 动态键，基线逐字节不变。PAD num、ATTR
-    # key/parentId、DOCHEAD uuid、Symbol 查表、Designator
-    # 与 PCB id 键分别由 _pad_num/_attr_key/
-    # _attr_parent_id/_doc_uuid/_symbol_lookup_key/
-    # _schematic_designator/_pcb_designator/
-    # _pcb_record_id/_schematic_global_net_name/
-    # _schematic_symbol_model/_schematic_pin_number/
-    # _schematic_pin_name
+    # PCB COMPONENT/PAD id 与 DeviceName）只计数披露、不猜：
+    # 非零才进 coverage 动态键，基线逐字节不变。PAD num、
+    # ATTR key/parentId、DOCHEAD uuid、Symbol 查表、
+    # Designator、PCB id 与 DeviceName 键分别由 _pad_num/
+    # _attr_key/_attr_parent_id/_doc_uuid/_symbol_lookup_key/
+    # _schematic_designator/_pcb_designator/_pcb_record_id/
+    # _schematic_global_net_name/_schematic_symbol_model/
+    # _schematic_pin_number/_schematic_pin_name/
+    # _model_from_device_name
     # 懒创建，零畸形时不出现；两侧文件各加载一次，ATTR
     # key、parentId 与 Designator 计数均按侧拆分（原理图/
     # PCB 各一键），同一文件作两参数时两侧各计一次、
     # 单键内不双计；Global Net Name、DOCHEAD uuid、
     # Symbol 查表/型号与 Pin Number/Name 只原理图侧消费，
-    # PCB COMPONENT/PAD id 只 PCB 加载器消费，同一文件
-    # 作两参数各只计一次。
+    # PCB COMPONENT/PAD id 与 DeviceName 只 PCB 加载器消费，
+    # 同一文件作两参数各只计一次。
     input_stats = {
         "malformed_rotation_inputs": 0,
         "malformed_mirror_inputs": 0,
@@ -2007,8 +2088,8 @@ def check_pin_mapping(schematic_path: str | Path, pcb_path: str | Path,
             # 动态键：畸形输入计数（变换/PAD num/两侧 ATTR
             # key、parentId 与 Designator/Global Net Name/
             # DOCHEAD uuid/Symbol 查表/型号/Pin Number/Name/PCB
-            # COMPONENT/PAD id），非零才出现（基线逐字节
-            # 不变）。
+            # COMPONENT/PAD id/DeviceName），非零才出现（基线
+            # 逐字节不变）。
             **{key: value for key, value in input_stats.items()
                if value},
         },
