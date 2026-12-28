@@ -6309,14 +6309,13 @@ def test_rz_unknown_prefix_g04_and_add_macro_same_line():
         "X100000Y200000D03*\n")
     assert layer.apertures == {10: {"shape": "Donut", "raw": "1.0"}}
     assert layer.via_points == ((1.0, 2.0),)
-    # 歧义不拆披露：属性值含 "%"、余段数字开头，整行
-    # 吞既有口径（%IR 已随 SA 泛化拆行；单行 %AM 宏
-    # 注释含 "%" 已于 Round SB 扫描拆行，见 SB pin）。
-    for body in (
-        "%TF.Note,50%*%X100000Y200000D03*\n",
-        "%TF.Note,a*%3 note*X100000Y200000D03*\n",
-    ):
-        assert via(body).via_points == (), body
+    # 歧义不拆披露：余段数字开头整行吞既有口径（%IR
+    # 已随 SA 泛化拆行；单行 %AM 宏注释含 "%" 已于
+    # Round SB 扫描拆行；属性值含 "%" 已于 Round SC
+    # 同法扫描拆行，见 SC pin，此处不再 pin 旧口径）。
+    assert via(
+        "%TF.Note,a*%3 note*X100000Y200000D03*\n"
+    ).via_points == ()
 
     # 之二：G04 注释+余段。改前整行 continue 吞坐标。
     # 按首个 "*" 拆、余段块首门同上；节名先切区段。
@@ -6513,15 +6512,14 @@ def test_sa_multiline_macro_unknown_prefix_and_macro_add():
         "G04 Pad End*\n")
     assert layer.via_points == ()
     assert [s.points for s in layer.pad_strokes] == [(1.0, 2.0)]
-    # 歧义不拆披露：余段数字开头、体内含 "%"、空代码；
-    # %TF 的 RZ 歧义门不被泛化绕过。单行 %AM 体内含
-    # "%" 余段整吞已于 Round SB 扫描拆行修复（见 SB
-    # pin），此处不再 pin 旧口径。
+    # 歧义不拆披露：余段数字开头、体内含 "%"、空代码。
+    # 单行 %AM 体内含 "%" 已于 Round SB、%TF 属性值含
+    # "%" 已于 Round SC 扫描拆行修复（见 SB/SC pin），
+    # 此处不再 pin 旧口径。
     for body in (
         "%IR90*%3X100000Y200000D03*\n",
         "%ZZ50%*%X100000Y200000D03*\n",
         "%*%X100000Y200000D03*\n",
-        "%TF.Note,50%*%X100000Y200000D03*\n",
     ):
         assert via(body).via_points == (), body
 
@@ -6650,8 +6648,9 @@ def test_sb_deprecated_ab_nested_am_single_and_drill_nonpositive():
     # 之三：单行 %AM 歧义。改前体内含 "%"（注释百分
     # 号）同行余段整吞 via 空、分行正常；现逐个扫描
     # "*%"、首个余段过块首门者为终结，注释内 "*%" 后
-    # 续文不误拆，余段链式（ADD）救回。%TF 属性值
-    # 歧义门不变；余段数字开头不拆披露不变。
+    # 续文不误拆，余段链式（ADD）救回。%TF 属性值含
+    # "%" 已于 Round SC 同法修复（见 SC pin）；余段
+    # 数字开头不拆披露不变。
     for body in (
         "%AMDonut*0 50% coverage*1,1,2.0,0,0,0*%"
         "X100000Y200000D03*\n",
@@ -6666,9 +6665,6 @@ def test_sb_deprecated_ab_nested_am_single_and_drill_nonpositive():
         "X100000Y200000D03*\n")
     assert layer.via_points == ((1.0, 2.0),)
     assert layer.apertures == {10: {"shape": "C", "raw": "1.0"}}
-    assert via(
-        "%TF.Note,50%*%X100000Y200000D03*\n"
-    ).via_points == ()
     assert via(
         "%AMM*1,1,1*%3X100000Y200000D03*\n"
         "X300000Y200000D03*\n").via_points == ((3.0, 2.0),)
@@ -6686,6 +6682,88 @@ def test_sb_deprecated_ab_nested_am_single_and_drill_nonpositive():
         ("METRIC\nT1C0.5\nT1\nX1Y2\n", 0.5),
     ):
         points = _parse_drill_text(text, "sb.drl")
+        assert len(points) == 1, text
+        assert points[0].diameter == diameter, text
+
+
+def test_sc_attribute_percent_am_lookahead_ab_inner_and_drill_malformed():
+    # Round SC（step 100）之一：%TF/%TA/%TD/%TO 属性值
+    # 含 "%" 同行余段。改前整吞 via 空（SB 只修 %AM）；
+    # 现同法逐个扫描 "*%"、首个余段过块首门者为终结，
+    # 值内 "*%" 后续文非块首不误拆、真终结救回。%TO
+    # 与其余属性同口径（排除正则 T[AFDO] 一致）。
+    def via(body):
+        return parse_gerber(
+            "%FSLAX25Y25*%\nG04 Via Start*\n" + body
+            + "G04 Via End*\nM02*\n", "sc.gtl")
+
+    for body in (
+        "%TF.Note,50%*%X100000Y200000D03*\n",
+        "%TA.Note,50%*%X100000Y200000D03*\n",
+        "%TD.Note,50%*%X100000Y200000D03*\n",
+        "%TO.CmpRef,U1*%X100000Y200000D03*\n",
+        "%TO.Note,50%*%X100000Y200000D03*\n",
+        # 值内 "*%" 后续文、真终结在后：不误拆。
+        "%TF.Note,a*%3 note*%X100000Y200000D03*\n",
+        "%TF.Note,50% coverage*%X100000Y200000D03*\n",
+    ):
+        assert via(body).via_points == ((1.0, 2.0),), body
+    # 余段数字开头无真终结：歧义不拆披露不变。
+    assert via(
+        "%TF.Note,a*%3 note*X100000Y200000D03*\n"
+    ).via_points == ()
+
+    # 之二：未闭合 %AM 全局前瞻误吞（SA 交叉残留）。
+    # 改前 any() 扫全部后续行，后文 %ADD 的 "*%" 即进
+    # 吞噬、ADD 不入表/坐标整吞。现前瞻限定到下一块
+    # 首门行之前：真命令先于 "*%" 出现判无闭合不进
+    # 状态；正常多行宏（体行数字/$ 起）吞噬不变。
+    layer = via(
+        "%AMFOO*\n0 note*\n%ADD10C,1.0*%\n"
+        "X100000Y200000D03*\n")
+    assert layer.apertures == {10: {"shape": "C", "raw": "1.0"}}
+    assert layer.via_points == ((1.0, 2.0),)
+    layer = via(
+        "%AMFOO*\nX100000Y200000D03*\n%ADD10C,1.0*%\n")
+    assert layer.apertures == {10: {"shape": "C", "raw": "1.0"}}
+    assert layer.via_points == ((1.0, 2.0),)
+    assert via(
+        "%AMDonut*\n0 note X300000Y400000D03*\n"
+        "1,1,1,0,0,0*%\nX100000Y200000D03*\n"
+    ).via_points == ((1.0, 2.0),)
+
+    # 之三：%AB 块内定义入表边界。块内 %ADD/%AM 是
+    # 模板作用域定义，不入块外光圈表（改前已然，补
+    # pin）：块光圈本身入表判 unknown，块内编号块外
+    # flash 判 undefined 如实披露，不泄漏模板定义。
+    for body in (
+        "%ABD20*%\n%ADD21C,1.0*%\nX300000Y400000D03*\n"
+        "%AB*%\nD21*\nX100000Y200000D03*\n",
+        "%ABD20*%%ADD21C,1.0*%\n%AB*%\n"
+        "X100000Y200000D03*\n",
+        "%ABD20*%\n%AMInner*1,1,1,0,0,0*%\n"
+        "%ADD21Inner*%\n%AB*%\nX100000Y200000D03*\n",
+    ):
+        layer = via(body)
+        assert layer.via_points == ((1.0, 2.0),), body
+        assert layer.apertures == {
+            20: {"shape": "AB", "raw": ""}}, body
+        assert _aperture_size_mm(layer, 21) == (
+            None, "undefined_aperture"), body
+
+    # 之四：钻孔重定义为畸形移除旧条目。改前 inf/
+    # 超界/不完整指数重定义沿用旧直径 0.5，与 SB
+    # 非正移除口径不一致；现统一移除 diameter=None
+    # 降级，其后正直径重定义恢复。首定义畸形同降级。
+    for text, diameter in (
+        ("METRIC\nT1C0.5\nT1C1e999\nT1\nX1Y2\n", None),
+        ("METRIC\nT1C0.5\nT1C1e\nT1\nX1Y2\n", None),
+        ("METRIC\nT1C0.5\nT1C1e308\nT1\nX1Y2\n", None),
+        ("METRIC\nT1C1e999\nT1\nX1Y2\n", None),
+        ("METRIC\nT1C0.5\nT1C1e999\nT1C0.8\nT1\nX1Y2\n", 0.8),
+        ("METRIC\nT1C0.5\nT1\nX1Y2\n", 0.5),
+    ):
+        points = _parse_drill_text(text, "sc.drl")
         assert len(points) == 1, text
         assert points[0].diameter == diameter, text
 
