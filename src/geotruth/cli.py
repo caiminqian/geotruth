@@ -50,6 +50,7 @@ def _add_malformed_transform_keys(result: dict,
                 "malformed_check1_component_head_id_inputs",
                 "malformed_check1_component_part_id_inputs",
                 "malformed_check1_line_group_inputs",
+                "malformed_check1_line_endpoint_inputs",
                 "malformed_check1_designator_inputs",
                 "malformed_check1_global_net_name_inputs",
                 "malformed_pad_angle_inputs",
@@ -108,6 +109,7 @@ def check1(path: str) -> dict:
              "malformed_check1_component_head_id_inputs": 0,
              "malformed_check1_component_part_id_inputs": 0,
              "malformed_check1_line_group_inputs": 0,
+             "malformed_check1_line_endpoint_inputs": 0,
              "malformed_check1_designator_inputs": 0,
              "malformed_check1_global_net_name_inputs": 0}
     result = {
