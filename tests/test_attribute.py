@@ -296,7 +296,10 @@ def test_bohrium_model_sends_constrained_request_and_parses_code_fenced_json():
 
 
 def test_bohrium_model_rejects_non_finite_and_overflow_timeout():
-    for bad in (float("inf"), float("nan"), "inf", "nan", "9" * 400):
+    # Round RR：None/非法字符串此前裸抛 TypeError/ValueError，
+    # 现与非有限/溢出同口径包装 AttributionModelConfigError。
+    for bad in (float("inf"), float("nan"), "inf", "nan", "9" * 400,
+                None, "abc", [1]):
         try:
             attribute.BohriumAttributionModel(
                 api_key="test-key", base_url="https://example.test/v1",
