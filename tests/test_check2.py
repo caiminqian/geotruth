@@ -6015,6 +6015,15 @@ def test_rm_check2_float_sites_overflow_and_overlong_strings():
         "malformed_check2_pcb_component_coordinate_inputs": 1}, stats
 
 
+def test_rp_coordinate_bound_entry_clamp():
+    # Round RP（step 87）：与 check1 同阈值 1e9 入口钳制，
+    # 超界走既有坐标计数键整条跳过（helper 返回 None）。
+    f = check2_mod._line_endpoint_coordinate
+    assert f(1e9) == 1e9 and f(-1e9) == -1e9
+    for bad in (1e9 + 1, -(1e9 + 1), 1e308, "-1e308"):
+        assert f(bad) is None, bad
+
+
 if __name__ == "__main__":
     test_baseline_is_handoff_clean()
     test_duplicate_designator_is_reported_not_silently_skipped()
@@ -6066,4 +6075,5 @@ if __name__ == "__main__":
     test_malformed_check2_pin_component_coordinate_counted_not_guessed()
     test_malformed_check2_pcb_pad_component_coordinate_counted()
     test_rm_check2_float_sites_overflow_and_overlong_strings()
-    print("50 check2 tests passed")
+    test_rp_coordinate_bound_entry_clamp()
+    print("51 check2 tests passed")
