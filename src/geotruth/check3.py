@@ -1240,21 +1240,13 @@ def _pad_angle(value: object,
                             _COORDINATE_BOUND)
 
 
-def _component_position(value: object,
-                        stats: dict[str, int] | None = None) -> float | None:
-    """COMPONENT 位置 x/y 严格判定（Round OF，RS 整器件跳过）。
-
-    此前走 ``_float`` 静默回退：``"1000"`` 被当 1000、``True`` 被当
-    1、垃圾值静默变 0，均无披露（NT/NW caveat 最后一项）。计数键
-    独立（``malformed_position_inputs``，按坐标逐个计），避免与
-    旋转/镜像/padAngle 混口径。``None`` 视为未设：回退 0.0 不计数
-    （既有口径不变）。已计数畸形/超界（字符串、bool、NaN/inf、
-    超大 int、|值|>1e9）返回 ``None``，由 loader 整器件跳过
-    （Round RS，与 check1/2/extract 坐标整条跳过对齐）：此前回退
-    0.0 把器件搬到原点，合成量化实测双器件畸形造 1 条假
-    FOREIGN_NET_SHORT、仅 x 畸形造 3 条（clearance -5.0）。
-    计数口径不变，仍逐坐标计。
-    """
+def _strict_coordinate(value: object,
+                       stats: dict[str, int] | None,
+                       key: str) -> float | None:
+    """坐标严格判定共用核（Round RS/RT）：``None`` 未设回退 0.0
+    不计数；已计数畸形/超界（字符串、bool、NaN/inf、超大 int、
+    |值|>1e9）逐坐标计数并返回 ``None``，由 loader 整条跳过，
+    不回退 0.0 搬原点造假几何。含界 1e9 合法。"""
     if value is None:
         return 0.0
     result: float | None = None
@@ -1266,24 +1258,44 @@ def _component_position(value: object,
     if result is None or not math.isfinite(result) \
             or abs(result) > _COORDINATE_BOUND:
         if stats is not None:
-            stats["malformed_position_inputs"] = \
-                stats.get("malformed_position_inputs", 0) + 1
+            stats[key] = stats.get(key, 0) + 1
         return None
     return result
 
 
+def _component_position(value: object,
+                        stats: dict[str, int] | None = None) -> float | None:
+    """COMPONENT 位置 x/y 严格判定（Round OF，RS 整器件跳过）。
+
+    此前走 ``_float`` 静默回退：``"1000"`` 被当 1000、``True`` 被当
+    1、垃圾值静默变 0，均无披露（NT/NW caveat 最后一项）。计数键
+    独立（``malformed_position_inputs``，按坐标逐个计），避免与
+    旋转/镜像/padAngle 混口径。``None`` 视为未设：回退 0.0 不计数
+    （既有口径不变）。已计数畸形/超界返回 ``None``，由 loader
+    整器件跳过（Round RS，与 check1/2/extract 坐标整条跳过
+    对齐）：此前回退 0.0 把器件搬到原点，合成量化实测双器件
+    畸形造 1 条假 FOREIGN_NET_SHORT、仅 x 畸形造 3 条
+    （clearance -5.0）。计数口径不变，仍逐坐标计。
+    """
+    return _strict_coordinate(value, stats, "malformed_position_inputs")
+
+
 def _pad_center(value: object,
-                stats: dict[str, int] | None = None) -> float:
-    """PAD 中心 centerX/centerY 与变换角同口径严格判定（Round OH）。
+                stats: dict[str, int] | None = None) -> float | None:
+    """PAD 中心 centerX/centerY 严格判定（Round OH，RT 整 pad 跳过）。
 
     此前走 ``_float`` 静默回退：``"1000"`` 被当 1000、``True`` 被当
     1、垃圾值静默变 0，均无披露（残余静默 ``_float`` 字段第一族）。
     计数键独立（``malformed_pad_center_inputs``，按坐标逐个计），
-    避免与旋转/镜像/padAngle/器件位置混口径；回退值仍为既有默认
-    0.0，``None`` 视为未设不计数。
+    避免与旋转/镜像/padAngle/器件位置混口径；``None`` 视为未设
+    回退 0.0 不计数。已计数畸形/超界返回 ``None``，由 loader
+    整 pad 定义跳过（Round RT，与 RS 器件位置同口径）：此前
+    回退 0.0 把焊盘搬到器件原点，合成量化实测全 pad 畸形造
+    2 条假 FOREIGN_NET_SHORT；封装模板 PAD 被多器件共享时
+    一处畸形（计数 1）波及全部实例（2 器件造 2 条假 SHORT，
+    clearance 0.0），跳过后各实例同失该 pad、不造假几何。
     """
-    return _transform_angle(value, stats, "malformed_pad_center_inputs",
-                            _COORDINATE_BOUND)
+    return _strict_coordinate(value, stats, "malformed_pad_center_inputs")
 
 
 def _pad_size(value: object,
@@ -2651,9 +2663,23 @@ def _load_elements(path: str | Path,
                                  unset=None, fallback=None)
             if layer_id == 0:
                 layer_id = None
+            # 先全部求值再决定入表（Round RT）：各字段计数口径与
+            # 改前逐字不变；任一中心坐标已计数畸形/超界（None）
+            # 则整 pad 定义不入表，PAD_NET 链接不可解析、不进
+            # 几何，避免回退 0.0 搬器件原点造假 SHORT。封装
+            # 模板共享时一处畸形波及全部实例同失该 pad；同 id
+            # 既有合法定义不被畸形行覆盖（此前以原点中心覆盖）。
+            center_x = _pad_center(body.get("centerX"), stats)
+            center_y = _pad_center(body.get("centerY"), stats)
+            pad_angle = _pad_angle(body.get("padAngle"), stats)
+            pad_number = _pad_num(body.get("num"), stats)
+            pad_plated = _pad_plated(body.get("plated"), stats)
+            pad_shape = _pad_type(default_pad.get("padType"), stats)
+            if center_x is None or center_y is None:
+                continue
             pad = _PadDef(
-                center_x=_pad_center(body.get("centerX"), stats),
-                center_y=_pad_center(body.get("centerY"), stats),
+                center_x=center_x,
+                center_y=center_y,
                 width=width,
                 height=height,
                 # Only ``padAngle`` is the pad's own rotation. Real source
@@ -2665,15 +2691,15 @@ def _load_elements(path: str | Path,
                 # relativeAngle null and with 90 share identical width /
                 # height and adjacent geometry; treating it as a rotation
                 # makes them collide. Keep the absolute pad angle only.
-                angle=_pad_angle(body.get("padAngle"), stats),
+                angle=pad_angle,
                 layer=layer_id,
-                number=_pad_num(body.get("num"), stats),
-                plated=_pad_plated(body.get("plated"), stats),
+                number=pad_number,
+                plated=pad_plated,
                 hole_diameter=hole_diameter,
                 hole_min_diameter=hole_min_diameter,
                 hole_width=hole_width,
                 hole_height=hole_height,
-                shape=_pad_type(default_pad.get("padType"), stats),
+                shape=pad_shape,
             )
             # PAD 图元实际归封装文档所有。没有 DOCHEAD uuid 的异常源文件
             # 仍放在匿名桶里，后续只有“全局 ID 唯一”时才会采用。
