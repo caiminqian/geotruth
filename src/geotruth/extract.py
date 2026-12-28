@@ -5,8 +5,9 @@ COMPONENT 记录给出 partId / x / y / rotation（画布绝对坐标与姿态�
 （已实测可直接给出绝对坐标、所在边、本体包围盒）——双路交叉印证是本项目的核心方法。
 
 变换输入严格化（与 check1/check2 同口径）：rotation 只认有限 JSON
-数字（非 bool），isMirror 只认 JSON 布尔 true；None 视为未设不计数；
-畸形值不猜几何，计数披露（stats）并回退既有默认（角 0.0、非镜像）。
+数字（非 bool），isMirror 只认 JSON 布尔 true；partId 只认 JSON 字符串
+原样（Round QP）；None/缺失视为未设不计数；畸形值不猜值/不猜几何，
+计数披露（stats）并回退既有默认（角 0.0、非镜像、partId 空串）。
 """
 
 from __future__ import annotations
@@ -61,6 +62,31 @@ def _transform_mirror(value: object,
     return False
 
 
+def _placement_part_id(value: object,
+                       stats: dict[str, int] | None = None) -> str:
+    """COMPONENT body ``partId`` 严格判定（Round QP）。
+
+    返回值存入 ``Placement.part_id``（公共放置表，cli.scan 与测试消费）。
+    此前 ``str(b.get("partId", ""))`` 静默强制：真值畸形 ``123`` 变
+    ``"123"``、``True`` 变 ``"True"``、``[1]`` 变 ``"[1]"``；``None``
+    经 ``get`` 返回 ``None`` 再被 ``str`` 变成 ``"None"``，可与合法字符串
+    ``partId="None"`` 混淆；假值畸形 ``0``/``False``/``[]`` 也静默变
+    字符串、无披露。现与 check1/check2 同口径：只认字符串原样返回
+    （不 strip）；合法空串 ``""`` 为空 part_id、不计数；缺失/``None``
+    视为未设、返回 ``""`` 不计数；在场非字符串（含 ``0``/``False``/
+    ``[]``/``{}``）逐放置记录计数一次
+    ``malformed_placement_part_id_inputs`` 并回退 ``""``，不猜 partId。
+    """
+    if isinstance(value, str):
+        return value
+    if value is None:
+        return ""
+    if stats is not None:
+        stats["malformed_placement_part_id_inputs"] = \
+            stats.get("malformed_placement_part_id_inputs", 0) + 1
+    return ""
+
+
 def placements(path: str | Path,
                stats: dict[str, int] | None = None) -> list[Placement]:
     out: list[Placement] = []
@@ -72,7 +98,7 @@ def placements(path: str | Path,
             continue
         out.append(
             Placement(
-                part_id=str(b.get("partId", "")),
+                part_id=_placement_part_id(b.get("partId", ""), stats),
                 x=float(b["x"]),
                 y=float(b["y"]),
                 rotation=_transform_angle(b.get("rotation", 0.0), stats),
