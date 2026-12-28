@@ -3981,9 +3981,11 @@ def test_malformed_check2_global_net_name_counted_not_guessed():
     for bad_body in ({"x": 0, "partId": "P1"},
                      {"y": 0, "partId": "P1"},
                      {"x": 0, "y": 0},
-                     {"x": 0, "y": 0, "partId": ""},
-                     {"x": 0, "y": 0, "partId": 0}):
+                     {"x": 0, "y": 0, "partId": ""}):
         assert build(123, body=bad_body) == ([], {}), bad_body
+    # Round QR: 元件 partId 0 现按读点计数一次（仍不实例化）。
+    assert build(123, body={"x": 0, "y": 0, "partId": 0}) == \
+        ([], {"malformed_check2_component_part_id_inputs": 1})
     dup = [rec("COMPONENT", "c1", comp_body)]
     assert build(123, extra=dup) == ([[None], [None]], {key: 2})
     assert build("GND", extra=dup) == ([["GND"], ["GND"]], {})
@@ -4176,16 +4178,19 @@ def test_malformed_check2_symbol_model_counted_not_guessed():
 
     # 分支门：partId 缺失/None 时不进入、值不读不
     # 计数（元件侧 Symbol 查表键记录即此形）；partId
-    # 畸形非 None 照常进入，字典键 str(partId) 强制
-    # 转换延后（合法值存入强制键、无人查表），value
-    # 独立判定照常计数。
+    # 畸形非 None 照常进入，Round QR 后 partId 读点
+    # 逐记录计数（0/False/[] 计数；合法空串不计数）
+    # 并回退未设，value 独立判定照常计数。
     assert build([sym(123, marker="no_part")]) == (["PART"], {})
     assert build([sym(123, part=None)]) == (["PART"], {})
-    for bad_part in (0, False, [], ""):
+    pkey = "malformed_check2_attr_symbol_part_id_inputs"
+    for bad_part in (0, False, []):
         assert build([sym(123, part=bad_part)]) == \
-            (["PART"], {key: 1}), bad_part
+            (["PART"], {key: 1, pkey: 1}), bad_part
         assert build([sym("MODEL", part=bad_part)]) == \
-            (["PART"], {}), bad_part
+            (["PART"], {pkey: 1}), bad_part
+    assert build([sym(123, part="")]) == (["PART"], {key: 1})
+    assert build([sym("MODEL", part="")]) == (["PART"], {})
 
     # parent 不门控本站：缺失/空/畸形 parent 照常
     # 计数存入（畸形 parent 另计 QC）；原始值另存
@@ -4400,23 +4405,35 @@ def test_malformed_check2_pin_number_counted_not_guessed():
     assert build([num(2)],
                  pins=(rec("PIN", "p1", {"x": 0, "y": 0}),)) == \
         ([[]], {})
-    for bad_part in (0, False, [], ""):
+    part_key = "malformed_check2_attr_pin_part_id_inputs"
+    pin_key = "malformed_check2_pin_part_id_inputs"
+    comp_key = "malformed_check2_component_part_id_inputs"
+    for bad_part in (0, False, []):
         assert build([num(2, part=bad_part)],
                      pins=(rec("PIN", "p1",
                                {"x": 0, "y": 0,
                                 "partId": bad_part}),)) == \
-            ([[]], {}), bad_part
+            ([[]], {part_key: 1, pin_key: 1}), bad_part
+    assert build([num(2, part="")],
+                 pins=(rec("PIN", "p1",
+                           {"x": 0, "y": 0, "partId": ""}),)) == \
+        ([[]], {})
     pin123 = rec("PIN", "p1", {"x": 0, "y": 0, "partId": 123})
     comp123 = rec("COMPONENT", "c1",
                   {"x": 0, "y": 0, "partId": 123,
                    "rotation": 0, "isMirror": False})
+    # Round QR: 三处 partId 畸形均计数且回退未设（不实例化/
+    # 不建引脚/不建桶），无引脚读编号故 pin_number 不计数。
     assert build([num(2, part=123)], comps=(comp123,),
-                 pins=(pin123,)) == ([[(None, None)]], {key: 1})
+                 pins=(pin123,)) == \
+        ([], {part_key: 1, pin_key: 1, comp_key: 1})
     assert build([num(2, part="123")], comps=(comp123,),
-                 pins=(pin123,)) == ([[(None, None)]], {key: 1})
+                 pins=(pin123,)) == \
+        ([], {pin_key: 1, comp_key: 1})
     assert build([num(2, part=123)]) == \
-        ([[(None, None)]], {key: 1})
-    assert build([num("7", part=123)]) == ([[("7", None)]], {})
+        ([[(None, None)]], {key: 1, part_key: 1})
+    assert build([num("7", part=123)]) == \
+        ([[("7", None)]], {part_key: 1})
 
     # key/parent 门：key 畸形（PR）不等于 Pin Number
     # 不计数；parent 畸形（QC）/缺失时两来源都不存入
@@ -4639,23 +4656,33 @@ def test_malformed_check2_pin_name_counted_not_guessed():
     assert build([name(2)],
                  pins=(rec("PIN", "p1", {"x": 0, "y": 0}),)) == \
         ([[]], {})
-    for bad_part in (0, False, [], ""):
+    part_key = "malformed_check2_attr_pin_part_id_inputs"
+    pin_key = "malformed_check2_pin_part_id_inputs"
+    comp_key = "malformed_check2_component_part_id_inputs"
+    for bad_part in (0, False, []):
         assert build([name(2, part=bad_part)],
                      pins=(rec("PIN", "p1",
                                {"x": 0, "y": 0,
                                 "partId": bad_part}),)) == \
-            ([[]], {}), bad_part
+            ([[]], {part_key: 1, pin_key: 1}), bad_part
+    assert build([name(2, part="")],
+                 pins=(rec("PIN", "p1",
+                           {"x": 0, "y": 0, "partId": ""}),)) == \
+        ([[]], {})
     pin123 = rec("PIN", "p1", {"x": 0, "y": 0, "partId": 123})
     comp123 = rec("COMPONENT", "c1",
                   {"x": 0, "y": 0, "partId": 123,
                    "rotation": 0, "isMirror": False})
     assert build([name(2, part=123)], comps=(comp123,),
-                 pins=(pin123,)) == ([[(None, None)]], {key: 1})
+                 pins=(pin123,)) == \
+        ([], {part_key: 1, pin_key: 1, comp_key: 1})
     assert build([name(2, part="123")], comps=(comp123,),
-                 pins=(pin123,)) == ([[(None, None)]], {key: 1})
+                 pins=(pin123,)) == \
+        ([], {pin_key: 1, comp_key: 1})
     assert build([name(2, part=123)]) == \
-        ([[(None, None)]], {key: 1})
-    assert build([name("B", part=123)]) == ([[(None, "B")]], {})
+        ([[(None, None)]], {key: 1, part_key: 1})
+    assert build([name("B", part=123)]) == \
+        ([[(None, "B")]], {part_key: 1})
 
     # key/parent 门：key 畸形（PR）不等于 Pin Name
     # 不计数；parent 畸形（QC）/缺失时两来源都不存入
@@ -5423,6 +5450,216 @@ def test_malformed_check2_padnet_link_segments_counted_not_guessed():
         nkey not in dirty["coverage"], dirty["coverage"]
 
 
+def _qr_rec(type_, id_, body):
+    return _join({"type": type_, "id": id_}, body)
+
+
+def _qr_load(lines):
+    stats = {}
+    comps = _load_schematic(_write_tmp(lines, ".esch2"), stats)
+    return comps, stats
+
+
+def test_malformed_check2_attr_symbol_part_id_counted_not_guessed():
+    # Round QR site 1: ATTR Symbol 型号表键 partId 只认字符串；
+    # 缺失/None 不计数；在场非字符串（含 0/False/[]/{}）逐
+    # 进入 Symbol 分支的 ATTR 计数并回退未设、不建 symbol_models
+    # 项（不把 str(partId) 当键伪造链接）；value 独立判定。
+    key = "malformed_check2_attr_symbol_part_id_inputs"
+    bads = [123, 0, True, False, ["A"], [], {"a": 1}, {}]
+    for bad in bads:
+        comps, stats = _qr_load([
+            _qr_rec("ATTR", "a1", {"parentId": "s1", "partId": bad,
+                                   "key": "Symbol", "value": "MODELX"}),
+            _qr_rec("COMPONENT", "c1", {"x": 0, "y": 0,
+                                        "partId": str(bad)}),
+            _qr_rec("ATTR", "a2", {"parentId": "c1",
+                                   "key": "Designator", "value": "R1"}),
+        ])
+        assert stats == {key: 1}, (bad, stats)
+        assert comps[0].model != "MODELX", (bad, comps[0].model)
+    # 合法字符串逐字链接（含空串键既有行为不变，不计数）。
+    comps, stats = _qr_load([
+        _qr_rec("ATTR", "a1", {"parentId": "s1", "partId": "PART.1",
+                               "key": "Symbol", "value": "MODELX"}),
+        _qr_rec("COMPONENT", "c1", {"x": 0, "y": 0,
+                                    "partId": "PART.1"}),
+        _qr_rec("ATTR", "a2", {"parentId": "c1",
+                               "key": "Designator", "value": "R1"}),
+    ])
+    assert comps[0].model == "MODELX" and stats == {}, (comps[0], stats)
+    comps, stats = _qr_load([
+        _qr_rec("ATTR", "a1", {"parentId": "s1", "partId": "",
+                               "key": "Symbol", "value": "MODELX"}),
+        _qr_rec("COMPONENT", "c1", {"x": 0, "y": 0,
+                                    "partId": "PART.1"}),
+        _qr_rec("ATTR", "a2", {"parentId": "c1",
+                               "key": "Designator", "value": "R1"}),
+    ])
+    assert comps[0].model != "MODELX" and stats == {}, (comps[0], stats)
+    # 缺失/None 未设不计数；非 Symbol key 不读该站点不计数。
+    for body in ({"parentId": "s1", "key": "Symbol", "value": "MODELX"},
+                 {"parentId": "s1", "partId": None, "key": "Symbol",
+                  "value": "MODELX"},
+                 {"parentId": "c1", "partId": 123, "key": "Designator",
+                  "value": "R1"}):
+        lines = [_qr_rec("ATTR", "a1", body),
+                 _qr_rec("COMPONENT", "c1", {"x": 0, "y": 0,
+                                             "partId": "123"}),
+                 _qr_rec("ATTR", "a2", {"parentId": "c1",
+                                        "key": "Designator", "value": "R1"})]
+        comps, stats = _qr_load(lines)
+        assert stats == {}, (body, stats)
+
+
+def test_malformed_check2_attr_pin_part_id_counted_not_guessed():
+    # Round QR site 2: ATTR Pin Number/Name 的 pin_attrs 桶键
+    # partId 只认字符串；缺失/None 不计数；在场非字符串逐进入
+    # 分支的 ATTR 计数并回退未设、不建桶（不让桶遮蔽 attrs 回退
+    # 的合法值）。探针：畸形桶值 9 在前、合法 attrs 值 7 在后，
+    # PIN 合法 partId=str(bad)，修复后引脚编号取回退值 7。
+    key = "malformed_check2_attr_pin_part_id_inputs"
+    for bad in [123, 0, True, False, ["A"], [], {"a": 1}, {}]:
+        pid = str(bad)
+        comps, stats = _qr_load([
+            _qr_rec("PIN", "p1", {"partId": pid, "x": 0, "y": 0}),
+            _qr_rec("ATTR", "a1", {"parentId": "p1", "partId": bad,
+                                   "key": "Pin Number", "value": "9"}),
+            _qr_rec("ATTR", "a2", {"parentId": "p1", "partId": "OTHER",
+                                   "key": "Pin Number", "value": "7"}),
+            _qr_rec("COMPONENT", "c1", {"x": 0, "y": 0, "partId": pid}),
+            _qr_rec("ATTR", "a3", {"parentId": "c1",
+                                   "key": "Designator", "value": "R1"}),
+        ])
+        assert stats == {key: 1}, (bad, stats)
+        assert comps[0].pins[0].number == "7", (bad, comps[0].pins[0])
+    # Pin Name 桶同站点同样计数。
+    comps, stats = _qr_load([
+        _qr_rec("PIN", "p1", {"partId": "P.1", "x": 0, "y": 0}),
+        _qr_rec("ATTR", "a1", {"parentId": "p1", "partId": 123,
+                               "key": "Pin Name", "value": "X"}),
+        _qr_rec("COMPONENT", "c1", {"x": 0, "y": 0, "partId": "P.1"}),
+        _qr_rec("ATTR", "a2", {"parentId": "c1",
+                               "key": "Designator", "value": "R1"}),
+    ])
+    assert stats == {key: 1}, stats
+    # 畸形 partId 不建桶，值仍经既有 attrs 回退来源采用。
+    assert comps[0].pins[0].name == "X", comps[0].pins[0]
+    # 合法字符串照常建桶并遮蔽 attrs 回退；缺失/None 不计数。
+    comps, stats = _qr_load([
+        _qr_rec("PIN", "p1", {"partId": "P.1", "x": 0, "y": 0}),
+        _qr_rec("ATTR", "a1", {"parentId": "p1", "partId": "P.1",
+                               "key": "Pin Number", "value": "7"}),
+        _qr_rec("COMPONENT", "c1", {"x": 0, "y": 0, "partId": "P.1"}),
+        _qr_rec("ATTR", "a2", {"parentId": "c1",
+                               "key": "Designator", "value": "R1"}),
+    ])
+    assert stats == {} and comps[0].pins[0].number == "7", (stats, comps)
+    for marker in ("missing", None):
+        body = {"parentId": "p1", "key": "Pin Number", "value": "7"}
+        if marker != "missing":
+            body["partId"] = marker
+        comps, stats = _qr_load([
+            _qr_rec("PIN", "p1", {"partId": "P.1", "x": 0, "y": 0}),
+            _qr_rec("ATTR", "a1", body),
+            _qr_rec("COMPONENT", "c1", {"x": 0, "y": 0, "partId": "P.1"}),
+            _qr_rec("ATTR", "a2", {"parentId": "c1",
+                                   "key": "Designator", "value": "R1"}),
+        ])
+        assert stats == {} and comps[0].pins[0].number == "7", (marker, stats)
+
+
+def test_malformed_check2_pin_part_id_counted_not_guessed():
+    # Round QR site 3: PIN body partId 只认字符串；x/y 门通过后
+    # 读取；缺失/None 不计数；在场非字符串（含 0/False/[]/{}）
+    # 逐 PIN 记录计数并回退未设（不建引脚、不挂元件）。
+    key = "malformed_check2_pin_part_id_inputs"
+    for bad in [123, 0, True, False, ["A"], [], {"a": 1}, {}]:
+        pid = str(bad)
+        comps, stats = _qr_load([
+            _qr_rec("PIN", "p1", {"partId": bad, "x": 0, "y": 0}),
+            _qr_rec("ATTR", "a1", {"parentId": "p1", "partId": pid,
+                                   "key": "Pin Number", "value": "7"}),
+            _qr_rec("COMPONENT", "c1", {"x": 0, "y": 0, "partId": pid}),
+            _qr_rec("ATTR", "a2", {"parentId": "c1",
+                                   "key": "Designator", "value": "R1"}),
+        ])
+        assert stats == {key: 1}, (bad, stats)
+        assert comps[0].pins == [], (bad, comps[0].pins)
+    # x/y 门未过不读不计数；缺失/None 不计数。
+    for body in ({"partId": 123, "y": 0}, {"x": 0, "partId": 123},
+                 {"x": 0, "y": 0},
+                 {"partId": None, "x": 0, "y": 0}):
+        comps, stats = _qr_load([
+            _qr_rec("PIN", "p1", body),
+            _qr_rec("COMPONENT", "c1", {"x": 0, "y": 0, "partId": "123"}),
+            _qr_rec("ATTR", "a2", {"parentId": "c1",
+                                   "key": "Designator", "value": "R1"}),
+        ])
+        assert stats == {} and comps[0].pins == [], (body, stats)
+    # 合法字符串照常建引脚；合法空串门控关闭不计数。
+    for part_id, expect_pins in (("P.1", 1), ("", 0)):
+        comps, stats = _qr_load([
+            _qr_rec("PIN", "p1", {"partId": part_id, "x": 0, "y": 0}),
+            _qr_rec("ATTR", "a1", {"parentId": "p1", "partId": part_id,
+                                   "key": "Pin Number", "value": "7"}),
+            _qr_rec("COMPONENT", "c1", {"x": 0, "y": 0,
+                                        "partId": part_id}),
+            _qr_rec("ATTR", "a2", {"parentId": "c1",
+                                   "key": "Designator", "value": "R1"}),
+        ])
+        assert stats == {}, (part_id, stats)
+        assert comps == [] if expect_pins == 0 else \
+            (len(comps) == 1 and len(comps[0].pins) == 1 and
+             comps[0].pins[0].number == "7"), (part_id, comps)
+
+
+def test_malformed_check2_component_part_id_counted_not_guessed():
+    # Round QR site 4: COMPONENT body partId 只认字符串；x/y 门
+    # 通过后读取一次并存入实例（实例化不再二次读/计）；缺失/
+    # None 不计数；在场非字符串（含 0/False/[]/{}）逐 COMPONENT
+    # 计数并回退未设（不实例化元件、不挂引脚）。
+    key = "malformed_check2_component_part_id_inputs"
+    for bad in [123, 0, True, False, ["A"], [], {"a": 1}, {}]:
+        pid = str(bad)
+        comps, stats = _qr_load([
+            _qr_rec("PIN", "p1", {"partId": pid, "x": 0, "y": 0}),
+            _qr_rec("ATTR", "a1", {"parentId": "p1", "partId": pid,
+                                   "key": "Pin Number", "value": "7"}),
+            _qr_rec("COMPONENT", "c1", {"x": 0, "y": 0, "partId": bad}),
+            _qr_rec("ATTR", "a2", {"parentId": "c1",
+                                   "key": "Designator", "value": "R1"}),
+        ])
+        assert stats == {key: 1}, (bad, stats)
+        assert comps == [], (bad, comps)
+    # x/y 门未过不读不计数；缺失/None 不计数。
+    for body in ({"partId": 123, "y": 0}, {"x": 0, "partId": 123},
+                 {"x": 0, "y": 0}, {"partId": None, "x": 0, "y": 0}):
+        comps, stats = _qr_load([
+            _qr_rec("COMPONENT", "c1", body),
+            _qr_rec("ATTR", "a2", {"parentId": "c1",
+                                   "key": "Designator", "value": "R1"}),
+        ])
+        assert stats == {} and comps == [], (body, stats)
+    # 合法字符串照常实例化并挂引脚；合法空串门控关闭不计数。
+    comps, stats = _qr_load([
+        _qr_rec("PIN", "p1", {"partId": "P.1", "x": 0, "y": 0}),
+        _qr_rec("ATTR", "a1", {"parentId": "p1", "partId": "P.1",
+                               "key": "Pin Number", "value": "7"}),
+        _qr_rec("COMPONENT", "c1", {"x": 0, "y": 0, "partId": "P.1"}),
+        _qr_rec("ATTR", "a2", {"parentId": "c1",
+                               "key": "Designator", "value": "R1"}),
+    ])
+    assert stats == {} and len(comps) == 1, (stats, comps)
+    assert comps[0].part_id == "P.1" and comps[0].pins[0].number == "7"
+    comps, stats = _qr_load([
+        _qr_rec("COMPONENT", "c1", {"x": 0, "y": 0, "partId": ""}),
+        _qr_rec("ATTR", "a2", {"parentId": "c1",
+                               "key": "Designator", "value": "R1"}),
+    ])
+    assert stats == {} and comps == [], (stats, comps)
+
+
 if __name__ == "__main__":
     test_baseline_is_handoff_clean()
     test_duplicate_designator_is_reported_not_silently_skipped()
@@ -5466,4 +5703,8 @@ if __name__ == "__main__":
     test_malformed_check2_device_name_counted_not_guessed()
     test_malformed_check2_pcb_pad_net_counted_not_guessed()
     test_malformed_check2_padnet_link_segments_counted_not_guessed()
-    print("42 check2 tests passed")
+    test_malformed_check2_attr_symbol_part_id_counted_not_guessed()
+    test_malformed_check2_attr_pin_part_id_counted_not_guessed()
+    test_malformed_check2_pin_part_id_counted_not_guessed()
+    test_malformed_check2_component_part_id_counted_not_guessed()
+    print("46 check2 tests passed")
