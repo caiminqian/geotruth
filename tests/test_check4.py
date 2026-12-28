@@ -5742,6 +5742,38 @@ def test_cli_numeric_options_reject_nonfinite_and_negative():
         layer.regions[0], 1e308) is None
 
 
+def test_ro_check4_exponent_tokens_strict_finite():
+    # Round RO (step 86): exponent segment captured whole.
+    # Previously "1e999" truncated to mantissa 1.0 into geometry;
+    # now inf degrades None/skip, finite exponent parses true.
+    assert _parse_length_mm("1e999") is None
+    assert _parse_length_mm("-1e999") is None
+    assert _parse_length_mm("1e5") == 100000.0
+    assert _parse_length_mm("1.5e-2 mm") == 0.015
+    assert _decode_axis("1e999", 5) is None
+    assert _decode_axis("1e5", 5) == 100000.0
+    assert _decode_axis("15e4", 5) == 150000.0
+    pts = _parse_drill_text(
+        "METRIC\nT1C1e999\nT2C0.5\nT1\nX1e999Y2\nX1Y2\n"
+        "T2\nX3e0Y4\n", "d")
+    assert [(p.x, p.y, p.diameter) for p in pts] == \
+        [(1.0, 2.0, None), (3.0, 4.0, 0.5)], pts
+    layer = parse_gerber(
+        "%FSLAX45Y45*%\n%MOMM*%\n%SRX2Y1I1e999J0*%\n"
+        "X100000Y0D03*\n%SR*%\nM02*\n", "p.gtl")
+    assert layer.step_repeat_malformed_block_count == 1
+    assert layer.step_repeat_pitches_mm == ()
+    layer = parse_gerber(
+        "%FSLAX45Y45*%\n%MOMM*%\n%SRX2Y1I1e1J0*%\n"
+        "X100000Y0D03*\n%SR*%\nM02*\n", "p.gtl")
+    assert layer.step_repeat_malformed_block_count == 0
+    assert layer.step_repeat_pitches_mm == ((10.0, 0.0),)
+    layer = parse_gerber(
+        "%FSLAX45Y45*%\n%MOMM*%\nG01X1e999Y0D02*\n"
+        "G01X100000Y0D01*\nM02*\n", "p.gtl")
+    assert layer.track_segments == ()
+
+
 if __name__ == "__main__":
     _tests = [
         fn for name, fn in sorted(globals().items())
