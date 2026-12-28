@@ -1060,6 +1060,56 @@ def test_qx_placement_coordinate_inputs_counted_not_guessed():
     assert key not in c1, c1.keys()
 
 
+def test_rl_check1_float_sites_overflow_and_overlong_strings():
+    # Round RL：check1 全部 float() 站点审计。rotation 超大 int
+    # （±10**400）的 math.isfinite/float 均抛 OverflowError，此前
+    # 未捕获中断整批；现与 check4 RF 同款按畸形计数回退 0.0。
+    # 坐标数值/字符串两站点（QT/QW）已守卫：补 pin 此前未覆盖的
+    # 负超大 int、"±1e999" 与超长数字串（float 静默溢出 inf）。
+    for bad_angle in (10 ** 400, -(10 ** 400)):
+        tmp = _write_records([
+            ({"type": "COMPONENT", "id": "c1"},
+             {"x": 0, "y": 0, "partId": "P1", "rotation": bad_angle}),
+            ({"type": "ATTR", "id": "a1"},
+             {"parentId": "c1", "key": "Designator", "value": "R1"}),
+            ({"type": "PIN", "id": "p1"},
+             {"x": 0, "y": 0, "partId": "P1"}),
+            ({"type": "LINE", "id": "l1"},
+             {"startX": 0, "startY": 0, "endX": 10, "endY": 0}),
+        ])
+        st = {}
+        # 回退角 0：引脚落在导线上，零发现、不抛错、计数一次。
+        assert check_connectivity(tmp, st) == [], (bad_angle, st)
+        assert st == {"malformed_rotation_inputs": 1}, st
+        assert cli.check1(str(tmp)).get(
+            "malformed_rotation_inputs") == 1
+    # 有界安全：超大有限角（1e308 / 10**308）照常接受、不计数。
+    for ok_angle in (1e308, 10 ** 308, -90):
+        st = {}
+        assert check1_mod._transform_angle(ok_angle, st) == \
+            float(ok_angle)
+        assert st == {}, (ok_angle, st)
+    # 坐标两站点：负超大 int 与溢出字符串一律 None（调用方跳过计数）。
+    for bad_coord in (-(10 ** 400), "1e999", "-1e999",
+                      "9" * 5000, "1" + "0" * 5000):
+        assert check1_mod._line_endpoint_coordinate(bad_coord) \
+            is None, repr(bad_coord)[:30]
+    # LINE 端点超长串整条跳过计数；PIN/COMPONENT 同口径。
+    st = {}
+    _, segs, _ = check1_mod._load(_write_records([
+        ({"type": "LINE", "id": "l1"},
+         {"startX": "9" * 5000, "startY": 0, "endX": 10, "endY": 0}),
+        ({"type": "PIN", "id": "p1"},
+         {"x": "1e999", "y": 0, "partId": "P1"}),
+        ({"type": "COMPONENT", "id": "c1"},
+         {"x": -(10 ** 400), "y": 0, "partId": "P1"}),
+    ]), st)
+    assert segs == [], segs
+    assert st == {"malformed_check1_line_endpoint_inputs": 1,
+                  "malformed_check1_pin_coordinate_inputs": 1,
+                  "malformed_check1_component_coordinate_inputs": 1}, st
+
+
 if __name__ == "__main__":
     test_good_fixture_zero_findings()
     test_missing_vcc_stub_flag_unattached()
@@ -1083,4 +1133,5 @@ if __name__ == "__main__":
     test_qt_line_endpoint_inputs_counted_not_guessed()
     test_qw_pin_component_coordinate_inputs_counted_not_guessed()
     test_qx_placement_coordinate_inputs_counted_not_guessed()
-    print("22 check1 tests passed")
+    test_rl_check1_float_sites_overflow_and_overlong_strings()
+    print("23 check1 tests passed")
