@@ -530,12 +530,22 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
                 continue
             try:
                 diameter = float(size_child[1])
-                drill = float(size_child[2]) if len(size_child) > 2 else None
             except (TypeError, ValueError, OverflowError):
                 continue
-            if not math.isfinite(diameter) or (
-                    drill is not None and not math.isfinite(drill)):
+            if not math.isfinite(diameter):
                 continue
+            # drill 畸形（inf/超大/非数字）单独回退 None、via
+            # 铜元素保留（Round RQ，RD 交叉验证残留）：与 pad
+            # drill 口径一致；仅 diameter 畸形才整条跳过。
+            drill = None
+            if len(size_child) > 2:
+                try:
+                    drill = float(size_child[2])
+                except (TypeError, ValueError, OverflowError):
+                    drill = None
+                else:
+                    if not math.isfinite(drill):
+                        drill = None
             nid = _net_id(net_child)
             net = _net_name(net_child, nets) if nid is not None else None
             if not net:
