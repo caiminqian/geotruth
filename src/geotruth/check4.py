@@ -618,6 +618,17 @@ class PcbModel:
     # 计数、后写覆盖的先写记录已取用仍计数；链接号非空
     # 时回退不生效，但 num 已取用仍计数。
     malformed_check4_pad_num_inputs: int = 0
+    # 畸形 ATTR key 计数（Round QQ，queue H seed step 62）：
+    # key 是 ATTR 记录的门控键（只认精确 "Designator"
+    # 才读 parentId/value 挂位号）。此前
+    # str(body.get("key", "")) 静默强制后非字符串值变成
+    # 互异字符串（123 -> "123"、None -> "None"），无披露。
+    # 畸形时计数披露、回退 ""（记录不作 Designator，与
+    # 此前非 "Designator" 同态；无 JSON 非字符串能强制成
+    # "Designator"，行为不变）。None/缺失视为未设不计数；
+    # 在场非字符串（含 0/False/[]）逐 ATTR 记录计数（本
+    # 站点每条 ATTR 均读 key，无 doc 门控、无前置门）。
+    malformed_check4_attr_key_inputs: int = 0
     # 畸形 ATTR parentId 计数（Round OZ，queue H seed
     # step 19）：parentId 是 Designator 的连接键，决定
     # 位号挂到哪个器件。此前 str(... or "") 静默强制后
@@ -1405,6 +1416,35 @@ def _pad_num(value: object,
     return ""
 
 
+def _attr_key(value: object,
+              stats: dict[str, int] | None = None) -> str:
+    """``ATTR key`` 严格判定（Round QQ）。
+
+    key 是 ATTR 记录的门控键：只有精确等于
+    ``"Designator"`` 的记录才读 parentId/value 挂位号。
+    此前 ``str(body.get("key", ""))`` 把 ``123``/
+    ``True``/``["Designator"]`` 静默强制成互异字符串，
+    ``None`` 强制成 ``"None"``，均无披露。现只认字符串
+    原样返回（既有精确比较不变）；``None``/缺失视为
+    未设，返回 ``""`` 不计数；在场但非字符串的畸形值
+    （含 ``0``/``False``/``[]``/``{}``）逐 ATTR 记录
+    计数（``malformed_check4_attr_key_inputs``）并回退
+    ``""``，不猜键名。无 JSON 非字符串能强制成
+    ``"Designator"``，故畸形只能漏挂位号、不能造位号，
+    本修复纯披露、输出不变。本站点每条 ATTR 都先读
+    key（无 doc 门控、无前置门），故每条 ATTR 畸形
+    key 计一次；重复记录逐条计数。
+    """
+    if isinstance(value, str):
+        return value
+    if value is None:
+        return ""
+    if stats is not None:
+        stats["malformed_check4_attr_key_inputs"] = \
+            stats.get("malformed_check4_attr_key_inputs", 0) + 1
+    return ""
+
+
 def _attr_parent_id(value: object,
                     stats: dict[str, int] | None = None) -> str:
     """``ATTR parentId`` 严格判定（Round OZ）。
@@ -1825,6 +1865,7 @@ def load_pcb(path: str | Path) -> PcbModel:
         "malformed_check4_pad_net_inputs": 0,
         "malformed_check4_designator_value_inputs": 0,
         "malformed_check4_pad_num_inputs": 0,
+        "malformed_check4_attr_key_inputs": 0,
         "malformed_check4_attr_parent_id_inputs": 0,
         "malformed_check4_pad_net_component_id_inputs": 0,
         "malformed_check4_pad_net_pad_id_inputs": 0,
@@ -1866,7 +1907,7 @@ def load_pcb(path: str | Path) -> PcbModel:
                 }
             continue
         if kind == "ATTR":
-            key = str(body.get("key", ""))
+            key = _attr_key(body.get("key"), transform_stats)
             if key == "Designator":
                 parent = _attr_parent_id(
                     body.get("parentId"), transform_stats)
@@ -2162,6 +2203,8 @@ def load_pcb(path: str | Path) -> PcbModel:
             transform_stats["malformed_check4_designator_value_inputs"]),
         malformed_check4_pad_num_inputs=(
             transform_stats["malformed_check4_pad_num_inputs"]),
+        malformed_check4_attr_key_inputs=(
+            transform_stats["malformed_check4_attr_key_inputs"]),
         malformed_check4_attr_parent_id_inputs=(
             transform_stats["malformed_check4_attr_parent_id_inputs"]),
         malformed_check4_pad_net_component_id_inputs=(
@@ -5143,6 +5186,7 @@ def _coverage(package: dict, bom_info: dict | None,
             malformed_check4_pad_net_inputs: int = 0,
             malformed_check4_designator_value_inputs: int = 0,
             malformed_check4_pad_num_inputs: int = 0,
+            malformed_check4_attr_key_inputs: int = 0,
             malformed_check4_attr_parent_id_inputs: int = 0,
             malformed_check4_pad_net_component_id_inputs: int = 0,
             malformed_check4_pad_net_pad_id_inputs: int = 0,
@@ -5527,6 +5571,10 @@ def _coverage(package: dict, bom_info: dict | None,
     if malformed_check4_pad_num_inputs:
         coverage["malformed_check4_pad_num_inputs"] = (
             malformed_check4_pad_num_inputs)
+    # 畸形 ATTR key（Round QQ）：同上，非零才出现。
+    if malformed_check4_attr_key_inputs:
+        coverage["malformed_check4_attr_key_inputs"] = (
+            malformed_check4_attr_key_inputs)
     # 畸形 ATTR parentId（Round OZ）：同上，非零才出现。
     if malformed_check4_attr_parent_id_inputs:
         coverage["malformed_check4_attr_parent_id_inputs"] = (
@@ -6301,6 +6349,8 @@ def check_production(
                 model.malformed_check4_designator_value_inputs),
             malformed_check4_pad_num_inputs=(
                 model.malformed_check4_pad_num_inputs),
+            malformed_check4_attr_key_inputs=(
+                model.malformed_check4_attr_key_inputs),
             malformed_check4_attr_parent_id_inputs=(
                 model.malformed_check4_attr_parent_id_inputs),
             malformed_check4_pad_net_component_id_inputs=(
