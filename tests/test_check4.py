@@ -1582,7 +1582,9 @@ def test_malformed_check4_pad_fields_counted_not_guessed():
     assert all(getattr(zero, k) == 0 for k in keys)
     for bad in ("1000", True, "junk", float("nan")):
         model = load_pcb(mutate(bad))
-        assert signature(model) == signature(zero), bad
+        # Round RU：中心畸形整 pad 定义跳过（非回退器件原点
+        # 中心保留）；各字段仍全部求值计数。
+        assert model.pads == [], bad
         # 4 个 PAD × 每族两字段 = 8。
         assert [getattr(model, k) for k in keys] == [8, 8, 8], (bad, model)
     # None 视为未设：不计数，几何同合法零值。
@@ -1594,6 +1596,7 @@ def test_malformed_check4_pad_fields_counted_not_guessed():
     model = load_pcb(mutate("junk", strip_id=True))
     assert [getattr(model, k) for k in keys] == [0, 0, 0], model
     model = load_pcb(mutate("junk", hole_value="junk"))
+    assert model.pads == []
     assert [getattr(model, k) for k in keys] == [8, 8, 0], model
     # coverage 非零才出现三键；干净输入无此键。
     clean = check_production(str(PRODUCTION), str(PCB))
@@ -1708,9 +1711,10 @@ def test_malformed_check4_via_fields_counted_not_guessed():
     zero_hole = load_pcb(mutate(hole=0))
     assert zero_hole.vias == [] and counts(zero_hole) == [0, 0]
     for bad in ("1000", True, "junk", float("nan")):
-        # 中心畸形（孔径合法）：回退 0.0 入模，按坐标计 2。
+        # 中心畸形（孔径合法）：整 via 跳过（Round RU，非回退
+        # 0.0 入模），按坐标计 2。
         model = load_pcb(mutate(center=bad))
-        assert model.vias == zero_center.vias, bad
+        assert model.vias == [], bad
         assert counts(model) == [2, 0], (bad, model)
         # 孔径畸形：回退 0.0 整条丢弃（同合法零孔径），计 1；
         # 中心未读、不计数。
@@ -5258,7 +5262,10 @@ def test_pad_and_string_numeric_sites_reject_non_finite_and_overflow():
     ):
         for bad in (float("inf"), float("nan"), True, "1000", 10 ** 400):
             stats = {}
-            assert helper(bad, stats) == 0.0, (helper, bad)
+            # Round RU：中心畸形返回 None 整 pad 跳过；尺寸/孔径
+            # 仍回退 0.0。
+            expected = None if helper is _pad_center else 0.0
+            assert helper(bad, stats) == expected, (helper, bad)
             assert stats == {key: 1}, (helper, bad, stats)
         stats = {}
         assert helper(1.5, stats) == 1.5 and stats == {}
@@ -5826,7 +5833,7 @@ def test_rr_check4_huge_finite_coordinate_bound_clamp():
     # 超界计数回退/沿用既有降级，不猜坐标。
     stats = {}
     assert _pad_center(1e9, stats) == 1e9
-    assert _pad_center(1e308, stats) == 0.0
+    assert _pad_center(1e308, stats) is None  # Round RU 整 pad 跳过
     assert _component_position(-1e308, stats) == 0.0
     assert _line_endpoint(1e308, stats) == 0.0
     assert stats == {"malformed_check4_pad_center_inputs": 1,
@@ -5877,6 +5884,60 @@ def test_rt_inch_drill_aperture_bound_after_conversion():
     assert _size("40000000", "IN") == (None, "unparsable_aperture_params")
     assert _size("1000000000", "MM") == ((1e9, 1e9), "")
     assert _size("1000000001", "MM") == (None, "unparsable_aperture_params")
+
+
+def test_ru_check4_pad_via_center_skip_and_sr_pitch_bound():
+    # Round RU（step 92）：check4 PAD/VIA 中心同族收口 + SR
+    # 步距缩放后判界。改前 fixture 全 pad 中心畸形四焊盘重合
+    # 于器件原点 x（计数 8）、VIA 中心畸形源过孔搬 (0,0)mm
+    # （计数 2）；英制 SR I=1e9 原始界内、缩放后 2.54e10mm
+    # 步距无界。现中心畸形/超界整条跳过、计数不变，SR 步距
+    # 缩放后 mm 判界（含界 1e9mm 合法），超界畸形降级 None。
+    def mutate(kind, **changes):
+        out = []
+        for line in PCB.read_text(encoding="utf-8").splitlines():
+            if "||" in line:
+                head_s, body_s = line.split("||", 1)
+                try:
+                    head = json.loads(head_s)
+                    body = json.loads(body_s.rstrip("|"))
+                except ValueError:
+                    head, body = {}, {}
+                if head.get("type") == kind and body:
+                    body = dict(body); body.update(changes)
+                    line = json.dumps(head) + "||" + json.dumps(body) + "|"
+            out.append(line)
+        path = Path(tempfile.mkdtemp(prefix="geotruth-check4-")) / "mut.epcb2"
+        path.write_text("\n".join(out), encoding="utf-8")
+        return path
+
+    clean = load_pcb(PCB)
+    assert len(clean.pads) == 4 and len(clean.vias) == 1
+    model = load_pcb(mutate("PAD", centerX="junk", centerY=1e308))
+    assert model.pads == []
+    assert model.malformed_check4_pad_center_inputs == 8
+    model = load_pcb(mutate("VIA", centerX="junk", centerY=1e308))
+    assert model.vias == []
+    assert model.malformed_check4_via_center_inputs == 2
+    # None 未设：回退 0.0 不计数，记录保留（既有口径）。
+    model = load_pcb(mutate("PAD", centerX=None, centerY=None))
+    assert len(model.pads) == 4
+    assert model.malformed_check4_pad_center_inputs == 0
+    model = load_pcb(mutate("VIA", centerX=None, centerY=None))
+    assert model.vias == [((0.0, 0.0), 0.508)]
+    assert model.malformed_check4_via_center_inputs == 0
+    # SR 步距缩放后判界：英制原始 1e9 缩放 2.54e10mm 超界
+    # 畸形；39370078.74 inch 缩放 ≈1e9mm 含界合法；公制含界
+    # 合法、超界畸形。
+    assert _parse_step_repeat_params(
+        "%SRX2Y2I1000000000.0J1.0*%", 5, "inch") is None
+    params = _parse_step_repeat_params(
+        "%SRX2Y2I39370078.74J1.0*%", 5, "inch")
+    assert params is not None and abs(params[2] - 1e9) < 0.01, params
+    assert _parse_step_repeat_params(
+        "%SRX2Y2I1000000000.0J1.0*%", 5, "mm") == (2, 2, 1e9, 1.0)
+    assert _parse_step_repeat_params(
+        "%SRX2Y2I1000000001.0J1.0*%", 5, "mm") is None
 
 
 if __name__ == "__main__":
