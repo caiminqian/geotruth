@@ -646,6 +646,9 @@ def _transform_mirror(value: object,
     return False
 
 
+_COORDINATE_BOUND = 1e9
+
+
 def _line_endpoint_coordinate(value: object) -> float | None:
     """LINE 端点坐标严格判定（Round QS）。
 
@@ -668,7 +671,10 @@ def _line_endpoint_coordinate(value: object) -> float | None:
             return None
     else:
         return None
-    if not math.isfinite(number):
+    if not math.isfinite(number) or abs(number) > _COORDINATE_BOUND:
+        # Round RP 入口钳制（与 check1 同口径）：超大有限坐标进
+        # 几何溢出 inf 进 JSON、叉积 nan 误判；阈值 1e9 超界整条
+        # 跳过、既有坐标计数键披露。
         return None
     return number
 
