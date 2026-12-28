@@ -17,6 +17,7 @@ report：对 PCB 源文件内部跑 check3 并渲染自包含单文件 HTML 报�
 from __future__ import annotations
 
 import json
+import math
 import sys
 from pathlib import Path
 
@@ -193,20 +194,33 @@ def check4(production_dir: str, pcb_path: str,
                             tolerance_mm=tolerance_mm)
 
 
+def _parse_nonnegative_finite(text: str) -> float | None:
+    """解析 CLI 数值参数：须为非负有限数，否则 None（用法错误）。
+
+    ``float()`` 本身放行 inf/nan 与溢出串（``1e999``、超长数字串
+    均得 inf）：此前 tolerance 放行后 check_production 的
+    ValueError 裸抛 traceback、min-spacing inf 在网格分桶裸抛、
+    nan 则静默变 0 阈值且 JSON 输出 NaN（Round RK 实测）。
+    负值同归用法错误，与 check3 既有 ``value < 0`` 口径一致；
+    超大有限值（如 1e308）是用户显式阈值，照常放行。
+    """
+    try:
+        value = float(text)
+    except ValueError:
+        return None
+    if not math.isfinite(value) or value < 0.0:
+        return None
+    return value
+
+
 def _parse_tolerance(rest: list[str]) -> float | None:
     """解析 check4 的可选 --tolerance（mm）；语法不合法返回 None。"""
     if not rest:
         return DEFAULT_TOLERANCE_MM
     if len(rest) == 2 and rest[0] in ("--tolerance", "-t"):
-        try:
-            return float(rest[1])
-        except ValueError:
-            return None
+        return _parse_nonnegative_finite(rest[1])
     if len(rest) == 1 and rest[0].startswith("--tolerance="):
-        try:
-            return float(rest[0].split("=", 1)[1])
-        except ValueError:
-            return None
+        return _parse_nonnegative_finite(rest[0].split("=", 1)[1])
     return None
 
 
@@ -221,11 +235,8 @@ def _parse_check3_options(rest: list[str]) -> tuple[float | None, float | None]:
                      "--pour-clear", "-p"):
             if i + 1 >= len(rest) or rest[i + 1].startswith("--"):
                 return None, None
-            try:
-                value = float(rest[i + 1])
-            except ValueError:
-                return None, None
-            if value < 0.0:
+            value = _parse_nonnegative_finite(rest[i + 1])
+            if value is None:
                 return None, None
             if token in ("--min-spacing", "-s"):
                 min_spacing = value
@@ -234,21 +245,15 @@ def _parse_check3_options(rest: list[str]) -> tuple[float | None, float | None]:
             i += 2
             continue
         if token.startswith("--min-spacing="):
-            try:
-                value = float(token.split("=", 1)[1])
-            except ValueError:
-                return None, None
-            if value < 0.0:
+            value = _parse_nonnegative_finite(token.split("=", 1)[1])
+            if value is None:
                 return None, None
             min_spacing = value
             i += 1
             continue
         if token.startswith("--pour-clearance="):
-            try:
-                value = float(token.split("=", 1)[1])
-            except ValueError:
-                return None, None
-            if value < 0.0:
+            value = _parse_nonnegative_finite(token.split("=", 1)[1])
+            if value is None:
                 return None, None
             pour_clearance = value
             i += 1
@@ -262,15 +267,9 @@ def _parse_min_spacing(rest: list[str]) -> float | None:
     if not rest:
         return DEFAULT_MIN_SPACING
     if len(rest) == 2 and rest[0] in ("--min-spacing", "-s"):
-        try:
-            return float(rest[1])
-        except ValueError:
-            return None
+        return _parse_nonnegative_finite(rest[1])
     if len(rest) == 1 and rest[0].startswith("--min-spacing="):
-        try:
-            return float(rest[0].split("=", 1)[1])
-        except ValueError:
-            return None
+        return _parse_nonnegative_finite(rest[0].split("=", 1)[1])
     return None
 
 
