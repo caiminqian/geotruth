@@ -180,7 +180,10 @@ def collect_board(path: str | Path, elements: list | None = None,
                 try:
                     parsed = json.loads(refs)
                     if isinstance(parsed, list) and parsed:
-                        layer_id = int(float(parsed[-1]))
+                        # Round RA：与 QY 严格有限判定同口径（排除 bool/
+                        # None/非数字串/NaN/inf/溢出大整数；有限数字与数字
+                        # 字符串保持 int(float()) 取整），畸形并计入层号计数。
+                        layer_id = _board_layer_id(parsed[-1])
                 except (json.JSONDecodeError, TypeError, ValueError):
                     layer_id = None
             if layer_id is None:
