@@ -1197,15 +1197,25 @@ def _transform_angle(value: object,
     字符串数字、bool、NaN/inf 等畸形值不猜角度：计数披露并回退
     既有默认 0.0。此前 ``_float()`` 会静默接受 ``"90"`` 与
     ``True``（当 1°）。计数键懒创建：零畸形时 stats 不新增键。
+    超大 int（``10**400``）的 ``math.isfinite``/``float`` 均抛
+    ``OverflowError``（Round RN，与 check1 RL/check2 RM 同款）：
+    先转换再判有限，按畸形计数回退，不让未捕获溢出中断整批
+    （PAD/VIA/LINE/折线等未包裹调用方此前整批中断；COMPONENT
+    此前靠构造 try 整行丢弃，现与其余畸形形态同口径保留回退）。
     """
     if value is None:
         return 0.0
-    if (isinstance(value, bool) or not isinstance(value, (int, float))
-            or not math.isfinite(value)):
+    result: float | None = None
+    if not isinstance(value, bool) and isinstance(value, (int, float)):
+        try:
+            result = float(value)
+        except OverflowError:
+            result = None
+    if result is None or not math.isfinite(result):
         if stats is not None:
             stats[key] = stats.get(key, 0) + 1
         return 0.0
-    return float(value)
+    return result
 
 
 def _pad_angle(value: object,
@@ -1347,16 +1357,25 @@ def _layer_id(value: object,
     披露。现畸形值逐个计数（``malformed_layer_id_inputs``）并回退
     调用方既有默认 ``fallback``；``None``/缺失视为未设，返回
     ``unset`` 不计数。只对实际取用的记录判定（见各调用点读序）。
+    超大 int（``10**400``）的 ``math.isfinite`` 抛
+    ``OverflowError``（Round RN）：先转换再判有限，按畸形计数
+    回退，不让未捕获溢出中断整批。
     """
     if value is None:
         return unset
-    if isinstance(value, bool) or not isinstance(value, (int, float)) \
-            or not math.isfinite(value) or int(value) != value:
+    result: float | None = None
+    if not isinstance(value, bool) and isinstance(value, (int, float)):
+        try:
+            result = float(value)
+        except OverflowError:
+            result = None
+    if result is None or not math.isfinite(result) \
+            or int(value) != value:  # type: ignore[arg-type]
         if stats is not None:
             stats["malformed_layer_id_inputs"] = \
                 stats.get("malformed_layer_id_inputs", 0) + 1
         return fallback
-    return int(value)
+    return int(value)  # type: ignore[arg-type]
 
 
 def _transform_mirror(value: object,
