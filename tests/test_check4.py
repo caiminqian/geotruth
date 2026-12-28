@@ -6841,11 +6841,13 @@ def test_sd_drill_nonnumeric_ab_unclosed_and_am_gate():
             + "0 X300000Y400000D03*\n1,1,1,0,0,0*%\n"
             "X100000Y200000D03*\n"
         ).via_points == ((1.0, 2.0),), gate_line
+    # SJ 语义更新：0 注释不消耗豁免，G04 成首体行
+    # 豁免、宏闭合吞噬，不再泄漏 (3,4) 计未闭合。
     assert via(
         "%AMFOO*\n0 comment*\nG04 note*\n"
         "0 X300000Y400000D03*\n1,1,1,0,0,0*%\n"
         "X100000Y200000D03*\n"
-    ).via_points == ((3.0, 4.0), (1.0, 2.0))
+    ).via_points == ((1.0, 2.0),)
     layer = via(
         "%AMFOO*\n0 comment*\n%ADD10C,1.0*%\n"
         "X100000Y200000D03*\n")
@@ -6890,9 +6892,11 @@ def test_se_am_unclosed_drill_params_and_blank_first_line():
         # G04 真命令形态触发门、注释几何泄漏幻影 via
         # (3,4) 口径不变（不可区分不猜），但计数 1 使
         # 泄漏可归因；首行真坐标+次行真命令同计。
+        # SJ 语义更新：0 注释不消耗豁免，G04 首体行
+        # 豁免宏闭合，不再泄漏/计未闭合（见 SD 注）。
         ("%AMFOO*\n0 comment*\nG04 note*\n"
          "0 X300000Y400000D03*\n1,1,1,0,0,0*%\n"
-         "X100000Y200000D03*\n", ((3.0, 4.0), (1.0, 2.0)), 1),
+         "X100000Y200000D03*\n", ((1.0, 2.0),), 0),
         ("%AMFOO*\nX300000Y400000D03*\n"
          "X100000Y200000D03*\n", ((3.0, 4.0), (1.0, 2.0)), 1),
     ):
@@ -7014,9 +7018,10 @@ def test_sf_am_variants_drill_selection_and_block_comments():
          "X100000Y200000D03*\n", ((1.0, 2.0),), 0),
         ("%AMFOO*\nG04 note*\n1,1,1,0,0,0*%\n"
          "X100000Y200000D03*\n", ((1.0, 2.0),), 0),
+        # SJ 语义更新：0 注释不消耗豁免（见 SD 注）。
         ("%AMFOO*\n0 c*\nG04 note*\n"
          "1,1,1,0,0,0*%\nX100000Y200000D03*\n",
-         ((1.0, 2.0),), 1),
+         ((1.0, 2.0),), 0),
     ):
         layer = via(body)
         assert layer.via_points == vias, body
@@ -7253,9 +7258,10 @@ def test_sh_drill_zero_definition_concat_and_comment_bounds():
         ("%AMFOO*\nG04 note\nX300000Y400000D03*\n"
          "1,1,1,0,0,0*%\nX100000Y200000D03*\n",
          ((1.0, 2.0),), 0),
+        # SJ 语义更新：0 注释不消耗豁免（见 SD 注）。
         ("%AMFOO*\n0 c*\nG04 note*\n"
          "1,1,1,0,0,0*%\nX100000Y200000D03*\n",
-         ((1.0, 2.0),), 1),
+         ((1.0, 2.0),), 0),
         ("%ABD10*%G04 a*G04 b*G04 %AB*% c*"
          "X300000Y400000D03*\n%AB*%\n"
          "X100000Y200000D03*\n", ((1.0, 2.0),), 0),
@@ -7289,7 +7295,7 @@ def test_si_drill_incremental_zero_and_comment_bounds():
     # 为准、裸行/带选择切换、坐标后尾段延至下一点），
     # 增量以当前点累加后再减零点、累加超界整点跳过
     # 当前点不更新；G93 无坐标行以当前点为零点，
-    # 单轴残坐标不设零。
+    # 单轴残坐标不设零（SJ 已更新，见下）。
     for text, points in (
         ("METRIC\nT1C0.5\nT1\nX10Y10\nG91X1Y2\nX1Y1\n"
          "G90X20Y20\nX21Y21\n",
@@ -7307,8 +7313,11 @@ def test_si_drill_incremental_zero_and_comment_bounds():
          [(10.0, 10.0, 0.5), (1.0, 2.0, 0.5)]),
         ("METRIC\nT1C0.5\nT1\nG93\nX11Y12\n",
          [(11.0, 12.0, 0.5)]),
+        # SJ 语义更新：单轴 modal 继承后 G93X11 以
+        # (11, 继承 10) 设零，次点 (0,2)；SI 单轴
+        # 不设零口径作废。
         ("METRIC\nT1C0.5\nT1\nX10Y10\nG93X11\nX11Y12\n",
-         [(10.0, 10.0, 0.5), (11.0, 12.0, 0.5)]),
+         [(10.0, 10.0, 0.5), (0.0, 2.0, 0.5)]),
         ("METRIC\nT1C0.5\nT1\nG93X10Y10\nG91X1Y1\nX1Y1\n",
          [(1.0, 1.0, 0.5), (2.0, 2.0, 0.5)]),
         ("METRIC\nT1C0.5\nT1\nX1000000000Y0\nG91X1Y0\n"
@@ -7374,6 +7383,105 @@ def test_si_drill_incremental_zero_and_comment_bounds():
         assert layer.unreconciled_counts == (
             {"unclosed_macro_blocks": count} if count else {}
         ), body
+
+
+
+def test_sj_drill_single_axis_repeat_slot_and_comment_bounds():
+    # Round SJ（step 107）之一：钻孔单轴 modal 继承
+    # 与 R 重复/G85 槽孔。改前单轴整点丢失、R 偏移
+    # 当坐标点、G85 第二端点丢失。现单轴绝对继承
+    # 另一轴（初始原点）/增量另一轴零、YX 序同认；
+    # R<count>X<dx>Y<dy> 步距累加（超 10000 跳过、
+    # 超界止于界内）；G85 两端点入账、任一端畸形
+    # 整槽跳过。SI 交叉三残留：G93 裸轴不设零、
+    # 尾段 T/G 任意序 pending、G04 注释尾不丢。
+    for text, points in (
+        ("METRIC\nT1C0.5\nT1\nX10Y10\nX20\nY30\n",
+         [(10.0, 10.0, 0.5), (20.0, 10.0, 0.5),
+          (20.0, 30.0, 0.5)]),
+        ("METRIC\nT1C0.5\nT1\nX20\nY30\n",
+         [(20.0, 0.0, 0.5), (20.0, 30.0, 0.5)]),
+        ("METRIC\nT1C0.5\nT1\nY30X20\n",
+         [(20.0, 30.0, 0.5)]),
+        ("METRIC\nT1C0.5\nT1\nX10Y10\nG91X5\nY5\n",
+         [(10.0, 10.0, 0.5), (15.0, 10.0, 0.5),
+          (15.0, 15.0, 0.5)]),
+        ("METRIC\nT1C0.5\nT1\nX10Y10\nR3X5Y0\n"
+         "X100Y100\n",
+         [(10.0, 10.0, 0.5), (15.0, 10.0, 0.5),
+          (20.0, 10.0, 0.5), (25.0, 10.0, 0.5),
+          (100.0, 100.0, 0.5)]),
+        ("METRIC\nT1C0.5\nT1\nX10Y10R2Y5\n",
+         [(10.0, 10.0, 0.5), (10.0, 15.0, 0.5),
+          (10.0, 20.0, 0.5)]),
+        ("METRIC\nT1C0.5\nT1\nX10Y10\nR10001X5\n"
+         "X20Y20\n",
+         [(10.0, 10.0, 0.5), (20.0, 20.0, 0.5)]),
+        ("METRIC\nT1C0.5\nT1\nX999999990Y0\nR3X5\n",
+         [(999999990.0, 0.0, 0.5),
+          (999999995.0, 0.0, 0.5),
+          (1000000000.0, 0.0, 0.5)]),
+        ("METRIC\nT1C0.5\nT1\nX10Y10G85X20Y10\n"
+         "X30Y30\n",
+         [(10.0, 10.0, 0.5), (20.0, 10.0, 0.5),
+          (30.0, 30.0, 0.5)]),
+        ("METRIC\nT1C0.5\nT1\nX10Y10G85X20\n",
+         [(10.0, 10.0, 0.5), (20.0, 10.0, 0.5)]),
+        ("METRIC\nT1C0.5\nT1\nX10Y10G85X1e999Y10\n"
+         "X30Y30\n",
+         [(30.0, 30.0, 0.5)]),
+        ("METRIC\nT1C0.5\nT1\nX10Y10\nG93X\nX11Y12\n",
+         [(10.0, 10.0, 0.5), (11.0, 12.0, 0.5)]),
+        ("METRIC\nT1C0.5\nT1\nX10Y10\nG93Y-\nX11Y12\n",
+         [(10.0, 10.0, 0.5), (11.0, 12.0, 0.5)]),
+        ("METRIC\nT1C0.5\nT2C0.9\nT1\nX1Y2T2G91\n"
+         "X1Y1\n",
+         [(1.0, 2.0, 0.5), (2.0, 3.0, 0.9)]),
+        ("METRIC\nT1C0.5\nT2C0.9\nT1\nX1Y2G91T2\n"
+         "X1Y1\n",
+         [(1.0, 2.0, 0.5), (2.0, 3.0, 0.9)]),
+        ("METRIC\nT1C0.5\nT1\nX1Y2G91G04note\nX1Y1\n",
+         [(1.0, 2.0, 0.5), (2.0, 3.0, 0.5)]),
+        ("METRIC\nT1C0.5\nT2C0.9\nT1\n"
+         "X1Y2T2G91G04 note\nX1Y1\n",
+         [(1.0, 2.0, 0.5), (2.0, 3.0, 0.9)]),
+    ):
+        parsed = _parse_drill_text(text, "sj.drl")
+        assert [(p.x, p.y, p.diameter) for p in parsed] \
+            == points, text
+
+    # 之二：%AM 同行/次行 0 注释含图元字样边界。
+    # 改前次行 0 注释消耗豁免泄漏计未闭合；现 0
+    # 注释不消耗豁免（含图元字样同），真终结判闭合。
+    # 之三：%AB G04 注释段后真闭合余段几何（改前
+    # 已正确 pin）与块内 0 注释段（改前假闭泄漏，
+    # 现同 G04 剥离，闭合余段 0 注释不吞几何）。
+    def via(body):
+        return parse_gerber(
+            "%FSLAX25Y25*%\nG04 Via Start*\n" + body
+            + "G04 Via End*\nM02*\n", "sj.gtl")
+
+    for body in (
+        "%AMFOO*0 X300000Y400000D03 note*\n"
+        "X300000Y400000D03*\n1,1,1,0,0,0*%\n"
+        "X100000Y200000D03*\n",
+        "%AMFOO*\n0 note*\nX300000Y400000D03*\n"
+        "1,1,1,0,0,0*%\nX100000Y200000D03*\n",
+        "%AMFOO*\n0 X300000Y400000D03 note*\n"
+        "X300000Y400000D03*\n1,1,1,0,0,0*%\n"
+        "X100000Y200000D03*\n",
+        "%AMFOO*\n0 note*%\nX100000Y200000D03*\n",
+        "%ABD10*%\nG04 note*%AB*%X100000Y200000D03*\n",
+        "%ABD10*%G04 note*%AB*%X100000Y200000D03*\n",
+        "%ABD10*%\n0 note %AB*% fake*\n"
+        "X300000Y400000D03*\n%AB*%\n"
+        "X100000Y200000D03*\n",
+        "%ABD10*%\nX300000Y400000D03*\n"
+        "%AB*%0 note*X100000Y200000D03*\n",
+    ):
+        layer = via(body)
+        assert layer.via_points == ((1.0, 2.0),), body
+        assert layer.unreconciled_counts == {}, body
 
 
 if __name__ == "__main__":
