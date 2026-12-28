@@ -1128,8 +1128,10 @@ def test_ro_extract_float_sites_overflow_and_overlong_strings():
     st = {}
     assert extract_mod._transform_mirror("bad", st) is False
     assert st == {"malformed_mirror_inputs": 1}, st
-    # 有界安全：超大有限角照常接受不计数；None 未设不计数。
-    for ok in (1e308, 10 ** 308, -90):
+    # 有界安全：界内角照常接受不计数；None 未设不计数。
+    # 超大有限角（1e308）Round RR 起同阈值钳制计数回退，
+    # 见 test_rr_extract_coordinate_and_rotation_bound_clamp。
+    for ok in (1e9, -90):
         st = {}
         assert extract_mod._transform_angle(ok, st) == float(ok)
         assert st == {}, (ok, st)
@@ -1175,6 +1177,22 @@ def test_rp_coordinate_bound_entry_clamp():
         assert f(bad) is None, bad
 
 
+def test_rr_extract_coordinate_and_rotation_bound_clamp():
+    # Round RR（step 89）：extract 坐标/转角与 check1/2/3 同
+    # 阈值 1e9 钳制；改前 1e308 原样进放置表。含界合法，
+    # 超界坐标整条跳过计数、转角计数回退 0.0。
+    from geotruth import extract as extract_mod
+
+    f = extract_mod._placement_coordinate
+    assert f(1e9) == 1e9 and f("-1e9") == -1e9
+    for bad in (1e9 + 1, -1e308, "1e308"):
+        assert f(bad) is None, bad
+    stats = {}
+    assert extract_mod._transform_angle(1e9, stats) == 1e9
+    assert extract_mod._transform_angle(1e308, stats) == 0.0
+    assert stats == {"malformed_rotation_inputs": 1}, stats
+
+
 if __name__ == "__main__":
     test_good_fixture_zero_findings()
     test_missing_vcc_stub_flag_unattached()
@@ -1201,4 +1219,5 @@ if __name__ == "__main__":
     test_rl_check1_float_sites_overflow_and_overlong_strings()
     test_ro_extract_float_sites_overflow_and_overlong_strings()
     test_rp_coordinate_bound_entry_clamp()
-    print("25 check1 tests passed")
+    test_rr_extract_coordinate_and_rotation_bound_clamp()
+    print("26 check1 tests passed")
