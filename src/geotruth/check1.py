@@ -425,7 +425,7 @@ def _load(path: str | Path,
     pin_templates: dict[str, list[Point]] = {}
     raw_components: list[tuple[str, str, dict]] = []
     segments: list[_Segment] = []
-    for rec in iter_records(path):
+    for rec in iter_records(path, stats):
         b = rec.body
         if rec.type == "ATTR":
             pid = _attr_parent_id(b.get("parentId"), stats)
