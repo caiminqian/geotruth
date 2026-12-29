@@ -6784,6 +6784,330 @@ def test_uu_cli_check2_kicad_pcb_routing():
         "31": {"layerType": "bottom",
                "layerName": "B.Cu"}}) == "31"
 
+    # UU 交叉残留（Round UV）：check2 KiCad 路径
+    # board 畸形/冲突计数回填 coverage；local 反
+    # 旋转/反镜像；位号冲突计数口径（同形态重复
+    # 异值同计、逐后续异值计一、大小写敏感、
+    # 同值重复不计、首声明胜）。
+    conflict = board(
+        '(footprint "PKG" (layer "F.Cu") (at 0 0 90) '
+        '(fp_text reference "R1" (at 0 -2)) '
+        '(fp_text reference "R2" (at 0 -2)) '
+        '(property "Reference" "r1") '
+        '(property "Reference" "R1") '
+        '(fp_text value "0603WAF1002T5E" (at 0 2)) '
+        '(pad "1" smd rect (at 0 1) (size 1 1) '
+        '(net 2 "VCC") (layers "F.Cu")) '
+        '(pad "2" smd rect (at 0 -1) (size 1 1) '
+        '(net 1 "GND") (layers "F.Cu")))')
+    result = cli.check2(str(SCHEMATIC), str(conflict))
+    # R2 异值 + r1 大小写异值计二，R1 同值不计。
+    assert result["coverage"][
+        "footprint_reference_conflict_count"] == 2, result
+    components = _load_pcb_components(conflict)
+    assert components[0].designator == "R1"
+    # 旋转 90 度：板面偏移 (0,1)/(0,-1) 反旋转为
+    # 局部 (1,0)/(-1,0)；center 仍板面坐标。
+    locals_ = [(round(p.local_x, 6), round(p.local_y, 6))
+               for p in components[0].pads.values()]
+    assert locals_ == [(1.0, 0.0), (-1.0, 0.0)], locals_
+    centers = [p.center for p in components[0].pads.values()]
+    assert centers == [(0.0, 1.0), (0.0, -1.0)], centers
+    # B.Cu 镜像：板面偏移 (1,1) 反镜像局部 (1,-1)。
+    mirrored = board(
+        '(footprint "PKG" (layer "B.Cu") (at 10 10) '
+        '(fp_text reference "R1" (at 10 8)) '
+        '(pad "1" smd rect (at 11 11) (size 1 1) '
+        '(net 2 "VCC") (layers "B.Cu")))')
+    components = _load_pcb_components(mirrored)
+    pad = next(iter(components[0].pads.values()))
+    assert (pad.local_x, pad.local_y) == (1.0, -1.0), pad
+
+
+def test_uw_cli_check2_kicad_sch_routing():
+    # Round UW：cli check2 原理图侧 KiCad
+    # .kicad_sch 路由。此前整页落入记录解析、
+    # 器件静默为零 matched=0（两脚网络与焊盘
+    # 全交换亦零 finding）。现直解 lib_symbols
+    # 引脚编号/名称、实例位号/型号、wire/label
+    # 网络传播进同一对账：交换网络报两条
+    # PIN_PAD_NET_MISMATCH，bus/sheet 计数披露，
+    # 畸形根节点 ValueError 不静默。
+    sch = (
+        '(kicad_sch (version 20230121) (lib_symbols '
+        '(symbol "Device:R" (symbol "R_1_1" '
+        '(pin passive line (at 0 3.81 270) '
+        '(name "A") (number "1")) '
+        '(pin passive line (at 0 -3.81 90) '
+        '(name "B") (number "2"))))) '
+        '(symbol (lib_id "Device:R") (at 100 100 0) '
+        '(unit 1) (property "Reference" "R1") '
+        '(property "Value" "10k")) '
+        '(wire (pts (xy 100 96.19) (xy 100 90))) '
+        '(label "GND" (at 100 90 0)) '
+        '(wire (pts (xy 100 103.81) (xy 100 110))) '
+        '(label "VCC" (at 100 110 0)) '
+        '(bus (pts (xy 0 0) (xy 10 0))) '
+        '(sheet (at 200 200) (size 20 20)))')
+    pcb = (
+        '(kicad_pcb (version 20240108) '
+        '(layers (0 "F.Cu" signal) (31 "B.Cu" signal)) '
+        '(net 0 "") (net 1 "GND") (net 2 "VCC") '
+        '(footprint "R_0603" (layer "F.Cu") (at 10 10) '
+        '(fp_text reference "R1" (at 0 0) '
+        '(layer "F.SilkS")) '
+        '(fp_text value "10k" (at 0 1) (layer "F.Fab")) '
+        '(pad "1" smd rect (at -0.8 0) (size 0.8 0.95) '
+        '(layers "F.Cu") (net 2 "VCC")) '
+        '(pad "2" smd rect (at 0.8 0) (size 0.8 0.95) '
+        '(layers "F.Cu") (net 1 "GND"))))')
+    with tempfile.TemporaryDirectory() as tmp:
+        sp = Path(tmp) / "probe.kicad_sch"
+        pp = Path(tmp) / "probe.kicad_pcb"
+        sp.write_text(sch, encoding="utf-8")
+        pp.write_text(pcb, encoding="utf-8")
+        result = cli.check2(str(sp), str(pp))
+    assert result["matched"] == 1, result
+    assert result["unmatched_pcb"] == []
+    kinds = [f["kind"] for f in result["findings"]]
+    assert kinds.count("PIN_PAD_NET_MISMATCH") == 2, result
+    pins = result["components"][0]["symbol_pins"]
+    assert [(pin["number"], pin["name"], pin["net"])
+            for pin in pins] == [
+        ("1", "A", "GND"), ("2", "B", "VCC")], pins
+    assert "malformed_record_lines" not in result["coverage"]
+    assert result["coverage"]["kicad_sch_bus_segments"] == 1
+    assert result["coverage"][
+        "kicad_sch_sheet_instances"] == 1
+    with tempfile.TemporaryDirectory() as tmp:
+        sp = Path(tmp) / "bad.kicad_sch"
+        pp = Path(tmp) / "probe.kicad_pcb"
+        sp.write_text("(kicad_pcb (version 1))",
+                      encoding="utf-8")
+        pp.write_text(pcb, encoding="utf-8")
+        try:
+            cli.check2(str(sp), str(pp))
+        except ValueError:
+            pass
+        else:
+            raise AssertionError("bad root must raise")
+
+
+def test_vk_footprint_datasheet_property_model_arbitration():
+    # Round VK：KiCad 电源/普通符号 Footprint/
+    # Datasheet property 重复畸形与 check2 型号
+    # 仲裁。合成证明改前：原理图 Footprint 声明
+    # 0805、PCB 落 0603 且 Value 一致时零
+    # finding 静默假绿；Datasheet 解析入表无
+    # 出口；property 未知附属节点静默；PCB 侧
+    # Value 重复异值首个静默胜、封装名空白原
+    # 样入表。现 FOOTPRINT_MISMATCH 对账（一侧
+    # 无 Lib: 前缀只比名段、两侧有前缀全名比、
+    # 一侧缺失不报），Datasheet 入 scan/check2
+    # 摘要动态披露，未知附属节点计畸形，PCB
+    # 侧冲突计 footprint_property_conflict_count。
+    lib = ('(lib_symbols (symbol "Device:R" '
+           '(symbol "R_1_1" (pin passive line '
+           '(at 0 3.81 270) (length 2.54) '
+           '(name "~") (number "1")) '
+           '(pin passive line (at 0 -3.81 90) '
+           '(length 2.54) (name "~") '
+           '(number "2"))))) ')
+    wire = ('(wire (pts (xy 100 96.19) (xy 100 90))) '
+            '(label "GND" (at 100 90 0)) '
+            '(wire (pts (xy 100 103.81) (xy 100 110))) '
+            '(label "VCC" (at 100 110 0)) ')
+
+    def run(sch_fp, pcb_name, pcb_props=None):
+        props = ('(property "Reference" "R1") '
+                 '(property "Value" "10k") '
+                 f'(property "Footprint" "{sch_fp}") '
+                 '(property "Datasheet" "r.pdf")')
+        sch = (f'(kicad_sch (version 20230121) {lib}'
+               f'(symbol (lib_id "Device:R") '
+               f'(at 100 100 0) (unit 1) {props}) '
+               f'{wire})')
+        if pcb_props is None:
+            pcb_props = ('(property "Reference" "R1") '
+                         '(property "Value" "10k")')
+        pcb = f"""(kicad_pcb (version 20221018)
+         (layers (0 "F.Cu" signal) (31 "B.Cu" signal))
+         (net 0 "") (net 1 "GND") (net 2 "VCC")
+         (footprint "{pcb_name}" (layer "F.Cu")
+          (at 100 100) {pcb_props}
+          (pad "1" smd rect (at -0.8 0)
+           (size 0.8 0.8) (layers "F.Cu")
+           (net 1 "GND"))
+          (pad "2" smd rect (at 0.8 0)
+           (size 0.8 0.8) (layers "F.Cu")
+           (net 2 "VCC"))))"""
+        with tempfile.TemporaryDirectory() as tmp:
+            sp = Path(tmp) / "a.kicad_sch"
+            pp = Path(tmp) / "b.kicad_pcb"
+            sp.write_text(sch, encoding="utf-8")
+            pp.write_text(pcb, encoding="utf-8")
+            return (cli.check2(str(sp), str(pp)),
+                    cli.scan(str(sp)))
+
+    # 声明 0805 落 0603：FOOTPRINT_MISMATCH。
+    result, scan = run(
+        "Resistor_SMD:R_0805_2012Metric",
+        "Resistor_SMD:R_0603_1608Metric")
+    kinds = [f["kind"] for f in result["findings"]]
+    assert "FOOTPRINT_MISMATCH" in kinds, result
+    comp = result["components"][0]
+    assert comp["schematic_footprint"] == \
+        "Resistor_SMD:R_0805_2012Metric"
+    assert comp["pcb_footprint"] == \
+        "Resistor_SMD:R_0603_1608Metric"
+    assert comp["datasheet"] == "r.pdf"
+    assert scan["placements"][0]["datasheet"] == "r.pdf"
+    # 同名/一侧无前缀/空白形态不误报。
+    for sch_fp, pcb_name in (
+            ("Resistor_SMD:R_0603_1608Metric",
+             "Resistor_SMD:R_0603_1608Metric"),
+            ("R_0603_1608Metric",
+             "Resistor_SMD:R_0603_1608Metric"),
+            ("Resistor_SMD:R_0603_1608Metric",
+             "R_0603_1608Metric"),
+            ("", "Resistor_SMD:R_0603_1608Metric")):
+        result, _scan = run(sch_fp, pcb_name)
+        assert "FOOTPRINT_MISMATCH" not in [
+            f["kind"] for f in result["findings"]], \
+            (sch_fp, pcb_name, result)
+    # 同名异库报；PCB 名空白归一+冲突计数，
+    # Value 重复异值同计、首声明胜。
+    result, _scan = run(
+        "LibA:R_0603", " LibB:R_0603 ",
+        pcb_props='(property "Reference" "R1") '
+                  '(property "Value" "10k") '
+                  '(property "Value" "20k") '
+                  '(property "Datasheet" "a.pdf") '
+                  '(property "Datasheet" "b.pdf")')
+    assert "FOOTPRINT_MISMATCH" in [
+        f["kind"] for f in result["findings"]]
+    assert result["coverage"][
+        "footprint_property_conflict_count"] == 3, result
+    assert result["components"][0]["pcb_model"] == "10k"
+    # property 未知附属节点计畸形，合法 id/at/
+    # effects 零计数（check1 同账）。
+    sch = (f'(kicad_sch (version 20230121) {lib}'
+           '(symbol (lib_id "Device:R") (at 100 100 0) '
+           '(unit 1) (property "Reference" "R1" '
+           '(id 0) (at 100 95 0) '
+           '(effects (font (size 1.27 1.27)))) '
+           '(property "Footprint" "Lib:R" '
+           '(bogus_node 1)) '
+           f'(property "Datasheet" "r.pdf")) {wire})')
+    with tempfile.TemporaryDirectory() as tmp:
+        sp = Path(tmp) / "a.kicad_sch"
+        sp.write_text(sch, encoding="utf-8")
+        result1 = cli.check1(str(sp))
+    assert result1["kicad_sch_malformed_properties"] == 1
+
+
+
+def test_vl_description_lib_property_fallback_arbitration():
+    # Round VL：KiCad 电源符号 Description
+    # property 与 lib 符号描述/型号回退仲裁。
+    # 合成证明改前：lib 带 Value/Footprint/
+    # Datasheet/Description 默认、实例全省略时
+    # 型号/封装仲裁整段跳过静默假绿（声明
+    # 0805 落 0603 零 finding），电源实例省略
+    # Value 时 lib 网名 GND 不传播计
+    # power_without_net_name，Description 解析
+    # 入表无出口。现实例非空胜、空/缺失回退
+    # lib 默认（Reference 前缀模板不回退），
+    # Description 入 scan/check2 摘要动态披露，
+    # lib property 畸形/重复同实例口径计数。
+    lib = ('(lib_symbols '
+           '(symbol "Device:R" '
+           '(property "Reference" "R") '
+           '(property "Value" "10k") '
+           '(property "Footprint" "Lib:R_0805") '
+           '(property "Datasheet" "lib.pdf") '
+           '(property "Description" "lib resistor") '
+           '(symbol "R_1_1" (pin passive line '
+           '(at 0 3.81 270) (length 2.54) '
+           '(name "~") (number "1")) '
+           '(pin passive line (at 0 -3.81 90) '
+           '(length 2.54) (name "~") '
+           '(number "2")))) '
+           '(symbol "power:GND" '
+           '(property "Reference" "#PWR") '
+           '(property "Value" "GND") '
+           '(property "Description" "ground") '
+           '(symbol "GND_1_1" (pin power_in line '
+           '(at 0 0 270) (length 0) (name "GND") '
+           '(number "1"))))) ')
+    wire = ('(wire (pts (xy 100 96.19) (xy 100 90))) '
+            '(label "GND" (at 100 90 0)) '
+            '(wire (pts (xy 100 103.81) (xy 100 110))) '
+            '(label "VCC" (at 100 110 0)) '
+            '(wire (pts (xy 50 50) (xy 50 40))) '
+            '(label "GND" (at 50 40 0))')
+    pcb = """(kicad_pcb (version 20221018)
+     (layers (0 "F.Cu" signal) (31 "B.Cu" signal))
+     (net 0 "") (net 1 "GND") (net 2 "VCC")
+     (footprint "Lib:R_0603" (layer "F.Cu")
+      (at 100 100) (property "Reference" "R1")
+      (property "Value" "20k")
+      (pad "1" smd rect (at -0.8 0)
+       (size 0.8 0.8) (layers "F.Cu") (net 1 "GND"))
+      (pad "2" smd rect (at 0.8 0)
+       (size 0.8 0.8) (layers "F.Cu") (net 2 "VCC"))))"""
+
+    def run(inst_props):
+        sch = (f'(kicad_sch (version 20230121) {lib}'
+               '(symbol (lib_id "Device:R") '
+               f'(at 100 100 0) (unit 1) {inst_props}) '
+               '(symbol (lib_id "power:GND") '
+               '(at 50 50 0) (unit 1) '
+               '(property "Reference" "#PWR01")) '
+               f'{wire})')
+        with tempfile.TemporaryDirectory() as tmp:
+            sp = Path(tmp) / "a.kicad_sch"
+            pp = Path(tmp) / "b.kicad_pcb"
+            sp.write_text(sch, encoding="utf-8")
+            pp.write_text(pcb, encoding="utf-8")
+            return (cli.check2(str(sp), str(pp)),
+                    cli.check1(str(sp)), cli.scan(str(sp)))
+
+    # 实例全省略：lib 默认回退，封装仲裁生效，
+    # 电源网名传播，Description 双出口披露。
+    result, result1, scan = run(
+        '(property "Reference" "R1")')
+    assert "FOOTPRINT_MISMATCH" in [
+        f["kind"] for f in result["findings"]], result
+    comp = result["components"][0]
+    assert comp["schematic_model"] == "10k"
+    assert comp["schematic_footprint"] == "Lib:R_0805"
+    assert comp["datasheet"] == "lib.pdf"
+    assert comp["description"] == "lib resistor"
+    assert "kicad_sch_power_without_net_name" not in \
+        result["coverage"]
+    assert "kicad_sch_power_without_net_name" not in result1
+    place = scan["placements"][0]
+    assert place["value"] == "10k"
+    assert place["footprint"] == "Lib:R_0805"
+    assert place["description"] == "lib resistor"
+    assert scan["placements"][1]["value"] == "GND"
+    assert scan["placements"][1]["description"] == "ground"
+    # 实例非空胜 lib 默认；实例空值回退。
+    result, _r1, scan = run(
+        '(property "Reference" "R1") '
+        '(property "Value" "") '
+        '(property "Footprint" "Lib:R_0603") '
+        '(property "Description" "inst desc")')
+    assert "FOOTPRINT_MISMATCH" not in [
+        f["kind"] for f in result["findings"]]
+    assert result["components"][0][
+        "schematic_model"] == "10k"
+    assert result["components"][0][
+        "description"] == "inst desc"
+    assert scan["placements"][0][
+        "description"] == "inst desc"
+
 if __name__ == "__main__":
     test_baseline_is_handoff_clean()
     test_duplicate_designator_is_reported_not_silently_skipped()
@@ -6846,4 +7170,7 @@ if __name__ == "__main__":
     test_tq_symbol_fallback_and_undesignated_conflict_disclosed()
     test_tr_hierarchy_sheet_port_net_propagation()
     test_uu_cli_check2_kicad_pcb_routing()
-    print("61 check2 tests passed")
+    test_uw_cli_check2_kicad_sch_routing()
+    test_vk_footprint_datasheet_property_model_arbitration()
+    test_vl_description_lib_property_fallback_arbitration()
+    print("64 check2 tests passed")
