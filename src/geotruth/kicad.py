@@ -3404,9 +3404,50 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
                     unknown += 1
                 sub_vals = sub[1:]
                 if sub_name == "face":
+                    # font face 字体名值域
+                    # （Round XV）：此前只认单
+                    # 非空字符串，纯数值名
+                    # (face "123")、首尾空白
+                    # (face " Arial")、内部制
+                    # 表/换行、零宽/私有区/未
+                    # 分配码点、路径分隔符
+                    # (face "dir/Arial") 与合法
+                    # 字体名同零计数静默，字体
+                    # 声明偏差无从归因。现值域
+                    # 外计一入同账（单槽一计、
+                    # 多缺陷不叠加）：纯数值、
+                    # 首尾空白、内部非普通空
+                    # 格空白、非空白 Cc/Cf/Co/
+                    # Cn 字符、/ 与反斜杠任一
+                    # 在场计一；内部普通空格
+                    # （KiCad Font）、连字符/
+                    # 数字后缀（Font-2）、可打
+                    # 印非 ASCII 字体名合法不
+                    # 收紧。共享口径同 justify/
+                    # hide，适用于板框标注与
+                    # footprint property
+                    # effects。只入披露账、非
+                    # finding。
                     if not sub_vals or not isinstance(
                             sub_vals[0], str) \
                             or not sub_vals[0].strip():
+                        unknown += 1
+                    elif _signed_mm(
+                            sub_vals[0]) is not None \
+                            or sub_vals[0] != \
+                            sub_vals[0].strip() \
+                            or "/" in sub_vals[0] \
+                            or "\\" in sub_vals[0] \
+                            or any(
+                                char.isspace()
+                                and char != " "
+                                or not char.isspace()
+                                and unicodedata
+                                .category(char) in (
+                                    "Cc", "Cf",
+                                    "Co", "Cn")
+                                for char
+                                in sub_vals[0]):
                         unknown += 1
                     unknown += max(0, len(sub_vals) - 1)
                 elif sub_name in ("bold", "italic"):
@@ -3564,8 +3605,16 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
         # XS justify/XQ render_cache 先
         # 例）；共享口径同 justify，适
         # 用于板框标注与 footprint
-        # property effects。只入披露账、
-        # 非 finding。
+        # property effects。旧版 hide 在
+        # effects 外口径明示（XV，XU 交
+        # 叉残留）：标注/property 直挂
+        # (hide ...) 为旧版形态、本身合
+        # 法只核值槽（WI 口径），但不抵
+        # effects 内 hide 必备性——直挂
+        # hide 在场而 effects 缺 hide 仍
+        # 计一，两处 hide 声明不合并、
+        # 不互相豁免。只入披露账、非
+        # finding。
         if not seen.get("hide"):
             unknown += 1
         return unknown
@@ -5804,8 +5853,65 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
             unknown += sum(
                 1 for char in path
                 if char.isspace() and char != " ")
-            unknown += len(re.findall(
-                r"%[0-9A-Fa-f]{2}", path))
+            # model 路径 Windows 环境变量
+            # %VAR% 形态（Round XV）：XM 只
+            # 计 %XX 百分号编码，%FOO%/
+            # a.step、%KICAD6_3DMODEL_DIR%/
+            # a.step 等 Windows 环境变量形
+            # 态与字面路径同零计数静默——
+            # KiCad 变量展开只认 ${NAME}，
+            # %VAR% 不展开、模型文件声明在
+            # KiCad 内不可复现，偏差无从归
+            # 因。现逐个计一入同账：闭合
+            # %NAME%（NAME 字母/下划线起、
+            # 字母数字下划线连字符续）计
+            # 一，%NAME 后跟分隔符未闭合
+            # 计一，%% 空名计一；环境变量
+            # 形态跨度内的 %XX 不再另计百
+            # 分号编码账（%AB%/a.step 只计
+            # 环境变量一），跨度外 %XX 照
+            # XM 逐个计（%FOO%/a%20b.step
+            # 环境变量一与编码一共二，
+            # %FOO%20b.step 共享闭合 % 只
+            # 计环境变量一）；裸 %
+            # 非变量/编码形态（100%.step）
+            # 合法不计，${NAME} 合法形态不
+            # 变。与既有各账逐项叠加。只入
+            # 披露账、非 finding。
+            env_spans = []
+            index = 0
+            while index < len(path):
+                if path[index] != "%":
+                    index += 1
+                    continue
+                match = re.match(
+                    r"%([^\W\d][\w-]*)%",
+                    path[index:])
+                if match is None:
+                    match = re.match(
+                        r"%([^\W\d][\w-]*)"
+                        r"(?=[/\\])",
+                        path[index:])
+                if match is None and path[
+                        index:index + 2] == "%%":
+                    unknown += 1
+                    env_spans.append(
+                        (index, index + 2))
+                    index += 2
+                    continue
+                if match is None:
+                    index += 1
+                    continue
+                unknown += 1
+                env_spans.append(
+                    (index, index + match.end()))
+                index += match.end()
+            unknown += sum(
+                1 for found in re.finditer(
+                    r"%[0-9A-Fa-f]{2}", path)
+                if not any(
+                    start <= found.start() < end
+                    for start, end in env_spans))
             # model 路径控制/格式字符形态
             # （Round XN）：XM 只计空白类控
             # 制字符（制表/换行等），非空白
@@ -6074,7 +6180,16 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
             # 对一+上跳一共二），单分隔符
             # 本地绝对不收紧，scheme 权威
             # （file://server/）已入协议账
-            # 不另计 UNC。只入披露账、非
+            # 不另计 UNC。设备前缀 lead>=2
+            # （XV，XU 交叉残留）：此前设备
+            # 前缀只认恰双分隔符，三分隔符
+            # ///?/C:/a.step 只计绝对与 ?
+            # 非法字符共二、与 UNC 三分隔
+            # 符照计口径不对称；现双分隔符
+            # 以上后跟 ?/. 段同计设备一
+            # （///?/C:/a.step 共四、
+            # ///./C:/a.step 共三，同双分
+            # 隔符形态）。只入披露账、非
             # finding。
             if not colon_accounted:
                 lead = len(path) - len(
@@ -6084,7 +6199,7 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
                     first = re.split(
                         r"[/\\]", rest)[0] \
                         if rest else ""
-                    if lead == 2 and first in (
+                    if first in (
                             "?", ".") \
                             and len(rest) > 1 \
                             and rest[1] in "/\\":
