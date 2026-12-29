@@ -3043,5 +3043,79 @@ def test_ui_zone_connect_thermal_repeat_nested():
     assert board.zones[0].thermal_gap_mm is None
 
 
+def test_uj_zone_fill_thermal_connect_clearance_conflicts():
+    # Round UJ：KiCad zone 未知 fill thermal 与
+    # connect clearance 组合冲突披露复核。真洞：
+    # 重复 fill/connect 父节点（及同父重复声明）
+    # 内的合法冲突值只计重复未知数、不计规则
+    # 冲突；fill/connect 内 min_thickness 合法
+    # 声明整段静默忽略、bridge 违规不判。现冲突
+    # 值集含全部父节点全部声明，min_thickness
+    # 直挂缺席时 fill/connect 回退（直挂畸形不
+    # 回退）。fill thermal_gap 与 connect
+    # clearance 是不同规则（同网热焊盘 vs 异网
+    # anti-pad），并存不计冲突，pin 锁定。
+    head = ('(kicad_pcb (version 1) '
+            '(layers (0 "F.Cu" signal) (31 "B.Cu" signal)) '
+            '(net 0 "") (net 1 "GND") (net 2 "VCC") ')
+    outline = ('(polygon (pts (xy 0 0) (xy 10 0) '
+               '(xy 10 10) (xy 0 10)))')
+
+    def board_of(extra):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "b.kicad_pcb"
+            path.write_text(
+                head + f'(zone (net 1) (layer "F.Cu") '
+                f'{extra} {outline}))', encoding="utf-8")
+            return kicad.parse_kicad_pcb(path)
+
+    board = board_of(
+        '(fill yes (thermal_gap 0.5)) '
+        '(connect_pads yes (clearance 0.2))')
+    assert board.zones[0].thermal_gap_mm == 0.5
+    assert board.zones[0].connect_pads_clearance_mm == 0.2
+    assert "zone_rule_conflict_count" not in \
+        kicad.summarize_board(board)
+    for extra in (
+            '(fill yes (thermal_gap 0.5)) '
+            '(fill yes (thermal_gap 0.3))',
+            '(connect_pads yes (thermal_gap 0.3)) '
+            '(connect_pads yes (thermal_gap 0.5)) '
+            '(fill yes)',
+            '(fill yes (thermal_gap 0.5) '
+            '(thermal_gap 0.3))',
+            '(connect_pads yes (clearance 0.2)) '
+            '(connect_pads yes (clearance 0.5)) '
+            '(fill yes)',
+            '(connect_pads yes (clearance 0.2) '
+            '(clearance 0.5)) (fill yes)'):
+        board = board_of(extra)
+        assert kicad.summarize_board(board).get(
+            "zone_rule_conflict_count") == 1, extra
+    # 首声明合法值胜口径不变。
+    board = board_of(
+        '(fill yes (thermal_gap 0.5)) '
+        '(fill yes (thermal_gap 0.3))')
+    assert board.zones[0].thermal_gap_mm == 0.5
+    board = board_of(
+        '(connect_pads yes (clearance 0.2)) '
+        '(connect_pads yes (clearance 0.5)) (fill yes)')
+    assert board.zones[0].connect_pads_clearance_mm == 0.2
+    # min_thickness 直挂缺席时 fill/connect 回退；
+    # 直挂畸形不回退。
+    for extra in (
+            '(fill yes (min_thickness 0.5) '
+            '(thermal_bridge_width 0.3))',
+            '(fill yes (thermal_bridge_width 0.3)) '
+            '(connect_pads yes (min_thickness 0.5))'):
+        board = board_of(extra)
+        assert board.zones[0].min_thickness_mm == 0.5, extra
+        assert board.zones[0].thermal_bridge_width_mm == 0.3
+    board = board_of(
+        '(fill yes (min_thickness 0.5)) '
+        '(min_thickness abc)')
+    assert board.zones[0].min_thickness_mm is None
+
+
 if __name__ == "__main__":
     _run_all()
