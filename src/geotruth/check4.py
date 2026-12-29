@@ -4790,6 +4790,14 @@ def _parse_drill_text(text: str, source: str) -> list[DrillPoint]:
             def parse_tail_segments(text):
                 pos = 0
                 codes: list[int] = []
+                # 第二槽轴间段已收集模式码受保护
+                # （Round TA）：此前第三槽 codes.clear()
+                # 把第二槽端点轴间 G91/G93 一并清掉，
+                # 与无第三槽时 pending（SZ）、第一端点
+                # 轴间后接第二槽仍 pending 均不一致。
+                # 现清码只清未保护段（槽前普通码维持
+                # SS 不 pending 口径），轴间段码保留。
+                protected = 0
                 tool_text = ""
                 ok = bool(text.strip())
                 while ok and pos < len(text):
@@ -4815,7 +4823,7 @@ def _parse_drill_text(text: str, source: str) -> list[DrillPoint]:
                             # 集模式码维持 SR 口径不
                             # pending（G91 在第二槽前不
                             # 切换，工具段照常 pending）。
-                            codes.clear()
+                            del codes[protected:]
                             axis_skip = re.match(
                                 r"(?:\s*[XY]\s*[+-]?"
                                 r"(?:\d+(?:\.\d*)?|\.\d+)"
@@ -4873,6 +4881,7 @@ def _parse_drill_text(text: str, source: str) -> list[DrillPoint]:
                                                 r"G(\d+)",
                                                 segment,
                                                 re.IGNORECASE))
+                                    protected = len(codes)
                             continue
                         codes.append(int(g_match.group(1)))
                         continue
