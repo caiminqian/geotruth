@@ -9379,11 +9379,14 @@ def test_wd_board_edge_dimension_value_slots():
     assert scan["board_edge_unknown_count"] == 8
     # 空 pts/height/orientation/leader_length
     # 各计一；重复 type 计一且内部空值照核。
+    # WL 起 leader 专属槽必备性另计：
+    # height/orientation/leader_length 非专
+    # 属槽三（空 pts 已计一不叠加）。
     text = dim(
         '(type leader) (pts) (height) '
         '(orientation) (leader_length) (type)')
     board, _scan = _vw_parse(text)
-    assert board.board_edge_unknown_count == 6
+    assert board.board_edge_unknown_count == 9
     # 重复节点内部照核：重复 type/pts/height
     # 各计一、内部畸形各计一。
     text = dim(
@@ -9585,6 +9588,16 @@ def test_wf_pad_at_arbitration():
             for p in board.pads] == [
         (10.0, 10.0, 90.0), (20.0, 20.0, 0.0),
         (10.0, 10.0, 0.0), (10.0, 10.0, 90.0)]
+    # 存活/丢弃焊盘编号集合（WL 追加，
+    # Discovery Kimi-K2.7-Code 席测试质量
+    # 项）：坐标断言之外逐编号核对哪几只存
+    # 活、哪几只丢弃，防存活集合错位而坐标
+    # 巧合相同。
+    assert {p.id for p in board.pads} == {
+        "1", "2", "3", "4"}
+    assert {str(i) for i in range(1, 9)} - {
+        p.id for p in board.pads} == {
+        "5", "6", "7", "8"}
     # 重复一 + 畸形首一 + 畸形角度一 + 多余
     # 二 + 缺节点一 + 缺分量一 + 空二 +
     # 超界二；无合法坐标四焊盘 malformed。
@@ -10591,7 +10604,7 @@ def test_wk_cross_residuals():
         assert [(t.net, t.net_number)
                 for t in board.traces] == expected
     for net in ('(net +1 "GND")', '(net " 1" "GND")',
-                '(net \\uff11 "GND")',
+                '(net １ "GND")',
                 '(net 1_0 "GND")',
                 '(net 0x1 "GND")',
                 '(net inf "GND")',
@@ -10610,6 +10623,286 @@ def test_wk_cross_residuals():
         '(net -0 "")'))
     assert board.traces == ()
     assert board.trace_net_unknown_count == 0
+    # WL 追加（WK 交叉残留）：-00 同 -0 合
+    # 法绑 net 0 空名丢弃零计数；整数形态
+    # 位数上限 32 位（32 位精确照绑、未知
+    # id 计一，33 位超限计畸形不绑防超长
+    # 数字 DoS）；重复+多余/空白跨账叠加
+    # （trace 重复一 + netclass 多余/冲突/
+    # 空白逐项，不合并抵销）。
+    board, _scan = _vw_parse(seg(
+        '(width 0.25) (layer "F.Cu") '
+        '(net -00 "")'))
+    assert board.traces == ()
+    assert board.trace_net_unknown_count == 0
+    board, _scan = _vw_parse(seg(
+        '(width 0.25) (layer "F.Cu") '
+        '(net 12345678901234567890123456789012 '
+        '"FOO")'))
+    assert [(t.net, t.net_number)
+            for t in board.traces] == [
+        ("FOO", 12345678901234567890123456789012)]
+    assert board.trace_net_unknown_count == 1
+    board, _scan = _vw_parse(seg(
+        '(width 0.25) (layer "F.Cu") '
+        '(net 123456789012345678901234567890123 '
+        '"FOO")'))
+    assert board.traces == ()
+    assert board.trace_net_unknown_count == 1
+    for net, trace_unk, netclass_unk in (
+            ('(net 1 "GND") (net 1 "GND" extra)',
+             1, 1),
+            ('(net 1 "GND") (net 1 " ")', 1, 1),
+            ('(net 1 " ") (net 1 "GND")', 1, 1),
+            ('(net 1 "GND") (net 1 "VCC" extra)',
+             1, 2)):
+        board, _scan = _vw_parse(seg(
+            '(width 0.25) (layer "F.Cu") ' + net))
+        assert [t.net for t in board.traces] \
+            == ["GND"]
+        assert board.trace_net_unknown_count \
+            == trace_unk
+        assert board.netclass_unknown_count \
+            == netclass_unk
+
+
+def test_wl_via_at_size_arbitration():
+    # Round WL：via at/size 声明仲裁。合成证
+    # 明改前只取首节点：畸形首节点阻断后续
+    # 合法整 via 消失、重复/多余/缺节点零
+    # 信号。现首合法胜逐项计 via_at/
+    # via_size_unknown_count，size 重复/多
+    # 余/第二值仍计 via_drill 账分账。
+    def via(body):
+        return _VW_HEAD + (
+            '(via ' + body
+            + ' (layers "F.Cu" "B.Cu") '
+            '(net 1 "GND")))')
+    # 合法（含零直径）零计数、scan 不虚构键。
+    board, scan = _vw_parse(via(
+        '(at 5 5) (size 0.8) (drill 0.4)'))
+    assert [(v.center.x, v.center.y,
+             v.diameter_mm) for v in board.vias] \
+        == [(5.0, 5.0, 0.8)]
+    assert board.via_at_unknown_count == 0
+    assert board.via_size_unknown_count == 0
+    assert "via_at_unknown_count" not in scan
+    assert "via_size_unknown_count" not in scan
+    board, _scan = _vw_parse(via(
+        '(at 5 5) (size 0) (drill 0)'))
+    assert [v.diameter_mm for v in board.vias] \
+        == [0.0]
+    assert board.via_size_unknown_count == 0
+    # at：畸形首节点不阻断后续合法；重复计
+    # 一首合法胜；角度+多余 token 逐个计；
+    # 缺分量逐槽计后合法照绑；缺节点计一
+    # 整条丢弃。
+    board, scan = _vw_parse(_VW_HEAD + (
+        '(via (at bogus 10) (at 5 5) (size 0.8) '
+        '(drill 0.4) (layers "F.Cu" "B.Cu") '
+        '(net 1 "GND"))'
+        '(via (at 1 1) (at 9 9) (size 0.8) '
+        '(drill 0.4) (layers "F.Cu" "B.Cu") '
+        '(net 1 "GND"))'
+        '(via (at 2 2 90 extra) (size 0.8) '
+        '(drill 0.4) (layers "F.Cu" "B.Cu") '
+        '(net 1 "GND"))'
+        '(via (at 3) (at 3 3) (size 0.8) '
+        '(drill 0.4) (layers "F.Cu" "B.Cu") '
+        '(net 1 "GND"))'
+        '(via (size 0.8) (drill 0.4) '
+        '(layers "F.Cu" "B.Cu") '
+        '(net 1 "GND")))'))
+    assert [(v.center.x, v.center.y)
+            for v in board.vias] == [
+        (5.0, 5.0), (1.0, 1.0), (2.0, 2.0),
+        (3.0, 3.0)]
+    # 畸形首一 + 重复一 + 角度/多余二 +
+    # 缺分量一 + 缺节点一。
+    assert board.via_at_unknown_count == 6
+    assert scan["via_at_unknown_count"] == 6
+    assert board.via_size_unknown_count == 0
+    # size：畸形/负值首节点不阻断后续合法
+    # （直径槽计 via_size，重复节点计
+    # via_drill 分账）；重复合法直径首胜只
+    # 计 via_drill；重复畸形直径计 via_size
+    # 一 + via_drill 一；空 size 后合法照
+    # 绑；缺节点计一整条丢弃。
+    board, scan = _vw_parse(_VW_HEAD + (
+        '(via (at 5 5) (size bogus) (size 0.8) '
+        '(drill 0.4) (layers "F.Cu" "B.Cu") '
+        '(net 1 "GND"))'
+        '(via (at 6 6) (size -0.8) (size 1.0) '
+        '(drill 0.4) (layers "F.Cu" "B.Cu") '
+        '(net 1 "GND"))'
+        '(via (at 7 7) (size 0.8) (size 1.2) '
+        '(drill 0.4) (layers "F.Cu" "B.Cu") '
+        '(net 1 "GND"))'
+        '(via (at 8 8) (size 0.8) (size bogus) '
+        '(drill 0.4) (layers "F.Cu" "B.Cu") '
+        '(net 1 "GND"))'
+        '(via (at 9 9) (size) (size 0.6) '
+        '(drill 0.3) (layers "F.Cu" "B.Cu") '
+        '(net 1 "GND"))'
+        '(via (at 10 10) (drill 0.4) '
+        '(layers "F.Cu" "B.Cu") '
+        '(net 1 "GND")))'))
+    assert [v.diameter_mm for v in board.vias] \
+        == [0.8, 1.0, 0.8, 0.8, 0.6]
+    # 畸形首一 + 负首一 + 重复畸形直径一 +
+    # 空 size 一 + 缺节点一。
+    assert board.via_size_unknown_count == 5
+    assert scan["via_size_unknown_count"] == 5
+    # 五个重复 size 节点各计 via_drill 一。
+    assert board.via_drill_unknown_count == 5
+    assert board.via_at_unknown_count == 0
+    # 整条因 net 空名丢弃时 at/size 偏差信
+    # 号仍在位（仲裁先于丢弃）。
+    board, _scan = _vw_parse(_VW_HEAD + (
+        '(via (at bogus 5) (at 5 5) (size bogus) '
+        '(size 0.8) (drill 0.4) '
+        '(layers "F.Cu" "B.Cu") (net 0 "")))'))
+    assert board.vias == ()
+    assert board.via_at_unknown_count == 1
+    assert board.via_size_unknown_count == 1
+    # WL 追加（Discovery DeepSeek 4.1 席残
+    # 留 fuzz pin）：_signed_mm/_size_mm 列
+    # 表 token 安全性——(at (bogus) 0)/
+    # (size (bogus) 2) 类畸形不崩、逐项计
+    # 数、后续合法照绑（helper 直测 + via/
+    # pad/segment/dimension 四处形态）。
+    from geotruth.kicad import _signed_mm, \
+        _size_mm
+    for bad in (["bogus"], [], [1], [[1]],
+                {}, None, True):
+        assert _signed_mm(bad) is None
+        assert _size_mm(bad) is None
+    board, _scan = _vw_parse(_VW_HEAD + (
+        '(via (at (bogus) 0) (at 5 5) '
+        '(size (bogus) 0.4) (size 0.8) '
+        '(drill 0.4) (layers "F.Cu" "B.Cu") '
+        '(net 1 "GND"))'
+        '(via (at (((((1))))) 0) (at 6 6) '
+        '(size ((0.8))) (size 0.8) '
+        '(drill 0.4) (layers "F.Cu" "B.Cu") '
+        '(net 1 "GND"))'
+        '(footprint "R" (layer "F.Cu") (at 0 0) '
+        '(pad "1" smd rect (at (bogus) 0) '
+        '(at 1 1) (size (bogus) 2) (size 1 1) '
+        '(layers "F.Cu") (net 1 "GND")))'
+        '(segment (start 0 10) (end 10 10) '
+        '(width (bogus)) (width 0.25) '
+        '(layer "F.Cu") (net 1 "GND"))'
+        '(dimension (type radial) '
+        '(layer "Edge.Cuts") '
+        '(pts (xy (bogus) 0) (xy 10 0)) '
+        '(leader_length (bogus)) '
+        '(height (x))))'))
+    assert [(v.center.x, v.diameter_mm)
+            for v in board.vias] == [
+        (5.0, 0.8), (6.0, 0.8)]
+    assert len(board.pads) == 1
+    assert len(board.traces) == 1
+    assert board.via_at_unknown_count == 2
+    assert board.via_size_unknown_count == 2
+    assert board.pad_at_unknown_count == 1
+    assert board.pad_size_unknown_count == 1
+    assert board.trace_width_unknown_count == 1
+    # dimension：pts 畸形点一 + 合法点不足
+    # 一 + leader_length 列表一 + height
+    # 列表一 + height 非专属一。
+    assert board.board_edge_unknown_count == 5
+
+
+def test_wl_board_edge_dimension_type_slots():
+    # Round WL：板框 dimension leader/
+    # center/radial 专属值槽随 type 必备性
+    # 披露。合成证明改前只核值槽形态：专属
+    # 槽缺失/错挂、pts 缺失或合法点不足整
+    # 段静默。现逐项计 board_edge_unknown
+    # 同账，aligned/orthogonal 口径不变，
+    # 非 Edge.Cuts 不计数。
+    def dim(inner, layer="Edge.Cuts"):
+        return _VW_HEAD + (
+            f'(dimension {inner} '
+            f'(layer "{layer}")))')
+
+    # 合法三形态零计数：radial 带
+    # leader_length 两点、leader 两点、
+    # center 一点；aligned 无 height 亦零
+    # （必备性不虚构）。
+    for inner in (
+            '(type radial) (pts (xy 0 0) '
+            '(xy 10 0)) (leader_length 2)',
+            '(type leader) (pts (xy 0 0) '
+            '(xy 10 0))',
+            '(type center) (pts (xy 0 0))',
+            '(type aligned) (pts (xy 0 0) '
+            '(xy 10 0))'):
+        board, scan = _vw_parse(dim(inner))
+        assert board.board_edge_dimension_count \
+            == 1
+        assert board.board_edge_unknown_count == 0
+        assert "board_edge_unknown_count" \
+            not in scan
+    # radial 缺 leader_length 计一；错挂
+    # height/orientation 逐个计。
+    board, _scan = _vw_parse(dim(
+        '(type radial) (pts (xy 0 0) (xy 10 0))'))
+    assert board.board_edge_unknown_count == 1
+    board, _scan = _vw_parse(dim(
+        '(type radial) (pts (xy 0 0) (xy 10 0)) '
+        '(leader_length 2) (height 1) '
+        '(orientation 90)'))
+    assert board.board_edge_unknown_count == 2
+    # leader/center 错挂线性/radial 专属槽
+    # 逐个计。
+    board, _scan = _vw_parse(dim(
+        '(type leader) (pts (xy 0 0) (xy 10 0)) '
+        '(height 2) (leader_length 1)'))
+    assert board.board_edge_unknown_count == 2
+    board, scan = _vw_parse(dim(
+        '(type center) (pts (xy 0 0)) '
+        '(height 2) (orientation 90) '
+        '(leader_length 1)'))
+    assert board.board_edge_unknown_count == 3
+    assert scan["board_edge_unknown_count"] == 3
+    # pts 缺失三类各计一（radial 另缺
+    # leader_length 一）；合法点不足计一
+    # （leader/radial 一点）；空 pts 已计一
+    # 不叠加。
+    board, _scan = _vw_parse(dim('(type leader)'))
+    assert board.board_edge_unknown_count == 1
+    board, _scan = _vw_parse(dim('(type center)'))
+    assert board.board_edge_unknown_count == 1
+    board, _scan = _vw_parse(dim('(type radial)'))
+    assert board.board_edge_unknown_count == 2
+    board, _scan = _vw_parse(dim(
+        '(type leader) (pts (xy 0 0))'))
+    assert board.board_edge_unknown_count == 1
+    board, _scan = _vw_parse(dim(
+        '(type radial) (pts (xy 0 0)) '
+        '(leader_length 2)'))
+    assert board.board_edge_unknown_count == 1
+    board, _scan = _vw_parse(dim(
+        '(type center) (pts)'))
+    assert board.board_edge_unknown_count == 1
+    # 首合法 type 定专属集：畸形首 type 后
+    # radial 照核；无合法 type 不猜（只计
+    # type 畸形一）。
+    board, _scan = _vw_parse(dim(
+        '(type bogus) (type radial) '
+        '(pts (xy 0 0) (xy 10 0))'))
+    assert board.board_edge_unknown_count == 3
+    board, _scan = _vw_parse(dim(
+        '(type bogus) (pts (xy 0 0))'))
+    assert board.board_edge_unknown_count == 1
+    # 非 Edge.Cuts dimension 专属槽偏差不
+    # 计数、条数不计。
+    board, _scan = _vw_parse(dim(
+        '(type radial)', layer="F.SilkS"))
+    assert board.board_edge_dimension_count == 0
+    assert board.board_edge_unknown_count == 0
 
 
 if __name__ == "__main__":
