@@ -2870,6 +2870,23 @@ def parse_gerber(text: str, path: str,
     boundary_close_instances = 0
     crossing_draw_operation_indices: set[int] = set()
     crossing_drawn_segment_indices: set[int] = set()
+    # 跨 SR 边界 pad/via stroke（Round TY）：跨界
+    # draw 段 TX 已不展开，但 stroke 被边界 flush
+    # 切分后块内部分端点/via 点此前仍展开成幻影
+    # 实例（可假绿匹配源焊盘/过孔）。跨入 stroke
+    # 标记其 pad_strokes/via_points 下标闭块过滤；
+    # 块内 stroke 跨出（闭块后 D01 续画）时撤回
+    # 其已展开端点/via 点。基础点照常入账，未展
+    # 开缺口由 step_repeat_unexpanded_draws 披露。
+    crossing_stroke_pending = False
+    crossing_pad_stroke_indices: set[int] = set()
+    crossing_via_point_indices: set[int] = set()
+    pending_stroke_retraction: dict | None = None
+    # D02 子段（Round TY）：current_points 批次内以
+    # D02 分隔子 stroke；跨界只牵连所在子段，完整
+    # 子段 via 点照常展开、闭块候选只取末子段。
+    substroke_start = 0
+    crossing_substroke_ranges: list[tuple[int, int]] = []
     # 跨 SR 边界 dark region 标记（Round NR）：SR 开块时已有
     # 未收尾 region（G36 在块外）置 pending，该 region 收尾
     # 入列时记其下标为跨边界、不得展开（环集含块外点）；
@@ -2954,8 +2971,14 @@ def parse_gerber(text: str, path: str,
     def flush_stroke() -> None:
         nonlocal current_points, current_aperture
         nonlocal current_point_region_ids
+        nonlocal crossing_stroke_pending
+        nonlocal substroke_start, crossing_substroke_ranges
         if current_points:
             if current_section == "pad":
+                if crossing_stroke_pending \
+                        or crossing_substroke_ranges:
+                    crossing_pad_stroke_indices.add(
+                        len(pad_strokes))
                 pad_strokes.append(
                     _Stroke(
                         tuple(coordinate for point in current_points for coordinate in point),
@@ -2968,9 +2991,20 @@ def parse_gerber(text: str, path: str,
                     )
                 )
             elif current_section == "via":
+                ranges = list(crossing_substroke_ranges)
+                if crossing_stroke_pending:
+                    ranges.append(
+                        (substroke_start, len(current_points)))
+                for start, end in ranges:
+                    crossing_via_point_indices.update(
+                        range(len(via_points) + start,
+                              len(via_points) + end))
                 via_points.extend(current_points)
                 via_point_region_ids.extend(
                     current_point_region_ids)
+        crossing_stroke_pending = False
+        substroke_start = 0
+        crossing_substroke_ranges = []
         current_points = []
         current_point_region_ids = []
         current_aperture = None
@@ -2985,7 +3019,11 @@ def parse_gerber(text: str, path: str,
         saved_aperture = current_aperture
         flush_stroke()
         current_aperture = saved_aperture
-        boundary_point = previous
+        # 连续边界（闭块紧接开块，Round TY）：previous
+        # 已重置时保留上一边界点，跨两界的续画仍按
+        # 跨界 draw/stroke 判，不当块内新起点展开。
+        if previous is not None:
+            boundary_point = previous
         previous = None
         drawn_previous = None
         step_repeat_track_continuation_watch = True
@@ -3762,6 +3800,9 @@ def parse_gerber(text: str, path: str,
                 else:
                     # 极性切换是图元边界：先收尾当前 stroke，clear 图元
                     # 不与前后 dark 图元合并成同一 stroke。
+                    # 块内 stroke 至此完整收尾（Round
+                    # TY），展开不再待撤回。
+                    pending_stroke_retraction = None
                     flush_stroke()
                     previous = None
                     drawn_previous = None
@@ -3780,6 +3821,15 @@ def parse_gerber(text: str, path: str,
                 # 其余计 malformed、块内图元保持基础集、走线抑制
                 # 保留。孤立的结束标记同样计 malformed（不猜它
                 # 对应哪个块），但从不抑制走线 MISSING，口径不变。
+                # 闭块时未收尾 stroke 候选（Round TY）：
+                # 展开后若块外 D01 续画则撤回其实例。
+                candidate_section = (
+                    current_section if current_points else None)
+                candidate_points = tuple(
+                    current_points[substroke_start:])
+                candidate_region_ids = tuple(
+                    current_point_region_ids[substroke_start:])
+                candidate_start_index = substroke_start
                 flush_at_step_repeat_boundary()
                 if step_repeat_open:
                     (
@@ -3875,20 +3925,29 @@ def parse_gerber(text: str, path: str,
                         base_endpoints = GerberLayer._stroke_endpoints(
                             [
                                 stroke
-                                for stroke
-                                in pad_strokes[stroke_start:]
+                                for index, stroke in enumerate(
+                                    pad_strokes[stroke_start:],
+                                    start=stroke_start)
                                 if not crossing_region_ids.intersection(
                                     stroke.region_ids)
+                                and index not in
+                                crossing_pad_stroke_indices
                             ]
                         )
                         base_via_points = [
                             point
-                            for point, region_id in zip(
-                                via_points[via_start:],
-                                via_point_region_ids[via_start:],
-                            )
+                            for index, (point, region_id) in
+                            enumerate(
+                                zip(
+                                    via_points[via_start:],
+                                    via_point_region_ids[
+                                        via_start:],
+                                ),
+                                start=via_start)
                             if region_id
                             not in crossing_region_ids
+                            and index not in
+                            crossing_via_point_indices
                         ]
                         base_drawn = [
                             seg
@@ -3945,6 +4004,7 @@ def parse_gerber(text: str, path: str,
                             + len(base_flash_operations)
                             + len(base_draw_operations)
                         )
+                        via_len_before_expansion = len(via_points)
                         if base_objects and (
                             instances
                             > _STEP_REPEAT_EXPANSION_MAX_INSTANCES
@@ -4160,6 +4220,94 @@ def parse_gerber(text: str, path: str,
                                         and math.isfinite(
                                             end[1] + offset_y)
                                     )
+                            if instances > 1 and candidate_points:
+                                # 待撤回登记（Round TY）：闭
+                                # 块时未收尾的块内 pad/via
+                                # stroke 已随块展开；块外首
+                                # 操作若 D01 续画，撤回其幻
+                                # 影实例（record_point 处）。
+                                # 跨入/跨 region/outline 者
+                                # 本未展开，不登记。
+                                cand_endpoints: list[Point] = []
+                                cand_via: list[Point] = []
+                                if candidate_section == "pad" \
+                                        and pad_strokes:
+                                    cand_stroke = pad_strokes[-1]
+                                    if (len(pad_strokes) - 1
+                                            >= stroke_start
+                                            and len(pad_strokes) - 1
+                                            not in
+                                            crossing_pad_stroke_indices
+                                            and not
+                                            crossing_region_ids
+                                            .intersection(
+                                                cand_stroke
+                                                .region_ids)):
+                                        # 只撤末子段端点：
+                                        # 批次首端点属完整
+                                        # 前子段时展开保留。
+                                        endpoint_indices = (
+                                            [0] if cand_stroke.n == 1
+                                            else [0,
+                                                  cand_stroke.n - 1])
+                                        cand_endpoints = [
+                                            cand_stroke.point(i)
+                                            for i in endpoint_indices
+                                            if i >=
+                                            candidate_start_index
+                                            and not GerberLayer
+                                            ._is_outline_stroke(
+                                                cand_stroke)]
+                                elif candidate_section == "via":
+                                    cand_start = (
+                                        via_len_before_expansion
+                                        - len(candidate_points))
+                                    cand_via = [
+                                        point
+                                        for offset, (
+                                            point, region_id)
+                                        in enumerate(zip(
+                                            candidate_points,
+                                            candidate_region_ids))
+                                        if region_id not in
+                                        crossing_region_ids
+                                        and cand_start + offset
+                                        not in
+                                        crossing_via_point_indices
+                                    ]
+                                offsets = [
+                                    (rx * step_i, ry * step_j)
+                                    for rx in range(repeats_x)
+                                    for ry in range(repeats_y)
+                                    if rx or ry]
+                                expanded_cand_endpoints = [
+                                    (point[0] + ox,
+                                     point[1] + oy)
+                                    for point in cand_endpoints
+                                    for ox, oy in offsets
+                                    if math.isfinite(
+                                        point[0] + ox)
+                                    and math.isfinite(
+                                        point[1] + oy)]
+                                expanded_cand_via = [
+                                    (point[0] + ox,
+                                     point[1] + oy)
+                                    for point in cand_via
+                                    for ox, oy in offsets
+                                    if math.isfinite(
+                                        point[0] + ox)
+                                    and math.isfinite(
+                                        point[1] + oy)]
+                                if expanded_cand_endpoints \
+                                        or expanded_cand_via:
+                                    pending_stroke_retraction = {
+                                        "endpoints":
+                                            expanded_cand_endpoints,
+                                        "via_points":
+                                            expanded_cand_via,
+                                        "via_floor":
+                                            via_len_before_expansion,
+                                    }
                             if instances > 1:
                                 # 未展开披露（Round NR）：跨边界
                                 # region 与 clear 图元在已展开块
@@ -4365,6 +4513,7 @@ def parse_gerber(text: str, path: str,
                 # TX）：边界点属旧区段，不跨区段连段。
                 boundary_point = None
                 boundary_close_instances = 0
+                pending_stroke_retraction = None
                 flush_stroke()
                 if current_section == "pad":
                     has_pad_section = True
@@ -4557,6 +4706,10 @@ def parse_gerber(text: str, path: str,
             nonlocal malformed_region_command_count
             nonlocal boundary_point, boundary_close_instances
             nonlocal step_repeat_unexpanded_draw_count
+            nonlocal crossing_stroke_pending
+            nonlocal pending_stroke_retraction
+            nonlocal step_repeat_expanded_via_point_count
+            nonlocal substroke_start, crossing_substroke_ranges
             recorded_points.append(point)
             # 跨 SR 边界 draw（Round TX）：边界后首个
             # 操作是 D01/modal 且块内无起点时，段起点
@@ -4577,6 +4730,38 @@ def parse_gerber(text: str, path: str,
                     crossing_draw = True
                     if boundary_close_instances > 1:
                         step_repeat_unexpanded_draw_count += 1
+                    if current_section in ("pad", "via"):
+                        # 跨界 stroke 本体标记（Round
+                        # TY）：flush 时记下标，闭块展
+                        # 开过滤其端点/via 点。
+                        crossing_stroke_pending = True
+                    if pending_stroke_retraction is not None:
+                        # 块内 stroke 跨出续画（Round
+                        # TY）：撤回闭块时已展开的该
+                        # stroke 端点/via 点幻影实例；
+                        # 基础点与未展开计数不变。
+                        for value in pending_stroke_retraction[
+                                "endpoints"]:
+                            if value in \
+                                    step_repeat_expanded_endpoints:
+                                step_repeat_expanded_endpoints.remove(
+                                    value)
+                        via_floor = pending_stroke_retraction[
+                            "via_floor"]
+                        for value in pending_stroke_retraction[
+                                "via_points"]:
+                            for index in range(
+                                    len(via_points) - 1,
+                                    via_floor - 1, -1):
+                                if via_points[index] == value:
+                                    del via_points[index]
+                                    step_repeat_expanded_via_point_count -= 1
+                                    break
+                        pending_stroke_retraction = None
+                else:
+                    # 边界后首操作非续画：块内 stroke
+                    # 已完整收尾，展开站得住。
+                    pending_stroke_retraction = None
                 boundary_point = None
                 boundary_close_instances = 0
             if operation == 3 and in_region:
@@ -4749,6 +4934,14 @@ def parse_gerber(text: str, path: str,
                     crossing_drawn_segment_indices.add(
                         len(drawn_track_segments) - 1)
             previous = point
+            if operation == 2:
+                # D02 开新子段（Round TY）：前子段跨界
+                # 范围定版，新子段完整性独立判。
+                if crossing_stroke_pending:
+                    crossing_substroke_ranges.append(
+                        (substroke_start, len(current_points)))
+                    crossing_stroke_pending = False
+                substroke_start = len(current_points)
             current_points.append(point)
             current_point_region_ids.append(
                 current_region_id
