@@ -1703,7 +1703,7 @@ def _load_schematic(path: str | Path,
     raw_pins: list[tuple[str, str, float, float, dict]] = []
     segments: list[tuple[tuple[float, float], tuple[float, float]]] = []
 
-    for rec in iter_records(path):
+    for rec in iter_records(path, stats):
         body = rec.body
         if rec.type == "DOCHEAD":
             current_doc_uuid = _doc_uuid(body.get("uuid"), stats)
@@ -1944,7 +1944,7 @@ def _load_pcb_components(path: str | Path,
     pad_defs: dict[str, dict] = {}
     pad_links: dict[str, tuple[str, str, str]] = {}
 
-    for rec in iter_records(path):
+    for rec in iter_records(path, stats):
         body = rec.body
         if rec.type == "DOCHEAD":
             # PCB 加载器不消费 uuid（无分桶/join，Round PZ
