@@ -352,14 +352,24 @@ def _pour_containment_margin(element, pour) -> float | None:
             # 时铜环连通、取样全同侧，口径不变；
             # 舌形自外伸入时环带大部在铜外仍返
             # None 维持 HARD）。
-            inside = sum(
-                1 for step in range(72)
-                if _point_in_polygon_region(
-                    (center[0] + mid * math.cos(
+            # 边界取样点计半（Round UJ）：恰半环在
+            # 铜内时边界点按全内计使对齐形态
+            # 37/72 判包住、旋转 2.5° 同几何
+            # 36/72 判未包住，margin 随旋转跳变。
+            # 边界点计 0.5 后恰半环恒 36 不过半，
+            # 过半/未过半两形态旋转一致。
+            inside = 0.0
+            for step in range(72):
+                sample = (
+                    center[0] + mid * math.cos(
                         step * math.pi / 36.0),
-                     center[1] + mid * math.sin(
-                         step * math.pi / 36.0)),
-                    pour.points, holes))
+                    center[1] + mid * math.sin(
+                        step * math.pi / 36.0))
+                if boundary_distance(sample) <= _TOUCH_EPS:
+                    inside += 0.5
+                elif _point_in_polygon_region(
+                        sample, pour.points, holes):
+                    inside += 1.0
             if inside > 36:
                 return clearance
             return None
