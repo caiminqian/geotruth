@@ -8611,8 +8611,10 @@ def test_sr_drill_mid_tail_tool_order_and_pure_chain():
          [(1.0, 1.0, 0.5), (2.0, 2.0, 0.9)]),
         (base + "T2C1.1E 2\nX1Y1\nT2\nX2Y2\n",
          [(1.0, 1.0, 0.5), (2.0, 2.0, 1.1)]),
+        # SU 语义更新：直径紧跟 E+空白+符号畸形
+        # 指数续段当前工具同降级 None（见 SU pin）。
         (base + "T2C1.1E -2\nX1Y1\nT2\nX2Y2\n",
-         [(1.0, 1.0, 0.5), (2.0, 2.0, None)]),
+         [(1.0, 1.0, None), (2.0, 2.0, None)]),
     ):
         parsed = _parse_drill_text(text, "sr.drl")
         assert [(p.x, p.y, p.diameter) for p in parsed] \
@@ -9010,6 +9012,32 @@ def test_su_drill_slot_multi_e_chain_and_pure_chain():
          [(1.0, 1.0, None), (2.0, 2.0, None)]),
         (base + "T2E 1e2C1.1\nX1Y1\nT2\nX2Y2\n",
          [(1.0, 1.0, 0.5), (2.0, 2.0, 1.1)]),
+        # 追加（ST 交叉验证两窄残留）：axis_seg
+        # 空指数 X3e/X3e+ 此前指数 \d* 认轴段、槽
+        # token 值 float 失败整组丢基点，与无轴段
+        # 口径不一致；现指数 \d+，空指数落单轴段
+        # 救援、余段畸形尾降级，基点不丢。G085
+        # 前导零此前外层 G85(?!\d) 不认槽、内层
+        # int 判定认第二槽不一致；现统一
+        # G0*85(?!\d) 槽分隔（G850/G0850 非槽）。
+        (base + "X10Y10R2X5Y0T2G85X3eY3\nX20Y20\n",
+         [(10.0, 10.0, 0.5), (3.0, 10.0, 0.5),
+          (15.0, 10.0, 0.5), (8.0, 10.0, 0.5),
+          (20.0, 10.0, 0.5), (13.0, 10.0, 0.5),
+          (20.0, 20.0, None)]),
+        (base + "X10Y10R2X5Y0T2G85X3e+Y3\nX20Y20\n",
+         [(10.0, 10.0, 0.5), (3.0, 10.0, 0.5),
+          (15.0, 10.0, 0.5), (8.0, 10.0, 0.5),
+          (20.0, 10.0, 0.5), (13.0, 10.0, 0.5),
+          (20.0, 20.0, None)]),
+        (base + "X10Y10G085X3Y3\nX20Y20\n",
+         slot_1 + [(20.0, 20.0, 0.5)]),
+        (base + "X10Y10R2X5Y0T2G085X3Y3\nX20Y20\n",
+         slot_r + [(20.0, 20.0, 0.9)]),
+        (base + "X10Y10G85X3Y3T2G91G085X4Y4\nX1Y1\n",
+         slot_1 + [(1.0, 1.0, 0.9)]),
+        (base + "X10Y10G850X3Y3\nX20Y20\n",
+         [(10.0, 10.0, 0.5), (20.0, 20.0, 0.5)]),
     ):
         parsed = _parse_drill_text(text, "su.drl")
         assert [(p.x, p.y, p.diameter) for p in parsed] \
