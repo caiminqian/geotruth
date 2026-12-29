@@ -3427,7 +3427,18 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
                     # hide，适用于板框标注与
                     # footprint property
                     # effects。只入披露账、非
-                    # finding。
+                    # finding。纯数值形态口径
+                    # （XW，XV 交叉残留）：
+                    # _signed_mm 按 Python float
+                    # 有限有界形态判——指数
+                    # 1e3、正负号 +1、小数 .5、
+                    # 下划线 1_000、全角数字
+                    # １２３ 均纯数值计一；
+                    # inf/nan/1e999 非有限不入
+                    # 数值账、按可打印名合法零
+                    # 计。any 内两析取显式括号
+                    # （XW），不靠 and/or 优先
+                    # 级默会。
                     if not sub_vals or not isinstance(
                             sub_vals[0], str) \
                             or not sub_vals[0].strip():
@@ -3439,13 +3450,13 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
                             or "/" in sub_vals[0] \
                             or "\\" in sub_vals[0] \
                             or any(
-                                char.isspace()
-                                and char != " "
-                                or not char.isspace()
-                                and unicodedata
-                                .category(char) in (
-                                    "Cc", "Cf",
-                                    "Co", "Cn")
+                                (char.isspace()
+                                 and char != " ")
+                                or (not char.isspace()
+                                    and unicodedata
+                                    .category(char)
+                                    in ("Cc", "Cf",
+                                        "Co", "Cn"))
                                 for char
                                 in sub_vals[0]):
                         unknown += 1
@@ -3699,6 +3710,36 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
                     # 紧（引号形态解析后不可
                     # 分）。缺槽/列表/多余/重复
                     # 既有口径不变。
+                    unknown += 1
+                elif inner_name in (
+                        "prefix", "suffix") and any(
+                        (char.isspace()
+                         and char != " ")
+                        or (not char.isspace()
+                            and unicodedata.category(
+                                char) in (
+                                    "Cc", "Cf",
+                                    "Co", "Cn"))
+                        for char in vals[0]):
+                    # format prefix/suffix 文本
+                    # 值域（Round XW）：此前两
+                    # 槽只认单字符串，制表/换行
+                    # 等非普通空格空白、零宽/
+                    # 私有区/未分配码点/控制字
+                    # 符与合法标注文本同零计数
+                    # 静默，尺寸标注文本不可见
+                    # 偏差无从归因。现值域外计
+                    # 一入同账（单槽一计、多缺
+                    # 陷不叠加，两槽各自判）：
+                    # 非普通空格空白或非空白
+                    # Cc/Cf/Co/Cn 字符任一在场
+                    # 计一；空串（KiCad 恒写形
+                    # 态）、普通空格含首尾分隔
+                    # 空格（" mm"/"2x "）、可打
+                    # 印非 ASCII（Ø/±/中文）、
+                    # 纯数值与斜杠文本合法不收
+                    # 紧。只入披露账、非
+                    # finding。
                     unknown += 1
             elif inner_name in yes_no_slots:
                 if not vals or str(vals[0]) not in (
@@ -5877,7 +5918,24 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
             # 非变量/编码形态（100%.step）
             # 合法不计，${NAME} 合法形态不
             # 变。与既有各账逐项叠加。只入
-            # 披露账、非 finding。
+            # 披露账、非 finding。变量名
+            # Unicode/ASCII 口径明示（XW，
+            # XV 交叉残留）：名首为 Unicode
+            # 字母或下划线、续为 Unicode
+            # 词字符或连字符——%中文%、
+            # %café%、%_FOO% 同计一，非
+            # ASCII-only（Windows 环境变量
+            # 名本可 Unicode，KiCad ${}
+            # 展开仍只认 ASCII 名、两账不
+            # 混）；数字/连字符起、名内点/
+            # 空格非变量形态零计
+            # （%-FOO%/%FOO.BAR%/
+            # %FOO BAR%），数字起
+            # %1FOO% 只由 %1F 编码账计
+            # 一、%9% 两账皆不入零计。边
+            # 界形态：a%FOO%b.step 段内闭
+            # 合照计一，%FOO%%/a.step 闭
+            # 合后余 % 非空名形态只共一。
             env_spans = []
             index = 0
             while index < len(path):
@@ -6351,6 +6409,41 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
             # 入披露账、非 finding。
             for segment in segments:
                 if segment.endswith(" "):
+                    unknown += 1
+            # model 路径 8.3 短文件名波浪号
+            # 形态（Round XW）：此前
+            # MODEL~1.step、PROGRA~1/a.step、
+            # LONGDI~1/LONGFI~1.STE 等
+            # Windows 8.3 短文件名别名形态与
+            # 字面长文件名同零计数静默——短
+            # 名别名由文件系统按目录内容生
+            # 成、跨机/跨目录不稳定，模型文
+            # 件声明不可移植、偏差无从归
+            # 因。现逐段计一入同账：段主干
+            # （首点前）为一至六个非空白/
+            # 非波浪号字符 + ~ + 非零起数字
+            # 且主干总长不超八字符形态
+            # （ABCDE~12 同认、ABCDEF~12
+            # 主干九字不认），目录段与尾段
+            # 同口径；扩展名不设限（别名主
+            # 干挂 .step 长扩展名照计，披露
+            # 口径宽于严格 8.3 写出形态，
+            # 字面文件恰名 MODEL~1.step 亦
+            # 只计披露）。波浪号非别名形态
+            # 合法不收紧：backup~.step、
+            # ~model.step、model~draft.step、
+            # longfilename~1.step（主干超
+            # 八）、a~1b.step、MODEL~0.step
+            # （别名编号非零起）。与扩展名/
+            # 保留名/目录账逐项叠加不合并
+            # （LONGDI~1/LONGFI~1.STE 别名
+            # 二与扩展名一共三）。只入披露
+            # 账、非 finding。
+            for segment in segments:
+                stem = segment.split(".")[0]
+                if len(stem) <= 8 and re.fullmatch(
+                        r"[^./\\~\s]{1,6}~[1-9]\d*",
+                        stem):
                     unknown += 1
             unknown += max(
                 0, path.count(":")
