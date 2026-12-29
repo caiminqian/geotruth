@@ -120,6 +120,10 @@ _MODEL_RESERVED_SEGMENTS = (
 _MODEL_SUPERSCRIPT_DIGITS = {
     "\u00b9": "1", "\u00b2": "2", "\u00b3": "3"}
 
+# model 路径 Windows 非法字符集（Round XS）：Win32 文件名
+# 禁用 <>:"|?*；冒号另有协议/盘符账分账，不入此集。
+_MODEL_ILLEGAL_CHARS = '<>"|?*'
+
 
 def _size_mm(value: object) -> float | None:
     """尺寸只认有限、非负、界内数；畸形返回 None。
@@ -3491,9 +3495,27 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
         # 一入同账（空 effects 已计一不
         # 叠加、重复 effects 逐个判）；
         # 本函数为标注/property effects
-        # 共享口径，justify/hide 可选不
-        # 虚构。只入披露账、非 finding。
+        # 共享口径，hide 可选不虚构。只
+        # 入披露账、非 finding。
         if not seen.get("font"):
+            unknown += 1
+        # effects justify 必备性（Round
+        # XS）：XM/XR 只扩 font 及其内
+        # 槽，effects 只挂 font（或
+        # font+hide）缺 justify 与全形
+        # 态同零计数静默，对齐声明缺失
+        # 无从归因。现非空 effects 缺
+        # justify 计一入同账（空
+        # effects 已计一不叠加、畸形
+        # justify 在场只计值槽畸形不叠
+        # 加缺失、重复 effects 逐个
+        # 判）；hide 可选不虚构。写出条
+        # 件明示：KiCad justify 为可选
+        # 节点、默认居中时可省略（同
+        # render_cache 先例），本账披露
+        # 口径宽于写出条件、缺失照计
+        # 一。只入披露账、非 finding。
+        if not seen.get("justify"):
             unknown += 1
         return unknown
 
@@ -5933,12 +5955,13 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
             # 混合分隔 http:\/、http:/\ 同
             # 只计协议一（权威分隔双分隔符
             # 不另计空段，单分隔无空段）。
-            # 查询串/片段分账：a.step?dl=1
-            # 与 a.step#frag 无协议时只由扩
-            # 展名账计一（查询串污染扩展
-            # 名），http://h/a.step?dl=1 协
-            # 议一与扩展名一叠加共二，不另
-            # 设查询串账。
+            # 查询串/片段分账：a.step#frag
+            # 无协议时只由扩展名账计一（片
+            # 段污染扩展名）；a.step?dl=1
+            # 另有 ? 入 XS 非法字符账、与
+            # 扩展名账叠加共二，
+            # http://h/a.step?dl=1 协议/
+            # 扩展名/? 三账共三。
             scheme = re.match(
                 r"([A-Za-z][A-Za-z0-9+.-]*):",
                 path)
@@ -6015,8 +6038,9 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
             # （Round XR）：此前超长段
             # （单段 UTF-8 字节数 >255，
             # ext4/NTFS 单分量上限）与超长
-            # 总路径（字面长度 >259，
-            # Win32 MAX_PATH 260 含终止符）
+            # 总路径（UTF-16 码元数 >259，
+            # Win32 MAX_PATH 260 含终止符，
+            # XS 交叉残留由码点改码元）
             # 与合法相对路径同零计数静
             # 默，模型文件声明在常见文件系
             # 统上不可落盘/打开、偏差无从
@@ -6026,16 +6050,55 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
             # 超限计一入同账，逐项叠加不
             # 合并（超长尾段通常段账与总
             # 账共二）；界内（含 255 字节
-            # 段、259 字总长）合法不收
+            # 段、259 码元总长）合法不收
             # 紧。变量占位按字面长度计（展
             # 开长度不可知，只入披露账）。
-            # 只入披露账、非 finding。
+            # 总长码元口径（XS，XR 交叉残
+            # 留）：Win32 MAX_PATH 按
+            # UTF-16 码元计，星平面字符
+            # （emoji 等）一字占二码元，
+            # 码点计会漏报临界超限；现按
+            # utf-16-le 字节数/2 计。只入
+            # 披露账、非 finding。
             for segment in segments:
                 if len(segment.encode(
                         "utf-8")) > 255:
                     unknown += 1
-            if len(path) > 259:
+            if len(path.encode(
+                    "utf-16-le")) // 2 > 259:
                 unknown += 1
+            # model 路径 Windows 非法字符
+            # 形态（Round XS）：此前
+            # a<b>.step/a|b.step/a*b.step/
+            # a?b.step/含引号与 dir/a:b.step
+            # 中段冒号与合法相对路径同零计
+            # 数静默——Win32 文件名禁用
+            # <>:"|?*（冒号另作盘符/ADS 分
+            # 隔），模型文件声明在 Windows
+            # 上不可落盘/打开、偏差无从归
+            # 因。现逐字计一入同账：
+            # <>"|?* 每字计一；冒号扣除已
+            # 由协议/盘符账计一的首冒号后
+            # 逐个计（dir:name/a.step 与
+            # C:/a.step 仍共一，a:b:c.step
+            # 盘符一与余冒号一共二、
+            # dir/a:b.step 计一，
+            # /a:b.step 绝对一与冒号一叠
+            # 加）；? 查询串与扩展名账逐项
+            # 叠加（a.step?dl=1 共二）。与
+            # 既有各账逐项叠加不合并。只入
+            # 披露账、非 finding。
+            unknown += sum(
+                1 for char in path
+                if char in _MODEL_ILLEGAL_CHARS)
+            colon_accounted = 1 if (
+                (scheme is not None
+                 and len(scheme.group(1)) > 1)
+                or re.match(r"[A-Za-z]:",
+                            path)) else 0
+            unknown += max(
+                0, path.count(":")
+                - colon_accounted)
         seen = {}
         for item in vals[1:]:
             if not isinstance(item, list) \
