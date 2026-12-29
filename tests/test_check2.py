@@ -2339,7 +2339,9 @@ def test_malformed_check2_doc_uuid_counted_not_guessed():
         ]
         stats = {}
         comp = _load_schematic(_write_tmp(lines, ".esch2"), stats)[0]
-        assert set(stats) <= {key}, stats
+        # Round TQ：Symbol 回退计数可与畸形键同现。
+        assert set(stats) <= {key, "symbol_template_fallbacks",
+                              "symbol_model_fallbacks"}, stats
         return comp.model, stats.get(key, 0)
 
     # 合法字符串沿 _as_text strip 后分桶；join 侧不 strip
@@ -2454,6 +2456,10 @@ def test_malformed_check2_doc_uuid_counted_not_guessed():
         result.pop("schematic")
         result.pop("pcb")
         result["coverage"].pop(key, None)
+        # Round TQ：Symbol 回退计数随变异形态而异，
+        # 归一化一并剔除（计数本身另有 pin）。
+        result["coverage"].pop("symbol_template_fallbacks", None)
+        result["coverage"].pop("symbol_model_fallbacks", None)
         return result
 
     sch_out, sch_hits = mutate(SCHEMATIC, 123)
@@ -3570,6 +3576,10 @@ def test_malformed_check2_symbol_lookup_counted_not_guessed():
         result.pop("schematic")
         result.pop("pcb")
         result["coverage"].pop(key, None)
+        # Round TQ：Symbol 回退计数随变异形态而异，
+        # 归一化一并剔除（计数本身另有 pin）。
+        result["coverage"].pop("symbol_template_fallbacks", None)
+        result["coverage"].pop("symbol_model_fallbacks", None)
         return result
 
     dirty_lines, hits = mutate(123)
@@ -6569,6 +6579,44 @@ def test_tp_net_propagation_chain_port_and_casefold():
         assert pin_net(lines) == [expected], extra
 
 
+def test_tq_symbol_fallback_and_undesignated_conflict_disclosed():
+    # Round TQ（TO 交叉残留）：Symbol 选定无匹配回退
+    # 全部模板/型号计数披露；无位号型号冲突任选
+    # 独立计数，不再静默。
+    def rec(kind, rid, body):
+        return _join({"type": kind, "id": rid}, body)
+
+    def symbol_doc(uuid, model):
+        return [
+            rec("DOCHEAD", uuid, {"uuid": uuid}),
+            rec("ATTR", "m", {"parentId": "root", "key": "Symbol",
+                              "partId": "P.1", "value": model}),
+            rec("PIN", "e1", {"partId": "P.1", "x": 0, "y": 0}),
+            rec("ATTR", "n", {"parentId": "e1", "partId": "P.1",
+                              "key": "Pin Number", "value": "1"}),
+        ]
+
+    lines = symbol_doc("symA", "ModelA") + symbol_doc("symB", "ModelB")
+    lines += [
+        rec("DOCHEAD", "page1", {"uuid": "page1"}),
+        # 选定不存在的符号：回退全部模板（冲突不并集）
+        # 与全部型号（冲突），两回退计数。
+        rec("COMPONENT", "c1", {"partId": "P.1", "x": 0, "y": 0}),
+        rec("ATTR", "d1", {"parentId": "c1", "key": "Designator",
+                           "value": "U1"}),
+        rec("ATTR", "s1", {"parentId": "c1", "key": "Symbol",
+                           "value": "symMissing"}),
+        # 无位号：型号冲突任选计数。
+        rec("COMPONENT", "c2", {"partId": "P.1", "x": 0, "y": 0}),
+    ]
+    stats = {}
+    components = _load_schematic(_write_tmp(lines, ".esch2"), stats)
+    assert stats["symbol_template_fallbacks"] == 1, stats
+    assert stats["symbol_model_fallbacks"] == 1, stats
+    assert stats["symbol_model_conflicts_undesignated"] == 1, stats
+    assert [pin.number for pin in components[0].pins] == ["1"]
+
+
 if __name__ == "__main__":
     test_baseline_is_handoff_clean()
     test_duplicate_designator_is_reported_not_silently_skipped()
@@ -6628,4 +6676,5 @@ if __name__ == "__main__":
     test_tm_symmetric_multiset_collapse_case_and_role_conflict()
     test_to_hierarchy_multi_document_scope_isolation()
     test_tp_net_propagation_chain_port_and_casefold()
-    print("58 check2 tests passed")
+    test_tq_symbol_fallback_and_undesignated_conflict_disclosed()
+    print("59 check2 tests passed")
