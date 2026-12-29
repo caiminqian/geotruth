@@ -25,8 +25,12 @@ KiCad 的原生渲染语义会再加一次足迹原点，得到 63.81 mm（板�
   ``drill`` 仅记录，按 check3 既有保守口径不从外轮廓挖洞。
 - ``segment``：直线段，含宽度；``net`` 缺失或 net 0 时跳过。
 - ``via``：圆形过孔（本批语料没有；解析能力保留供别处复用）。
-- ``zone`` / ``gr_rect`` / ``gr_line`` / ``gr_text`` / ``fp_line`` / ``fp_text``：
-  不以网络名直接成为异网短路判定对象，本模块不做铜皮填充/多边形外框还原。
+- ``zone``（Round TP）：``filled_polygon`` 是已填充铜皮，
+  按 kind ``FILL`` 进异网判定（不走 POUR 意图降级）；
+  无填充结果时 ``polygon`` 外框按 kind ``POUR`` 意图口径；
+  ``(fill no)`` 不产铜；``keepout`` 区按限制项判
+  ``KEEPOUT_VIOLATION``。``gr_rect`` / ``gr_line`` /
+  ``gr_text`` / ``fp_line`` / ``fp_text`` 不进判定。
 
 ``to_check3_elements`` 默认 ``track_width="centerline"``，即 check3 文档中
 “以线中心线计算最小间距”的原生口径；KiCad 文件还带 ``width``。可选
@@ -213,6 +217,25 @@ class Via:
     drill_mm: float | None = None
 
 
+@dataclass(frozen=True)
+class Zone:
+    """``(zone ...)`` 记录（Round TP）。
+
+    ``filled`` 为 ``(layer_name, points_mm)`` 已填充铜皮环；
+    ``outline`` 为声明外框；``keepout`` 为限制项集合
+    （tracks/vias/pads/copperpour/footprints 中
+    not_allowed 者）；``fill`` 为 False 时不产铜。
+    """
+
+    net: str | None = None
+    net_number: int | None = None
+    layer_names: tuple[str, ...] = ()
+    outline: tuple[Point, ...] = ()
+    filled: tuple[tuple[str, tuple[Point, ...]], ...] = ()
+    keepout: frozenset = frozenset()
+    fill: bool = True
+
+
 @dataclass
 class KicadBoard:
     """一块 PCB 的直解结果（source units: mm）。"""
@@ -220,6 +243,7 @@ class KicadBoard:
     pads: tuple[Pad, ...] = ()
     traces: tuple[Trace, ...] = ()
     vias: tuple[Via, ...] = ()
+    zones: tuple[Zone, ...] = ()
     layers: tuple[KiCadLayer, ...] = ()
     nets: dict[int, str] = field(default_factory=dict)
     version: str = ""
@@ -491,6 +515,41 @@ class KicadBoard:
                 via.net, center, radius, via.copper_layer_ids[0], primitive,
                 "VIA", tuple(via.copper_layer_ids)))
 
+        # zone 铜皮（Round TP）：filled_polygon 是编辑器
+        # 已填充的实际铜皮（已避让异网），按 FILL 进判定，
+        # 异网重叠是真短路不降级；无填充结果时外框只是
+        # 铺铜意图，按 POUR 口径（完整包络+keepout 余量
+        # 降 WARN）。(fill no)/keepout 区不产铜元素。
+        layer_id_by_name = {layer.name: layer.id
+                            for layer in self.layers
+                            if layer.is_copper}
+        for zone_index, zone in enumerate(self.zones):
+            if zone.keepout or not zone.fill or not zone.net:
+                continue
+            if zone.filled:
+                rings = zone.filled
+                kind = "FILL"
+            elif len(zone.outline) >= 3:
+                rings = tuple(
+                    (name, zone.outline)
+                    for name in zone.layer_names)
+                kind = "POUR"
+            else:
+                continue
+            for ring_index, (layer_name, ring) in enumerate(rings):
+                layer_id = layer_id_by_name.get(layer_name)
+                if layer_id is None or len(ring) < 3:
+                    continue
+                points = tuple(
+                    (point.x * MIL_PER_MM, point.y * MIL_PER_MM)
+                    for point in ring)
+                if not all(math.isfinite(axis)
+                           for point in points for axis in point):
+                    continue
+                elements.append(Check3Polygon(
+                    zone.net, points, layer_id,
+                    f"zone:{zone_index + 1}:{ring_index + 1}",
+                    kind, (layer_id,)))
         for trace in self.traces:
             if trace.width_mm <= 0.0:
                 continue
@@ -722,6 +781,7 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
     pads: list[Pad] = []
     traces: list[Trace] = []
     vias: list[Via] = []
+    zones: list[Zone] = []
 
     def copper_ids_for_layer_names(layer_names: Sequence[str]) -> tuple[int, ...]:
         if "*.Cu" in layer_names:
@@ -805,6 +865,65 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
                 copper_layer_ids=lids,
                 drill_mm=(float(drill) if drill is not None else None),
             ))
+        elif child[0] == "zone" and len(child) >= 2:
+            # zone（Round TP）：此前整段跳过，填充铜皮与
+            # keepout 限制对判定完全不可见（异网焊盘落
+            # 进 GND 填充区零 finding）。
+            def pts_of(node):
+                points = []
+                pts_child = _first_child(node, "pts") \
+                    if node is not None else None
+                if pts_child is not None:
+                    for xy in _children(pts_child, "xy"):
+                        point = _coord(["xy", xy[1], xy[2]]) \
+                            if len(xy) > 2 else None
+                        if point is not None:
+                            points.append(point)
+                return tuple(points)
+
+            net_child = _first_child(child, "net")
+            nid = _net_id(net_child)
+            net = _net_name(net_child, nets) \
+                if nid is not None else None
+            net_name_child = _first_child(child, "net_name")
+            if not net and net_name_child is not None \
+                    and len(net_name_child) > 1:
+                net = str(net_name_child[1]) or None
+            layer_names = []
+            layer_child = _first_child(child, "layer")
+            if layer_child is not None and len(layer_child) > 1:
+                layer_names.append(str(layer_child[1]))
+            layers_child = _first_child(child, "layers")
+            if layers_child is not None:
+                layer_names.extend(
+                    str(x) for x in layers_child[1:])
+            keepout = frozenset()
+            keepout_child = _first_child(child, "keepout")
+            if keepout_child is not None:
+                keepout = frozenset(
+                    str(item[0]) for item in keepout_child[1:]
+                    if isinstance(item, list) and len(item) > 1
+                    and str(item[1]) == "not_allowed")
+            fill_child = _first_child(child, "fill")
+            fill = not (fill_child is not None
+                        and len(fill_child) > 1
+                        and str(fill_child[1]) == "no")
+            filled = []
+            for filled_child in _children(child, "filled_polygon"):
+                filled_layer = _first_child(filled_child, "layer")
+                ring = pts_of(filled_child)
+                if len(ring) >= 3:
+                    filled.append((
+                        str(filled_layer[1])
+                        if filled_layer is not None
+                        and len(filled_layer) > 1
+                        else (layer_names[0] if layer_names else ""),
+                        ring))
+            zones.append(Zone(
+                net=net, net_number=nid,
+                layer_names=tuple(layer_names),
+                outline=pts_of(_first_child(child, "polygon")),
+                filled=tuple(filled), keepout=keepout, fill=fill))
         elif child[0] == "footprint" and len(child) >= 2:
             fprint_name = str(child[1]) if isinstance(child[1], str) else ""
             at = _first_child(child, "at")
@@ -968,6 +1087,7 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
         pads=tuple(pads),
         traces=tuple(traces),
         vias=tuple(vias),
+        zones=tuple(zones),
         layers=tuple(layer_map.values()),
         nets=nets,
         version=version,
@@ -993,13 +1113,9 @@ def check_kicad_pcb(
     ``track_width="copper"``。结果条目带 ``kind``（``FOREIGN_NET_SHORT``
     或 ``SPACING_VIOLATION``）与 ``level``（HARD/WARN）。
     """
-    from .check3 import scan_elements
-
     board = parse_kicad_pcb(file_path)
-    return scan_elements(
-        board.to_check3_elements(track_width=track_width),
-        min_spacing, pour_clearance,
-    )
+    return check_board(board, min_spacing, pour_clearance,
+                       track_width)
 
 
 def check_board(
@@ -1009,12 +1125,67 @@ def check_board(
     track_width: str = CENTRELINE_TRACKS,
 ) -> list:
     """对已解析的 :class:`KicadBoard` 跑同一套判定。"""
-    from .check3 import scan_elements
+    from .check3 import Polygon as Check3Polygon
+    from .check3 import PourFinding, _anchor, _distance, scan_elements
 
-    return scan_elements(
-        board.to_check3_elements(track_width=track_width),
-        min_spacing, pour_clearance,
-    )
+    elements = board.to_check3_elements(track_width=track_width)
+    findings = scan_elements(elements, min_spacing, pour_clearance)
+    # keepout 区（Round TP）：限制项 not_allowed 的铜元素
+    # 与区多边形同层接触/重叠即 KEEPOUT_VIOLATION；
+    # 此前 keepout 整段不可见。footprints 限制以焊盘
+    # 铜皮为代理（封装本体几何不在本模块）。
+    restriction_kinds = {
+        "tracks": {"LINE"}, "vias": {"VIA"}, "pads": {"PAD"},
+        "copperpour": {"POUR", "FILL"}, "footprints": {"PAD"},
+    }
+    layer_id_by_name = {layer.name: layer.id
+                        for layer in board.layers if layer.is_copper}
+    for zone_index, zone in enumerate(board.zones):
+        if not zone.keepout or len(zone.outline) < 3:
+            continue
+        banned = set().union(*(
+            restriction_kinds.get(name, set())
+            for name in zone.keepout)) if zone.keepout else set()
+        if not banned:
+            continue
+        points = tuple(
+            (point.x * MIL_PER_MM, point.y * MIL_PER_MM)
+            for point in zone.outline)
+        for layer_name in zone.layer_names:
+            layer_id = layer_id_by_name.get(layer_name)
+            if layer_id is None:
+                continue
+            keepout_element = Check3Polygon(
+                "", points, layer_id,
+                f"keepout:{zone_index + 1}", "KEEPOUT",
+                (layer_id,))
+            for element in elements:
+                if element.kind not in banned:
+                    continue
+                element_layers = set(element.layers) or (
+                    {element.layer} if element.layer is not None
+                    else set())
+                if layer_id not in element_layers:
+                    continue
+                if _distance(element, keepout_element) <= 1e-6:
+                    anchor = _anchor(element)
+                    findings.append(PourFinding(
+                        "KEEPOUT_VIOLATION",
+                        f"{element.kind} {element.primitive_id!r}"
+                        f"（{element.net!r}）落入 keepout 区"
+                        f"（层 {layer_name}，限制 "
+                        f"{sorted(zone.keepout)}）",
+                        net=element.net, x=anchor[0], y=anchor[1],
+                        level="HARD",
+                        detail={
+                            "kind_a": element.kind,
+                            "primitive_id_a": element.primitive_id,
+                            "net_a": element.net,
+                            "layer": layer_name,
+                            "keepout_restrictions":
+                                sorted(zone.keepout),
+                        }))
+    return findings
 
 
 def summarize_board(board: KicadBoard) -> dict[str, int]:
