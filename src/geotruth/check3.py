@@ -326,8 +326,28 @@ def _pour_containment_margin(element, pour) -> float | None:
     if isinstance(element, Polygon):
         if all(_point_in_polygon_region(p, pour.points, holes)
                for p in element.points):
-            return min(boundary_distance(v)
-                       for v in element.points)
+            # 多环/凹口归因（Round TY）：此前只取顶点
+            # 到铜边距离——元素边跨凹口/洞环、或整
+            # 洞环被元素包住时顶点余量仍大，假降
+            # WARN。现铜边顶点严格落元素内即未完整
+            # 包住（None），余量按元素边到铜边段距
+            # 计（边跨界段距为 0、维持 HARD）。
+            if any(
+                    _point_in_polygon_region(
+                        vertex, element.points,
+                        getattr(element, "holes", ()) or ())
+                    and _point_polygon_boundary_distance(
+                        vertex, element.points) > _TOUCH_EPS
+                    for ring in (pour.points, *holes)
+                    for vertex in ring):
+                return None
+            return min(
+                _segment_segment_distance(a, b, c, d)
+                for ring in (pour.points, *holes)
+                for a, b in zip(
+                    element.points,
+                    element.points[1:] + element.points[:1])
+                for c, d in zip(ring, ring[1:] + ring[:1]))
     return None
 
 
@@ -3651,6 +3671,12 @@ def scan_elements(elements: Sequence,
             # 框时降 WARN 披露；同优先级（裁决未定）
             # 与 filled-filled（实际铜皮相交）维持
             # HARD，其余来源无优先级口径不变。
+            # 方向口径（Round TY）：降级只许被切的
+            # 是低优先级外框意图——低优先级 FILL
+            # 实际铜皮落入高优先级外框是陈旧填充
+            # 实体铜，此前不分方向同样降 WARN 假
+            # 绿，现维持 HARD；高优先级 FILL 对低
+            # 优先级外框、双外框仍 WARN。
             priority_a = getattr(a, "zone_priority", None)
             priority_b = getattr(b, "zone_priority", None)
             if (level == "HARD"
@@ -3659,7 +3685,11 @@ def scan_elements(elements: Sequence,
                     and priority_a != priority_b
                     and a.kind in ("POUR", "FILL")
                     and b.kind in ("POUR", "FILL")
-                    and "POUR" in (a.kind, b.kind)):
+                    and "POUR" in (a.kind, b.kind)
+                    and not (a.kind == "FILL"
+                             and priority_a < priority_b)
+                    and not (b.kind == "FILL"
+                             and priority_b < priority_a)):
                 level = "WARN"
                 tag = "zone-priority-resolved"
             anchor = _anchor(a)
@@ -3781,6 +3811,34 @@ def scan_elements(elements: Sequence,
         elif _strength(finding) > _strength(
                 deduped_findings[existing]):
             deduped_findings[existing] = finding
+        # 多环 margin 归因（Round TY）：同一 POUR
+        # 记录相交多环并集铜下，异网元素完整包
+        # 住于一环且余量达 keepout（WARN 假定
+        # anti-pad）时，另一环的内部边余量不足/
+        # 切穿元素报 HARD 是并集内部边归因——
+        # anti-pad 在包住环内即可挖、并集边界更
+        # 远，此前去重只留最强 HARD 假报。现同
+        # 记录 SHORT 对中 pour-clearance-assumed
+        # WARN 优先于 HARD；异记录各报不变，
+        # SPACING 不参与此优先（TX 口径不变）。
+        if existing is not None:
+            kept = deduped_findings[existing]
+            for candidate, other in (
+                    (finding, kept), (kept, finding)):
+                if (candidate.kind == "FOREIGN_NET_SHORT"
+                        and getattr(candidate, "level", "")
+                        == "WARN"
+                        and (candidate.detail or {}).get("tag")
+                        == "pour-clearance-assumed"
+                        and other.kind == "FOREIGN_NET_SHORT"
+                        and getattr(other, "level", "")
+                        == "HARD"
+                        and (candidate.detail or {}).get(
+                            "pour_id")
+                        == (other.detail or {}).get(
+                            "pour_id")):
+                    deduped_findings[existing] = candidate
+                    break
     findings = deduped_findings
     if attach_dispositions and findings:
         annotate_dispositions(findings, elements)
