@@ -10381,5 +10381,236 @@ def test_wj_cross_residuals():
     assert total == 13
 
 
+def test_wk_trace_width_layer_arbitration():
+    # Round WK：segment/arc width/layer 声明
+    # 仲裁。合成证明改前只取首节点：重复静
+    # 默、畸形首节点阻断后续合法整条走线消
+    # 失、多余/缺节点零信号，layer 空白不
+    # 绑、未知整条消失、非铜层反照绑成走
+    # 线。现首合法胜逐项计 trace_width/
+    # layer_unknown_count，缺节点计一，空白
+    # 去空白绑定计一，未知/非铜计一不绑。
+    def seg(body, y=10):
+        return ('(segment (start 0 ' + str(y)
+                + ') (end 10 ' + str(y) + ') '
+                + body + ' (net 1 "GND"))')
+    def arc(body, y=20):
+        return ('(arc (start 0 ' + str(y)
+                + ') (mid 5 ' + str(y + 5)
+                + ') (end 10 ' + str(y) + ') '
+                + body + ' (net 1 "GND"))')
+    # 合法（含零宽、arc）零计数、scan 不虚
+    # 构键。
+    board, scan = _vw_parse(_VW_HEAD + (
+        seg('(width 0.25) (layer "F.Cu")')
+        + seg('(width 0) (layer "B.Cu")', 20)
+        + arc('(width 0.25) (layer "F.Cu")')
+        + ')'))
+    assert [(t.width_mm, t.layer)
+            for t in board.traces
+            if t.identifier.startswith("segment")] == [
+        (0.25, "F.Cu"), (0.0, "B.Cu")]
+    assert {t.layer for t in board.traces
+            if t.identifier.startswith("arc")} == {
+        "F.Cu"}
+    assert board.trace_width_unknown_count == 0
+    assert board.trace_layer_unknown_count == 0
+    assert "trace_width_unknown_count" not in scan
+    assert "trace_layer_unknown_count" not in scan
+    # width：重复计一首合法胜；畸形/负首节
+    # 点不阻断后续合法；多余 token 计一；缺
+    # 节点计一整条丢弃；arc 同口径。
+    board, scan = _vw_parse(_VW_HEAD + (
+        seg('(width 0.25) (width 0.5) '
+            '(layer "F.Cu")')
+        + seg('(width bogus) (width 0.25) '
+              '(layer "F.Cu")', 20)
+        + seg('(width -0.25) (width 0.5) '
+              '(layer "B.Cu")', 30)
+        + seg('(width 0.25 extra) '
+              '(layer "F.Cu")', 40)
+        + seg('(layer "F.Cu")', 50)
+        + arc('(width bogus) (width 0.25) '
+              '(layer "F.Cu")') + ')'))
+    assert [(t.width_mm, t.layer)
+            for t in board.traces
+            if t.identifier.startswith("segment")] == [
+        (0.25, "F.Cu"), (0.25, "F.Cu"),
+        (0.5, "B.Cu"), (0.25, "F.Cu")]
+    assert {t.width_mm for t in board.traces
+            if t.identifier.startswith("arc")} == {
+        0.25}
+    # 重复一 + 畸形首一 + 负首一 + 多余一 +
+    # 缺节点一 + arc 畸形首一。
+    assert board.trace_width_unknown_count == 6
+    assert scan["trace_width_unknown_count"] == 6
+    assert board.trace_layer_unknown_count == 0
+    # layer：重复计一首合法胜；未知/非铜首
+    # 节点不阻断后续合法（非铜不再照绑）；
+    # 空白去空白绑定计一；多余 token 计一；
+    # 缺节点/纯数值/未知单独计一整条丢弃；
+    # arc 同口径。
+    board, scan = _vw_parse(_VW_HEAD + (
+        seg('(width 0.25) (layer "F.Cu") '
+            '(layer "B.Cu")')
+        + seg('(width 0.25) (layer "X.Cu") '
+              '(layer "F.Cu")', 20)
+        + seg('(width 0.25) '
+              '(layer "Edge.Cuts") '
+              '(layer "B.Cu")', 30)
+        + seg('(width 0.25) (layer " F.Cu ")', 40)
+        + seg('(width 0.25) '
+              '(layer "F.Cu" "B.Cu")', 50)
+        + seg('(width 0.25)', 60)
+        + seg('(width 0.25) (layer 0)', 70)
+        + seg('(width 0.25) (layer "X.Cu")', 80)
+        + arc('(width 0.25) (layer "X.Cu") '
+              '(layer "B.Cu")') + ')'))
+    assert [t.layer for t in board.traces
+            if t.identifier.startswith(
+                "segment")] == [
+        "F.Cu", "F.Cu", "B.Cu", "F.Cu", "F.Cu"]
+    assert {t.layer for t in board.traces
+            if t.identifier.startswith("arc")} == {
+        "B.Cu"}
+    # 重复一 + 未知首一 + 非铜首一 + 空白一
+    # + 多余一 + 缺节点一 + 数值一 + 未知一
+    # + arc 未知首一。
+    assert board.trace_layer_unknown_count == 9
+    assert scan["trace_layer_unknown_count"] == 9
+    assert board.trace_width_unknown_count == 0
+    # 整条因 start 畸形丢弃时 width/layer
+    # 偏差信号仍在位（仲裁先于几何跳过）。
+    board, _scan = _vw_parse(_VW_HEAD + (
+        '(segment (start bogus 10) (end 10 10) '
+        '(width bogus) (width 0.25) '
+        '(layer "X.Cu") (layer "F.Cu") '
+        '(net 1 "GND")))'))
+    assert board.traces == ()
+    assert board.trace_width_unknown_count == 1
+    assert board.trace_layer_unknown_count == 1
+
+
+def test_wk_board_edge_dimension_hide_value():
+    # Round WK：板框 Edge.Cuts dimension
+    # hide 值槽畸形披露。合成证明改前
+    # dimension 直挂 (hide ...) 不在合法
+    # 集：合法 (hide yes) 反被当未知子节点
+    # 误计一，(hide bogus extra) 只计一不
+    # 逐项（WI 扩标注、WJ 扩图形图元，
+    # dimension 漏扩）。现同口径：只认裸声
+    # 明或 yes/no，多余逐个计，重复计一且
+    # 内部照核；条数不变，非 Edge.Cuts 不
+    # 计数。
+    def dim(body, layer="Edge.Cuts"):
+        return _VW_HEAD + (
+            '(dimension (type aligned) '
+            '(layer "' + layer + '") ' + body
+            + '))')
+    for text in (dim('(hide yes)'), dim('(hide)'),
+                 dim('(hide no)')):
+        board, _scan = _vw_parse(text)
+        assert board.board_edge_dimension_count == 1
+        assert board.board_edge_unknown_count == 0
+    board, scan = _vw_parse(dim('(hide bogus extra)'))
+    assert board.board_edge_unknown_count == 2
+    assert scan["board_edge_unknown_count"] == 2
+    board, _scan = _vw_parse(
+        dim('(hide yes) (hide bogus extra)'))
+    # 重复一 + 畸形值一 + 多余一。
+    assert board.board_edge_unknown_count == 3
+    board, _scan = _vw_parse(dim('(hide (yes))'))
+    assert board.board_edge_unknown_count == 1
+    # 非 Edge.Cuts dimension hide 畸形不计
+    # 数、条数不计。
+    board, _scan = _vw_parse(
+        dim('(hide bogus)', layer="F.SilkS"))
+    assert board.board_edge_dimension_count == 0
+    assert board.board_edge_unknown_count == 0
+
+
+def test_wk_cross_residuals():
+    # Round WK 追加（WJ 交叉验证窄残留）：重
+    # 复计数不对称口径 pin、畸形节点内联名
+    # 不入 netclass 账 pin、_strict_net_id
+    # 显式正则形态集 pin。
+    def seg(body):
+        return _VW_HEAD + (
+            '(segment (start 0 10) (end 10 10) '
+            + body + '))')
+    # 重复不对称：已绑定后合法重复计一；绑
+    # 定后畸形只计畸形本身不另计重复；首畸
+    # 形后合法不计重复（net/width/layer
+    # 同）。
+    board, _scan = _vw_parse(seg(
+        '(width 0.25) (layer "F.Cu") '
+        '(net 1 "GND") (net 2 "VCC")'))
+    assert board.trace_net_unknown_count == 1
+    board, _scan = _vw_parse(seg(
+        '(width 0.25) (layer "F.Cu") '
+        '(net 1 "GND") (net bogus)'))
+    assert board.trace_net_unknown_count == 1
+    board, _scan = _vw_parse(seg(
+        '(width bogus) (width 0.25) '
+        '(layer "X.Cu") (layer "F.Cu") '
+        '(net bogus) (net 1 "GND")'))
+    assert [t.net for t in board.traces] == ["GND"]
+    assert board.trace_width_unknown_count == 1
+    assert board.trace_layer_unknown_count == 1
+    assert board.trace_net_unknown_count == 1
+    # 畸形节点内联名不入 netclass 账：冲突
+    # 名/多余 token 只计 trace_net（畸形一+
+    # 多余一）；合法重复内联名冲突照计
+    # netclass。
+    board, _scan = _vw_parse(seg(
+        '(width 0.25) (layer "F.Cu") '
+        '(net bogus "VCC" extra) '
+        '(net 1 "GND")'))
+    assert [t.net for t in board.traces] == ["GND"]
+    assert board.trace_net_unknown_count == 2
+    assert board.netclass_unknown_count == 0
+    board, _scan = _vw_parse(seg(
+        '(width 0.25) (layer "F.Cu") '
+        '(net 1 "GND") (net 1 "VCC")'))
+    assert board.trace_net_unknown_count == 1
+    assert board.netclass_unknown_count == 1
+    # 正则形态集：整数/整数值浮点照绑（含
+    # 前导零、-0、超 2^53 精确 id）；正号/
+    # 空白/全角/下划线/十六进制/inf/nan/
+    # 小数/负值畸形不绑。
+    for net, expected in (
+            ('(net 01 "GND")', [("GND", 1)]),
+            ('(net 1.0 "GND")', [("GND", 1)]),
+            ('(net 1. "GND")', [("GND", 1)]),
+            ('(net 1e2 "FOO")', [("FOO", 100)]),
+            ('(net 1e+2 "FOO")', [("FOO", 100)]),
+            ('(net 9007199254740993 "FOO")',
+             [("FOO", 9007199254740993)])):
+        board, _scan = _vw_parse(seg(
+            '(width 0.25) (layer "F.Cu") ' + net))
+        assert [(t.net, t.net_number)
+                for t in board.traces] == expected
+    for net in ('(net +1 "GND")', '(net " 1" "GND")',
+                '(net \\uff11 "GND")',
+                '(net 1_0 "GND")',
+                '(net 0x1 "GND")',
+                '(net inf "GND")',
+                '(net nan "GND")',
+                '(net .5 "GND")',
+                '(net 1.5 "GND")',
+                '(net -1 "GND")',
+                '(net 1e999 "GND")'):
+        board, _scan = _vw_parse(seg(
+            '(width 0.25) (layer "F.Cu") ' + net))
+        assert board.traces == ()
+        assert board.trace_net_unknown_count == 1
+    # -0 合法绑 net 0 空名丢弃零计数。
+    board, _scan = _vw_parse(seg(
+        '(width 0.25) (layer "F.Cu") '
+        '(net -0 "")'))
+    assert board.traces == ()
+    assert board.trace_net_unknown_count == 0
+
+
 if __name__ == "__main__":
     _run_all()
