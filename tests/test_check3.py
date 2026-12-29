@@ -13171,6 +13171,141 @@ def test_wo_annulus_custom_anchor_oval_gr_circle_offset_solid_gap():
     assert len(board.to_check3_elements()) == 2
 
 
+def test_wp_annulus_custom_anchor_oval_gr_poly_offset_fill_none_gap():
+    # Round WP：check3 anchor oval 与 gr_poly
+    # fill none 偏移舌形 gap。合成复核几何
+    # sound pin 锁定（WL 只 pin fill solid
+    # 偏移面）：横长胶囊 30x10（段 x-10..10
+    # 半径 5）+ 斜偏移空心矩环 x10..20/
+    # y5..15 描边宽 2（外缘外扩一、内缘内
+    # 缩一），环右/顶/对角舌尖与胶囊右端
+    # 帽/顶/底舌尖精确 0.5，环心孔舌精确
+    # 2.0（fill none 不成面、无幻影铜），
+    # 胶囊与环左缘交叠舌负 gap；宽描边 4
+    # 外扩、零宽 fill none 只剩胶囊（元素
+    # 类型断言，WO 交叉残留）、零宽 solid
+    # 成面对照、旋转 90° 胶囊转竖环随转。
+    # 元素 type/胶囊外廓极值逐项断言。文件
+    # 解析 anchor oval + 偏移 gr_poly fill
+    # none 零 unknown、锚点+环八元素。
+    import math
+
+    from geotruth import kicad, cli
+    mil = kicad.MIL_PER_MM
+
+    def elements(width=2.0, fill=False, angle=0.0):
+        pts = tuple(
+            kicad.Point(x / mil, y / mil)
+            for x, y in ((10.0, 5.0), (20.0, 5.0),
+                         (20.0, 15.0), (10.0, 15.0)))
+        prim = kicad.CustomPrimitive(
+            "gr_poly", pts, width / mil, fill=fill)
+        pad = kicad.Pad(
+            "1", "custom", kicad.Point(0.0, 0.0),
+            (30.0 / mil, 10.0 / mil),
+            net="GND", copper_layer_ids=(0,),
+            custom_anchor="oval",
+            custom_primitives=(prim,),
+            pad_angle=angle)
+        return kicad.KicadBoard(
+            pads=(pad,)).to_check3_elements()
+
+    def min_gap(els, center):
+        return min(
+            check3_mod._distance(
+                el, check3_mod.Circle(
+                    "VCC", center, 2.0, 0,
+                    "tongue", "VIA", (0,)))
+            for el in els)
+
+    els = elements()
+    # 胶囊 Polygon + 环四边 Polygon 与四角
+    # Circle 共九元素，全 PAD/GND/层 0。
+    assert [type(el).__name__ for el in els] == [
+        "Polygon", "Polygon", "Circle",
+        "Polygon", "Circle", "Polygon",
+        "Circle", "Polygon", "Circle"]
+    assert all(el.kind == "PAD" and el.net == "GND"
+               and el.layers == (0,) for el in els)
+    xs = [pt[0] for pt in els[0].points]
+    ys = [pt[1] for pt in els[0].points]
+    assert abs(max(xs) - 15.0) < 1e-9
+    assert abs(min(xs) + 15.0) < 1e-9
+    assert abs(max(ys) - 5.0) < 1e-9
+    assert abs(min(ys) + 5.0) < 1e-9
+    # 环右/顶/对角舌尖对环外缘精确 0.5，
+    # 胶囊右端帽/顶/底舌尖精确 0.5；环心
+    # 孔舌精确 2.0（内缘 y6..14/x11..19，
+    # 孔内无幻影铜）；交叠舌负 gap。
+    assert abs(min_gap(els, (23.5, 10.0))
+               - 0.5) < 1e-9
+    assert abs(min_gap(els, (15.0, 18.5))
+               - 0.5) < 1e-9
+    diag = 3.5 / math.sqrt(2.0)
+    assert abs(min_gap(
+        els, (20.0 + diag, 15.0 + diag))
+        - 0.5) < 1e-9
+    assert abs(min_gap(els, (17.5, 0.0)) - 0.5) < 1e-9
+    assert abs(min_gap(els, (0.0, 7.5)) - 0.5) < 1e-9
+    assert abs(min_gap(els, (0.0, -7.5)) - 0.5) < 1e-9
+    assert abs(min_gap(els, (15.0, 10.0))
+               - 2.0) < 1e-9
+    assert min_gap(els, (7.5, 10.0)) < 0
+    # 宽描边 4 外扩二、孔缩：环右舌尖 gap
+    # 仍 0.5，环心孔舌精确 1.0；零宽 fill
+    # none 只剩胶囊一 Polygon（元素类型断
+    # 言，WO 交叉残留：不止计数，防零宽环
+    # 误成面/误成盘），零宽 solid 成面两
+    # Polygon 对照。
+    assert abs(min_gap(elements(width=4.0),
+                       (24.5, 10.0)) - 0.5) < 1e-9
+    assert abs(min_gap(elements(width=4.0),
+                       (15.0, 10.0)) - 1.0) < 1e-9
+    assert [type(el).__name__
+            for el in elements(width=0.0)] == [
+        "Polygon"]
+    assert [type(el).__name__ for el in elements(
+        width=0.0, fill=True)] == [
+        "Polygon", "Polygon"]
+    # 旋转 90°：胶囊长轴转竖、环转
+    # x-15..-5/y10..20，环顶/左与胶囊顶/
+    # 侧舌精确 0.5，环心孔舌精确 2.0。
+    els = elements(angle=90.0)
+    assert abs(min_gap(els, (-10.0, 23.5))
+               - 0.5) < 1e-9
+    assert abs(min_gap(els, (-18.5, 15.0))
+               - 0.5) < 1e-9
+    assert abs(min_gap(els, (0.0, 17.5)) - 0.5) < 1e-9
+    assert abs(min_gap(els, (7.5, 0.0)) - 0.5) < 1e-9
+    assert abs(min_gap(els, (-10.0, 15.0))
+               - 2.0) < 1e-9
+    # 文件解析：anchor oval 横长 + 偏移
+    # gr_poly fill none 描边零 unknown，锚
+    # 点+环共九元素，pad_unknown 不虚构键。
+    text = (
+        '(kicad_pcb (version 20240108) '
+        '(layers (0 "F.Cu" signal)) (net 0 "") '
+        '(net 1 "GND") (footprint "X" '
+        '(layer "F.Cu") (at 0 0) (pad "1" smd '
+        'custom (at 0 0) (size 3 1) '
+        '(layers "F.Cu") (net 1 "GND") '
+        '(options (anchor oval)) '
+        '(primitives (gr_poly (pts (xy 1 0.5) '
+        '(xy 2 0.5) (xy 2 1.5) (xy 1 1.5)) '
+        '(stroke (width 0.2)) (fill none))))))')
+    with tempfile.TemporaryDirectory() as tmp:
+        path = Path(tmp) / "probe.kicad_pcb"
+        path.write_text(text, encoding="utf-8")
+        board = kicad.parse_kicad_pcb(str(path))
+        scan = cli.scan(str(path))
+    assert board.pads[0].custom_anchor == "oval"
+    assert board.custom_primitive_unknown_count == 0
+    assert board.pad_unknown_count == 0
+    assert "custom_primitive_unknown_count" not in scan
+    assert "pad_unknown_count" not in scan
+    assert len(board.to_check3_elements()) == 9
+
+
 if __name__ == "__main__":
     test_clean_fixture_has_no_foreign_net_short()
     test_clean_fixture_models_expected_elements()
@@ -13312,6 +13447,7 @@ if __name__ == "__main__":
     test_wm_annulus_custom_anchor_oval_gr_rect_offset_fill_none_gap()
     test_wn_annulus_custom_anchor_oval_gr_arc_offset_fill_none_gap()
     test_wo_annulus_custom_anchor_oval_gr_circle_offset_solid_gap()
+    test_wp_annulus_custom_anchor_oval_gr_poly_offset_fill_none_gap()
     # called==defined 断言（Round WN，WM 交
     # 叉残留）：globals 派生计数只数定义，
     # 未入 __main__ 调用表的测试会静默漏跑
@@ -13324,6 +13460,12 @@ if __name__ == "__main__":
     # 留）：文本行解析会被注释/字符串里的
     # test_ 行误计、带参调用漏计；现 ast 解
     # 析 __main__ 块内顶层 Call 节点逐名核。
+    # 守卫限定（Round WP，WO 交叉残留）：此
+    # 前任一顶层 If 块内调用皆入表，非
+    # __main__ 条件块的 test_ 调用会误计为
+    # 已跑；现只认 __name__=="__main__" 守
+    # 卫块（Compare 左 Name __name__、单
+    # Eq、右 Constant "__main__"）。
     import ast as _ast
     _tree = _ast.parse(
         open(__file__, encoding="utf-8").read())
@@ -13331,6 +13473,16 @@ if __name__ == "__main__":
         _node.value.func.id
         for _top in _tree.body
         if isinstance(_top, _ast.If)
+        and isinstance(_top.test, _ast.Compare)
+        and isinstance(_top.test.left, _ast.Name)
+        and _top.test.left.id == "__name__"
+        and len(_top.test.ops) == 1
+        and isinstance(_top.test.ops[0], _ast.Eq)
+        and len(_top.test.comparators) == 1
+        and isinstance(
+            _top.test.comparators[0], _ast.Constant)
+        and _top.test.comparators[0].value
+        == "__main__"
         for _node in _top.body
         if isinstance(_node, _ast.Expr)
         and isinstance(_node.value, _ast.Call)
