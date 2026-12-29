@@ -11882,6 +11882,64 @@ def test_ub_macro_exposure_rotation_ab_bounds():
     assert len(layer.via_points) == 8, layer.via_points
 
 
+def test_uc_macro_outline_degenerate_self_intersecting_ab():
+    # Round UC：%AM 轮廓图元退化/自交与 %AB bounds
+    # 组合。退化轮廓（共线/distinct 点 <3）无铜面
+    # 积，此前与真图元混合幻影撑大 bounds（共线
+    # ±5 + 2x1 矩形判 10x1）、%AB 模板引用线形
+    # bounds 入 bbox；未闭合轮廓此前照常判尺寸。
+    # 现退化跳过不入 bounds、未闭合整宏降级；自
+    # 交 bowtie 两叶有铜包围盒精确、重复点/三角
+    # 形照常判。
+    from geotruth.check4 import _top_layer_summary
+    base = "%FSLAX46Y46*%\n%MOMM*%\n"
+
+    def size(text):
+        layer = parse_gerber(base + text, "top.gtl")
+        return _aperture_size_mm(layer, 10)
+
+    # 退化单独出现整宏无铜降级；混合只取真图元。
+    assert size("%AMOUT*4,1,2,-1,0,1,0,-1,0,0*%\n"
+                "%ADD10OUT*%\n") == (
+        None, "unknown_aperture_shape")
+    assert size("%AMMIX*4,1,2,-5,0,5,0,-5,0,0*"
+                "21,1,2,1,0,0,0*%\n%ADD10MIX*%\n") == (
+        (2.0, 1.0), "")
+    # 未闭合（首尾不重合）整宏降级，混合亦然。
+    assert size("%AMOUT*4,1,4,-1,-0.5,1,-0.5,1,0.5,"
+                "-1,0.5,0,0,0*%\n%ADD10OUT*%\n") == (
+        None, "unknown_aperture_shape")
+    assert size("%AMMIX*4,1,4,-1,-0.5,1,-0.5,1,0.5,"
+                "-1,0.5,0,0,0*21,1,2,1,0,0,0*%\n"
+                "%ADD10MIX*%\n") == (
+        None, "unknown_aperture_shape")
+    # bowtie 自交/重复点/三角形包围盒精确照常判。
+    assert size("%AMOUT*4,1,4,-1,-1,1,1,1,-1,-1,1,"
+                "-1,-1,0*%\n%ADD10OUT*%\n") == (
+        (2.0, 2.0), "")
+    assert size("%AMOUT*4,1,5,-1,-0.5,1,-0.5,1,-0.5,"
+                "1,0.5,-1,0.5,-1,-0.5,0*%\n"
+                "%ADD10OUT*%\n") == ((2.0, 1.0), "")
+    assert size("%AMOUT*4,1,3,-1,0,1,0,0,1,-1,0,0*%\n"
+                "%ADD10OUT*%\n") == ((2.0, 1.0), "")
+    # %AB 模板引用退化轮廓宏：整块 unknown、bbox
+    # 只剩 flash 中心点，不再线形幻影。
+    layer = parse_gerber(
+        base + "%AMOUT*4,1,2,-1,0,1,0,-1,0,0*%\n"
+        "%ADD11OUT*%\n%ABD10*%\nD11*\nX0Y0D03*\n%AB*%\n"
+        "D10*\nX0Y0D03*\n", "top.gtl")
+    assert _aperture_size_mm(layer, 10) == (
+        None, "unknown_aperture_shape")
+    assert _top_layer_summary(layer)["bbox_mm"] == [
+        0.0, 0.0, 0.0, 0.0]
+    # %AB 模板引用 bowtie 宏照常展开判尺寸。
+    layer = parse_gerber(
+        base + "%AMOUT*4,1,4,-1,-1,1,1,1,-1,-1,1,"
+        "-1,-1,0*%\n%ADD11OUT*%\n%ABD10*%\nD11*\n"
+        "X0Y0D03*\n%AB*%\nD10*\nX0Y0D03*\n", "top.gtl")
+    assert _aperture_size_mm(layer, 10) == ((2.0, 2.0), "")
+
+
 if __name__ == "__main__":
     _tests = [
         fn for name, fn in sorted(globals().items())
