@@ -1698,7 +1698,8 @@ def test_malformed_line_endpoint_and_width_counted_not_guessed():
     endpoint_zero = _geometry_signature(
         _write_tmp(mutate_lines(endpoints=(0, 0, 0, 0))))
     width_zero = _geometry_signature(_write_tmp(mutate_lines(width=0)))
-    assert endpoint_zero != baseline and len(endpoint_zero) == 5
+    # Round TI：零长 LINE width>0 按铜点入模，元素数不再减少。
+    assert endpoint_zero != baseline and len(endpoint_zero) == 12
     assert width_zero != baseline and len(width_zero) == 12
     for bad in ("1000", True, "junk", float("nan")):
         stats = _fresh_stats()
@@ -1706,17 +1707,18 @@ def test_malformed_line_endpoint_and_width_counted_not_guessed():
         assert _geometry_signature(_write_tmp(lines), stats) == endpoint_zero
         # 仅 7 条带 netName 的 LINE × 四端点字段 = 28。
         assert stats["malformed_line_endpoint_inputs"] == 28, (bad, stats)
-        # 退化丢弃后 width 不读、不计数。
+        # Round TI：退化 LINE 现读 width 判铜点；原 width 合法不计数。
         assert "malformed_line_width_inputs" not in stats, (bad, stats)
         stats = _fresh_stats()
         lines = mutate_lines(width=bad)
         assert _geometry_signature(_write_tmp(lines), stats) == width_zero
         assert stats["malformed_line_width_inputs"] == 7, (bad, stats)
         assert "malformed_line_endpoint_inputs" not in stats, (bad, stats)
-    # None 视为未设：不计数、不新增键，几何同合法零值。
+    # None 视为未设：不计数、不新增键；零长且 width 未设无铜点，
+    # 几何比 endpoint_zero 少 7 个铜点（Round TI）。
     stats = _fresh_stats()
     lines = mutate_lines(endpoints=(None, None, None, None), width=None)
-    assert _geometry_signature(_write_tmp(lines), stats) == endpoint_zero
+    assert len(_geometry_signature(_write_tmp(lines), stats)) == 5
     assert "malformed_line_endpoint_inputs" not in stats, stats
     assert "malformed_line_width_inputs" not in stats, stats
     # 对照：合法数值确实改变几何且不计数，证明字段被实际取用。
@@ -1787,9 +1789,12 @@ def test_malformed_path_tokens_counted_not_guessed():
             sig = _geometry_signature(
                 _write_tmp(poly_lines([("A", 15, mut)])), stats)
             assert sig == zero_sig, (pos, bad)
-            assert stats == {"malformed_rotation_inputs": 0,
-                             "malformed_mirror_inputs": 0,
-                             "malformed_path_token_inputs": 1}, (pos, bad, stats)
+            expected = {"malformed_rotation_inputs": 0,
+                        "malformed_mirror_inputs": 0,
+                        "malformed_path_token_inputs": 1}
+            if isinstance(bad, float):
+                expected["malformed_record_nonfinite_constants"] = 1
+            assert stats == expected, (pos, bad, stats)
     # 全 token 畸形：9 个 token 各计一次，几何退化为空也不漏计。
     all_bad = [list(token_path)]
     for pos in (0, 1, 3, 4, 6, 7, 8, 10, 11):
@@ -1812,9 +1817,12 @@ def test_malformed_path_tokens_counted_not_guessed():
             sig = _geometry_signature(
                 _write_tmp(poly_lines([("A", 15, mut)])), stats)
             assert sig == zero_sig, (pos, bad)
-            assert stats == {"malformed_rotation_inputs": 0,
-                             "malformed_mirror_inputs": 0,
-                             "malformed_path_token_inputs": 1}, (pos, bad, stats)
+            expected = {"malformed_rotation_inputs": 0,
+                        "malformed_mirror_inputs": 0,
+                        "malformed_path_token_inputs": 1}
+            if isinstance(bad, float):
+                expected["malformed_record_nonfinite_constants"] = 1
+            assert stats == expected, (pos, bad, stats)
     r_all = [list(r_path)]
     for pos in range(1, 6):
         r_all[0][pos] = True
@@ -1957,13 +1965,12 @@ def test_malformed_layer_id_counted_not_guessed():
             {"type": "LAYER", "ticket": 2, "id": "x"},
             {"layerType": "TOP", "layerId": bad}, [pour("A", 15)])), stats)
         assert sig == [] and stats["malformed_layer_id_inputs"] == 1, bad
-    # tombstone 不计数：无网名 POUR/LINE、退化 netted LINE、
-    # head refs 在场时的 body layerId、LAYER body 缺失。
+    # tombstone 不计数：无网名 POUR/LINE、head refs 在场时的
+    # body layerId、LAYER body 缺失。退化 netted LINE 现按铜点
+    # 入模（Round TI），layerId 被取用、畸形计数一次。
     for lines in (
             synth(refs_head, {"layerType": "TOP"}, [pour("", "junk")]),
             synth(refs_head, {"layerType": "TOP"}, [seg("", "junk")]),
-            synth(refs_head, {"layerType": "TOP"},
-                  [seg("A", "junk", degenerate=True)]),
             synth(refs_head, {"layerType": "TOP", "layerId": "junk"},
                   [pour("A", 15)]),
             synth({"type": "LAYER", "ticket": 2, "id": "x"},
@@ -1971,6 +1978,11 @@ def test_malformed_layer_id_counted_not_guessed():
         stats = _fresh_stats()
         _geometry_signature(_write_tmp(lines), stats)
         assert "malformed_layer_id_inputs" not in stats, stats
+    stats = _fresh_stats()
+    _geometry_signature(_write_tmp(synth(
+        refs_head, {"layerType": "TOP"},
+        [seg("A", "junk", degenerate=True)])), stats)
+    assert stats["malformed_layer_id_inputs"] == 1, stats
     # 合法对照：POUR 15.0 与 LAYER body 15 均进几何且不计数。
     for lines in (
             synth(refs_head, {"layerType": "TOP"}, [pour("A", 15.0)]),
@@ -2970,23 +2982,25 @@ def test_malformed_check3_net_name_counted_not_guessed():
     # Legal net, downstream gates: the record is consumed
     # at the netName read (legal, so uncounted) and the
     # existing downstream order is unchanged.
-    # Degenerate LINE drops before layerId/width are read.
+    # Degenerate LINE now reads layerId/width for the copper
+    # dot decision (Round TI): malformed width falls back 0,
+    # no dot, both counters count once.
     stats = _fresh_stats()
     assert nets(synth([record("LINE", "NET1", endX=0,
                               width="junk", layerId="junk")]),
                 stats) == []
     assert key not in stats, stats
-    assert "malformed_line_width_inputs" not in stats, stats
-    assert "malformed_layer_id_inputs" not in stats, stats
+    assert stats["malformed_line_width_inputs"] == 1, stats
+    assert stats["malformed_layer_id_inputs"] == 1, stats
     # Malformed endpoints fall back degenerate: endpoint
-    # counter counts 4, width still unread.
+    # counter counts 4, width read and counted too.
     stats = _fresh_stats()
     assert nets(synth([record("LINE", "NET1", startX="junk",
                               startY="junk", endX="junk",
                               endY="junk", width="junk")]),
                 stats) == []
     assert stats["malformed_line_endpoint_inputs"] == 4, stats
-    assert "malformed_line_width_inputs" not in stats, stats
+    assert stats["malformed_line_width_inputs"] == 1, stats
     assert key not in stats, stats
     # Non-degenerate legal LINE reaches layerId/width.
     stats = _fresh_stats()
@@ -5699,8 +5713,10 @@ def test_malformed_check3_line_via_poly_id_counted_not_guessed():
         got, stats = ids(board(make(123, netName="")))
         assert got == [], (kind, got)
         assert all(k not in stats for k in keys), stats
+    # Degenerate LINE with width>0 builds a copper dot
+    # (Round TI), so its id is consumed and counted.
     got, stats = ids(board(line_rec(123, endX=0)))
-    assert got == [] and lkey not in stats, (got, stats)
+    assert got == [("LINE", "")] and stats[lkey] == 1, (got, stats)
     for diam in (0, -5):
         got, stats = ids(board(via_rec(123, viaDiameter=diam)))
         assert got == [] and vkey not in stats, (got, stats)
@@ -6418,6 +6434,81 @@ def test_ru_malformed_via_center_skips_via():
     assert stats == {"malformed_via_center_inputs": 5}, stats
 
 
+
+def test_ti_degenerate_geometry_sweep():
+    # Round TI：check3 几何面新鲜横扫。零长 LINE width>0 此前
+    # 整条静默丢弃（铜点漏报 SHORT，近零长却报）；共线
+    # POUR 按零宽线假报 SHORT、<3 点多边形静默丢弃；空
+    # 多边形 bbox/圆距 min() 裸崩。自交 bowtie 叶内判铜、
+    # 凹口不判，此前已正确 pin 住。
+    from geotruth.check3 import _distance, _element_bbox
+
+    def board(records):
+        lines = [
+            _join({"type": "DOCHEAD"}, {"docType": "PCB", "uuid": "u"}),
+            _join({"type": "LAYER", "id": '["LAYER",15]'},
+                  {"layerType": "TOP"}),
+        ]
+        lines.extend(_join(head, body) for head, body in records)
+        return _write_tmp(lines)
+
+    via_b = ({"type": "VIA", "id": "v1"},
+             {"netName": "B", "centerX": 5, "centerY": 0,
+              "viaDiameter": 10})
+    # 零长宽线 = 铜点：与异网 VIA 重叠报 SHORT；width=0 无铜不报。
+    path = board([
+        ({"type": "LINE", "id": "l1"},
+         {"netName": "A", "startX": 0, "startY": 0, "endX": 0,
+          "endY": 0, "layerId": 15, "width": 20}), via_b])
+    assert "FOREIGN_NET_SHORT" in _kinds(check_spacing(path))
+    path = board([
+        ({"type": "LINE", "id": "l1"},
+         {"netName": "A", "startX": 0, "startY": 0, "endX": 0,
+          "endY": 0, "layerId": 15, "width": 0}), via_b])
+    assert check_spacing(path) == []
+
+    # 共线 POUR 零面积：不进几何、不假报，计数披露；
+    # <3 点多边形同计数。cli 动态键非零才出现。
+    stats = {}
+    path = board([
+        ({"type": "POUR", "id": "p1"},
+         {"netName": "A", "layerId": 15,
+          "path": [[0, 0, "L", 100, 0, "L", 200, 0]]}),
+        ({"type": "POLY", "id": "p2"},
+         {"netName": "A", "layerId": 15, "path": [[0, 0, "L", 100, 0]]}),
+        ({"type": "LINE", "id": "l1"},
+         {"netName": "B", "startX": 50, "startY": -50, "endX": 50,
+          "endY": 50, "layerId": 15, "width": 0})])
+    assert check_spacing(path, stats=stats) == []
+    assert stats["malformed_degenerate_polygon_inputs"] == 2, stats
+    from geotruth import cli
+    assert cli.check3(str(path))[
+        "malformed_degenerate_polygon_inputs"] == 2
+    assert "malformed_degenerate_polygon_inputs" not in cli.check3(
+        str(FIXTURE))
+
+    # bowtie 自交：叶内 VIA 报 SHORT、凹口不报。
+    for xy, expect in (((20, 50), True), ((50, 20), False)):
+        path = board([
+            ({"type": "POUR", "id": "p1"},
+             {"netName": "A", "layerId": 15,
+              "path": [[0, 0, "L", 100, 100, "L", 100, 0,
+                        "L", 0, 100]]}),
+            ({"type": "VIA", "id": "v1"},
+             {"netName": "B", "centerX": xy[0], "centerY": xy[1],
+              "viaDiameter": 2})])
+        assert ("FOREIGN_NET_SHORT" in _kinds(check_spacing(path))
+                ) is expect, xy
+
+    # 空/单点多边形守卫：不崩、距离 inf/点距。
+    empty = Polygon("A", (), 15, "p", "POUR", (15,))
+    assert _element_bbox(empty) == (0.0, 0.0, 0.0, 0.0)
+    assert empty.center() == (0.0, 0.0)
+    assert _distance(empty, Circle("B", (0, 0), 5, None, "v",
+                                   "VIA", (15,))) == float("inf")
+    assert scan_elements([empty]) == []
+
+
 if __name__ == "__main__":
     test_clean_fixture_has_no_foreign_net_short()
     test_clean_fixture_models_expected_elements()
@@ -6479,4 +6570,5 @@ if __name__ == "__main__":
     test_rs_malformed_component_position_skips_device()
     test_rt_malformed_pad_center_skips_pad_template_shared()
     test_ru_malformed_via_center_skips_via()
-    print("60 check3 tests passed")
+    test_ti_degenerate_geometry_sweep()
+    print("61 check3 tests passed")
