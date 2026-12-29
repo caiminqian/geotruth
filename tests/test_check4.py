@@ -12205,6 +12205,95 @@ def test_ug_unit_switch_hole_scaling_ab_bounds():
     assert layer.extra_aperture_parameter_count == 1
 
 
+def test_uh_format_command_zero_omission_scope():
+    # Round UH：Gerber %FS 格式命令畸形/零省略
+    # 模式与坐标小数位作用域复核。真洞：任意两
+    # 大写字母模式（%FSZZ/%FSLI 增量）照常生效
+    # 只取 X 小数位，尾零省略 %FSTA 按首零省略
+    # 解码（1.0 误判 1e-6），畸形形态静默忽略
+    # 坐标按默认 5 位错位十倍，X/Y 小数位不同
+    # 时 Y 按 X 位解码，region 内 %FS 照常生效
+    # 混缩放且泄漏。现规范 %FSLA/%FSTA 按 X/Y
+    # 各自整数/小数位与零省略模式解码，其余逐
+    # 条计 malformed_format_commands 不应用，
+    # region 内 %FS 按畸形 region 命令计数。
+    from geotruth.check4 import _top_layer_summary
+    base = "%MOMM*%\n%ADD10C,1*%\nD10*\n"
+    layer = parse_gerber(
+        "%FSLAX46Y46*%\n" + base
+        + "X1000000Y2000000D03*\n", "top.gtl")
+    assert _top_layer_summary(layer)["bbox_mm"] == [
+        1.0, 2.0, 1.0, 2.0]
+    assert "malformed_format_commands" not in \
+        layer.unreconciled_counts
+    # 尾零省略：X0001/Y0002 右补零至 10 位为
+    # 1.0/2.0；负坐标同口径。
+    layer = parse_gerber(
+        "%FSTAX46Y46*%\n" + base
+        + "X0001Y0002D03*\nX-0001Y-0002D03*\n",
+        "top.gtl")
+    assert _top_layer_summary(layer)["bbox_mm"] == [
+        -1.0, -2.0, 1.0, 2.0]
+    # X/Y 小数位不同各自解码（Y45 的 Y100000
+    # 为 1.0，此前按 X46 判 0.1）。
+    layer = parse_gerber(
+        "%FSLAX46Y45*%\n" + base
+        + "X1000000Y100000D03*\n", "top.gtl")
+    assert _top_layer_summary(layer)["bbox_mm"] == [
+        1.0, 1.0, 1.0, 1.0]
+    # 增量记法/任意字母/畸形形态计数不应用，
+    # 坐标维持默认 5 位口径（X1000000 判 10）。
+    for fs in ("%FSLIX46Y46*%", "%FSZZX46Y46*%",
+               "%FSDAX46Y46*%", "%FSLAX46Y4*%",
+               "%fsLAX46Y46*%", "%FS LAX46Y46*%",
+               "%FSLAX46*%", "%FSX46Y46*%", "%FS*%",
+               "%FSLAX46Y46X*%"):
+        layer = parse_gerber(
+            fs + "\n" + base + "X1000000Y0D03*\n",
+            "top.gtl")
+        assert layer.unreconciled_counts.get(
+            "malformed_format_commands") == 1, fs
+        assert _top_layer_summary(layer)["bbox_mm"] == [
+            10.0, 0.0, 10.0, 0.0], fs
+    # region 内 %FS 不应用：环点维持 6 位口径、
+    # 其后 flash 同口径，计数披露不泄漏。
+    layer = parse_gerber(
+        "%FSLAX46Y46*%\n%MOMM*%\nG36*\nX0Y0D02*\n"
+        "%FSLAX45Y45*%\nX1000000Y0D01*\n"
+        "X1000000Y1000000D01*\nX0Y1000000D01*\n"
+        "X0Y0D01*\nG37*\n%ADD10C,1*%\nD10*\n"
+        "X2000000Y0D03*\n", "top.gtl")
+    assert layer.unreconciled_counts.get(
+        "malformed_region_commands") == 1
+    assert layer.regions[0].rings[0][1] == (1.0, 0.0)
+    assert _top_layer_summary(layer)["bbox_mm"][2] \
+        == 2.0
+    # %SR 内尾零省略闭块恢复首零口径；%AB 模板
+    # 内畸形 %FS 整块 bounds 降级、规范尾零模板
+    # 照常展开。
+    layer = parse_gerber(
+        "%FSLAX46Y46*%\n" + base
+        + "%SRX2Y1I2000000J0*%\n%FSTAX46Y46*%\n"
+        "X0001Y0D03*\n%SR*%\nX1000000Y0D03*\n",
+        "top.gtl")
+    # 块内 X0001 按尾零判 1.0、块后 X1000000
+    # 按恢复的首零判 1.0（未恢复则判 1000）。
+    assert _top_layer_summary(layer)["bbox_mm"] == [
+        1.0, 0.0, 1.0, 0.0]
+    layer = parse_gerber(
+        "%FSLAX46Y46*%\n%MOMM*%\n%ABD10*%\n"
+        "%FSLIX46Y46*%\n%ADD11C,1*%\nD11*\n"
+        "X0Y0D03*\n%AB*%\nD10*\nX0Y0D03*\n",
+        "top.gtl")
+    assert _aperture_size_mm(layer, 10) == (
+        None, "unknown_aperture_shape")
+    layer = parse_gerber(
+        "%FSTAX46Y46*%\n%MOMM*%\n%ABD10*%\n"
+        "%ADD11C,1*%\nD11*\nX0001Y0D03*\n%AB*%\n"
+        "D10*\nX0Y0D03*\n", "top.gtl")
+    assert _aperture_size_mm(layer, 10) == ((1.0, 1.0), "")
+
+
 if __name__ == "__main__":
     _tests = [
         fn for name, fn in sorted(globals().items())
