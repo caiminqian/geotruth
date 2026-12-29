@@ -2789,6 +2789,26 @@ def parse_gerber(text: str, path: str) -> GerberLayer:
         # 段首/"*" 后且后随空白（规范形态）。
         index = start
         while index < len(segment):
+            if segment[index] == "0" and re.search(
+                    r"(?:^|\*)[ \t]*$", segment[:index]):
+                # 纯 "0" 段后同行 % 扩展命令救援
+                # （Round TB）：%AMFOO*..*0*0%SR..*%/
+                # %FS.. 此前无 "*%" 分隔，% 命令自身
+                # "*%" 被当宏终结整吞——SR 不展开计
+                # malformed、FS 不生效、未闭合零计数，
+                # 与纯链后分行 % 命令救援+计数、注释
+                # 链同行救援（SL）均不一致。现纯 "0"
+                # 段后 % 扩展命令作救援点返回其 "%"
+                # 位置（调用方以 segment[end]=="%"
+                # 区分真终结 "*%"，计未闭合一并插回
+                # 救援）；"0 note"/图元段后 % 不触发。
+                rescue = re.match(
+                    r"0[ \t]*(%(?:ADD\d|LP[CD]\*|FS"
+                    r"|MO(?:MM|IN)|SR|T[AFDO](?:\.|\*)"
+                    r"|AM|AB(?:D\d|\*)|IR|IP|OF|MI|IN|LN))",
+                    segment[index:])
+                if rescue:
+                    return index + rescue.start(1)
             comment_end = -1
             if segment.startswith("G04", index) and (
                     index == 0 or segment[index - 1] in "*% \t"):
@@ -2879,7 +2899,13 @@ def parse_gerber(text: str, path: str) -> GerberLayer:
             if end < 0:
                 continue
             swallow_until = None
-            remainder = line[end + 2:].strip()
+            if line[end] == "%":
+                # 纯 "0" 段救援点（Round TB）：宏未闭合
+                # 计一，% 扩展命令整段插回救援。
+                unclosed_macro_block_count += 1
+                remainder = line[end:].strip()
+            else:
+                remainder = line[end + 2:].strip()
             if re.match(r"(?:ADD\d|LP[CD]\*|FS|MO(?:MM|IN)|SR|T[AFDO](?:\.|\*)|AM|AB(?:D\d|\*)|IR|IP|OF|MI|IN|LN)", remainder):
                 remainder = "%" + remainder
             if remainder and re.match(r"[%GXYDMIJ*]", remainder):
@@ -3127,7 +3153,14 @@ def parse_gerber(text: str, path: str) -> GerberLayer:
                 ends = [m.start() for m in re.finditer(
                     r"\*%", line)]
             for end in ends:
-                remainder = line[end + 2:].strip()
+                # 纯 "0" 段救援点（Round TB）：end 指向
+                # % 扩展命令 "%"，非真终结 "*%"。
+                pure_zero_rescue = (
+                    line.startswith("%AM") and line[end] == "%")
+                if pure_zero_rescue:
+                    remainder = line[end:].strip()
+                else:
+                    remainder = line[end + 2:].strip()
                 if line.startswith("%AM") and re.match(
                         r"(?:ADD\d|LP[CD]\*|FS|MO(?:MM|IN)|SR|T[AFDO](?:\.|\*)|AM|AB(?:D\d|\*)|IR|IP|OF|MI|IN|LN)", remainder):
                     remainder = "%" + remainder
@@ -3147,7 +3180,12 @@ def parse_gerber(text: str, path: str) -> GerberLayer:
                     # 注释链（图元段在前同）且余段为 %
                     # 扩展命令者计未闭合一，与分行救援
                     # 口径一致；无注释链真终结不计不变。
-                    if line.startswith("%AM") and re.match(
+                    if pure_zero_rescue:
+                        # 无 "*%" 分隔的纯 "0" 段后 % 命令
+                        # 是未闭合救援（Round TB），计一；
+                        # 纯链真终结 *%ADD 豁免不变。
+                        unclosed_macro_block_count += 1
+                    elif line.startswith("%AM") and re.match(
                             r"%[A-Za-z]{2}", remainder):
                         am_body = re.match(
                             r"%AM[^*]*\*(.*)$", line[:end + 2])
@@ -3203,7 +3241,8 @@ def parse_gerber(text: str, path: str) -> GerberLayer:
                                 unclosed_macro_block_count += 1
                     if remainder:
                         logical_lines.insert(line_index, remainder)
-                    line = line[:end + 2]
+                    line = line[:end] if pure_zero_rescue \
+                        else line[:end + 2]
                     break
         # 注释链同行 % 扩展命令救援（Round SL）：此前
         # G04 note*0 note*%ADD.. 整行进 G04 分支吞，
