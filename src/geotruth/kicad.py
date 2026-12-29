@@ -2264,14 +2264,27 @@ def check_board(
                 if _distance(element, keepout_element) <= 1e-6:
                     # keepout finding 去重（Round TQ，TP
                     # 交叉残留）：通配多层/重复区同元素
-                    # 只报一条。
-                    dedup_key = (element.kind,
-                                 element.primitive_id,
-                                 tuple(sorted(zone.keepout)))
+                    # 只报一条。去重键带网名与锚点
+                    # （Round TZ）：pad primitive_id 是
+                    # pad:<封装名>:<脚号>，同封装多实例
+                    # 同脚号此前共用键——第二实例落另
+                    # 一 keepout 区的违规被吞。POUR/FILL
+                    # 岛组共享 id 口径不变（TX/TY），仍
+                    # 只按 id 合并；padstack 同焊盘逐层
+                    # 元素锚点/网名相同，仍合并一条。
+                    anchor = _anchor(element)
+                    dedup_key = (
+                        element.kind,
+                        element.primitive_id,
+                        tuple(sorted(zone.keepout)),
+                        None if element.kind in (
+                            "POUR", "FILL") else (
+                            element.net,
+                            round(anchor[0], 3),
+                            round(anchor[1], 3)))
                     if dedup_key in seen_keepout:
                         continue
                     seen_keepout.add(dedup_key)
-                    anchor = _anchor(element)
                     findings.append(PourFinding(
                         "KEEPOUT_VIOLATION",
                         f"{element.kind} {element.primitive_id!r}"
