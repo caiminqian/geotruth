@@ -10972,6 +10972,58 @@ def test_tp_standard_op_and_macro_567_expansion():
         "5,0,6,0,0,2,0", "", 1.0) is None
 
 
+def test_tq_slot_route_segment_and_to_residuals():
+    # Round TQ：G85 槽/route 铣段按段几何对账（源孔
+    # 中心落段上匹配，此前双假 MISSING+EXTRA）；TO
+    # 残留：超长 %ABD 不吞后续、%AB 重定义重展开、
+    # 前向 flash 中心进 bbox、extra 空段不计。
+    from geotruth.check4 import _top_layer_summary
+    points = _parse_drill_text(
+        "M48\nMETRIC,TZ,000.000\nT1C0.800\n%\nG90\nG05\nT1\n"
+        "X10Y10G85X13Y10\nG00X20Y20\nG01X23Y20\nG05\nX30Y30\nM30\n",
+        "t.drl")
+    assert [(p.x, p.y, p.segment_to) for p in points] == [
+        (10.0, 10.0, (13.0, 10.0)), (13.0, 10.0, (10.0, 10.0)),
+        (20.0, 20.0, (23.0, 20.0)), (23.0, 20.0, (20.0, 20.0)),
+        (30.0, 30.0, None)], points
+    for replacement in (
+            "X3.58Y-4.699G85X6.58Y-4.699",
+            "G00X3.58Y-4.699\nG01X6.58Y-4.699"):
+        pack = _pack_copy()
+        try:
+            for member in ("Drill_PTH_Through.DRL",
+                           "Drill_PTH_Through_Via.DRL"):
+                _rewrite_zip_member(
+                    pack, member,
+                    lambda text, r=replacement: text.replace(
+                        "X5.08Y-4.699", r))
+            result = check_production(pack, PCB)
+            assert result["findings"] == [], result["findings"]
+        finally:
+            shutil.rmtree(pack.parent, ignore_errors=True)
+    base = "%FSLAX46Y46*%\n%MOMM*%\nG04 Pad Start*\n"
+    big = "9" * 5000
+    layer = parse_gerber(
+        base + f"%ABD{big}*%\n%ADD11R,2X2*%\n%AB*%\n"
+        "D11*\nX0Y0D03*\n", "top.gtl")
+    assert _aperture_size_mm(layer, 11) == ((2.0, 2.0), "")
+    layer = parse_gerber(
+        base + "%ABD10*%\n%ADD11R,2X2*%\nD11*\nX0Y0D03*\n%AB*%\n"
+        "D10*\nX0Y0D03*\n%ABD10*%\n%ADD11R,4X4*%\nD11*\n"
+        "X0Y0D03*\n%AB*%\nD10*\nX0Y0D03*\n", "top.gtl")
+    assert _aperture_size_mm(layer, 10) == ((4.0, 4.0), "")
+    assert _top_layer_summary(layer)["bbox_mm"] == [
+        -2.0, -2.0, 2.0, 2.0]
+    layer = parse_gerber(
+        "%FSLAX46Y46*%\n%MOMM*%\nD10*\nX5000000Y5000000D03*\n"
+        "%ADD10R,2X2*%\n", "top.gtl")
+    assert _top_layer_summary(layer)["bbox_mm"] == [
+        5.0, 5.0, 5.0, 5.0]
+    layer = parse_gerber(base + "%ADD10R,2X2X0.5X*%\n", "top.gtl")
+    assert "extra_aperture_parameters" not in \
+        layer.unreconciled_counts, layer.unreconciled_counts
+
+
 if __name__ == "__main__":
     _tests = [
         fn for name, fn in sorted(globals().items())
