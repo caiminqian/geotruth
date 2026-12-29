@@ -6112,9 +6112,82 @@ def test_vl_zone_priority_netclass_diff_pair_gap_inline_blank():
     assert abs(detail["diff_pair_gap"]
                - 0.5 * kicad.MIL_PER_MM) < 1e-9
 
+def test_vm_zone_priority_diff_pair_width_inline_blank():
+    # Round VM：zone priority 与 netclass
+    # diff_pair_width 声明侧内联空白逐区披露。
+    # 合成证明改前：TRACK_WIDTH_VIOLATION
+    # detail 只剩取大 threshold，track_width/
+    # diff_pair_width 哪项抬高门槛、内联空白
+    # 回退计数逐网多少全不可见；zone-zone 项
+    # 只披露 diff_pair_gap 不披露 diff_pair_
+    # width。现逐项动态披露（非零才带键），判
+    # 定/threshold 不变。账本语义 pin（VL 交叉
+    # 残留）：unknown 是 per-net 总账（zone 内
+    # 联空白 1 + segment 内联空白 1 = 2），同
+    # 一总账重复带在 spacing 与 track-width 两
+    # 条 finding 上，不是逐区/逐段单次计数。
+    def poly(x0, x1):
+        pts = (f"(pts (xy {x0} 0) (xy {x1} 0) "
+               f"(xy {x1} 10) (xy {x0} 10))")
+        return (f"(polygon {pts}) "
+                f'(filled_polygon (layer "F.Cu") {pts})')
+
+    def run(znet, snet):
+        text = (
+            "(kicad_pcb (version 20240108) "
+            '(layers (0 "F.Cu" signal)) (net 0 "") '
+            '(net 1 "USB_P") (net 2 "USB_N") '
+            '(net_class "HS" "d" (track_width 0.2) '
+            '(diff_pair_gap 0.5) '
+            '(diff_pair_width 0.5) '
+            '(add_net "USB_P") (add_net "USB_N")) '
+            f'(zone {znet} (layer "F.Cu") '
+            f'(priority 2) (fill yes) {poly(0, 10)}) '
+            '(zone (net 2 "USB_N") (layer "F.Cu") '
+            f'(priority 1) (fill yes) {poly(10.3, 20.3)}) '
+            '(segment (start 0 20) (end 10 20) '
+            f'(width 0.3) (layer "F.Cu") {snet}))')
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "b.kicad_pcb"
+            path.write_text(text, encoding="utf-8")
+            board = kicad.parse_kicad_pcb(path)
+            return board, kicad.check_board(board)
+
+    board, findings = run('(net 1 " ")', '(net 1 " ")')
+    assert board.netclass_unknown_by_net == {"USB_P": 2}
+    spacing = [f for f in findings
+               if f.kind == "SPACING_VIOLATION"]
+    widths = [f for f in findings
+              if f.kind == "TRACK_WIDTH_VIOLATION"]
+    assert len(spacing) == 1 and len(widths) == 1, findings
+    detail = spacing[0].detail
+    assert detail["zone_priority_a"] == 2
+    assert detail["zone_priority_b"] == 1
+    assert detail["zone_netclass_unknown_count_a"] == 2
+    assert abs(detail["diff_pair_width"]
+               - 0.5 * kicad.MIL_PER_MM) < 1e-9
+    wdetail = widths[0].detail
+    assert abs(wdetail["track_width"]
+               - 0.2 * kicad.MIL_PER_MM) < 1e-9
+    assert abs(wdetail["diff_pair_width"]
+               - 0.5 * kicad.MIL_PER_MM) < 1e-9
+    assert abs(wdetail["threshold"]
+               - 0.5 * kicad.MIL_PER_MM) < 1e-9
+    assert wdetail["netclass_unknown_count"] == 2
+    # 干净形态：unknown 键不出现，声明披露照常。
+    board, findings = run('(net 1 "USB_P")',
+                          '(net 1 "USB_P")')
+    assert board.netclass_unknown_by_net == {}
+    for finding in findings:
+        assert "netclass_unknown_count" not in finding.detail
+        assert "zone_netclass_unknown_count_a" \
+            not in finding.detail
+
+
 def test_vl_vk_residual_hide_empty_inline_conflict_pcb_property():
     # VK 交叉验证窄残留四项（Round VL）：
-    # 1 property (hide yes)/(hide) KiCad 7 合法形态
+    # 1 property (hide yes)/(hide) 合法形态
+    #   （新版直挂/旧版 effects 内，VM 更正注释）
     #   此前计 malformed 3；2 空串内联名/zone
     #   net_name "" 与空格形态同计 unknown（net 0
     #   空名规范不计）；3 内联名与声明名冲突计数
