@@ -7496,7 +7496,7 @@ def test_vv_setup_mask_dimension_edge_self_intersection():
         '(gr_text "20.00" (at 10 -2) '
         '(layer "Edge.Cuts")) '
         '(format (prefix "") (units 2)) '
-        '(style (thickness 0.1) (arrow_direction inward) (text_position_mode 0))) '
+        '(style (thickness 0.1) (arrow_length 1) (arrow_direction inward) (text_position_mode 0) (keep_text_aligned yes))) '
         '(dimension (type aligned) '
         '(layer "F.SilkS") '
         '(gr_text "5" (at 1 1) '
@@ -8690,8 +8690,7 @@ def test_wa_board_edge_annotation_unknown_subnodes():
         '(gr_text "10" (at 5 2) '
         '(layer "Edge.Cuts") (effects (font (size 1 1)))) '
         '(format (prefix "") (units 2)) '
-        '(style (thickness 0.1) (arrow_direction inward) (text_position_mode 0) '
-        '(arrow_length 1))) '
+        '(style (thickness 0.1) (arrow_length 1) (arrow_direction inward) (text_position_mode 0) (keep_text_aligned yes))) '
         '(footprint "R" (layer "F.Cu") (at 0 0) '
         '(fp_text user "EDGE" (at 0 0) '
         '(layer "Edge.Cuts") '
@@ -8918,7 +8917,7 @@ def test_wb_board_edge_effects_internal():
         '(effects (font (size 1 1) (bold)) '
         '(justify right bottom))) '
         '(format (units 2)) '
-        '(style (thickness 0.1) (arrow_direction inward) (text_position_mode 0))) '
+        '(style (thickness 0.1) (arrow_length 1) (arrow_direction inward) (text_position_mode 0) (keep_text_aligned yes))) '
         '(footprint "R" (layer "F.Cu") (at 0 0) '
         '(fp_text user "EDGE" (at 0 0) '
         '(layer "Edge.Cuts") '
@@ -9229,8 +9228,10 @@ def test_wc_board_edge_dimension_format_style():
         '(text_position_mode x)))')
     board, scan = _vw_parse(text)
     assert board.board_edge_dimension_count == 1
-    assert board.board_edge_unknown_count == 7
-    assert scan["board_edge_unknown_count"] == 7
+    # XI：style 缺 arrow_length/
+    # keep_text_aligned 另计二，7→9。
+    assert board.board_edge_unknown_count == 9
+    assert scan["board_edge_unknown_count"] == 9
     # 空 format/style 各计一；重复内项计一且
     # 内部照核；多余槽逐个计；缺槽计一；
     # 未知内项计一。
@@ -9244,8 +9245,9 @@ def test_wc_board_edge_dimension_format_style():
     board, _scan = _vw_parse(text)
     # 重复 units 一 + 畸形值一 + prefix 多余
     # 一 + suffix 缺槽一 + 未知一 + thickness
-    # 多余一。
-    assert board.board_edge_unknown_count == 6
+    # 多余一；XI style 缺 arrow_length/
+    # keep_text_aligned 另计二，6→8。
+    assert board.board_edge_unknown_count == 8
     # 非 Edge.Cuts dimension 内部畸形不计数。
     text = dim(
         '(format (units bogus)) (style))',
@@ -9290,7 +9292,7 @@ def test_wc_wb_cross_residuals():
             '(layer "Edge.Cuts") (uuid "d-wc") '
             '(pts (xy 0 0) (xy 10 0)) '
             '(format (units 2)) '
-            '(style (thickness 0.1) (arrow_direction inward) (text_position_mode 0)) '
+            '(style (thickness 0.1) (arrow_length 1) (arrow_direction inward) (text_position_mode 0) (keep_text_aligned yes)) '
             + gr_text + '))')
 
     text = dim(
@@ -9401,7 +9403,7 @@ def test_wd_board_edge_dimension_value_slots():
         return _VW_HEAD + (
             f'(dimension {inner} (uuid "d-wd") '
             '(format (units 2)) '
-            '(style (thickness 0.1) (arrow_direction inward) (text_position_mode 0)) '
+            '(style (thickness 0.1) (arrow_length 1) (arrow_direction inward) (text_position_mode 0) (keep_text_aligned yes)) '
             '(gr_text "T" (at 0 0) (layer "Edge.Cuts") '
             '(effects (font (size 1 1)))) '
             f'(layer "{layer}")))')
@@ -9526,7 +9528,7 @@ def test_we_board_edge_dimension_uuid_nested_at():
             f'(dimension {inner} '
             '(height 2) (pts (xy 0 0) (xy 1 1)) '
             '(format (units 2)) '
-            '(style (thickness 0.1) (arrow_direction inward) (text_position_mode 0)) '
+            '(style (thickness 0.1) (arrow_length 1) (arrow_direction inward) (text_position_mode 0) (keep_text_aligned yes)) '
             f'(layer "{layer}")))')
 
     # 合法 uuid+嵌套 at 带角度零计数。
@@ -9682,7 +9684,7 @@ def test_wf_board_edge_dimension_render_cache():
             f'(dimension (type aligned) (height 2) {inner} '
             '(uuid "d-wf") (pts (xy 0 0) (xy 1 1)) '
             '(format (units 2)) '
-            '(style (thickness 0.1) (arrow_direction inward) (text_position_mode 0)) '
+            '(style (thickness 0.1) (arrow_length 1) (arrow_direction inward) (text_position_mode 0) (keep_text_aligned yes)) '
             f'(layer "{layer}")))')
 
     def nested(cache):
@@ -10165,11 +10167,14 @@ def test_wi_cross_residuals():
         '(format (text_position_mode 1))'))
     assert board.board_edge_unknown_count == 3
     board, _scan = _vw_parse(dim('(style (units 1))'))
-    assert board.board_edge_unknown_count == 5
+    # XI：style 必备槽增至五，5→7。
+    assert board.board_edge_unknown_count == 7
     board, _scan = _vw_parse(dim(
         '(format (units 1) (precision 2)) '
         '(style (text_position_mode 1) '
         '(arrow_direction inward) '
+        '(arrow_length 1) '
+        '(keep_text_aligned yes) '
         '(thickness 0.1))'))
     assert board.board_edge_dimension_count == 1
     assert board.board_edge_unknown_count == 0
@@ -10179,8 +10184,8 @@ def test_wi_cross_residuals():
     for text, expected in (
             (dim('(format (units 1)) '
                  '(format (units bogus))'), 3),
-            (dim('(style (thickness 0.1) (arrow_direction inward) (text_position_mode 0)) '
-                 '(style (thickness bogus) (arrow_direction inward) (text_position_mode 0))'), 3),
+            (dim('(style (thickness 0.1) (arrow_length 1) (arrow_direction inward) (text_position_mode 0) (keep_text_aligned yes)) '
+                 '(style (thickness bogus) (arrow_length 1) (arrow_direction inward) (text_position_mode 0) (keep_text_aligned yes))'), 3),
             (_VW_HEAD + (
                 '(gr_text "T" (at 0 0) '
                 '(layer "Edge.Cuts") '
@@ -10623,7 +10628,7 @@ def test_wk_board_edge_dimension_hide_value():
             '(layer "' + layer + '") (uuid "d-wk") '
             '(pts (xy 0 0) (xy 1 1)) '
             '(format (units 2)) '
-            '(style (thickness 0.1) (arrow_direction inward) (text_position_mode 0)) '
+            '(style (thickness 0.1) (arrow_length 1) (arrow_direction inward) (text_position_mode 0) (keep_text_aligned yes)) '
             '(gr_text "T" (at 0 0) (layer "Edge.Cuts") '
             '(effects (font (size 1 1)))) ' + body
             + '))')
@@ -10936,7 +10941,7 @@ def test_wl_board_edge_dimension_type_slots():
         return _VW_HEAD + (
             f'(dimension {inner} (uuid "d-wl") '
             '(format (units 2)) '
-            '(style (thickness 0.1) (arrow_direction inward) (text_position_mode 0)) '
+            '(style (thickness 0.1) (arrow_length 1) (arrow_direction inward) (text_position_mode 0) (keep_text_aligned yes)) '
             '(gr_text "T" (at 0 0) (layer "Edge.Cuts") '
             '(effects (font (size 1 1)))) '
             f'(layer "{layer}")))')
@@ -11186,14 +11191,14 @@ def test_wm_board_edge_dimension_format_style_necessity():
 
     board, scan = _vw_parse(dim(
         '(format (units 2)) '
-        '(style (thickness 0.1) (arrow_direction inward) (text_position_mode 0))'))
+        '(style (thickness 0.1) (arrow_length 1) (arrow_direction inward) (text_position_mode 0) (keep_text_aligned yes))'))
     assert board.board_edge_dimension_count == 1
     assert board.board_edge_unknown_count == 0
     assert "board_edge_unknown_count" not in scan
     board, _scan = _vw_parse(dim('(format (units 2))'))
     assert board.board_edge_unknown_count == 1
     board, _scan = _vw_parse(
-        dim('(style (thickness 0.1) (arrow_direction inward) (text_position_mode 0))'))
+        dim('(style (thickness 0.1) (arrow_length 1) (arrow_direction inward) (text_position_mode 0) (keep_text_aligned yes))'))
     assert board.board_edge_unknown_count == 1
     board, scan = _vw_parse(dim(''))
     assert board.board_edge_unknown_count == 2
@@ -11219,7 +11224,7 @@ def test_wm_board_edge_dimension_format_style_necessity():
         '(layer "Edge.Cuts") (uuid "d-wm") '
         '(pts (xy 0 0) (xy 10 0)) (height) '
         '(format (units 2)) '
-        '(style (thickness 0.1) (arrow_direction inward) (text_position_mode 0)) '
+        '(style (thickness 0.1) (arrow_length 1) (arrow_direction inward) (text_position_mode 0) (keep_text_aligned yes)) '
         '(gr_text "T" (at 0 0) (layer "Edge.Cuts") '
         '(effects (font (size 1 1))))))'))
     assert board.board_edge_unknown_count == 2
@@ -11229,7 +11234,7 @@ def test_wm_board_edge_dimension_format_style_necessity():
         '(pts (xy 0 0) (xy 10 0)) '
         '(leader_length) '
         '(format (units 2)) '
-        '(style (thickness 0.1) (arrow_direction inward) (text_position_mode 0)) '
+        '(style (thickness 0.1) (arrow_length 1) (arrow_direction inward) (text_position_mode 0) (keep_text_aligned yes)) '
         '(gr_text "T" (at 0 0) (layer "Edge.Cuts") '
         '(effects (font (size 1 1))))))'))
     assert board.board_edge_unknown_count == 1
@@ -11238,7 +11243,7 @@ def test_wm_board_edge_dimension_format_style_necessity():
         '(layer "Edge.Cuts") (uuid "d-wm") '
         '(pts (bogus 1) stray) '
         '(format (units 2)) '
-        '(style (thickness 0.1) (arrow_direction inward) (text_position_mode 0)) '
+        '(style (thickness 0.1) (arrow_length 1) (arrow_direction inward) (text_position_mode 0) (keep_text_aligned yes)) '
         '(gr_text "T" (at 0 0) (layer "Edge.Cuts") '
         '(effects (font (size 1 1))))))'))
     assert board.board_edge_unknown_count == 2
@@ -11393,7 +11398,7 @@ def test_wn_board_edge_dimension_gr_text_necessity():
             f'(layer "{layer}") (uuid "d-wn") '
             '(pts (xy 0 0) (xy 10 0)) '
             '(format (units 2)) '
-            '(style (thickness 0.1) (arrow_direction inward) (text_position_mode 0)) '
+            '(style (thickness 0.1) (arrow_length 1) (arrow_direction inward) (text_position_mode 0) (keep_text_aligned yes)) '
             + inner + '))')
 
     board, scan = _vw_parse(dim(
@@ -11435,7 +11440,7 @@ def test_wn_board_edge_dimension_gr_text_necessity():
             '(layer "Edge.Cuts") (uuid "d-wn") '
             + pts + ' '
             '(format (units 2)) '
-            '(style (thickness 0.1) (arrow_direction inward) (text_position_mode 0)) '
+            '(style (thickness 0.1) (arrow_length 1) (arrow_direction inward) (text_position_mode 0) (keep_text_aligned yes)) '
             '(gr_text "T" (at 0 0) '
             '(layer "Edge.Cuts") (effects (font (size 1 1))))))')
 
@@ -11553,7 +11558,7 @@ def test_wo_board_edge_dimension_layer_uuid_necessity():
             + layer + uuid
             + '(pts (xy 0 0) (xy 10 0)) '
             '(format (units 2)) '
-            '(style (thickness 0.1) (arrow_direction inward) (text_position_mode 0)) '
+            '(style (thickness 0.1) (arrow_length 1) (arrow_direction inward) (text_position_mode 0) (keep_text_aligned yes)) '
             '(gr_text "T" (at 0 0) '
             '(layer "Edge.Cuts") (effects (font (size 1 1))))))')
 
@@ -11686,7 +11691,7 @@ def test_wp_board_edge_dimension_type_pts_necessity():
         return _VW_HEAD + (
             f'(dimension {inner} (uuid "d-wp") '
             '(format (units 2)) '
-            '(style (thickness 0.1) (arrow_direction inward) (text_position_mode 0)) '
+            '(style (thickness 0.1) (arrow_length 1) (arrow_direction inward) (text_position_mode 0) (keep_text_aligned yes)) '
             '(gr_text "T" (at 0 0) '
             '(layer "Edge.Cuts") (effects (font (size 1 1)))) '
             f'(layer "{layer}")))')
@@ -11751,7 +11756,7 @@ def test_wp_board_edge_dimension_type_pts_necessity():
             '(dimension (type aligned) (height 2) '
             f'{uuid} (pts (xy 0 0) (xy 1 1)) '
             '(format (units 2)) '
-            '(style (thickness 0.1) (arrow_direction inward) (text_position_mode 0)) '
+            '(style (thickness 0.1) (arrow_length 1) (arrow_direction inward) (text_position_mode 0) (keep_text_aligned yes)) '
             '(gr_text "T" (at 0 0) '
             '(layer "Edge.Cuts") (effects (font (size 1 1))))))')
 
@@ -11790,7 +11795,7 @@ def test_wq_footprint_unknown_subnodes():
         '(sheetname "S") (sheetfile "s.sch") '
         '(autoplace_cost90 1) '
         '(autoplace_cost180 2) '
-        '(model "m.step" (offset (xyz 0 0 0)) (scale (xyz 1 1 1)) (rotate (xyz 0 0 0))) '
+        '(model "m.step" (offset (xyz 0 0 0)) (scale (xyz 1 1 1)) (rotate (xyz 0 0 0)) (hide no) (opacity 1)) '
         # XF：model 补 offset/scale/rotate
         # 全形态保零计数（必备性披露）。
         '(attr smd) '
@@ -11870,7 +11875,7 @@ def test_wq_board_edge_dimension_effects_necessity():
             f'(layer "{layer}") (uuid "d-wq") '
             '(pts (xy 0 0) (xy 10 0)) '
             '(format (units 2)) '
-            '(style (thickness 0.1) (arrow_direction inward) (text_position_mode 0)) '
+            '(style (thickness 0.1) (arrow_length 1) (arrow_direction inward) (text_position_mode 0) (keep_text_aligned yes)) '
             + gr_text + '))')
 
     # 合法 effects 在场零计数、scan 不虚构。
@@ -11947,7 +11952,7 @@ def test_wr_footprint_descr_tags_model():
         '(offset (xyz 0 0 1)) '
         '(scale (xyz 1 1 1)) '
         '(rotate (xyz 0 0 90)) (opacity 0.5)) '
-        '(model "b.step" (offset (xyz 0 0 0)) (scale (xyz 1 1 1)) (rotate (xyz 0 0 0))) '
+        '(model "b.step" (offset (xyz 0 0 0)) (scale (xyz 1 1 1)) (rotate (xyz 0 0 0)) (hide no) (opacity 1)) '
         '(pad "1" smd rect (at 0 0) (size 1 1) '
         '(layers "F.Cu") (net 1 "GND"))))')
     board, scan = _vw_parse(text)
@@ -11965,7 +11970,7 @@ def test_wr_footprint_descr_tags_model():
         '(tags) '
         '(model 42 (bogus 1) '
         '(offset (xyz 1 x)) stray) '
-        '(model "ok.step" (offset (xyz 0 0 0)) (scale (xyz 1 1 1)) (rotate (xyz 0 0 0))) '
+        '(model "ok.step" (offset (xyz 0 0 0)) (scale (xyz 1 1 1)) (rotate (xyz 0 0 0)) (hide no) (opacity 1)) '
         '(pad "1" smd rect (at 0 0) (size 1 1) '
         '(layers "F.Cu") (net 1 "GND"))))')
     board, scan = _vw_parse(text)
@@ -12036,7 +12041,7 @@ def test_wr_board_edge_dimension_height_orientation():
             f'(dimension {inner} '
             f'(layer "{layer}") (uuid "d-wr") '
             '(format (units 2)) '
-            '(style (thickness 0.1) (arrow_direction inward) (text_position_mode 0)) '
+            '(style (thickness 0.1) (arrow_length 1) (arrow_direction inward) (text_position_mode 0) (keep_text_aligned yes)) '
             '(gr_text "T" (at 0 0) '
             '(layer "Edge.Cuts") '
             '(effects (font (size 1 1))))))')
@@ -12120,7 +12125,7 @@ def test_wr_board_edge_dimension_height_orientation():
             '(uuid "d-wr") '
             '(pts (xy 0 0) (xy 10 0)) '
             '(format (units 2)) '
-            '(style (thickness 0.1) (arrow_direction inward) (text_position_mode 0)) '
+            '(style (thickness 0.1) (arrow_length 1) (arrow_direction inward) (text_position_mode 0) (keep_text_aligned yes)) '
             + gr_text + '))')
 
     for layer in ('(layer 123)', '(layer "")'):
@@ -12162,7 +12167,7 @@ def test_wr_deepseek_wm_wq_residuals():
             '(uuid "d") (pts (xy 0 0) (xy 1 1)) '
             '(margins 1 2 3 4) '
             '(format (units 2)) '
-            '(style (thickness 0.1) (arrow_direction inward) (text_position_mode 0)) '
+            '(style (thickness 0.1) (arrow_length 1) (arrow_direction inward) (text_position_mode 0) (keep_text_aligned yes)) '
             '(gr_text "T" (at 0 0) '
             '(layer "Edge.Cuts") '
             '(effects (font (size 1 1)))))',
@@ -12385,7 +12390,7 @@ def test_ws_wr_kimi_residuals():
         "uuid": '(uuid "d-ws")',
         "pts": "(pts (xy 0 0) (xy 10 0))",
         "format": "(format (units 2))",
-        "style": "(style (thickness 0.1) (arrow_direction inward) (text_position_mode 0))",
+        "style": "(style (thickness 0.1) (arrow_length 1) (arrow_direction inward) (text_position_mode 0) (keep_text_aligned yes))",
         "gr_text": (
             '(gr_text "T" (at 0 0) '
             '(layer "Edge.Cuts") '
@@ -12441,8 +12446,8 @@ def test_ws_wr_kimi_residuals():
     # 1 合法零计，超一计一。
     text = _VW_HEAD + (
         '(footprint "R" (layer "F.Cu") (at 0 0) '
-        '(model "a.step" (offset (xyz 0 0 0)) (scale (xyz 1 1 1)) (rotate (xyz 0 0 0)) (opacity 1)) '
-        '(model "b.step" (offset (xyz 0 0 0)) (scale (xyz 1 1 1)) (rotate (xyz 0 0 0)) (opacity 1.5))))')
+        '(model "a.step" (offset (xyz 0 0 0)) (scale (xyz 1 1 1)) (rotate (xyz 0 0 0)) (hide no) (opacity 1)) '
+        '(model "b.step" (offset (xyz 0 0 0)) (scale (xyz 1 1 1)) (rotate (xyz 0 0 0)) (hide no) (opacity 1.5))))')
     board, _scan = _vw_parse(text)
     assert board.footprint_unknown_count == 1
     # WR 残留三 property 头槽列表占位分
@@ -12602,8 +12607,8 @@ def test_wt_ws_residuals():
     # （超一已 WS pin、1 合法已 pin）。
     text = _VW_HEAD + (
         '(footprint "R" (layer "F.Cu") (at 0 0) '
-        '(model "a.step" (offset (xyz 0 0 0)) (scale (xyz 1 1 1)) (rotate (xyz 0 0 0)) (opacity -0.5)) '
-        '(model "b.step" (offset (xyz 0 0 0)) (scale (xyz 1 1 1)) (rotate (xyz 0 0 0)) (opacity 0.5 extra))))')
+        '(model "a.step" (offset (xyz 0 0 0)) (scale (xyz 1 1 1)) (rotate (xyz 0 0 0)) (hide no) (opacity -0.5)) '
+        '(model "b.step" (offset (xyz 0 0 0)) (scale (xyz 1 1 1)) (rotate (xyz 0 0 0)) (hide no) (opacity 0.5 extra))))')
     board, _scan = _vw_parse(text)
     assert board.footprint_unknown_count == 2
     # property 值槽列表占位/值槽缺失各计
@@ -12732,7 +12737,7 @@ def test_wu_board_edge_dimension_format_style_inner_necessity():
             + fmt + ' ' + style + '))')
     board, _scan = _vw_parse(dim(
         '(format (units 2))',
-        '(style (thickness 0.1) (arrow_direction inward) (text_position_mode 0))'))
+        '(style (thickness 0.1) (arrow_length 1) (arrow_direction inward) (text_position_mode 0) (keep_text_aligned yes))'))
     assert board.board_edge_dimension_count == 1
     assert board.board_edge_unknown_count == 0
     # format 缺 units 一、style 缺 thickness
@@ -12740,7 +12745,7 @@ def test_wu_board_edge_dimension_format_style_inner_necessity():
     # 加必备性，共二。
     board, _scan = _vw_parse(dim(
         '(format (prefix "P"))',
-        '(style (arrow_length 1) (arrow_direction inward) (text_position_mode 0))'))
+        '(style (arrow_length 1) (arrow_direction inward) (text_position_mode 0) (keep_text_aligned yes))'))
     assert board.board_edge_unknown_count == 2
     board, _scan = _vw_parse(dim('(format)', '(style)'))
     assert board.board_edge_unknown_count == 2
@@ -12750,11 +12755,11 @@ def test_wu_board_edge_dimension_format_style_inner_necessity():
     # 条不计数。
     board, _scan = _vw_parse(dim(
         '(format (units 2)) (format (prefix "P"))',
-        '(style (thickness 0.1) (arrow_direction inward) (text_position_mode 0))'))
+        '(style (thickness 0.1) (arrow_length 1) (arrow_direction inward) (text_position_mode 0) (keep_text_aligned yes))'))
     assert board.board_edge_unknown_count == 2
     board, _scan = _vw_parse(dim(
         '(format (prefix "P"))',
-        '(style (arrow_length 1) (arrow_direction inward) (text_position_mode 0))',
+        '(style (arrow_length 1) (arrow_direction inward) (text_position_mode 0) (keep_text_aligned yes))',
         layer='"F.SilkS"'))
     assert board.board_edge_dimension_count == 0
     assert board.board_edge_unknown_count == 0
@@ -13850,7 +13855,7 @@ def test_xb_dimension_override_value_slots():
             '(layer "Edge.Cuts") (uuid "d-xb") '
             '(pts (xy 0 0) (xy 10 0)) (height 5) '
             f'(format {fmt}) '
-            '(style (thickness 0.1) (arrow_direction inward) (text_position_mode 0)) '
+            '(style (thickness 0.1) (arrow_length 1) (arrow_direction inward) (text_position_mode 0) (keep_text_aligned yes)) '
             '(gr_text "10" (at 5 5) '
             '(layer "Edge.Cuts") '
             '(effects (font (size 1 1))))))')
@@ -13901,7 +13906,7 @@ def test_xb_dimension_override_value_slots():
             '(layer "Edge.Cuts") (uuid "u-xb") '
             f'{pts} {extra} '
             '(format (units 2)) '
-            '(style (thickness 0.1) (arrow_direction inward) (text_position_mode 0)) '
+            '(style (thickness 0.1) (arrow_length 1) (arrow_direction inward) (text_position_mode 0) (keep_text_aligned yes)) '
             '(gr_text "1" (at 5 0) '
             '(layer "Edge.Cuts") '
             '(effects (font (size 1 1))))))'))[0]
@@ -14014,7 +14019,7 @@ def test_xc_dimension_format_enum_ranges():
             '(layer "Edge.Cuts") (uuid "d-xc") '
             '(pts (xy 0 0) (xy 10 0)) (height 5) '
             f'(format {fmt}) '
-            '(style (thickness 0.1) (arrow_direction inward) (text_position_mode 0)) '
+            '(style (thickness 0.1) (arrow_length 1) (arrow_direction inward) (text_position_mode 0) (keep_text_aligned yes)) '
             '(gr_text "10" (at 5 5) '
             '(layer "Edge.Cuts") '
             '(effects (font (size 1 1))))))')
@@ -14117,46 +14122,51 @@ def test_xd_dimension_style_enum_ranges():
     # direction 只认 inward/outward 既有
     # 口径 pin 锁定，边界/整值小数合法、
     # 非板框不计数。
-    def dim(style):
-        # XH 必备性后 fixture 补全形态：缺
-        # arrow_direction/text_position_
-        # mode 时补合法槽，保 XD 枚举计数。
-        if "arrow_direction" not in style:
-            style += " (arrow_direction inward)"
-        if "text_position_mode" not in style:
-            style += " (text_position_mode 0)"
+    def dim(text_position_mode="0",
+            arrow_direction="inward"):
+        # XH 交叉残留：补槽改显式传参，
+        # 不再按子串探测补合法槽；XI 必备
+        # arrow_length/keep_text_aligned
+        # 显式全形态。
         return _VW_HEAD + (
             '(dimension (type aligned) '
             '(layer "Edge.Cuts") (uuid "d-xd") '
             '(pts (xy 0 0) (xy 10 0)) '
             '(height 5) (format (units 2)) '
-            f'(style (thickness 0.1) {style}) '
+            '(style (thickness 0.1) '
+            '(arrow_length 1) '
+            f'(arrow_direction {arrow_direction}) '
+            f'(text_position_mode {text_position_mode}) '
+            '(keep_text_aligned yes)) '
             '(gr_text "10" (at 5 5) '
             '(layer "Edge.Cuts") '
             '(effects (font (size 1 1))))))')
 
-    for style in ("", "(text_position_mode 0)",
-                  "(text_position_mode 1)",
-                  "(text_position_mode 2)",
-                  "(text_position_mode 2.0)",
-                  "(arrow_direction inward)",
-                  "(arrow_direction outward)"):
-        board, scan = _vw_parse(dim(style))
+    for mode in ("0", "1", "2", "2.0"):
+        board, scan = _vw_parse(
+            dim(text_position_mode=mode))
         assert board.board_edge_unknown_count \
-            == 0, style
+            == 0, mode
         assert "board_edge_unknown_count" \
-            not in scan, style
-    for style, want in (
-            ("(text_position_mode 3)", 1),
-            ("(text_position_mode 99)", 1),
-            ("(text_position_mode -1)", 1),
-            ("(text_position_mode 3) "
-             "(arrow_direction sideways)", 2),
-            ("(arrow_direction sideways)", 1),
-            ("(arrow_direction 1)", 1)):
-        board, _scan = _vw_parse(dim(style))
+            not in scan, mode
+    for direction in ("inward", "outward"):
+        board, scan = _vw_parse(
+            dim(arrow_direction=direction))
         assert board.board_edge_unknown_count \
-            == want, style
+            == 0, direction
+        assert "board_edge_unknown_count" \
+            not in scan, direction
+    for kwargs, want in (
+            ({"text_position_mode": "3"}, 1),
+            ({"text_position_mode": "99"}, 1),
+            ({"text_position_mode": "-1"}, 1),
+            ({"text_position_mode": "3",
+              "arrow_direction": "sideways"}, 2),
+            ({"arrow_direction": "sideways"}, 1),
+            ({"arrow_direction": "1"}, 1)):
+        board, _scan = _vw_parse(dim(**kwargs))
+        assert board.board_edge_unknown_count \
+            == want, kwargs
     # XC 交叉残留：format 三枚举负值
     # pin（负值经 _size_mm 拒、计一，
     # 与越界上界分账不合并）。
@@ -14164,12 +14174,12 @@ def test_xd_dimension_style_enum_ranges():
                 "(units 2) (units_format -1)",
                 "(units 2) (precision -1)"):
         board, _scan = _vw_parse(
-            dim("").replace("(format (units 2))",
+            dim().replace("(format (units 2))",
                             f"(format {fmt})", 1))
         assert board.board_edge_unknown_count \
             == 1, fmt
     board, _scan = _vw_parse(
-        dim("(text_position_mode 99)")
+        dim(text_position_mode="99")
         .replace('"Edge.Cuts") (uuid',
                  '"F.SilkS") (uuid', 1))
     assert board.board_edge_dimension_count == 0
@@ -14263,7 +14273,7 @@ def test_xe_dimension_height_leader_length_ranges():
             '(layer "Edge.Cuts") (uuid "d-xe") '
             '(pts (xy 0 0) (xy 10 0)) '
             f'{extra} (format (units 2)) '
-            '(style (thickness 0.1) (arrow_direction inward) (text_position_mode 0)) '
+            '(style (thickness 0.1) (arrow_length 1) (arrow_direction inward) (text_position_mode 0) (keep_text_aligned yes)) '
             '(gr_text "10" (at 5 5) '
             '(layer "Edge.Cuts") '
             '(effects (font (size 1 1))))))')
@@ -14324,9 +14334,11 @@ def test_xf_footprint_model_necessity():
     # 径缺失/畸形只计路径一不叠加，
     # hide/opacity 可选不虚构，既有
     # fixture 补全形态保原计数。
+    # XI：full 补 hide/opacity 全形态。
     full = ('(offset (xyz 0 0 0)) '
             '(scale (xyz 1 1 1)) '
-            '(rotate (xyz 0 0 0))')
+            '(rotate (xyz 0 0 0)) '
+            '(hide no) (opacity 1)')
 
     def fp(model):
         return _VW_HEAD + (
@@ -14338,7 +14350,10 @@ def test_xf_footprint_model_necessity():
 
     for model in (
             f'(model "a.step" {full})',
-            f'(model "a.step" {full} '
+            '(model "a.step" '
+            '(offset (xyz 0 0 0)) '
+            '(scale (xyz 1 1 1)) '
+            '(rotate (xyz 0 0 0)) '
             '(hide yes) (opacity 0.5))',
             f'(model "a.step" {full}) '
             f'(model "b.step" {full})'):
@@ -14349,13 +14364,15 @@ def test_xf_footprint_model_necessity():
         assert "footprint_unknown_count" \
             not in scan, model
     for model, want in (
-            ('(model "a.step")', 3),
-            ('(model "a.step" (hide yes))', 3),
+            # XI：必备增 hide/opacity，
+            # 裸路径 3→5、只挂 hide 3→4。
+            ('(model "a.step")', 5),
+            ('(model "a.step" (hide yes))', 4),
             ('(model "a.step" '
-             '(offset (xyz 0 0 0)))', 2),
+             '(offset (xyz 0 0 0)))', 4),
             ('(model "a.step" '
              '(scale (xyz 1 1 1)) '
-             '(rotate (xyz 0 0 0)))', 1),
+             '(rotate (xyz 0 0 0)))', 3),
             ('(model)', 1),
             ('(model 42)', 1),
             (f'(model 42 {full})', 1),
@@ -14385,8 +14402,10 @@ def test_xf_dimension_extension_ranges():
             '(pts (xy 0 0) (xy 10 0)) '
             '(height 5) (format (units 2)) '
             f'(style (thickness 0.1) {style} '
+            '(arrow_length 1) '
             '(arrow_direction inward) '
-            '(text_position_mode 0)) '
+            '(text_position_mode 0) '
+            '(keep_text_aligned yes)) '
             '(gr_text "10" (at 5 5) '
             '(layer "Edge.Cuts") '
             '(effects (font (size 1 1))))))')
@@ -14442,7 +14461,8 @@ def test_xg_footprint_model_scale_ranges():
             '(model "a.step" '
             '(offset (xyz -1 0 2)) '
             f'(scale (xyz {scale})) '
-            f'(rotate (xyz -90 0 180)) {extra})')
+            f'(rotate (xyz -90 0 180)) '
+            f'(hide no) (opacity 1) {extra})')
 
     for scale in ("1 1 1", "0.5 2 1"):
         board, scan = _vw_parse(fp(model(scale)))
@@ -14488,7 +14508,8 @@ def test_xg_dimension_style_thickness_arrow_ranges():
     # 入 board_edge_unknown（重复零值逐
     # 节点计、重复账另计）；负值既有拒计
     # 不变，非板框不计数。font thickness
-    # 零合法（WB）与本账分开。
+    # 零合法（WB）与本账分开。XI：
+    # arrow_length 必备，缺槽案计数 +1。
     def dim(style):
         return _VW_HEAD + (
             '(dimension (type aligned) '
@@ -14498,7 +14519,8 @@ def test_xg_dimension_style_thickness_arrow_ranges():
             '(height 5) (format (units 2)) '
             f'(style {style} '
             '(arrow_direction inward) '
-            '(text_position_mode 0)) '
+            '(text_position_mode 0) '
+            '(keep_text_aligned yes)) '
             '(gr_text "10" (at 5 5) '
             '(layer "Edge.Cuts") '
             '(effects (font (size 1 1))))))')
@@ -14510,7 +14532,7 @@ def test_xg_dimension_style_thickness_arrow_ranges():
     assert board.board_edge_unknown_count == 0
     assert "board_edge_unknown_count" not in scan
     for style, want in (
-            ('(thickness 0)', 1),
+            ('(thickness 0)', 2),
             ('(thickness 0.0) '
              '(arrow_length 1)', 1),
             ('(thickness 0.1) '
@@ -14518,8 +14540,8 @@ def test_xg_dimension_style_thickness_arrow_ranges():
             ('(thickness 0) '
              '(arrow_length 0)', 2),
             ('(thickness 0) '
-             '(thickness 0)', 3),
-            ('(thickness -1)', 1),
+             '(thickness 0)', 4),
+            ('(thickness -1)', 2),
             ('(thickness 0.1) '
              '(arrow_length -1)', 1),
             ('(thickness 0.1) '
@@ -14568,7 +14590,8 @@ def test_xh_footprint_model_offset_rotate_ranges():
             '(model "a.step" '
             f'(offset (xyz {offset})) '
             '(scale (xyz 1 1 1)) '
-            f'(rotate (xyz {rotate})) {extra})')
+            f'(rotate (xyz {rotate})) '
+            f'(hide no) (opacity 1) {extra})')
 
     for offset, rotate in (
             ("0 0 0", "0 0 0"),
@@ -14637,31 +14660,32 @@ def test_xh_dimension_style_arrow_text_necessity():
             '(effects (font (size 1 1))))))')
 
     board, scan = _vw_parse(dim(
-        '(thickness 0.1) '
+        '(thickness 0.1) (arrow_length 1) '
         '(arrow_direction inward) '
-        '(text_position_mode 0)'))
+        '(text_position_mode 0) '
+        '(keep_text_aligned yes)'))
     assert board.board_edge_unknown_count == 0
     assert "board_edge_unknown_count" not in scan
     for style, want in (
-            ('(thickness 0.1)', 2),
+            ('(thickness 0.1)', 4),
             ('(thickness 0.1) '
-             '(arrow_direction inward)', 1),
+             '(arrow_direction inward)', 3),
             ('(thickness 0.1) '
-             '(text_position_mode 0)', 1),
+             '(text_position_mode 0)', 3),
             ('(arrow_direction inward) '
-             '(text_position_mode 0)', 1),
+             '(text_position_mode 0)', 3),
             ('(thickness 0.1) '
              '(arrow_direction sideways) '
-             '(text_position_mode 0)', 1),
+             '(text_position_mode 0)', 3),
             ('(thickness 0.1) '
              '(arrow_direction inward) '
-             '(text_position_mode 99)', 1),
+             '(text_position_mode 99)', 3),
             ('(thickness 0.1) '
-             '(arrow_length 1)', 2),
+             '(arrow_length 1)', 3),
             ('(thickness 0.1) '
              '(arrow_direction inward) '
              '(text_position_mode 0) '
-             '(arrow_direction outward)', 1)):
+             '(arrow_direction outward)', 3)):
         board, scan = _vw_parse(dim(style))
         assert board.board_edge_unknown_count \
             == want, style
@@ -14673,14 +14697,165 @@ def test_xh_dimension_style_arrow_text_necessity():
     board, _scan = _vw_parse(dim(''))
     assert board.board_edge_unknown_count == 1
     board, _scan = _vw_parse(
-        dim('(thickness 0.1) '
+        dim('(thickness 0.1) (arrow_length 1) '
             '(arrow_direction inward) '
-            '(text_position_mode 0)')
+            '(text_position_mode 0) '
+            '(keep_text_aligned yes)')
         .replace(
             '(gr_text',
             '(style (thickness 0.1)) (gr_text',
             1))
-    assert board.board_edge_unknown_count == 3
+    # XI：重复 style 缺四槽，3→5。
+    assert board.board_edge_unknown_count == 5
+    board, _scan = _vw_parse(
+        dim('(thickness 0.1)').replace(
+            '"Edge.Cuts") (uuid',
+            '"F.SilkS") (uuid', 1))
+    assert board.board_edge_dimension_count == 0
+    assert board.board_edge_unknown_count == 0
+
+
+def test_xi_footprint_model_hide_opacity_necessity():
+    # Round XI：footprint model hide/
+    # opacity 必备性与值域完整性披露。
+    # 合成证明改前真洞：XF 只把 offset/
+    # scale/rotate 列必备，路径合法却缺
+    # hide/opacity 与 KiCad 写出全形态同
+    # 零计数静默。现缺失逐个计
+    # footprint_unknown（畸形在场不叠加
+    # 缺失、路径畸形不叠加必备性）；值
+    # 域 pin：hide 裸/yes/no 合法、畸形
+    # 计一，opacity [0,1] 合法、界外计
+    # 一。XH 交叉残留畸形在场+缺槽组合
+    # pin：hide 畸形+缺 opacity 共二、
+    # opacity 畸形+缺 hide 共二，不合并。
+    def fp(model):
+        return _VW_HEAD + (
+            '(footprint "R" (layer "F.Cu") '
+            f'(at 0 0) {model} '
+            '(pad "1" smd rect (at 0 0) '
+            '(size 1 1) (layers "F.Cu") '
+            '(net 1 "GND"))))')
+
+    def model(extra):
+        return (
+            '(model "a.step" '
+            '(offset (xyz 0 0 0)) '
+            '(scale (xyz 1 1 1)) '
+            f'(rotate (xyz 0 0 0)) {extra})')
+
+    for extra in ("(hide) (opacity 0)",
+                  "(hide yes) (opacity 1)",
+                  "(hide no) (opacity 0.5)"):
+        board, scan = _vw_parse(fp(model(extra)))
+        assert len(board.pads) == 1, extra
+        assert board.footprint_unknown_count \
+            == 0, extra
+        assert "footprint_unknown_count" \
+            not in scan, extra
+    for extra, want in (
+            ("", 2),
+            ("(hide yes)", 1),
+            ("(opacity 1)", 1),
+            ("(hide bogus) (opacity 1)", 1),
+            ("(hide yes) (opacity 1.5)", 1),
+            ("(hide yes) (opacity -0.5)", 1),
+            ("(hide bogus)", 2),
+            ("(opacity bogus)", 2),
+            ("(hide yes) (hide no) "
+             "(opacity 1)", 1),
+            ("(hide yes) (opacity 1) "
+             "(opacity 0.5)", 1)):
+        board, scan = _vw_parse(fp(model(extra)))
+        assert board.footprint_unknown_count \
+            == want, extra
+        assert scan["footprint_unknown_count"] \
+            == want, extra
+    # 路径畸形只计路径一不叠加必备性，
+    # hide/opacity 内部畸形照计。
+    board, _scan = _vw_parse(fp(
+        '(model 42 (hide bogus) '
+        '(opacity 2))'))
+    assert board.footprint_unknown_count == 3
+
+
+def test_xi_dimension_style_keep_arrow_necessity():
+    # Round XI：板框 dimension style
+    # keep_text_aligned/arrow_length 必备
+    # 性披露。合成证明改前真洞：XH 只把
+    # thickness/arrow_direction/
+    # text_position_mode 列必备，style 缺
+    # 文本对齐/箭头长度与 KiCad 写出全形
+    # 态同零计数静默。现非空 style 缺两
+    # 槽逐个计 board_edge_unknown（空节
+    # 点已计一不叠加、畸形在场不叠加缺
+    # 失、重复 style 逐个判）；extension
+    # 两槽可选不虚构，非板框不计数。XH
+    # 交叉残留畸形在场+缺槽组合 pin：
+    # keep 畸形+缺 arrow_length 共二、
+    # arrow_length 畸形+缺 keep 共二。
+    def dim(style):
+        return _VW_HEAD + (
+            '(dimension (type aligned) '
+            '(layer "Edge.Cuts") '
+            '(uuid "d-xi") '
+            '(pts (xy 0 0) (xy 10 0)) '
+            '(height 5) (format (units 2)) '
+            f'(style {style}) '
+            '(gr_text "10" (at 5 5) '
+            '(layer "Edge.Cuts") '
+            '(effects (font (size 1 1))))))')
+
+    full = ('(thickness 0.1) '
+            '(arrow_length 1) '
+            '(arrow_direction inward) '
+            '(text_position_mode 0) '
+            '(keep_text_aligned yes)')
+    board, scan = _vw_parse(dim(full))
+    assert board.board_edge_unknown_count == 0
+    assert "board_edge_unknown_count" not in scan
+    for style, want in (
+            ('(thickness 0.1) '
+             '(arrow_direction inward) '
+             '(text_position_mode 0)', 2),
+            ('(thickness 0.1) '
+             '(arrow_length 1) '
+             '(arrow_direction inward) '
+             '(text_position_mode 0)', 1),
+            ('(thickness 0.1) '
+             '(arrow_direction inward) '
+             '(text_position_mode 0) '
+             '(keep_text_aligned no)', 1),
+            ('(thickness 0.1) '
+             '(arrow_direction inward) '
+             '(text_position_mode 0) '
+             '(keep_text_aligned maybe)', 2),
+            ('(thickness 0.1) '
+             '(arrow_length bogus) '
+             '(arrow_direction inward) '
+             '(text_position_mode 0)', 2),
+            ('(thickness 0.1) '
+             '(arrow_length 0) '
+             '(arrow_direction inward) '
+             '(text_position_mode 0) '
+             '(keep_text_aligned yes)', 1),
+            (full + ' (keep_text_aligned no)', 1)):
+        board, scan = _vw_parse(dim(style))
+        assert board.board_edge_unknown_count \
+            == want, style
+        assert scan["board_edge_unknown_count"] \
+            == want, style
+    # 空 style 只计一不叠加必备性；重复
+    # style 逐个判：首全形态、重复缺四
+    # 槽计重复一+缺槽四，共五。
+    board, _scan = _vw_parse(dim(''))
+    assert board.board_edge_unknown_count == 1
+    board, _scan = _vw_parse(
+        dim(full).replace(
+            '(gr_text',
+            '(style (thickness 0.1)) (gr_text',
+            1))
+    assert board.board_edge_unknown_count == 5
     board, _scan = _vw_parse(
         dim('(thickness 0.1)').replace(
             '"Edge.Cuts") (uuid',
