@@ -320,6 +320,17 @@ def report(path: str, output: str,
 
 
 def main(argv: list[str] | None = None) -> int:
+    # 输入文件缺失/不可读统一 rc=1 + stderr（Round TG）：
+    # 此前 scan/check1-4 裸抛 FileNotFoundError traceback，
+    # 只有 report 捕获且误标"写入失败"。
+    try:
+        return _main(argv)
+    except OSError as exc:
+        print(f"geotruth: {exc}", file=sys.stderr)
+        return 1
+
+
+def _main(argv: list[str] | None = None) -> int:
     argv = sys.argv[1:] if argv is None else argv
     if argv and argv[0] == "scan":
         if len(argv) != 2:
@@ -379,7 +390,7 @@ def main(argv: list[str] | None = None) -> int:
         try:
             summary = report(argv[1], output, min_spacing, pour_clearance)
         except OSError as exc:
-            print(f"report: 写入失败：{exc}", file=sys.stderr)
+            print(f"report: {exc}", file=sys.stderr)
             return 1
         print(json.dumps(summary, ensure_ascii=False, indent=2))
         return 0
