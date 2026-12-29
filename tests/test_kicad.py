@@ -6288,5 +6288,75 @@ def test_vl_vk_residual_hide_empty_inline_conflict_pcb_property():
         '(layers "F.Cu") (net 1 "GND")))')
     assert b.footprint_property_conflict_count == 0
 
+def test_vn_zone_priority_via_dia_drill_inline_blank():
+    # Round VN：zone priority 与 netclass
+    # via_dia/via_drill 内联空白逐区披露。合
+    # 成证明改前：VIA_DIAMETER/DRILL detail
+    # 只剩本项 threshold，配对声明与内联空
+    # 白回退计数逐网不可见；zone-zone 项无
+    # via 规则逐侧披露。现非零逐项动态披露
+    # （unknown 为 per-net 总账），判定不变；
+    # 干净形态 unknown 键不出现。
+    def poly(x0, x1):
+        pts = (f"(pts (xy {x0} 0) (xy {x1} 0) "
+               f"(xy {x1} 10) (xy {x0} 10))")
+        return (f"(polygon {pts}) "
+                f'(filled_polygon (layer "F.Cu") {pts})')
+
+    def run(znet, vnet):
+        text = (
+            "(kicad_pcb (version 20240108) "
+            '(layers (0 "F.Cu" signal)) (net 0 "") '
+            '(net 1 "USB_P") (net 2 "USB_N") '
+            '(net_class "HS" "d" (via_dia 0.8) '
+            '(via_drill 0.4) '
+            '(add_net "USB_P") (add_net "USB_N")) '
+            f'(zone {znet} (layer "F.Cu") '
+            f'(priority 2) (fill yes) {poly(0, 10)}) '
+            '(zone (net 2 "USB_N") (layer "F.Cu") '
+            f'(priority 1) (fill yes) {poly(10.1, 20.1)}) '
+            '(via (at 5 20) (size 0.6) (drill 0.3) '
+            f'(layers "F.Cu") {vnet}))')
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "b.kicad_pcb"
+            path.write_text(text, encoding="utf-8")
+            board = kicad.parse_kicad_pcb(path)
+            return board, kicad.check_board(board)
+
+    board, findings = run('(net 1 " ")', '(net 1 " ")')
+    assert board.netclass_unknown_by_net == {"USB_P": 2}
+    spacing = [f for f in findings
+               if f.kind == "SPACING_VIOLATION"]
+    vias = [f for f in findings
+            if f.kind in ("VIA_DIAMETER_VIOLATION",
+                          "VIA_DRILL_VIOLATION")]
+    assert len(spacing) == 1 and len(vias) == 2, findings
+    detail = spacing[0].detail
+    assert detail["zone_priority_a"] == 2
+    assert detail["zone_priority_b"] == 1
+    assert detail["zone_netclass_unknown_count_a"] == 2
+    assert abs(detail["via_dia_a"]
+               - 0.8 * kicad.MIL_PER_MM) < 1e-9
+    assert abs(detail["via_drill_a"]
+               - 0.4 * kicad.MIL_PER_MM) < 1e-9
+    assert abs(detail["via_dia_b"]
+               - 0.8 * kicad.MIL_PER_MM) < 1e-9
+    for finding in vias:
+        assert abs(finding.detail["via_dia"]
+                   - 0.8 * kicad.MIL_PER_MM) < 1e-9
+        assert abs(finding.detail["via_drill"]
+                   - 0.4 * kicad.MIL_PER_MM) < 1e-9
+        assert finding.detail[
+            "netclass_unknown_count"] == 2
+    # 干净形态：unknown 键不出现，声明披露照常。
+    board, findings = run('(net 1 "USB_P")',
+                          '(net 1 "USB_P")')
+    assert board.netclass_unknown_by_net == {}
+    for finding in findings:
+        assert "netclass_unknown_count" not in finding.detail
+        assert "zone_netclass_unknown_count_a" \
+            not in finding.detail
+
+
 if __name__ == "__main__":
     _run_all()
