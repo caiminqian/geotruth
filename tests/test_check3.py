@@ -8096,6 +8096,40 @@ def test_un_annulus_ellipse_hole_pour_tongue_margin_sampling():
     assert sampled > 36
 
 
+def test_uo_annulus_ellipse_hole_element_tongue_gap_sampling():
+    # Round UO：环形圆与椭圆洞环元素舌形 gap
+    # 近半取样边界复核。元素 gap 与 POUR
+    # margin 同取样口径（UN 近半加密）：椭圆
+    # 洞环/椭圆盘舌形旋转全角度 gap 恒负半
+    # 环宽、无旋转跳变；恰半半平面元素同负
+    # 半环宽（边穿环带接触判 SHORT，等级与
+    # 包住归因不同）；同心洞环整环落洞内正
+    # 间隙、洞边压环带负半环宽、舌尖切外边
+    # 约 0，口径 pin 锁定。
+    big = ((-100., -100.), (100., -100.),
+           (100., 100.), (-100., 100.))
+
+    def ell(cx, cy, w, h, rot=0.0):
+        return check3_mod._ellipse_polygon(
+            (float(cx), float(cy)), float(w), float(h),
+            float(rot))
+
+    def gap(poly, holes=()):
+        return check3_mod._polygon_circle_annulus_gap(
+            poly, (0.0, 0.0), 30.0, 20.0, holes=holes)
+
+    for rot in range(0, 180, 15):
+        assert gap(big, (ell(25, 0, 90, 50, rot),)) == -5.0, rot
+        assert gap(ell(25, 0, 90, 50, rot)) == -5.0, rot
+    half = ((0., -100.), (100., -100.),
+            (100., 100.), (0., 100.))
+    assert gap(half) == -5.0
+    assert abs(gap(big, (ell(68, 0, 76, 50),))) < 1e-9
+    assert gap(big, (ell(58, 0, 76, 50),)) == -5.0
+    assert gap(big, (ell(0, 0, 50, 50),)) == -5.0
+    assert gap(big, (ell(0, 0, 76, 76),)) > 7.9
+
+
 
 if __name__ == "__main__":
     test_clean_fixture_has_no_foreign_net_short()
@@ -8184,4 +8218,5 @@ if __name__ == "__main__":
     test_ul_annulus_arc_sampled_tongue_margin_sample_boundary()
     test_um_annulus_ellipse_sampled_tongue_margin_boundary()
     test_un_annulus_ellipse_hole_pour_tongue_margin_sampling()
-    print("86 check3 tests passed")
+    test_uo_annulus_ellipse_hole_element_tongue_gap_sampling()
+    print("87 check3 tests passed")
