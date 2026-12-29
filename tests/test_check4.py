@@ -11177,6 +11177,48 @@ def test_ts_sr_ab_aperture_selection_scope():
         (10.5, 1.0)), layer.aperture_geometry_bbox_points
 
 
+def test_tt_sr_modal_scope_and_segment_via_clear():
+    # Round TT：%SR 内 G02/G03 插补与 G74/G75 象限
+    # 此前泄漏出块（块后直线变弧/块前弧被吞/象限
+    # 污染）；%AB 模板内 modal 本不泄漏，同 pin。
+    # TR 残留：segment_to 覆写时清 segment_via，
+    # 弧后直段不再挂旧弧采样。
+    base = "%FSLAX46Y46*%\n%MOMM*%\n%ADD10C,1.0*%\n"
+    layer = parse_gerber(
+        base + "D10*\nG01*\nX0Y0D02*\nX10000000Y0D01*\n"
+        "%SRX1Y1I0J0*%\nG02*\nX20000000Y0D02*\n"
+        "X30000000Y0I5000000J0D01*\n%SR*%\n"
+        "X40000000Y0D02*\nX50000000Y0D01*\nM02*\n", "top.gtl")
+    assert [op[4] for op in layer.draw_operations] == \
+        [False, True, False], layer.draw_operations
+    layer = parse_gerber(
+        base + "D10*\nG02*\n%SRX1Y1I0J0*%\nG01*\n"
+        "X0Y0D02*\nX10000000Y0D01*\n%SR*%\n"
+        "X20000000Y0D02*\nX30000000Y0I5000000J0D01*\nM02*\n",
+        "top.gtl")
+    assert [op[4] for op in layer.draw_operations] == \
+        [False, True], layer.draw_operations
+    layer = parse_gerber(
+        base + "D10*\nG75*\n%SRX1Y1I0J0*%\nG74*\n"
+        "X0Y0D02*\nX10000000Y0I5000000J0D01*\n%SR*%\n"
+        "G02*\nX20000000Y0D02*\nX20000000Y0I5000000J0D01*\n"
+        "M02*\n", "top.gtl")
+    assert [(op[4], op[7]) for op in layer.draw_operations] == \
+        [(False, None), (True, False)], layer.draw_operations
+    layer = parse_gerber(
+        base + "G01*\n%ABD20*%\nD10*\nG02*\nX0Y0D02*\n"
+        "X10000000Y0I5000000J0D01*\n%AB*%\n"
+        "X20000000Y0D02*\nX30000000Y0D01*\nM02*\n", "top.gtl")
+    assert [op[4] for op in layer.draw_operations] == [False], \
+        layer.draw_operations
+    points = _parse_drill_text(
+        "M48\nMETRIC,TZ,000.000\nT1C0.800\n%\nG90\nG05\nT1\n"
+        "G00X0Y0\nG02X5Y0I2.5J0\nG01X10Y0\nM30\n", "t.drl")
+    by_xy = {(p.x, p.y): p for p in points}
+    assert by_xy[(5.0, 0.0)].segment_to == (10.0, 0.0)
+    assert by_xy[(5.0, 0.0)].segment_via == (), points
+    assert by_xy[(0.0, 0.0)].segment_via, points
+
 if __name__ == "__main__":
     _tests = [
         fn for name, fn in sorted(globals().items())
