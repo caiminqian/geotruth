@@ -1193,6 +1193,27 @@ def test_rr_extract_coordinate_and_rotation_bound_clamp():
     assert stats == {"malformed_rotation_inputs": 1}, stats
 
 
+def test_tf_malformed_record_head_skipped_not_crash():
+    # Round TF 横扫：head 非 dict / type 非字符串曾让全部
+    # 入口崩溃（AttributeError / unhashable）；现畸形行跳过、
+    # 非字符串 type 按无类型计，合法记录不受影响。
+    from geotruth.parse import inventory
+    lines = [
+        '[1,2]||{}|', '"x"||{}|', '123||{}|', 'null||{}|',
+        'true||{}|', '{"type":[1]}||{}|', '{"type":{"x":1}}||{}|',
+        '{"type":123}||{}|',
+        '{"type":"COMPONENT","id":"c1"}||{"partId":"P","x":1,"y":2}|',
+    ]
+    with tempfile.TemporaryDirectory() as tmp:
+        path = Path(tmp) / "bad.esch2"
+        path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+        assert inventory(path) == {"": 3, "COMPONENT": 1}
+        assert cli.check1(str(path))["findings"] == []
+        assert cli.scan(str(path))["inventory"] == {
+            "": 3, "COMPONENT": 1}
+        assert [p.part_id for p in placements(path)] == ["P"]
+
+
 if __name__ == "__main__":
     test_good_fixture_zero_findings()
     test_missing_vcc_stub_flag_unattached()
@@ -1220,4 +1241,5 @@ if __name__ == "__main__":
     test_ro_extract_float_sites_overflow_and_overlong_strings()
     test_rp_coordinate_bound_entry_clamp()
     test_rr_extract_coordinate_and_rotation_bound_clamp()
-    print("26 check1 tests passed")
+    test_tf_malformed_record_head_skipped_not_crash()
+    print("27 check1 tests passed")
