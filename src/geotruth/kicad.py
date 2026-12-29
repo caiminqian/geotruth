@@ -372,6 +372,37 @@ class Zone:
     # 侧披露，计数口径不变，只披露不改判。
     unknown_layer_names: tuple[str, ...] = ()
     keepout_unknown_restrictions: tuple[str, ...] = ()
+    # 未知 fill/connect_pads 形态逐区计数（Round
+    # UX）：同 UW 未知层口径，此前只有板级
+    # zone_unknown_fill_count/zone_unknown_
+    # connect_pads_count，priority 降级 detail
+    # 无从归因裁决对象本身声明是否畸形（未知
+    # fill 当 yes 有铜、畸形 connect clearance
+    # 回退全局余量）。现逐区入表（解析期板级
+    # 计数差分），detail 非零才披露；connect_
+    # pads_mode 为首声明合法模式（yes/no/
+    # thru_hole_only），畸形/未声明 None 不猜，
+    # 判定口径不变（模式不改 clearance 口径）。
+    unknown_fill_count: int = 0
+    unknown_connect_pads_count: int = 0
+    connect_pads_mode: str | None = None
+    # 未知 polygon/filled_polygon 形态逐区计数
+    # （Round UY）：同 UX fill/connect 口径，此前
+    # 只有板级 zone_unknown_polygon_count，
+    # priority 降级 detail 无从归因裁决对象的
+    # 外框/填充环是否被畸形点/重复 polygon/缺
+    # layer 改写。现逐区入表（解析期板级计数
+    # 差分，含未知 zone 子节点），detail 非零
+    # 才披露，只披露不改判。
+    unknown_polygon_count: int = 0
+    # 未知 keepout 形态逐区计数（Round UZ）：同
+    # UY polygon 口径，此前逐区只有未知限制名
+    # 集（UW），重复 keepout 子节点/空 keepout/
+    # 同名重复/多余项只有板级计数，priority 降
+    # 级 detail 无从归因裁决对象的限制集完整
+    # 性。现逐区入表（解析期板级计数差分），
+    # detail 非零才披露，只披露不改判。
+    unknown_keepout_count: int = 0
 
 
 @dataclass(frozen=True)
@@ -591,6 +622,48 @@ class KicadBoard:
     # 确相等、大小写敏感（U1 与 u1 计冲突，
     # 首声明原样胜出不 casefold 归一）。
     footprint_reference_conflict_count: int = 0
+    # footprint property 冲突计数（Round VK）：
+    # PCB 侧 Value 双形态/重复异值此前首个静默
+    # 胜（位号已有冲突计数、型号没有，check2
+    # MODEL_MISMATCH 依据无从归因），封装名带
+    # 首尾空白原样入表致封装对账误报，property
+    # Footprint/Datasheet 重复异值整段忽略。现
+    # 逐冲突声明计数（首声明胜、名去空白绑定），
+    # 入披露白名单。
+    footprint_property_conflict_count: int = 0
+    # footprint 焊盘畸形丢弃计数（Round VK）：
+    # pad size 缺维/负值/畸形或 at 畸形时整焊盘
+    # （含 custom anchor rect + gr_line 舌形铜）
+    # 静默消失零信号。现逐丢弃焊盘计数披露，
+    # 不猜几何口径不变。
+    malformed_footprint_pad_count: int = 0
+    # custom gr_poly 畸形点计数（Round UX，UW
+    # 交叉残留）：畸形 xy 整图元丢弃此前零计
+    # 数，舌形铜消失无信号。现逐畸形点计数，
+    # 入 ZONE_DISCLOSURE_KEYS 白名单供 cli
+    # scan/check3 动态披露，判定口径不变。
+    custom_primitive_malformed_point_count: int = 0
+    # custom 未知 anchor/图元形态计数（Round
+    # UY）：(anchor bogus) 此前静默按 rect、
+    # 未知图元 kind（如未来 gr_*）整图元静默
+    # 丢弃、重复 options/anchor 首胜全无信号
+    # ——锚点铜形/舌形铜消失无从归因。现逐项
+    # 计数入披露白名单，判定口径不变（未知
+    # anchor 回退 rect、未知图元不猜几何）。
+    custom_primitive_unknown_count: int = 0
+    # netclass 未知/畸形形态计数（Round UZ）：
+    # 规则值畸形（此前整项静默跳过、高压间隙
+    # 规则消失假绿）、重复规则（首畸形阻断后
+    # 续合法）、未知子节点（含未应用 uvia_*）、
+    # add_net 畸形/重复/网名不在网表此前全静
+    # 默。现逐项计数入披露白名单；规则取首个
+    # 合法值（畸形不阻断后续合法，保守方向），
+    # 其余判定口径不变。逐网归因供 priority
+    # detail 逐侧披露（zone 网所属类声明畸形
+    # 时裁决间隙依据不可见）。
+    netclass_unknown_count: int = 0
+    netclass_unknown_by_net: dict[str, int] = field(
+        default_factory=dict)
     version: str = ""
     generator: str = ""
 
@@ -655,13 +728,15 @@ class KicadBoard:
                 ids[0], primitive, "PAD", ids))
 
         def add_circle(pad, center, radius, primitive,
-                       layer_ids=None):
+                       layer_ids=None, hole_radius=0.0):
             if radius > 0 and math.isfinite(radius):
                 ids = tuple(layer_ids or pad.copper_layer_ids)
                 elements.append(Check3Circle(
                     pad.net, transform(pad, center),
                     radius * MIL_PER_MM,
-                    ids[0], primitive, "PAD", ids))
+                    ids[0], primitive, "PAD", ids,
+                    hole_radius=max(
+                        0.0, hole_radius) * MIL_PER_MM))
 
         def line_rectangle(start, end, width):
             half = width / 2.0
@@ -688,9 +763,19 @@ class KicadBoard:
 
             def emit(shape, width_mm, height_mm, layer_ids,
                      pad=pad, primitive=primitive):
-                if not all(math.isfinite(value) and value > 0
+                if not all(math.isfinite(value) and value >= 0
                            for value in (width_mm, height_mm)):
                     return
+                if shape != "custom" and (
+                        width_mm == 0 or height_mm == 0):
+                    return
+                # custom 锚点零尺寸（Round VH）：锚点
+                # 只是 custom 焊盘的参考形状，铜由
+                # 图元定义；此前 size 任一维为 0 整
+                # pad 图元全丢、异网舌尖落图元铜
+                # 假绿。现零锚点只跳锚点本身（下方
+                # rect/circle 退化不产铜），图元照
+                # 常入判定。
                 half_w, half_h = width_mm / 2.0, height_mm / 2.0
                 primitive = f"pad:{pad.footprint or ''}:{pad.id}"
                 rect = [(-half_w, -half_h), (half_w, -half_h),
@@ -824,9 +909,17 @@ class KicadBoard:
                         ], primitive, layer_ids)
                 elif shape == "custom":
                     if pad.custom_anchor == "circle":
-                        add_circle(pad, (0.0, 0.0),
-                                   min(half_w, half_h), primitive, layer_ids)
-                    else:
+                        # circle 零锚点显式守卫（Round
+                        # VI，VH 交叉残留）：任一维为
+                        # 0 时锚点不产铜（此前靠 add_
+                        # circle 半径>0 隐式跳过），图
+                        # 元照常入判定，同 rect 口径。
+                        if half_w > 0 and half_h > 0:
+                            add_circle(
+                                pad, (0.0, 0.0),
+                                min(half_w, half_h),
+                                primitive, layer_ids)
+                    elif half_w > 0 and half_h > 0:
                         add_polygon(pad, rect, primitive, layer_ids)
                     for item in pad.custom_primitives:
                         pts = [(point.x, point.y)
@@ -851,7 +944,39 @@ class KicadBoard:
                             grow = item.width_mm / 2.0
                             x1, x2 = sorted((pts[0][0], pts[1][0]))
                             y1, y2 = sorted((pts[0][1], pts[1][1]))
-                            if grow <= 0:
+                            if not item.fill:
+                                # (fill none) 只描边（Round
+                                # UX）：同 UW gr_poly 口径，
+                                # 此前整矩形实心入判定、
+                                # 内腔幻影铜假 HARD（舌形
+                                # 元素落腔内/环形圆舌尖伸
+                                # 入腔内归因误导）。现四边
+                                # 矩形+四角圆盘（圆 join），
+                                # 退化线/点矩形同成胶囊/
+                                # 圆盘；零宽无描边无填充
+                                # 不产铜。fill solid 口径
+                                # 不变。
+                                if item.width_mm > 0:
+                                    corners = [
+                                        (x1, y1), (x2, y1),
+                                        (x2, y2), (x1, y2)]
+                                    for i in range(4):
+                                        start = corners[i]
+                                        end = corners[
+                                            (i + 1) % 4]
+                                        if start != end:
+                                            add_polygon(
+                                                pad,
+                                                line_rectangle(
+                                                    start, end,
+                                                    item.width_mm),
+                                                primitive,
+                                                layer_ids)
+                                        add_circle(
+                                            pad, start, grow,
+                                            primitive,
+                                            layer_ids)
+                            elif grow <= 0:
                                 add_polygon(pad, [
                                     (x1, y1), (x2, y1),
                                     (x2, y2), (x1, y2)],
@@ -904,10 +1029,38 @@ class KicadBoard:
                                     layer_ids)
                         elif item.kind == "gr_circle" \
                                 and item.center is not None:
-                            add_circle(
-                                pad, (item.center.x, item.center.y),
-                                item.radius_mm + item.width_mm / 2.0,
-                                primitive, layer_ids)
+                            # (fill none) 只描边（Round
+                            # UX）：同 UW gr_poly 口径，
+                            # 此前整圆盘实心入判定、环
+                            # 内腔幻影铜假 HARD。现环形
+                            # 圆元素（外半径+半宽、洞半
+                            # 径 max(0, 半径-半宽)，check3
+                            # hole_radius 精确判定无采
+                            # 样）；描边吞没圆心时洞为
+                            # 零退回实心盘，零宽 fill
+                            # none 无铜不产元素。fill
+                            # solid 口径不变。
+                            if item.fill:
+                                add_circle(
+                                    pad,
+                                    (item.center.x,
+                                     item.center.y),
+                                    item.radius_mm
+                                    + item.width_mm / 2.0,
+                                    primitive, layer_ids)
+                            elif item.width_mm > 0:
+                                add_circle(
+                                    pad,
+                                    (item.center.x,
+                                     item.center.y),
+                                    item.radius_mm
+                                    + item.width_mm / 2.0,
+                                    primitive, layer_ids,
+                                    hole_radius=max(
+                                        0.0,
+                                        item.radius_mm
+                                        - item.width_mm
+                                        / 2.0))
                         elif item.kind == "gr_poly" and len(pts) == 1 \
                                 and item.width_mm > 0:
                             # 单点描边圆盘（Round UW）。
@@ -948,7 +1101,8 @@ class KicadBoard:
                                         item.width_mm / 2.0,
                                         primitive, layer_ids)
                         elif item.kind == "gr_arc" and len(pts) == 3 \
-                                and item.width_mm > 0:
+                                and (item.width_mm > 0
+                                     or item.fill):
                             start, mid, end = pts
                             # 圆端帽（Round UV）：弧段矩形
                             # 平头帽，KiCad 描边端点为半
@@ -963,11 +1117,12 @@ class KicadBoard:
                                      + mid[0] * (end[1] - start[1])
                                      + end[0] * (start[1] - mid[1]))
                             if abs(d) > 1e-12:
-                                for cap in (start, end):
-                                    add_circle(
-                                        pad, cap,
-                                        item.width_mm / 2.0,
-                                        primitive, layer_ids)
+                                if item.width_mm > 0:
+                                    for cap in (start, end):
+                                        add_circle(
+                                            pad, cap,
+                                            item.width_mm / 2.0,
+                                            primitive, layer_ids)
                                 ux = ((start[0] ** 2 + start[1] ** 2)
                                       * (mid[1] - end[1])
                                       + (mid[0] ** 2 + mid[1] ** 2)
@@ -994,7 +1149,23 @@ class KicadBoard:
                                     mid_sweep += 2 * math.pi
                                 while mid_sweep > math.pi:
                                     mid_sweep -= 2 * math.pi
-                                if (sweep > 0) != (mid_sweep > 0):
+                                # mid 须落在弧上（Round
+                                # VG）：此前只处理 sweep
+                                # 与 mid_sweep 异号，mid
+                                # 超出 sweep 同号（如
+                                # start 0/mid 180/end 90，
+                                # 真弧为反向 270 大弧）
+                                # 时按小弧采样，扇区/描
+                                # 边整象限错位、舌尖落
+                                # 真扇区判正间隙假绿且
+                                # 小弧区幻影铜。现异号或
+                                # |mid|>|sweep| 均绕反向
+                                # 大弧。
+                                if sweep and mid_sweep and (
+                                        (sweep > 0)
+                                        != (mid_sweep > 0)
+                                        or abs(mid_sweep)
+                                        > abs(sweep)):
                                     sweep += 2 * math.pi \
                                         if sweep < 0 else -2 * math.pi
                                 radius = math.hypot(
@@ -1038,10 +1209,122 @@ class KicadBoard:
                                         angles[0]
                                         + sweep * i / arc_steps))
                                     for i in range(arc_steps + 1)]
-                                for first, second in zip(
-                                        samples, samples[1:]):
-                                    add_polygon(pad, line_rectangle(
-                                        first, second, item.width_mm),
+                                if item.width_mm > 0:
+                                    for first, second in zip(
+                                            samples, samples[1:]):
+                                        add_polygon(
+                                            pad, line_rectangle(
+                                                first, second,
+                                                item.width_mm),
+                                            primitive, layer_ids)
+                                if item.fill:
+                                    # 扇区填充（Round UZ）：
+                                    # gr_arc (fill solid)
+                                    # 此前只描边、扇区内腔
+                                    # 幻影空洞——环形圆舌
+                                    # 尖伸入扇区判正间隙假
+                                    # 绿。现圆心+外半径
+                                    # （半径+半宽，同描边
+                                    # 外包络）采样扇区多边
+                                    # 形入判定；整圆扇区退
+                                    # 化为外采样多边形。fill
+                                    # none 只描边不变，未知
+                                    # fill 保守扇区（解析期
+                                    # 已计数）。
+                                    outer = radius \
+                                        + item.width_mm / 2.0
+                                    sector = [(
+                                        ux + outer * math.cos(
+                                            angles[0]
+                                            + sweep * i
+                                            / arc_steps),
+                                        uy + outer * math.sin(
+                                            angles[0]
+                                            + sweep * i
+                                            / arc_steps))
+                                        for i in range(
+                                            arc_steps + 1)]
+                                    if abs(sweep) < \
+                                            2 * math.pi - 1e-9:
+                                        sector = [(ux, uy)] \
+                                            + sector
+                                    add_polygon(
+                                        pad, sector, primitive,
+                                        layer_ids)
+                            elif start == end and mid != start:
+                                # 整圆扇区（Round VL）：
+                                # start==end 且 mid 对径
+                                # 三点行列式为零落共线分
+                                # 支，fill solid 整圆盘/
+                                # 描边圆环静默消失只剩锚
+                                # 点。圆心为 start-mid 中
+                                # 点、半径半距，整圆采样
+                                # 同扇区口径（弦高步数、
+                                # 外半径含半宽）。
+                                ux = (start[0] + mid[0]) / 2.0
+                                uy = (start[1] + mid[1]) / 2.0
+                                radius = math.hypot(
+                                    start[0] - ux,
+                                    start[1] - uy)
+                                radius_mil = (
+                                    radius
+                                    + item.width_mm / 2.0) \
+                                    * MIL_PER_MM
+                                arc_steps = 16
+                                if radius_mil > 0.02:
+                                    seg_rad = 2.0 * math.acos(
+                                        max(-1.0, 1.0
+                                            - 0.02
+                                            / radius_mil))
+                                    if seg_rad > 0.0:
+                                        arc_steps = max(
+                                            arc_steps, int(
+                                                math.ceil(
+                                                    2.0 * math.pi
+                                                    / seg_rad)))
+                                arc_steps = min(arc_steps, 8192)
+                                base = math.atan2(
+                                    start[1] - uy,
+                                    start[0] - ux)
+                                samples = [(
+                                    ux + radius * math.cos(
+                                        base + 2.0 * math.pi
+                                        * i / arc_steps),
+                                    uy + radius * math.sin(
+                                        base + 2.0 * math.pi
+                                        * i / arc_steps))
+                                    for i in range(arc_steps)]
+                                if item.width_mm > 0:
+                                    for i in range(arc_steps):
+                                        add_polygon(
+                                            pad,
+                                            line_rectangle(
+                                                samples[i],
+                                                samples[
+                                                    (i + 1)
+                                                    % arc_steps],
+                                                item.width_mm),
+                                            primitive,
+                                            layer_ids)
+                                if item.fill:
+                                    outer = radius \
+                                        + item.width_mm / 2.0
+                                    add_polygon(
+                                        pad, [(
+                                            ux + outer
+                                            * math.cos(
+                                                base
+                                                + 2.0 * math.pi
+                                                * i
+                                                / arc_steps),
+                                            uy + outer
+                                            * math.sin(
+                                                base
+                                                + 2.0 * math.pi
+                                                * i
+                                                / arc_steps))
+                                            for i in range(
+                                                arc_steps)],
                                         primitive, layer_ids)
                             else:
                                 # 共线极值端点（Round UW，
@@ -1057,15 +1340,17 @@ class KicadBoard:
                                         pair[0][0] - pair[1][0]) ** 2
                                     + (pair[0][1]
                                        - pair[1][1]) ** 2)
-                                for cap in extreme:
-                                    add_circle(
-                                        pad, cap,
-                                        item.width_mm / 2.0,
+                                if item.width_mm > 0:
+                                    for cap in extreme:
+                                        add_circle(
+                                            pad, cap,
+                                            item.width_mm / 2.0,
+                                            primitive, layer_ids)
+                                    add_polygon(
+                                        pad, line_rectangle(
+                                            extreme[0], extreme[1],
+                                            item.width_mm),
                                         primitive, layer_ids)
-                                add_polygon(pad, line_rectangle(
-                                    extreme[0], extreme[1],
-                                    item.width_mm),
-                                    primitive, layer_ids)
             if pad.padstack_layers:
                 covered = set()
                 # "*.Cu" 通配展开（Round TT，TR 交叉
@@ -1659,14 +1944,82 @@ def _net_id(net_node: Sequence | None) -> int | None:
     return _layer_id(net_node[1])
 
 
-def _net_name(net_node: Sequence | None, nets: dict[int, str]) -> str | None:
+def _net_name(net_node: Sequence | None, nets: dict[int, str],
+              blank_by_net: dict[str, int] | None = None
+              ) -> str | None:
+    # 内联网名空白归一（Round VJ）：声明侧网表
+    # 名（VI）与 add_net 名（VH）已去首尾空白
+    # 绑定，唯 (net id " GND ") 内联名原样入
+    # trace/via/pad/zone 网名，track_width/
+    # diff_pair_width 等规则表按去空白名键控
+    # 全落空静默失效、zone priority detail 逐
+    # 区 netclass unknown 归因查无。现内联名
+    # 同口径去首尾，空白形态逐处计入
+    # blank_by_net 归因声明网（合并入板级
+    # netclass unknown 同账）。
     if net_node is None or len(net_node) < 2:
         return None
     nid = _layer_id(net_node[1])
     if nid is None:
         return None
     if len(net_node) > 2:
-        return str(net_node[2])
+        declared = nets.get(nid)
+        raw = net_node[2]
+        if not isinstance(raw, str):
+            # 内联名非标量（Round VK）：(net 1
+            # (GND)) 此前 str(list) 成幻影网名
+            # "['GND']"，clearance/via 规则按声明
+            # 名键控全落空且零计数。现回退网表
+            # 声明名绑定、逐处计 unknown 归因
+            # 声明网（无声明归因空名，板级总数
+            # 同账）；额外 token 逐个同计。
+            if blank_by_net is not None:
+                key = declared or ""
+                blank_by_net[key] = blank_by_net.get(
+                    key, 0) + 1 + max(
+                        0, len(net_node) - 3)
+            return declared
+        name = raw.strip()
+        if not name:
+            # 内联名空白-only（Round VK）：(net 1
+            # " ") 此前回空名，via/segment 整条
+            # 静默丢弃、zone 网名成 None，规则
+            # 全落空零计数。现回退声明名绑定
+            # （net 0 空名回退 "" 口径不变）、
+            # 逐处计 unknown 归因声明网。
+            if blank_by_net is not None:
+                # 空串内联名同计（Round VL，VK 交
+                # 叉残留）：(net 1 "") 此前 raw 为
+                # 空被豁免、与空格形态分裂；声明
+                # 名非空时同计 unknown，net 0 空
+                # 名规范形态不计（额外 token 照计）。
+                count = (1 if declared else 0) + max(
+                    0, len(net_node) - 3)
+                if count:
+                    key = declared or ""
+                    blank_by_net[key] = blank_by_net.get(
+                        key, 0) + count
+            return declared
+        if blank_by_net is not None:
+            # 空白形态 + 额外 token 逐个计数
+            # （Round VK）：(net 1 "GND" extra)
+            # 此前额外 token 静默忽略（zone 侧
+            # 另计 zone_unknown，两账非互斥）。
+            # 内联名与声明名冲突计数（Round VL，
+            # VK 交叉残留）：(net 1 "VCC") 声明
+            # GND 此前内联名静默胜、规则按 VCC
+            # 键控与网表分裂零信号。绑定口径
+            # 不变（内联名胜），冲突逐处计
+            # unknown 归因实际网名；id 不在网
+            # 表无声明可比不计。
+            extra = max(0, len(net_node) - 3)
+            count = (1 if raw != name else 0) + extra
+            if declared is not None and name != declared:
+                count += 1
+            if count:
+                blank_by_net[name] = \
+                    blank_by_net.get(name, 0) + count
+        return name
     return nets.get(nid)
 
 
@@ -1700,6 +2053,31 @@ def _arc_sample_points(start: Point, mid: Point,
              + mid.x * (end.y - start.y)
              + end.x * (start.y - mid.y))
     if abs(d) <= 1e-12:
+        if start == end and mid != start:
+            # 整圆 arc（Round VL，同 custom
+            # gr_arc）：start==end 且 mid 对径
+            # 此前退化为同点弦、整圆走线铜静默
+            # 消失。圆心 start-mid 中点整圆采样
+            # （弦高口径同下、闭合回 start）。
+            ux = (start.x + mid.x) / 2.0
+            uy = (start.y + mid.y) / 2.0
+            radius = math.hypot(start.x - ux, start.y - uy)
+            radius_mil = radius * MIL_PER_MM
+            steps = 16
+            if radius_mil > 0.02:
+                seg_rad = 2.0 * math.acos(
+                    max(-1.0, 1.0 - 0.02 / radius_mil))
+                if seg_rad > 0.0:
+                    steps = max(steps, int(math.ceil(
+                        2.0 * math.pi / seg_rad)))
+            steps = min(steps, 8192)
+            base = math.atan2(start.y - uy, start.x - ux)
+            return [Point(
+                ux + radius * math.cos(
+                    base + 2.0 * math.pi * i / steps),
+                uy + radius * math.sin(
+                    base + 2.0 * math.pi * i / steps))
+                for i in range(steps + 1)]
         return [start, end]
     ux = ((start.x ** 2 + start.y ** 2) * (mid.y - end.y)
           + (mid.x ** 2 + mid.y ** 2) * (end.y - start.y)
@@ -1721,7 +2099,13 @@ def _arc_sample_points(start: Point, mid: Point,
         mid_sweep += 2 * math.pi
     while mid_sweep > math.pi:
         mid_sweep -= 2 * math.pi
-    if (sweep > 0) != (mid_sweep > 0):
+    # mid 须落在弧上（Round VG，同 custom
+    # gr_arc 口径）：异号或 |mid|>|sweep| 同号
+    # 时真弧为反向大弧，此前同号超出按小弧采
+    # 样、走线铜整象限错位。
+    if sweep and mid_sweep and (
+            (sweep > 0) != (mid_sweep > 0)
+            or abs(mid_sweep) > abs(sweep)):
         sweep += 2 * math.pi if sweep < 0 else -2 * math.pi
     radius = math.hypot(start.x - ux, start.y - uy)
     steps = max(8, int(math.ceil(abs(sweep) / math.radians(5))))
@@ -1787,6 +2171,69 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
     zone_unknown_meta_count = 0
     zone_unknown_attr_count = 0
     footprint_reference_conflict_count = 0
+    footprint_property_conflict_count = 0
+    malformed_footprint_pad_count = 0
+    custom_primitive_malformed_point_count = 0
+    custom_primitive_unknown_count = 0
+    netclass_unknown_count = 0
+    netclass_unknown_by_net: dict[str, int] = {}
+    # 内联网名空白形态逐处计数（Round VJ）：
+    # body 解析期 _net_name/zone net_name 汇入，
+    # 板构造前合并入 netclass unknown 同账。
+    inline_blank_by_net: dict[str, int] = {}
+    # 跨类同网规则首绑定值（Round VC）：同网
+    # 被多个 net_class 绑定异值时此前逐网取
+    # 最大静默合并、冲突零披露。现异值逐声明
+    # 计 unknown（最大值口径不变），同值不计。
+    netclass_bound_values: dict[tuple[str, str], float] = {}
+    # net_class 类名集（Round VF）：同名类重复
+    # 声明此前同值时零信号、异值只计跨类冲
+    # 突，类名重复本身不披露。现逐重复类计
+    # unknown 入本类归因，绑定口径不变。
+    netclass_seen_names: set[str] = set()
+    # via_dia<via_drill 已计数网（Round VC）：
+    # 类内组合已计者跨类合并后不重复计。
+    netclass_via_impossible_counted: set[str] = set()
+    # 网名集预扫（Round UZ）：add_net 网名不在
+    # 网表判定须与 net/net_class 节点序无关。
+    # 声明网名预扫同 net 表首胜口径（Round
+    # VI）：重复 net id 后声明名此前仍入声明
+    # 集，add_net 绑后声明名通过在表检查、
+    # 规则绑幻影网静默失效。现预扫按 id 首
+    # 胜、空白去首尾，与下方 net 表同账。
+    declared_net_names = set()
+    _declared_net_ids = set()
+    for child in root[1:]:
+        if not isinstance(child, list) or len(child) <= 1 \
+                or child[0] != "net":
+            continue
+        declared_id = _layer_id(child[1])
+        if declared_id is None \
+                or declared_id in _declared_net_ids:
+            continue
+        # 预扫与主表首胜口径统一（Round VJ，VI
+        # 交叉残留）：首声明名为空/非标量时主表
+        # nets[id]="" 首胜，后声明同 id 合法名
+        # 此前仍入预扫声明集，add_net 绑后声明
+        # 名通过在表检查、规则绑幽灵网静默失
+        # 效。现 id 首现即占位，名仅首声明合法
+        # 非空时入集，与主表同账。
+        _declared_net_ids.add(declared_id)
+        if len(child) > 2 and isinstance(child[2], str):
+            declared_name = child[2].strip()
+            if declared_name:
+                declared_net_names.add(declared_name)
+    # add_net 大小写异名归因（Round VH）：KiCad
+    # 网名大小写敏感，add_net "gnd" 对声明网
+    # "GND" 不绑定（规则不生效、unknown 已计），
+    # 但此前 unknown 归因键为 "gnd"，zone
+    # priority detail 按区网 "GND" 查无、逐区
+    # 披露落空。唯一大小写折叠匹配时 unknown
+    # 归因到声明网（仅披露归因、不改绑定）。
+    declared_by_casefold: dict[str, set[str]] = {}
+    for declared_name in declared_net_names:
+        declared_by_casefold.setdefault(
+            declared_name.casefold(), set()).add(declared_name)
     for child in root[1:]:
         if not child:
             continue
@@ -1802,10 +2249,65 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
                 layer = KiCadLayer(lid, name, kind)
                 layer_map[lid] = layer
                 name_to_layer[name] = layer
-        elif child[0] == "net" and len(child) >= 2:
-            nid = _layer_id(child[1])
-            if nid is not None:
-                nets[nid] = str(child[2]) if len(child) > 2 else ""
+        elif child[0] == "net":
+            # net 表声明归一/重复计数（Round VI）：
+            # 差分对端大小写/空白仲裁——声明名
+            # " USB_P " 此前原样入表，zone/trace
+            # 网名带空白、diff_pair 对端互认与
+            # 规则绑定全落空且 unknown 零信号
+            # （add_net 侧 VH 已归一，声明侧未
+            # 收尾）；重复 net id 后声明静默覆盖
+            # 先声明（zone 网名整段换名）、同名
+            # 不同 id/缺名/多余 token/畸形 id 全
+            # 静默。现空白去首尾入表且空白形态
+            # 计 unknown 归因声明网，重复 id 首
+            # 胜逐个计数，同名异 id/缺名/多余
+            # token/畸形 id 逐项计数；大小写仍
+            # 敏感不归一（同 VH 口径，异名对端
+            # 不绑规则、unknown 逐网披露）。
+            nid = _layer_id(child[1]) if len(child) >= 2 \
+                else None
+            raw_name = child[2] if len(child) > 2 else None
+            net_name = raw_name.strip() \
+                if isinstance(raw_name, str) else ""
+            if nid is None:
+                netclass_unknown_count += 1
+                continue
+            if not isinstance(raw_name, str) \
+                    or (not net_name and nid != 0):
+                netclass_unknown_count += 1
+            elif raw_name != net_name and net_name:
+                netclass_unknown_count += 1
+                netclass_unknown_by_net[net_name] = \
+                    netclass_unknown_by_net.get(
+                        net_name, 0) + 1
+            if len(child) > 3:
+                netclass_unknown_count += len(child) - 3
+                if net_name:
+                    netclass_unknown_by_net[net_name] = \
+                        netclass_unknown_by_net.get(
+                            net_name, 0) + len(child) - 3
+            if nid in nets:
+                # 重复 (net 0 "") 豁免（Round VJ，
+                # VI 交叉残留）：net 0 空名是 KiCad
+                # 未连接网的规范声明，重复空声明
+                # 无歧义、不计 unknown；net 0 带名
+                # 或与已有名冲突照常计数。
+                if not (nid == 0 and not nets[nid]
+                        and not net_name):
+                    netclass_unknown_count += 1
+                    existing = nets[nid]
+                    if existing:
+                        netclass_unknown_by_net[existing] = \
+                            netclass_unknown_by_net.get(
+                                existing, 0) + 1
+                continue
+            if net_name and net_name in nets.values():
+                netclass_unknown_count += 1
+                netclass_unknown_by_net[net_name] = \
+                    netclass_unknown_by_net.get(
+                        net_name, 0) + 1
+            nets[nid] = net_name
         elif child[0] == "net_class" and len(child) >= 2:
             # netclass 规则（Round TR clearance，TS 扩
             # diff_pair_gap/diff_pair_width/track_width）：
@@ -1813,17 +2315,173 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
             # 只跳过该项不连带其余规则。add_net 缺失
             # 的类不绑定任何网。diff_pair_* 只绑定同
             # 类内互为差分对的网，单侧声明不猜对端。
-            add_nets = [str(add_child[1])
-                        for add_child in _children(child, "add_net")
-                        if len(add_child) > 1]
+            # 未知/畸形形态逐项计数（Round UZ）：此
+            # 前规则畸形整项静默跳过（首畸形还阻断
+            # 后续合法同名规则）、未知子节点、add_
+            # net 畸形/重复/网名不在网表全无信号。
+            # 现计数披露，规则取首个合法值；本类未
+            # 知数逐 add_net 网归因供 priority
+            # detail 逐侧披露。
+            class_unknown = 0
+            known_class_children = {
+                "clearance", "track_width", "diff_pair_gap",
+                "diff_pair_width", "via_dia", "via_drill",
+                "add_net"}
+            class_name = child[1] if isinstance(
+                child[1], str) else None
+            # 类名/描述畸形（Round VG）：此前类名
+            # 槽为规则子节点（整段无类名）、空/全
+            # 空格类名、描述槽缺失或为规则子节点
+            # 时规则照常绑定且 unknown 零信号，
+            # priority detail 无从归因。现逐项计
+            # unknown 入本类归因，绑定口径不变；
+            # 类名/描述槽为未知子节点者已由下方
+            # 未知子项计数，不重复计。描述位裸
+            # 标量计数（Round VG，VF 交叉残
+            # 留）：描述槽标量与已知规则名同名
+            # （如 (net_class "C" clearance
+            # ...)）是裸规则名被当描述吞掉、规
+            # 则整条消失，计 unknown；其余标量
+            # 串与合法描述不可区分（tokenizer
+            # 不保留引号），按描述在场不计数。
+            if class_name is None:
+                if not child[1] or str(child[1][0]) \
+                        in known_class_children:
+                    class_unknown += 1
+            elif not class_name.strip():
+                class_unknown += 1
+            if len(child) < 3:
+                class_unknown += 1
+            elif isinstance(child[2], list) and (
+                    not child[2] or str(child[2][0])
+                    in known_class_children):
+                class_unknown += 1
+            elif isinstance(child[2], str) and child[2] \
+                    in known_class_children:
+                class_unknown += 1
+            if class_name is not None:
+                if class_name in netclass_seen_names:
+                    class_unknown += 1
+                else:
+                    netclass_seen_names.add(class_name)
+            for item in child[1:]:
+                if isinstance(item, list) and item \
+                        and str(item[0]) \
+                        not in known_class_children:
+                    class_unknown += 1
+            # 标量未知子项（Round VF）：类名/描述
+            # 之后的裸标量（未知词、裸规则名、
+            # 多余描述串）此前整项静默忽略，规
+            # 则以裸词形态出现时整条消失零信
+            # 号。逐标量计 unknown，绑定不变。
+            scalar_start = 3 if len(child) > 2 \
+                and isinstance(child[2], str) else 2
+            for item in child[scalar_start:]:
+                if not isinstance(item, list):
+                    class_unknown += 1
+            add_nets = []
+            net_attribution: dict[str, str] = {}
+            for add_child in _children(child, "add_net"):
+                if len(add_child) <= 1 or not isinstance(
+                        add_child[1], str) \
+                        or not add_child[1].strip():
+                    class_unknown += 1
+                    continue
+                if len(add_child) > 2:
+                    # 额外 token 逐个计（Round VF，
+                    # 同 wire xy 口径）：此前多余
+                    # token 无论几个只计 1。
+                    class_unknown += len(add_child) - 2
+                # add_net 空白归一（Round VH）：此前
+                # " GND " 原样入绑定表与归因键，
+                # clearance 绑到幻影网名不生效、
+                # unknown 归因 zone detail 查无。
+                # 现去首尾空白绑定/归因，空白形态
+                # 本身计 unknown 披露不静默。
+                net_name = add_child[1].strip()
+                if add_child[1] != net_name:
+                    class_unknown += 1
+                if net_name in add_nets:
+                    class_unknown += 1
+                    continue
+                # 声明集为空不短路（Round VJ，VI 交
+                # 叉残留幽灵绑定）：首声明全畸形/
+                # 空名时声明集为空，此前在表检查整
+                # 段跳过，add_net 绑幽灵网零信号。
+                if net_name not in declared_net_names:
+                    class_unknown += 1
+                    casefold_matches = declared_by_casefold.get(
+                        net_name.casefold(), set())
+                    if len(casefold_matches) == 1:
+                        net_attribution[net_name] = \
+                            next(iter(casefold_matches))
+                add_nets.append(net_name)
             add_net_set = set(add_nets)
 
             def rule_mm(rule_name: str) -> float | None:
-                rule_child = _first_child(child, rule_name)
-                if rule_child is None or len(rule_child) <= 1:
-                    return None
-                return _size_mm(rule_child[1])
+                nonlocal class_unknown
+                rule_children = _children(child, rule_name)
+                if len(rule_children) > 1:
+                    class_unknown += len(rule_children) - 1
+                # 全声明校验（Round VF）：此前首合
+                # 法声明即 return，后续重复声明的
+                # 畸形值/额外 token 不再计数，额
+                # 外 token 无论几个只计 1。现逐
+                # 声明校验计数（重复本身另计，
+                # 同首畸形口径），绑定仍首合法胜。
+                first_value: float | None = None
+                for rule_child in rule_children:
+                    if len(rule_child) <= 1:
+                        class_unknown += 1
+                        continue
+                    if len(rule_child) > 2:
+                        class_unknown += len(rule_child) - 2
+                    value = _size_mm(rule_child[1])
+                    if value is None:
+                        class_unknown += 1
+                        continue
+                    if value == 0 and rule_name not in (
+                            "clearance", "diff_pair_gap"):
+                        # 尺寸类规则零声明（Round VA
+                        # via，VB 扩 track/diff width）：
+                        # 零宽/零孔径物理不可能，此前
+                        # 零值入表、判定恒不触发且阻
+                        # 断后续合法声明，规则静默消
+                        # 失。按畸形计数，后续合法补
+                        # 位；只有零声明时不入表、
+                        # unknown 逐区披露。
+                        # clearance/diff_pair_gap 零
+                        # 语义（Round VC，VB 交叉残留
+                        # 核规范）：两者是最小间距约
+                        # 束而非尺寸，0 是合法最小值
+                        # （KiCad custom rule clearance
+                        # min 甚至可为负以允许重叠，
+                        # docs.kicad.org 约束帮助；
+                        # board min_clearance 默认亦
+                        # 为 0），VB 一并按畸形是误
+                        # 伤。现恢复绑定：零入表为
+                        # 0.0（判定阈值取 max 不降低
+                        # 全局门槛），重复声明首胜同
+                        # 其它规则。
+                        class_unknown += 1
+                        continue
+                    if first_value is None:
+                        first_value = value
+                return first_value
 
+            via_rule_mm: dict[str, float] = {}
+            # 跨类冲突逐网精确归因（Round VD，VC
+            # 交叉残留）：冲突 unknown 只归冲突网
+            # 本身，不经 class_unknown 全额摊派
+            # 本类全部 add_net（此前同类无冲突网
+            # 的 zone detail 亦带冲突计数）。
+            # 叠加口径（Round VE，VD 交叉残
+            # 留）：同类同时有 class_unknown
+            # （摊派全部 add_net）与 precise
+            # 冲突时，冲突网 by_net 为两者叠
+            # 加、无冲突网只得摊派，板级计数
+            # 为两者之和不重复。
+            precise_unknown_by_net: dict[str, int] = {}
             for rule_name, table, pair_only in (
                     ("clearance", net_clearances, False),
                     ("track_width", net_track_widths, False),
@@ -1835,13 +2493,110 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
                 value_mm = rule_mm(rule_name)
                 if value_mm is None:
                     continue
+                if rule_name in ("via_dia", "via_drill"):
+                    via_rule_mm[rule_name] = value_mm
                 for net_name in add_nets:
                     if pair_only and _diff_pair_counterpart(
                             net_name) not in add_net_set:
+                        # diff 对端缺失（Round VA）：
+                        # 规则声明在场但对端不在同类
+                        # add_net（或网名非差分形态）
+                        # 此前静默不绑定、间隙/线宽规
+                        # 则消失零披露。逐未绑定网计
+                        # unknown 入逐区归因，不猜对端
+                        # 绑定。
+                        class_unknown += 1
                         continue
+                    bound_key = (rule_name, net_name)
+                    bound_value = netclass_bound_values.get(
+                        bound_key)
+                    if bound_value is None:
+                        netclass_bound_values[bound_key] = \
+                            value_mm
+                    elif abs(bound_value - value_mm) > 1e-9:
+                        # 跨类同网异值冲突（Round
+                        # VC）：逐声明计 unknown，
+                        # 判定仍取最大值不猜哪类为
+                        # 准；同值重复绑定不计。首
+                        # 绑定值不更新，后续与首值
+                        # 异者逐个计。归因逐网精确
+                        # （Round VD，VC 交叉残
+                        # 留）：只入冲突网 by_net，
+                        # 不摊派本类其余 add_net。
+                        precise_unknown_by_net[net_name] = \
+                            precise_unknown_by_net.get(
+                                net_name, 0) + 1
                     table[net_name] = max(
                         table.get(net_name, 0.0),
                         value_mm * MIL_PER_MM)
+            if via_rule_mm.get("via_dia") is not None \
+                    and via_rule_mm.get("via_drill") \
+                    is not None \
+                    and via_rule_mm["via_dia"] \
+                    < via_rule_mm["via_drill"]:
+                # via_dia < via_drill（Round VA）：
+                # 物理不可能的规则组合此前静默接
+                # 受。计 unknown 披露，两规则照常
+                # 绑定判定不猜修正。
+                class_unknown += 1
+                netclass_via_impossible_counted.update(
+                    add_nets)
+            netclass_unknown_count += class_unknown
+            netclass_unknown_count += sum(
+                precise_unknown_by_net.values())
+            for net_name, count in \
+                    precise_unknown_by_net.items():
+                attributed = net_attribution.get(
+                    net_name, net_name)
+                netclass_unknown_by_net[attributed] = \
+                    netclass_unknown_by_net.get(
+                        attributed, 0) + count
+            if class_unknown:
+                # 逐网摊派口径（Round VA，UZ 交叉
+                # 残留明示）：本类未知数（跨类冲突
+                # 除外，Round VD 精确归因）全额归
+                # 因每个 add_net（不分摊），供
+                # priority detail 逐侧披露该区网
+                # 所属类的未知总量；by_net 各网之
+                # 和可大于板级 netclass_unknown_
+                # count，非重复计数错误。
+                # 摊派归因限定（Round VI，VH 交叉
+                # 残留）：同类同时有大小写异名条
+                # 目（gnd 归因 GND）与精确条目
+                # （GND）时，此前两条目各摊派一
+                # 遍 class_unknown 到同一声明网，
+                # by_net 双倍于板级计数。现归因
+                # 目标去重，同一声明网每类只摊派
+                # 一遍；精确+空白重复条目不在
+                # add_nets 内（重复已跳过）口径
+                # 不变。
+                for attributed in dict.fromkeys(
+                        net_attribution.get(net_name, net_name)
+                        for net_name in add_nets):
+                    netclass_unknown_by_net[attributed] = \
+                        netclass_unknown_by_net.get(
+                            attributed, 0) + class_unknown
+        elif child[0] == "net_class":
+            # 无类名整段（Round VG）：(net_class)
+            # 此前 len<2 整段静默跳过零信号。计
+            # unknown 披露；无 add_net 不虚构逐
+            # 区归因。
+            netclass_unknown_count += 1
+
+    # 跨类 via 组合（Round VC）：via_dia 与
+    # via_drill 分属不同类、同网合并后 dia<
+    # drill 此前类内检查看不见、静默接受。合
+    # 并后逐网复核，未在类内计数者计 unknown
+    # 并逐网归因（priority detail 披露），判
+    # 定照常绑定不猜修正。
+    for net_name, dia_mil in net_via_dias.items():
+        drill_mil = net_via_drills.get(net_name)
+        if drill_mil is not None and dia_mil < drill_mil \
+                and net_name not in \
+                netclass_via_impossible_counted:
+            netclass_unknown_count += 1
+            netclass_unknown_by_net[net_name] = \
+                netclass_unknown_by_net.get(net_name, 0) + 1
 
     all_copper_ids = tuple(layer.id for layer in layer_map.values()
                            if layer.is_copper)
@@ -1895,7 +2650,9 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
                 # Not a known copper layer (silk/mask/unknown user layer).
                 continue
             nid = _net_id(net_child)
-            net = _net_name(net_child, nets) if nid is not None else None
+            net = _net_name(
+                net_child, nets, inline_blank_by_net) \
+                if nid is not None else None
             if not net:
                 continue
             traces.append(Trace(
@@ -1929,7 +2686,8 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
             if lid is None:
                 continue
             nid = _net_id(net_child)
-            net = _net_name(net_child, nets) \
+            net = _net_name(
+                net_child, nets, inline_blank_by_net) \
                 if nid is not None else None
             if not net:
                 continue
@@ -1967,7 +2725,9 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
                         and len(drill_child) > 1:
                     drill = _size_mm(drill_child[1])
             nid = _net_id(net_child)
-            net = _net_name(net_child, nets) if nid is not None else None
+            net = _net_name(
+                net_child, nets, inline_blank_by_net) \
+                if nid is not None else None
             if not net:
                 continue
             layer_names = tuple(
@@ -1986,6 +2746,17 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
             # zone（Round TP）：此前整段跳过，填充铜皮与
             # keepout 限制对判定完全不可见（异网焊盘落
             # 进 GND 填充区零 finding）。
+            # 逐区未知 fill/connect 计数差分基线
+            # （Round UX）：板级计数在本 zone 处理
+            # 前后取差，逐区入 Zone 供 priority
+            # detail 归因，板级口径不变。
+            _fill_count_before = zone_unknown_fill_count
+            _connect_count_before = \
+                zone_unknown_connect_pads_count
+            _polygon_count_before = \
+                zone_unknown_polygon_count
+            _keepout_count_before = \
+                keepout_unknown_restriction_count
             def pts_of(node):
                 # 畸形点/重复 pts/pts 内非 xy 项逐项
                 # 计数（Round UD）：此前静默丢弃，外框
@@ -2114,7 +2885,8 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
                 zone_unknown_net_layer_count += 1
             net_child = _first_child(child, "net")
             nid = _net_id(net_child)
-            net = _net_name(net_child, nets) \
+            net = _net_name(
+                net_child, nets, inline_blank_by_net) \
                 if nid is not None else None
             if net_child is not None:
                 if nid is None:
@@ -2124,24 +2896,71 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
                 if len(net_child) > 3:
                     zone_unknown_net_layer_count += (
                         len(net_child) - 3)
+                # 内联名冲突比较 strip 感知（Round
+                # VJ）：空白变体与网表同名不算冲突
+                # （空白形态已由 _net_name 计数），
+                # 此前误计 zone unknown 两项。
                 if nid is not None and len(net_child) > 2 \
                         and nid in nets and str(
-                            net_child[2]) != nets[nid]:
+                            net_child[2]).strip() != nets[nid]:
                     zone_unknown_net_layer_count += 1
             net_name_child = _first_child(child, "net_name")
+            declared_zone_net = None
             if net_name_child is not None:
                 if len(net_name_child) <= 1:
                     zone_unknown_net_layer_count += 1
                 elif len(net_name_child) > 2:
                     zone_unknown_net_layer_count += (
                         len(net_name_child) - 2)
-                if net and len(net_name_child) > 1 \
-                        and str(net_name_child[1]) \
-                        and str(net_name_child[1]) != net:
+                if len(net_name_child) > 1 and isinstance(
+                        net_name_child[1], str):
+                    # zone net_name 空白归一（Round
+                    # VJ）：此前原样作区网名，宽度/
+                    # 间隙规则与 priority detail 逐
+                    # 区归因全按去空白名键控落空且
+                    # 零计数。现去首尾绑定，空白形
+                    # 态计入 inline_blank_by_net 同
+                    # 账；与 net 名空白变体同名不算
+                    # 冲突。
+                    raw_zone_net = net_name_child[1]
+                    declared_zone_net = raw_zone_net.strip()
+                    if raw_zone_net != declared_zone_net \
+                            and declared_zone_net:
+                        inline_blank_by_net[
+                            declared_zone_net] = \
+                            inline_blank_by_net.get(
+                                declared_zone_net, 0) + 1
+                    elif not declared_zone_net:
+                        # net_name 空白-only/空串（Round
+                        # VK/VL）：空串此前与空格形态
+                        # 分裂不计数。net 声明名非空
+                        # 时计 unknown 归因该名（区网
+                        # 名仍以 net 为准回退），net 0
+                        # 空名规范形态不计。
+                        if net:
+                            inline_blank_by_net[net] = \
+                                inline_blank_by_net.get(
+                                    net, 0) + 1
+                        declared_zone_net = None
+                elif len(net_name_child) > 1:
+                    # net_name 非标量值（Round VK）：
+                    # (net_name (GND)) 此前整段静默
+                    # 跳过。计 unknown 归因 net 名。
+                    key = net or ""
+                    inline_blank_by_net[key] = \
+                        inline_blank_by_net.get(key, 0) + 1
+                if net and declared_zone_net \
+                        and declared_zone_net != net:
                     zone_unknown_net_layer_count += 1
-            if not net and net_name_child is not None \
-                    and len(net_name_child) > 1:
-                net = str(net_name_child[1]) or None
+                    # net_name 与 net 名冲突归因
+                    # （Round VL，VK 交叉残留）：此前
+                    # 只计 zone unknown，priority
+                    # detail netclass unknown 逐侧查
+                    # 无。两账非互斥同 extra 口径。
+                    inline_blank_by_net[net] = \
+                        inline_blank_by_net.get(net, 0) + 1
+            if not net:
+                net = declared_zone_net or None
             layer_names = []
             layer_child = _first_child(child, "layer")
             if layer_child is not None:
@@ -2382,15 +3201,43 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
                                 or str(item[1]) not in (
                                     "allowed", "not_allowed"):
                             keepout_unknown_restriction_count += 1
-                            if isinstance(item, list) and item \
-                                    and isinstance(item[0], str) \
-                                    and item[0] not in \
+                            # 嵌套/裸标量形态入逐区披
+                            # 露名（Round UX，UW 交叉
+                            # 残留）：((tracks ..)) 项
+                            # 首为列表、裸标量项此前只
+                            # 计数不入表。取可读名：
+                            # 列表首元素/标量本身。
+                            _unknown_name = None
+                            if isinstance(item, list) and item:
+                                _head = item[0]
+                                if isinstance(_head, str):
+                                    _unknown_name = _head
+                                elif isinstance(_head, list) \
+                                        and _head and isinstance(
+                                            _head[0], str):
+                                    _unknown_name = _head[0]
+                            elif isinstance(item, str):
+                                _unknown_name = item
+                            if _unknown_name is not None \
+                                    and _unknown_name not in \
                                     keepout_unknown_names:
                                 keepout_unknown_names.append(
-                                    item[0])
+                                    _unknown_name)
                             continue
                         if len(item) > 2:
                             keepout_unknown_restriction_count += 1
+                            # 多余项入逐区披露名（Round
+                            # UX，UW 交叉残留）：此前只
+                            # 计数、限制名不入逐区表，
+                            # priority/KEEPOUT detail
+                            # 无从归因哪项声明带多余
+                            # token。嵌套形态（项首为
+                            # 列表/裸标量）同入表，见
+                            # 上方未知分支。
+                            if str(item[0]) not in \
+                                    keepout_unknown_names:
+                                keepout_unknown_names.append(
+                                    str(item[0]))
                         name = str(item[0])
                         if name in seen_restrictions:
                             keepout_unknown_restriction_count += 1
@@ -2522,6 +3369,12 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
                             hatch[2])
             connect_child = _first_child(
                 child, "connect_pads")
+            connect_pads_mode = None
+            if connect_child is not None \
+                    and len(connect_child) > 1 \
+                    and str(connect_child[1]) in (
+                        "yes", "no", "thru_hole_only"):
+                connect_pads_mode = str(connect_child[1])
             connect_clearance = None
             connect_clearance_declared = False
             zone_unknown_connect_pads_count += max(
@@ -2823,9 +3676,33 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
                 uuid=zone_uuid,
                 unknown_layer_names=zone_unknown_layers,
                 keepout_unknown_restrictions=tuple(
-                    keepout_unknown_names)))
+                    keepout_unknown_names),
+                unknown_fill_count=(
+                    zone_unknown_fill_count
+                    - _fill_count_before),
+                unknown_connect_pads_count=(
+                    zone_unknown_connect_pads_count
+                    - _connect_count_before),
+                connect_pads_mode=connect_pads_mode,
+                unknown_polygon_count=(
+                    zone_unknown_polygon_count
+                    - _polygon_count_before),
+                unknown_keepout_count=(
+                    keepout_unknown_restriction_count
+                    - _keepout_count_before)))
         elif child[0] == "footprint" and len(child) >= 2:
-            fprint_name = str(child[1]) if isinstance(child[1], str) else ""
+            # 封装名空白归一（Round VK）：名带首尾
+            # 空白此前原样入表，check2 封装对账误
+            # 报/归因查无；非字符串名静默成空。现
+            # 去首尾绑定，空白/非字符串形态计
+            # footprint_property_conflict_count。
+            if isinstance(child[1], str):
+                fprint_name = child[1].strip()
+                if child[1] != fprint_name:
+                    footprint_property_conflict_count += 1
+            else:
+                fprint_name = ""
+                footprint_property_conflict_count += 1
             at = _first_child(child, "at")
             origin = _coord(at)
             if origin is None:
@@ -2840,9 +3717,35 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
             # 字符串胜，缺失/畸形为 None 不猜。
             reference = None
             value = None
+            fp_props: dict[str, str] = {}
             for item in child[1:]:
-                if not isinstance(item, list) or len(item) < 3:
+                if not isinstance(item, list) or not item:
                     continue
+                if str(item[0]) in ("property", "fp_text") \
+                        and (len(item) < 3
+                             or not isinstance(item[1], str)
+                             or not isinstance(item[2], str)):
+                    # PCB property 非标量值计数（Round
+                    # VL，VK 交叉残留）：值缺失/列表
+                    # 形态、名非标量此前整条静默跳
+                    # 过，型号/封装仲裁依据消失零信
+                    # 号。计 footprint_property_
+                    # conflict_count 不猜值；fp_text
+                    # 非 reference/value 形态同计
+                    # （值槽畸形同口径）。空串值是
+                    # 未填常见形态不计（下方跳过）。
+                    footprint_property_conflict_count += 1
+                    continue
+                if len(item) < 3:
+                    continue
+                if str(item[0]) == "property":
+                    # property 额外标量 token 逐个计
+                    # （Round VL）：合法附属为列表节
+                    # 点（at/effects/hide 等），裸标
+                    # 量此前静默忽略。
+                    footprint_property_conflict_count += sum(
+                        1 for extra in item[3:]
+                        if not isinstance(extra, list))
                 if not (isinstance(item[2], str)
                         and item[2].strip()):
                     continue
@@ -2860,12 +3763,31 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
                         # 双形态冲突计数（Round UU）：
                         # 首声明胜，后续异值逐条计数。
                         footprint_reference_conflict_count += 1
-                elif value is None and (
-                        (str(item[0]) == "fp_text"
-                         and str(item[1]) == "value")
-                        or (str(item[0]) == "property"
-                            and str(item[1]) == "Value")):
-                    value = item[2].strip()
+                elif (str(item[0]) == "fp_text"
+                        and str(item[1]) == "value") or (
+                        str(item[0]) == "property"
+                        and str(item[1]) == "Value"):
+                    # Value 冲突计数（Round VK）：双
+                    # 形态/重复异值此前首个静默胜，
+                    # check2 型号仲裁依据无从归因；
+                    # 同位号冲突口径逐异值计数。
+                    declared = item[2].strip()
+                    if value is None:
+                        value = declared
+                    elif declared != value:
+                        footprint_property_conflict_count += 1
+                elif (str(item[0]) == "property"
+                        and str(item[1]) in (
+                            "Footprint", "Datasheet")):
+                    # Footprint/Datasheet property 重
+                    # 复异值计数（Round VK）：此前整
+                    # 段忽略，重复声明冲突零信号。
+                    declared = item[2].strip()
+                    prop_name = str(item[1])
+                    if prop_name not in fp_props:
+                        fp_props[prop_name] = declared
+                    elif declared != fp_props[prop_name]:
+                        footprint_property_conflict_count += 1
             footprints.append(FootprintPlacement(
                 reference=reference, name=fprint_name,
                 at=origin, angle=angle,
@@ -2876,6 +3798,7 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
                 value=value))
             for pad_child in _children(child, "pad"):
                 if len(pad_child) < 4:
+                    malformed_footprint_pad_count += 1
                     continue
                 pad_id = str(pad_child[1])
                 pad_type = str(pad_child[2]) if len(pad_child) > 2 else ""
@@ -2883,14 +3806,20 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
                 at_child = _first_child(pad_child, "at")
                 pos = _coord(at_child)
                 if pos is None:
+                    # 畸形焊盘丢弃计数（Round VK）：
+                    # at/size 畸形整焊盘含 custom
+                    # anchor+gr_line 舌形铜静默消失。
+                    malformed_footprint_pad_count += 1
                     continue
                 size_child = _first_child(pad_child, "size")
                 if size_child is None or len(size_child) < 2:
+                    malformed_footprint_pad_count += 1
                     continue
                 width = _size_mm(size_child[1])
                 height = _size_mm(size_child[2]) \
                     if len(size_child) > 2 else None
                 if width is None or height is None:
+                    malformed_footprint_pad_count += 1
                     continue
                 drill_child = _first_child(pad_child, "drill")
                 drill = _size_mm(drill_child[1]) \
@@ -2903,7 +3832,9 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
                     and len(clearance_child) > 1 else None
                 net_child = _first_child(pad_child, "net")
                 nid = _net_id(net_child)
-                net = _net_name(net_child, nets) if nid is not None else None
+                net = _net_name(
+                    net_child, nets, inline_blank_by_net) \
+                    if nid is not None else None
                 layer_names = []
                 layers_child = _first_child(pad_child, "layers")
                 if layers_child is not None:
@@ -2931,45 +3862,208 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
                     if dx is not None and dy is not None:
                         rect_delta = (dx, dy)
                 custom_anchor = "rect"
-                options_child = _first_child(pad_child, "options")
-                if options_child is not None:
-                    anchor_child = _first_child(
-                        options_child, "anchor")
-                    if anchor_child is not None \
-                            and len(anchor_child) > 1 \
-                            and str(anchor_child[1]) in (
+                # 未知 anchor 形态计数（Round UY）：
+                # 重复 options/anchor、anchor 缺值/
+                # 多余项/未知值此前静默首胜或回退
+                # rect。逐项计数（UY 交叉残留）：重
+                # 复 options 逐个计、其内 anchor 逐
+                # 项计（首 options 口径、后续不应
+                # 用）；首 options 内 anchor 首合法
+                # 补位（首声明畸形不阻断后续合法，
+                # 重复 anchor 逐个计、首合法胜）。
+                options_children = _children(
+                    pad_child, "options")
+                for extra_options in options_children[1:]:
+                    custom_primitive_unknown_count += 1
+                    custom_primitive_unknown_count += len(
+                        _children(extra_options, "anchor"))
+                if options_children:
+                    anchor_children = _children(
+                        options_children[0], "anchor")
+                    custom_primitive_unknown_count += max(
+                        0, len(anchor_children) - 1)
+                    for anchor_child in anchor_children:
+                        if len(anchor_child) < 2 or str(
+                                anchor_child[1]) not in (
                                 "rect", "circle"):
+                            custom_primitive_unknown_count += 1
+                            continue
+                        if len(anchor_child) > 2:
+                            custom_primitive_unknown_count += 1
                         custom_anchor = str(anchor_child[1])
+                        break
                 custom_primitives = []
-                primitives_child = _first_child(
+
+                def fill_none_declared(item) -> bool:
+                    # 重复 fill 逐项计数（UY 交叉残
+                    # 留）：此前只取首 fill、重复声明
+                    # 与多余 token 全静默。首声明胜，
+                    # 重复逐个计、多余 token 逐个计，
+                    # 未知/缺值计一并保守按实心。
+                    nonlocal custom_primitive_unknown_count
+                    fill_children = _children(item, "fill")
+                    custom_primitive_unknown_count += max(
+                        0, len(fill_children) - 1)
+                    if not fill_children:
+                        return False
+                    fill_child = fill_children[0]
+                    if len(fill_child) <= 1 or str(
+                            fill_child[1]) not in (
+                            "solid", "none"):
+                        custom_primitive_unknown_count += 1
+                        return False
+                    custom_primitive_unknown_count += max(
+                        0, len(fill_child) - 2)
+                    return str(fill_child[1]) == "none"
+
+                # 重复 primitives 节点合并计数
+                # （Round VK）：此前只取首节点，后续
+                # 节点内 gr_line 舌形铜整段静默消失。
+                # 现逐重复节点计 unknown、图元全合
+                # 并入判定（铜不丢，保守方向）。
+                primitives_children = _children(
                     pad_child, "primitives")
-                if primitives_child is not None:
-                    for item in primitives_child[1:]:
+                custom_primitive_unknown_count += max(
+                    0, len(primitives_children) - 1)
+                primitives_items = [
+                    item for node in primitives_children
+                    for item in node[1:]]
+                if primitives_children:
+                    for item in primitives_items:
                         if not isinstance(item, list) or not item:
+                            custom_primitive_unknown_count += 1
                             continue
                         kind = str(item[0])
                         if kind not in (
                                 "gr_line", "gr_arc", "gr_circle",
                                 "gr_rect", "gr_poly"):
+                            # 未知图元 kind 计数（Round
+                            # UY）：此前整图元静默丢弃。
+                            custom_primitive_unknown_count += 1
                             continue
-                        width_child = _first_child(item, "width")
-                        if width_child is None:
-                            stroke_child = _first_child(
-                                item, "stroke")
-                            if stroke_child is not None:
-                                width_child = _first_child(
-                                    stroke_child, "width")
+                        # 图元裸标量 token 计数（Round
+                        # VK，VJ 交叉残留）：(gr_line
+                        # bogus (start ...) ...) 裸词
+                        # 此前静默忽略，图元形态无从
+                        # 归因。逐个计 unknown，几何
+                        # 口径不变。
+                        custom_primitive_unknown_count += sum(
+                            1 for sub in item[1:]
+                            if not isinstance(sub, list))
+                        # width 声明畸形计数（Round
+                        # VI）：重复 width/stroke、width
+                        # 多余 token、width 值畸形此前
+                        # 全静默，值畸形还整图元丢弃
+                        # 零信号（舌形铜消失无从归
+                        # 因）。现逐项计 unknown，首声
+                        # 明胜、值畸形仍整图元不猜。
+                        width_children = _children(
+                            item, "width")
+                        stroke_children = _children(
+                            item, "stroke")
+                        custom_primitive_unknown_count += max(
+                            0, len(width_children) - 1)
+                        custom_primitive_unknown_count += max(
+                            0, len(stroke_children) - 1)
+                        if width_children and stroke_children:
+                            custom_primitive_unknown_count += 1
+                        width_child = width_children[0] \
+                            if width_children else None
+                        if width_child is None \
+                                and stroke_children:
+                            stroke_widths = _children(
+                                stroke_children[0], "width")
+                            custom_primitive_unknown_count += \
+                                max(0, len(stroke_widths) - 1)
+                            width_child = stroke_widths[0] \
+                                if stroke_widths else None
+                        if width_child is not None:
+                            custom_primitive_unknown_count += \
+                                max(0, len(width_child) - 2)
+                            if len(width_child) <= 1:
+                                # (width) 缺值计数
+                                # （Round VJ，VI 交叉残
+                                # 留）：此前缺值回退零宽
+                                # 静默，gr_poly fill
+                                # solid 铜照常、描边宽
+                                # 消失零信号。计 unknown
+                                # 披露，零宽口径不变；
+                                # 无铜退化计数不重复叠
+                                # 加（见 width_missing_
+                                # counted）。
+                                custom_primitive_unknown_count += 1
+                        width_missing_counted = \
+                            width_child is not None \
+                            and len(width_child) <= 1
                         prim_width = _size_mm(width_child[1]) \
                             if width_child is not None \
                             and len(width_child) > 1 else 0.0
                         if prim_width is None:
+                            custom_primitive_unknown_count += 1
                             continue
                         if kind == "gr_poly":
-                            pts_child = _first_child(item, "pts")
+                            # pts 畸形计数（Round VI）：
+                            # 重复 pts 只取首个、pts 内
+                            # 非 xy 项（arc 等）静默删
+                            # 除改写凹多边形舌形、xy 多
+                            # 余 token 静默忽略、pts 缺
+                            # 失/空/单点零宽/两点零宽
+                            # 整图元静默消失，此前全零
+                            # 信号。现重复 pts 逐个计
+                            # unknown（首胜），非 xy 项
+                            # 计 malformed point 并整图
+                            # 元丢弃不猜形状，xy 多余
+                            # token 逐个计 malformed
+                            # point（点几何照常，同 wire
+                            # xy 口径），无铜退化计
+                            # unknown 披露。
+                            pts_children = _children(
+                                item, "pts")
+                            custom_primitive_unknown_count += \
+                                max(0, len(pts_children) - 1)
+                            # 未知子节点白名单核查
+                            # （Round VJ，VI 交叉残
+                            # 留）：pad primitives 内
+                            # gr_poly 合法附属节点仅
+                            # pts/width/stroke/fill；
+                            # layer/uuid 属 fp_* 图形
+                            # 项节点，在 pad 图元内出
+                            # 现计 unknown 披露、图元
+                            # 照常入判定不丢铜（其余
+                            # gr_* 同口径，见下方命名
+                            # 点分支）。
+                            for extra_child in item[1:]:
+                                if isinstance(
+                                        extra_child, list) \
+                                        and extra_child \
+                                        and str(extra_child[0]) \
+                                        not in ("pts", "width",
+                                                "stroke",
+                                                "fill"):
+                                    custom_primitive_unknown_count += 1
+                            pts_child = pts_children[0] \
+                                if pts_children else None
                             points = []
                             malformed_point = False
                             if pts_child is not None:
-                                for xy in _children(pts_child, "xy"):
+                                for xy in pts_child[1:]:
+                                    # pts 裸 token 口径明示
+                                    # （Round VJ，VI 交叉残
+                                    # 留）：pts 内裸标量与非
+                                    # xy 子节点同计
+                                    # malformed point 并整图
+                                    # 元丢弃不猜形状（不静
+                                    # 默删 token 改写舌形，
+                                    # 同 UW 畸形点口径）。
+                                    if not isinstance(xy, list) \
+                                            or not xy \
+                                            or xy[0] != "xy":
+                                        malformed_point = True
+                                        custom_primitive_malformed_point_count += 1
+                                        continue
+                                    if len(xy) > 3:
+                                        custom_primitive_malformed_point_count += \
+                                            len(xy) - 3
                                     point = _coord(
                                         ["xy", xy[1], xy[2]]) \
                                         if len(xy) > 2 else None
@@ -2977,11 +4071,11 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
                                         points.append(point)
                                     else:
                                         malformed_point = True
-                            fill_child = _first_child(item, "fill")
-                            prim_fill = not (
-                                fill_child is not None
-                                and len(fill_child) > 1
-                                and str(fill_child[1]) == "none")
+                                        custom_primitive_malformed_point_count += 1
+                            # 未知/重复 fill 计数（Round
+                            # UY/UZ）：保守按实心判。
+                            prim_fill = not \
+                                fill_none_declared(item)
                             # 畸形点整图元丢弃（Round UW）：
                             # 此前静默删点改写多边形舌形
                             # （四边形删一角成三角形、舌
@@ -2991,7 +4085,9 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
                             # 消失，现按线段/圆盘入表。
                             if malformed_point:
                                 pass
-                            elif len(points) >= 2:
+                            elif len(points) >= 3 or (
+                                    len(points) == 2
+                                    and prim_width > 0):
                                 custom_primitives.append(
                                     CustomPrimitive(
                                         kind, tuple(points),
@@ -3004,6 +4100,13 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
                                         kind, tuple(points),
                                         prim_width,
                                         fill=prim_fill))
+                            else:
+                                # 无铜退化（Round VI）：
+                                # pts 缺失/空、单点零宽、
+                                # 两点零宽此前整图元静默
+                                # 消失。计 unknown 披露，
+                                # 不猜铜形。
+                                custom_primitive_unknown_count += 1
                             continue
                         names = {
                             "gr_line": ("start", "end"),
@@ -3011,25 +4114,115 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
                             "gr_arc": ("start", "mid", "end"),
                             "gr_circle": ("center", "end"),
                         }[kind]
+                        # 非 gr_poly 图元畸形计数泛化
+                        # （Round VJ，VI gr_poly 口径扩
+                        # 至 gr_line/gr_rect/gr_arc/
+                        # gr_circle）：命名点缺失/畸
+                        # 形此前整图元静默丢弃、重复
+                        # 命名点静默首胜、点节点额外
+                        # token 静默、未知子节点静默，
+                        # 舌形铜消失零信号。现缺失/畸
+                        # 形逐点计 malformed_point 并
+                        # 整图元丢弃不猜，重复命名点
+                        # 逐个计 unknown（首胜），额外
+                        # token 逐个计 malformed_
+                        # point（几何照常），未知子节
+                        # 点逐个计 unknown。
+                        for extra_child in item[1:]:
+                            if isinstance(extra_child, list) \
+                                    and extra_child \
+                                    and str(extra_child[0]) \
+                                    not in names + (
+                                        "width", "stroke",
+                                        "fill"):
+                                custom_primitive_unknown_count += 1
                         points = []
+                        malformed_named_point = False
                         for name in names:
-                            point = _coord(_first_child(item, name))
+                            named = _children(item, name)
+                            custom_primitive_unknown_count += \
+                                max(0, len(named) - 1)
+                            node = named[0] if named else None
+                            if node is not None \
+                                    and len(node) > 3:
+                                custom_primitive_malformed_point_count += \
+                                    len(node) - 3
+                            point = _coord(node)
                             if point is None:
-                                break
-                            points.append(point)
-                        if len(points) != len(names):
+                                malformed_named_point = True
+                                custom_primitive_malformed_point_count += 1
+                            else:
+                                points.append(point)
+                        if malformed_named_point:
                             continue
+                        if kind == "gr_arc" and (
+                                points[1] == points[0]
+                                or points[1] == points[2]):
+                            # mid 与端点重合（Round
+                            # VL）：三点定圆退化、弧向
+                            # 不可判，此前入表后元素层
+                            # 共线分支整扇区/描边静默
+                            # 消失零信号。计 malformed
+                            # point 整图元丢弃不猜；
+                            # start==end 且 mid 对径是
+                            # 整圆合法形态照常入表。
+                            custom_primitive_malformed_point_count += 1
+                            continue
+                        # fill 声明捕获扩至 gr_circle/
+                        # gr_rect（Round UX）：此前只
+                        # gr_poly 认 (fill none)，圆/
+                        # 矩形 fill none 解析期即丢、
+                        # 恒按实心入判定。gr_arc fill
+                        # solid 为扇区填充（Round UZ，
+                        # 此前同 gr_line 当无填充语义、
+                        # 扇区内腔幻影空洞假绿）；gr_
+                        # line 无填充语义恒 True。
+                        # 未知/重复 fill 计数（Round
+                        # UY/UZ）：保守按实心判（gr_arc
+                        # 未知 fill 按扇区填充保守）；
+                        # gr_line (fill none) 无填充语
+                        # 义，描边铜照常（pin 锁定）。
+                        # gr_line 未知/重复 fill 计数
+                        # （Round VA，UZ 交叉残留）：此
+                        # 前短路不调用计数函数，gr_line
+                        # 畸形 fill 全静默、与其它图元
+                        # 分裂。现全图元同计数，none
+                        # 只对有填充语义图元生效；
+                        # gr_arc 缺省无 fill 按 solid
+                        # 扇区（pin 锁定）。
+                        fill_none = fill_none_declared(item)
+                        prim_fill = not (
+                            kind in ("gr_circle", "gr_rect",
+                                     "gr_arc")
+                            and fill_none)
+                        if prim_width == 0 \
+                                and not width_missing_counted \
+                                and (kind == "gr_line"
+                                     or not prim_fill
+                                     or (kind == "gr_circle"
+                                         and points[0]
+                                         == points[1])):
+                            # 无铜退化计数（Round VJ，
+                            # VI gr_poly 口径泛化）：零
+                            # 宽 gr_line、fill none 零
+                            # 宽描边、零半径零宽圆此前
+                            # 入表但不产铜、静默消失。
+                            # 计 unknown 披露，图元照
+                            # 常入表、元素口径不变。
+                            custom_primitive_unknown_count += 1
                         if kind == "gr_circle":
                             custom_primitives.append(
                                 CustomPrimitive(
                                     kind, (), prim_width, points[0],
                                     math.hypot(
                                         points[1].x - points[0].x,
-                                        points[1].y - points[0].y)))
+                                        points[1].y - points[0].y),
+                                    fill=prim_fill))
                         else:
                             custom_primitives.append(
                                 CustomPrimitive(
-                                    kind, tuple(points), prim_width))
+                                    kind, tuple(points), prim_width,
+                                    fill=prim_fill))
                 padstack_layers = []
                 padstack_child = _first_child(
                     pad_child, "padstack")
@@ -3093,6 +4286,16 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
                     footprint_index=len(footprints) - 1,
                 ))
 
+    # 内联网名空白计数合并（Round VJ）：逐处
+    # 计数入板级 netclass unknown 总数与逐网
+    # 归因，priority detail 逐侧披露同账。
+    for _blank_name, _blank_count in \
+            inline_blank_by_net.items():
+        netclass_unknown_count += _blank_count
+        netclass_unknown_by_net[_blank_name] = \
+            netclass_unknown_by_net.get(
+                _blank_name, 0) + _blank_count
+
     return KicadBoard(
         pads=tuple(pads),
         footprints=tuple(footprints),
@@ -3126,6 +4329,16 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
         zone_unknown_attr_count=zone_unknown_attr_count,
         footprint_reference_conflict_count=(
             footprint_reference_conflict_count),
+        footprint_property_conflict_count=(
+            footprint_property_conflict_count),
+        malformed_footprint_pad_count=(
+            malformed_footprint_pad_count),
+        custom_primitive_malformed_point_count=(
+            custom_primitive_malformed_point_count),
+        custom_primitive_unknown_count=(
+            custom_primitive_unknown_count),
+        netclass_unknown_count=netclass_unknown_count,
+        netclass_unknown_by_net=netclass_unknown_by_net,
         version=version,
         generator=generator,
     )
@@ -3642,6 +4855,51 @@ def check_board(
                 detail[
                     f"zone_keepout_unknown_restrictions_{side}"] = \
                     list(zone.keepout_unknown_restrictions)
+            # fill/connect_pads 声明与未知形态逐侧
+            # 披露（Round UX）：fill yes/no 此前不入
+            # detail（裁决对象有铜是声明还是未知值
+            # 当 yes 不可见），未知 fill/connect 形
+            # 态只有板级计数无从归因到裁决对象，
+            # connect 模式（thru_hole_only 等）同
+            # 不可见。现 fill 恒披露、模式合法才披
+            # 露、未知计数非零才披露，只披露不改
+            # 判（未知 fill 保守有铜、畸形 clearance
+            # 回退口径不变）。
+            detail[f"zone_fill_{side}"] = zone.fill
+            if zone.connect_pads_mode is not None:
+                detail[f"zone_connect_pads_mode_{side}"] = \
+                    zone.connect_pads_mode
+            if zone.unknown_fill_count:
+                detail[f"zone_unknown_fill_count_{side}"] = \
+                    zone.unknown_fill_count
+            if zone.unknown_connect_pads_count:
+                detail[
+                    f"zone_unknown_connect_pads_count_{side}"] = \
+                    zone.unknown_connect_pads_count
+            # polygon/filled 未知形态逐侧披露
+            # （Round UY）：同 UX，未知计数非零才
+            # 披露，只披露不改判。
+            if zone.unknown_polygon_count:
+                detail[
+                    f"zone_unknown_polygon_count_{side}"] = \
+                    zone.unknown_polygon_count
+            # keepout/netclass 未知形态逐侧披露
+            # （Round UZ）：keepout 逐区只有未知限
+            # 制名集、重复/空/同名重复计数无从归
+            # 因；zone 网所属 netclass 声明畸形
+            # （规则被跳过/首畸形）时裁决间隙依据
+            # 不可见。非零才披露，只披露不改判。
+            if zone.unknown_keepout_count:
+                detail[
+                    f"zone_unknown_keepout_count_{side}"] = \
+                    zone.unknown_keepout_count
+            netclass_unknown = \
+                board.netclass_unknown_by_net.get(
+                    zone.net or "", 0)
+            if netclass_unknown:
+                detail[
+                    f"zone_netclass_unknown_count_{side}"] = \
+                    netclass_unknown
         if finding.kind == "SPACING_VIOLATION" and \
                 "fill 按优先级裁决" not in finding.message:
             finding.message += (
@@ -3650,6 +4908,43 @@ def check_board(
                 f"{detail.get('zone_priority_b')} "
                 f"不同，fill 按优先级裁决、"
                 f"低优先级被切，待人工复核")
+    # zone-zone 非裁决项逐侧披露（Round VL）：
+    # priority 降级（tag zone-priority-resolved）
+    # 已有逐侧披露，但两区分离间距违 diff_pair_
+    # gap、或 filled 实际铜重叠 SHORT（priority
+    # 不裁决）时 detail 无 priority/diff_pair_
+    # gap/netclass unknown 归因——内联空白网名
+    # 计数（VK 回退绑定）只在板级、逐区查无，
+    # 间距阈值由哪项声明抬高不可见。现两 primitive
+    # 均为 zone 者逐侧补 priority、差分对
+    # diff_pair_gap、netclass unknown（非零），
+    # 只披露不改判；已披露键不覆写。
+    for finding in findings:
+        detail = finding.detail or {}
+        zone_a = _zone_from_primitive(
+            detail.get("primitive_id_a"))
+        zone_b = _zone_from_primitive(
+            detail.get("primitive_id_b"))
+        if zone_a is None or zone_b is None:
+            continue
+        for side, zone in (("a", zone_a), ("b", zone_b)):
+            detail.setdefault(
+                f"zone_priority_{side}", zone.priority)
+            netclass_unknown = \
+                board.netclass_unknown_by_net.get(
+                    zone.net or "", 0)
+            if netclass_unknown:
+                detail.setdefault(
+                    f"zone_netclass_unknown_count_{side}",
+                    netclass_unknown)
+        net_a = detail.get("net_a") or ""
+        net_b = detail.get("net_b") or ""
+        if net_a and _diff_pair_counterpart(net_a) == net_b:
+            pair_gap = max(
+                diff_pair_gaps.get(net_a, 0.0),
+                diff_pair_gaps.get(net_b, 0.0))
+            if pair_gap > 0:
+                detail.setdefault("diff_pair_gap", pair_gap)
     # netclass 线宽（Round TS）：走线（含 arc 采样段，
     # 同 identifier 前缀只报一条）窄于声明
     # track_width（差分对网另比 diff_pair_width 取
@@ -3943,6 +5238,11 @@ ZONE_DISCLOSURE_KEYS = (
     "zone_unknown_meta_count",
     "zone_unknown_attr_count",
     "footprint_reference_conflict_count",
+    "footprint_property_conflict_count",
+    "malformed_footprint_pad_count",
+    "custom_primitive_malformed_point_count",
+    "custom_primitive_unknown_count",
+    "netclass_unknown_count",
 )
 
 
