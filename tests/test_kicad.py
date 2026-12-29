@@ -10146,5 +10146,240 @@ def test_wi_cross_residuals():
     assert board.via_net_unknown_count == 2
 
 
+def test_wj_trace_net_arbitration():
+    # Round WJ：segment/arc net 声明仲裁。
+    # 合成证明改前只取首节点：重复静默、畸
+    # 形首节点阻断后续合法整条走线消失、小
+    # 数/负 id 截断改写网归属、未知 id/缺节
+    # 点零信号。现首合法 id 胜逐项计
+    # trace_net_unknown_count，缺节点计一
+    # （走线须连网），net 0 空名合法绑定后
+    # 按空名口径丢弃不计数。
+    def seg(net, y=10):
+        return ('(segment (start 0 ' + str(y)
+                + ') (end 10 ' + str(y)
+                + ') (width 0.25) (layer "F.Cu") '
+                + net + ')')
+    def arc(net, y=20):
+        return ('(arc (start 0 ' + str(y)
+                + ') (mid 5 ' + str(y + 5)
+                + ') (end 10 ' + str(y)
+                + ') (width 0.25) (layer "F.Cu") '
+                + net + ')')
+    # 合法（含无名回退网表、arc）零计数、
+    # scan 不虚构键；net 0 空名丢弃零计数。
+    board, scan = _vw_parse(_VW_HEAD + (
+        seg('(net 1 "GND")') + seg('(net 2)', 20)
+        + seg('(net 0 "")', 30)
+        + arc('(net 2 "VCC")') + ')'))
+    assert [(t.net, t.net_number)
+            for t in board.traces
+            if t.identifier.startswith("segment")] == [
+        ("GND", 1), ("VCC", 2)]
+    assert {t.net for t in board.traces
+            if t.identifier.startswith("arc")} == {
+        "VCC"}
+    assert board.trace_net_unknown_count == 0
+    assert "trace_net_unknown_count" not in scan
+    # 重复计一首合法胜；畸形首节点不阻断后
+    # 续合法整条存活（segment/arc 同）；未
+    # 知 id 计一内联名照绑、无名未知整条丢
+    # 弃计数在位；小数/负/空 id 计一不绑
+    # 定；缺节点计一；重复未知 id 重复与未
+    # 知分账计二；畸形多余 token 逐个同计。
+    board, scan = _vw_parse(_VW_HEAD + (
+        seg('(net 1 "GND") (net 2 "VCC")')
+        + seg('(net bogus) (net 1 "GND")', 20)
+        + seg('(net 99 "FOO")', 30)
+        + seg('(net 99)', 40)
+        + seg('(net 1.9 "GND")', 50)
+        + seg('(net -1 "GND")', 60)
+        + seg('(net)', 70)
+        + seg('', 80)
+        + seg('(net 1 "GND") (net 99 "FOO")', 90)
+        + seg('(net bogus "GND" extra (bogus 1))',
+              100)
+        + arc('(net bogus) (net 2 "VCC")')
+        + arc('(net 2.9 "VCC")', 40) + ')'))
+    assert [(t.net, t.net_number)
+            for t in board.traces
+            if t.identifier.startswith("segment")] == [
+        ("GND", 1), ("GND", 1), ("FOO", 99),
+        ("GND", 1)]
+    assert {t.net for t in board.traces
+            if t.identifier.startswith("arc")} == {
+        "VCC"}
+    # 重复一 + 畸形首一 + 未知一 + 未知无名
+    # 一 + 小数一 + 负一 + 空一 + 缺节点一 +
+    # 重复未知二 + 畸形多余三 + arc 畸形首一
+    # + arc 小数一。
+    assert board.trace_net_unknown_count == 15
+    assert scan["trace_net_unknown_count"] == 15
+    # 多余 token/内联名冲突仍计 netclass
+    # unknown 同账，不叠加 trace_net 账；整
+    # 条因 start 畸形丢弃时 net 偏差信号仍
+    # 在位（仲裁先于几何跳过）。
+    board, _scan = _vw_parse(_VW_HEAD + (
+        seg('(net 1 "VCC" extra)')
+        + '(segment (start bogus 10) (end 10 10) '
+          '(width 0.25) (layer "F.Cu") '
+          '(net bogus) (net 1 "GND"))' + ')'))
+    assert [t.net for t in board.traces] == ["VCC"]
+    assert board.trace_net_unknown_count == 1
+    assert board.netclass_unknown_count == 2
+
+
+def test_wj_board_edge_graphic_hide_value():
+    # Round WJ：板框 Edge.Cuts 图形图元 hide
+    # 值槽畸形披露。合成证明改前 gr_*/fp_*
+    # 直挂 (hide ...) 不在合法集：合法
+    # (hide yes) 反被当未知子节点误计一，
+    # (hide bogus extra) 只计一不逐项。现同
+    # WI 标注口径：只认裸声明或 yes/no，多
+    # 余逐个计，重复计一且内部照核；段表不
+    # 变，非 Edge.Cuts 不计数。
+    def gr(body, layer="Edge.Cuts"):
+        return _VW_HEAD + (
+            '(gr_line (start 0 0) (end 10 0) '
+            '(layer "' + layer + '") ' + body
+            + '))')
+    def fp(body, layer="Edge.Cuts"):
+        return _VW_HEAD + (
+            '(footprint "R" (layer "F.Cu") (at 0 0) '
+            '(fp_line (start 0 0) (end 10 0) '
+            '(layer "' + layer + '") ' + body
+            + ')))')
+    # 合法形态（裸/yes/no、gr_circle/fp_arc
+    # 同）零 unknown、段表在位。
+    for text in (
+            gr('(hide yes)'), gr('(hide)'),
+            gr('(hide no)'), fp('(hide yes)'),
+            _VW_HEAD + (
+                '(gr_circle (center 0 0) (end 5 0) '
+                '(layer "Edge.Cuts") '
+                '(hide yes)))'),
+            _VW_HEAD + (
+                '(footprint "R" (layer "F.Cu") '
+                '(at 0 0) (fp_arc (start 0 0) '
+                '(mid 5 5) (end 10 0) '
+                '(layer "Edge.Cuts") '
+                '(hide no))))')):
+        board, _scan = _vw_parse(text)
+        assert board.board_edge_unknown_count == 0
+        assert board.board_edge_segments
+    # 畸形值计一、多余 token 逐个计；重复
+    # hide 计一且内部畸形照核；列表 token
+    # 畸形计一。
+    board, scan = _vw_parse(gr('(hide bogus extra)'))
+    assert board.board_edge_unknown_count == 2
+    assert scan["board_edge_unknown_count"] == 2
+    board, _scan = _vw_parse(fp('(hide bogus)'))
+    assert board.board_edge_unknown_count == 1
+    board, _scan = _vw_parse(
+        gr('(hide yes) (hide bogus extra)'))
+    # 重复一 + 畸形值一 + 多余一。
+    assert board.board_edge_unknown_count == 3
+    board, _scan = _vw_parse(gr('(hide (yes))'))
+    assert board.board_edge_unknown_count == 1
+    # 非 Edge.Cuts 图元 hide 畸形不计数。
+    board, _scan = _vw_parse(
+        gr('(hide bogus)', layer="F.SilkS"))
+    assert board.board_edge_unknown_count == 0
+    assert not board.board_edge_segments
+
+
+def test_wj_cross_residuals():
+    # Round WJ 追加（WI 交叉验证窄残留）：
+    # _strict_net_id 形态收紧、hide 共用校验
+    # 三处同账 pin、畸形重复节点计数 pin、
+    # via 总账 13 拆分断言。
+    def via(net, at="10 10"):
+        return _VW_HEAD + (
+            '(via (at ' + at + ') (size 0.8) '
+            '(drill 0.4) (layers "F.Cu" "B.Cu") '
+            + net + '))')
+    # 形态收紧：正号/首尾空白/全角数字此前
+    # 经 int()/float() 宽容解析静默照绑，现
+    # 畸形计一不绑定（via/segment 同账）；
+    # ASCII 整数值浮点形态照绑不变。
+    for net in ('(net +1 "GND")', '(net " 1" "GND")',
+                '(net "1 " "GND")',
+                '(net \uff11 "GND")',
+                '(net +1.0 "GND")'):
+        board, _scan = _vw_parse(via(net))
+        assert board.vias == ()
+        assert board.via_net_unknown_count == 1
+    board, _scan = _vw_parse(_VW_HEAD + (
+        '(segment (start 0 10) (end 10 10) '
+        '(width 0.25) (layer "F.Cu") '
+        '(net +1 "GND")))'))
+    assert board.traces == ()
+    assert board.trace_net_unknown_count == 1
+    board, _scan = _vw_parse(via('(net 1.0 "GND")'))
+    assert [(v.net, v.net_number)
+            for v in board.vias] == [("GND", 1)]
+    assert board.via_net_unknown_count == 0
+    # hide 共用校验三处同账：effects 内/标注
+    # 直挂/图形直挂 (hide bogus extra) 均计
+    # 二，合法 (hide yes) 均零计数。
+    for text in (
+            _VW_HEAD + (
+                '(gr_text "T" (at 0 0) '
+                '(layer "Edge.Cuts") '
+                '(effects (hide bogus extra))))'),
+            _VW_HEAD + (
+                '(gr_text "T" (at 0 0) '
+                '(layer "Edge.Cuts") '
+                '(hide bogus extra)))'),
+            _VW_HEAD + (
+                '(gr_line (start 0 0) (end 10 0) '
+                '(layer "Edge.Cuts") '
+                '(hide bogus extra)))')):
+        board, _scan = _vw_parse(text)
+        assert board.board_edge_unknown_count == 2
+    # 畸形重复节点计数：绑定后畸形节点只计
+    # 畸形本身（多余 token 逐个），不另计重
+    # 复；连续畸形逐个计、后续合法照绑。
+    board, _scan = _vw_parse(via(
+        '(net 1 "GND") (net bogus "GND" extra)'))
+    assert [(v.net, v.net_number)
+            for v in board.vias] == [("GND", 1)]
+    assert board.via_net_unknown_count == 2
+    board, _scan = _vw_parse(via(
+        '(net bogus) (net alsobad) '
+        '(net 1 "GND")'))
+    assert [(v.net, v.net_number)
+            for v in board.vias] == [("GND", 1)]
+    assert board.via_net_unknown_count == 2
+    board, _scan = _vw_parse(_VW_HEAD + (
+        '(segment (start 0 10) (end 10 10) '
+        '(width 0.25) (layer "F.Cu") '
+        '(net 1 "GND") (net bogus "GND" extra)))'))
+    assert [(t.net, t.net_number)
+            for t in board.traces] == [("GND", 1)]
+    assert board.trace_net_unknown_count == 2
+    # via 总账 13 拆分断言（WI 合并板逐案
+    # 独立复算）：每案增量逐项 pin，合计与
+    # WI 总账 13 一致。
+    cases = [
+        ('(net 1 "GND") (net 2 "VCC")', 1),
+        ('(net bogus) (net 1 "GND")', 1),
+        ('(net 99 "FOO")', 1),
+        ('(net 99)', 1),
+        ('(net 1.9 "GND")', 1),
+        ('(net -1 "GND")', 1),
+        ('(net)', 1),
+        ('', 1),
+        ('(net 1 "GND") (net 99 "FOO")', 2),
+        ('(net bogus "GND" extra (bogus 1))', 3),
+    ]
+    total = 0
+    for net, expected in cases:
+        board, _scan = _vw_parse(via(net))
+        assert board.via_net_unknown_count == expected
+        total += board.via_net_unknown_count
+    assert total == 13
+
+
 if __name__ == "__main__":
     _run_all()
