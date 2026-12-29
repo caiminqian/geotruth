@@ -3131,6 +3131,24 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
                     if seen[name] > 1 and _coord(
                             sub) is None:
                         unknown += 1
+                elif name == "uuid":
+                    # 图形图元 uuid 值槽深核
+                    # （Round XP）：VZ 只核重复，
+                    # (uuid)/(uuid 42)/(uuid
+                    # "x" extra) 整段静默，与标注
+                    # uuid 深核（WE）口径不一致。
+                    # 现同 WE：只认单非空非数值
+                    # 字符串 token，缺值/空/纯数
+                    # 值计一，多余逐个计，重复计
+                    # 一且内部照核。段表不变。
+                    vals = sub[1:]
+                    if not vals or not isinstance(
+                            vals[0], str) \
+                            or not vals[0].strip() \
+                            or _signed_mm(vals[0]) \
+                            is not None:
+                        unknown += 1
+                    unknown += max(0, len(vals) - 1)
                 elif name == "pts" and kind in (
                         "gr_poly", "fp_poly"):
                     # poly pts 内部 xy 完整性
@@ -3259,6 +3277,21 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
                                 inner_name, 0) + 1
                         if stroke_seen[inner_name] > 1:
                             unknown += 1
+        # 图形图元 uuid 必备性（Round XP）：
+        # XN/XO 只扩标注（gr_text/fp_text/
+        # text_box），板框图形图元（gr_line/
+        # gr_arc/gr_circle/gr_rect/gr_poly/
+        # gr_curve 及 fp_ 同族）缺 uuid 此前
+        # 与 KiCad 写出全形态同零计数静默，
+        # 图元身份声明缺失无从归因。现缺失
+        # 计一入同账（空/畸形 uuid 在场只计
+        # 值槽畸形不叠加缺失、重复计一且内
+        # 部照核）；旧版/第三方缺 uuid 只计
+        # 披露 unknown、非 finding。非
+        # Edge.Cuts 不计数（调用方先筛
+        # layer）。
+        if not seen.get("uuid"):
+            unknown += 1
         return unknown
 
     def _edge_effects_unknown(item):
@@ -5660,9 +5693,15 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
             # U+FDD0）此前与字面路径同零计
             # 数静默——无标准字形/语义的路
             # 径声明跨机不可复现、偏差无从
-            # 归因。现同账逐字计（Cn 按本
-            # 机 Unicode 版本判定，新版新分
-            # 配字符只计披露不误判非法）；
+            # 归因。现同账逐字计。Cn 口径
+            # 句（XO 交叉残留明示）：Cn 按
+            # 本机运行时 Unicode 版本判定，
+            # 旧运行时未收录的新分配字符在
+            # 旧运行时计披露、新运行时合法
+            # 零计，跨版本计数差异只入披露
+            # 账、非非法/finding；非字符
+            # （U+FDD0..U+FDEF 及各平面
+            # xFFFE/xFFFF）永不分配、恒 Cn。
             # 可打印已分配非 ASCII 仍合法不
             # 收紧。与既有各账逐项叠加。
             # 覆盖边界与 isspace 耦合（XN
@@ -5681,6 +5720,52 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
                 if not char.isspace()
                 and unicodedata.category(char)
                 in ("Cc", "Cf", "Co", "Cn"))
+            # model 路径组合记号/变体选择符
+            # 形态（Round XP）：组合记号
+            # （类别 Mn/Mc/Me）与变体选择符
+            # （U+FE00..U+FE0F、U+E0100..
+            # U+E01EF，类别 Mn）本身为合法
+            # 文字形态——分解式 café、天城文
+            # 元音符号、emoji+VS16、CJK+IVS、
+            # 键帽序列均不收紧；但无基字孤儿
+            # 记号（路径/段首、分隔符/点/空白
+            # 后）渲染不可见、跨机规范化
+            # （NFC/NFD）后与字面路径不可区
+            # 分，VS 挂 ASCII 字母数字后或
+            # 重叠 VS 无字形语义，此前全零计
+            # 数静默。现逐字计一入同账：记号
+            # 前字缺失/为 / \ . 或空白计一，
+            # VS 前字为 ASCII 字母数字或 VS
+            # 本身计一；有基字组合序列合法
+            # 零计。与既有各账逐项叠加。只
+            # 入披露账、非 finding。
+            def _is_vs(char):
+                return "\ufe00" <= char <= "\ufe0f" \
+                    or "\U000e0100" <= char \
+                    <= "\U000e01ef"
+            for index, char in enumerate(path):
+                if unicodedata.category(char) \
+                        not in ("Mn", "Mc", "Me"):
+                    continue
+                prev = path[index - 1] \
+                    if index else None
+                if prev is None or prev in "/\\." \
+                        or prev.isspace():
+                    unknown += 1
+                elif _is_vs(char) and (
+                        _is_vs(prev) or (
+                            prev.isascii()
+                            and prev.isalnum()
+                            and not (
+                                prev in "0123456789#*"
+                                and index + 1
+                                < len(path)
+                                and path[index + 1]
+                                == "\u20e3"))):
+                    # 键帽序列（数字/#/*+VS16+
+                    # U+20E3）为合法 emoji 形态
+                    # 豁免 VS-after-ASCII 账。
+                    unknown += 1
             base = re.split(r"[/\\]", path)[-1]
             stem, dot, ext = base.rpartition(".")
             # 扩展名白名单口径（XK，XJ 交叉
