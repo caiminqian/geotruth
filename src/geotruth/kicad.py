@@ -460,6 +460,17 @@ class KicadBoard:
     # 猜）；(locked)/(locked yes)/(locked no) 与
     # 空 name 均为合法形态不计数。
     zone_unknown_meta_count: int = 0
+    # zone 未知 filled_areas_thickness/attr/clearance
+    # 子节点形态计数（Round UG）：三子节点此前只认
+    # 名字不验取值——重复首胜、缺值/多余项、
+    # filled_areas_thickness 非 yes/no、attr 裸标量/
+    # 未知嵌套项、直挂 clearance 畸形全静默。现逐
+    # 项计数披露；直挂 clearance 合法值此前整段忽
+    # 略（anti-pad 余量恒按全局口径假降 WARN），现
+    # connect_pads 未声明时作回退余量、与 connect
+    # 声明冲突计 zone_rule_conflict。attr 只验结构
+    # （teardrop/type 形态），不猜 type 取值集。
+    zone_unknown_attr_count: int = 0
     version: str = ""
     generator: str = ""
 
@@ -1424,6 +1435,7 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
     zone_unknown_polygon_count = 0
     zone_unknown_net_layer_count = 0
     zone_unknown_meta_count = 0
+    zone_unknown_attr_count = 0
     for child in root[1:]:
         if not child:
             continue
@@ -1668,6 +1680,21 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
                                 coords = [
                                     _coord(item)
                                     for item in xy[1:]]
+                                # 近重合容差（Round UG，
+                                # UF 交叉残留）：起点与
+                                # 前一点距 <=1e-6mm 吸附
+                                # 为前一点、不计数；超容
+                                # 差仍计数丢弃不猜。
+                                if all(coord is not None
+                                       for coord in coords) \
+                                        and points and (
+                                            (points[-1].x
+                                             - coords[0].x)
+                                            ** 2
+                                            + (points[-1].y
+                                               - coords[0].y)
+                                            ** 2) <= 1e-12:
+                                    coords[0] = points[-1]
                                 if all(coord is not None
                                        for coord in coords) \
                                         and (not points
@@ -1809,28 +1836,84 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
                 meta_children = _children(child, meta_name)
                 zone_unknown_meta_count += max(
                     0, len(meta_children) - 1)
-                if not meta_children:
-                    continue
-                meta = meta_children[0]
-                if meta_name == "locked":
-                    if len(meta) > 2 or (
-                            len(meta) == 2 and str(
-                                meta[1]) not in (
-                                "yes", "no")):
+                # 重复 meta 节点畸形取值逐项计数
+                # （Round UG，UF 交叉残留）：此前只
+                # 验首声明、重复节点畸形值只计重复
+                # 一项；现每个声明逐个验形态，重复
+                # 与畸形分别计数，判定仍首声明胜。
+                for meta in meta_children:
+                    if meta_name == "locked":
+                        if len(meta) > 2 or (
+                                len(meta) == 2 and str(
+                                    meta[1]) not in (
+                                    "yes", "no")):
+                            zone_unknown_meta_count += 1
+                        continue
+                    if len(meta) <= 1:
                         zone_unknown_meta_count += 1
-                    continue
-                if len(meta) <= 1:
-                    zone_unknown_meta_count += 1
-                    continue
-                zone_unknown_meta_count += max(
-                    0, len(meta) - 2)
-                if isinstance(meta[1], list):
-                    zone_unknown_meta_count += 1
-                elif meta_name == "uuid" and not str(meta[1]):
-                    zone_unknown_meta_count += 1
-                elif meta_name == "min_thickness" and \
-                        _size_mm(meta[1]) is None:
-                    zone_unknown_meta_count += 1
+                        continue
+                    zone_unknown_meta_count += max(
+                        0, len(meta) - 2)
+                    if isinstance(meta[1], list):
+                        zone_unknown_meta_count += 1
+                    elif meta_name == "uuid" and not str(
+                            meta[1]):
+                        zone_unknown_meta_count += 1
+                    elif meta_name == "min_thickness" and \
+                            _size_mm(meta[1]) is None:
+                        zone_unknown_meta_count += 1
+            # 未知 filled_areas_thickness/attr/clearance
+            # 形态逐项计数（Round UG）：此前只认名字
+            # 不验取值全静默。直挂 clearance 合法值
+            # 留作 connect_pads 未声明时的回退余量
+            # （见 connect 解析后），畸形不猜。
+            zone_direct_clearance = None
+            for attr_name in ("filled_areas_thickness",
+                              "attr", "clearance"):
+                attr_children = _children(child, attr_name)
+                zone_unknown_attr_count += max(
+                    0, len(attr_children) - 1)
+                # 重复节点畸形取值同逐项计数（Round
+                # UG，UF 交叉残留同口径）；直挂
+                # clearance 取值仍首声明胜。
+                for node_index, node in enumerate(
+                        attr_children):
+                    if attr_name == \
+                            "filled_areas_thickness":
+                        if len(node) <= 1 or str(
+                                node[1]) not in ("yes", "no"):
+                            zone_unknown_attr_count += 1
+                        zone_unknown_attr_count += max(
+                            0, len(node) - 2)
+                    elif attr_name == "clearance":
+                        if len(node) <= 1:
+                            zone_unknown_attr_count += 1
+                        else:
+                            value = _size_mm(node[1])
+                            if node_index == 0:
+                                zone_direct_clearance = value
+                            if value is None:
+                                zone_unknown_attr_count += 1
+                        zone_unknown_attr_count += max(
+                            0, len(node) - 2)
+                    else:
+                        if len(node) <= 1:
+                            zone_unknown_attr_count += 1
+                        for item in node[1:]:
+                            if not isinstance(item, list) \
+                                    or not item or str(
+                                        item[0]) != "teardrop":
+                                zone_unknown_attr_count += 1
+                                continue
+                            for sub in item[1:]:
+                                if not isinstance(sub, list) \
+                                        or not sub or str(
+                                            sub[0]) != "type":
+                                    zone_unknown_attr_count += 1
+                                elif len(sub) != 2 or isinstance(
+                                        sub[1], list) or not str(
+                                            sub[1]):
+                                    zone_unknown_attr_count += 1
             keepout = frozenset()
             keepout_child = _first_child(child, "keepout")
             if keepout_child is not None:
@@ -1980,6 +2063,16 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
                             connect_rule[1])
                     if connect_clearance is None:
                         zone_unknown_connect_pads_count += 1
+            # 直挂 clearance 回退（Round UG）：旧形态
+            # zone 直挂 (clearance ..) 此前整段忽略，
+            # anti-pad 余量恒按全局口径假降 WARN；
+            # connect_pads 未声明有效值时作回退，
+            # 两处声明冲突计数、connect 口径优先。
+            if zone_direct_clearance is not None:
+                if connect_clearance is None:
+                    connect_clearance = zone_direct_clearance
+                elif connect_clearance != zone_direct_clearance:
+                    zone_rule_conflict_count += 1
 
             def zone_rule_mm(name: str) -> float | None:
                 # thermal 规则（Round TT）：规范形态在
@@ -2331,6 +2424,7 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
         zone_unknown_net_layer_count=(
             zone_unknown_net_layer_count),
         zone_unknown_meta_count=zone_unknown_meta_count,
+        zone_unknown_attr_count=zone_unknown_attr_count,
         version=version,
         generator=generator,
     )
@@ -2758,7 +2852,8 @@ def summarize_board(board: KicadBoard) -> dict[str, int]:
             "zone_unknown_hatch_count",
             "zone_unknown_polygon_count",
             "zone_unknown_net_layer_count",
-            "zone_unknown_meta_count"):
+            "zone_unknown_meta_count",
+            "zone_unknown_attr_count"):
         value = getattr(board, key, 0)
         if value:
             summary[key] = value
