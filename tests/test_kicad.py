@@ -17349,5 +17349,207 @@ def test_xv_board_edge_annotation_effects_font_face_domain():
         assert board.board_edge_unknown_count \
             == want, extra
 
+
+def test_xw_footprint_model_path_short_name_tilde():
+    # Round XW：footprint model 路径
+    # 8.3 短文件名波浪号形态完整性披
+    # 露。合成证明改前真洞：
+    # MODEL~1.step、PROGRA~1/a.step、
+    # ABCDE~12.step 全零计数静默，短
+    # 名别名跨机/跨目录不稳定。现逐
+    # 段计一入 footprint_unknown_
+    # count：段主干一至六字符 + ~ +
+    # 非零起数字且主干不超八字符；
+    # 波浪号非别名形态合法不变，与
+    # 扩展名账逐项叠加。
+    def fp(model):
+        return _VW_HEAD + (
+            '(footprint "R" (layer "F.Cu") '
+            f'(at 0 0) {model} '
+            '(pad "1" smd rect (at 0 0) '
+            '(size 1 1) (layers "F.Cu") '
+            '(net 1 "GND"))))')
+
+    full = ('(offset (xyz 0 0 0)) '
+            '(scale (xyz 1 1 1)) '
+            '(rotate (xyz 0 0 0)) '
+            '(hide no) (opacity 1)')
+    for raw in (
+            "a.step", "backup~.step",
+            "~model.step", "model~draft.step",
+            "longfilename~1.step",
+            "ABCDEF~12.step", "a~1b.step",
+            "MODEL~0.step", "my file~1.step",
+            "${KICAD6_3DMODEL_DIR}/a.step",
+            # XV 残留环境变量边界：数字/
+            # 连字符起、名内点/空格非变量
+            # 形态零计，%9% 编码账亦不入。
+            "%-FOO%/a.step", "%FOO.BAR%/a.step",
+            "%FOO BAR%/a.step", "%9%/a.step"):
+        board, scan = _vw_parse(
+            fp(f'(model "{raw}" {full})'))
+        assert len(board.pads) == 1, raw
+        assert board.footprint_unknown_count \
+            == 0, raw
+        assert "footprint_unknown_count" \
+            not in scan, raw
+    for raw, want in (
+            ("MODEL~1.step", 1),
+            ("a~1.step", 1),
+            ("ABCDEF~1.step", 1),
+            ("ABCDE~12.step", 1),
+            ("PROGRA~1/a.step", 1),
+            ("dir/MODEL~2.wrl", 1),
+            ("CON~1.step", 1),
+            # 目录段与尾段逐段计，扩展名
+            # 账叠加不合并：别名二与
+            # .STE 扩展名一共三；无扩展
+            # 名别名一与扩展名一共二。
+            ("LONGDI~1/LONGFI~1.STE", 3),
+            ("MODEL~1", 2),
+            # XV 残留环境变量名 Unicode
+            # 口径：中文/café/下划线起名
+            # 同计一（非 ASCII-only）；
+            # 数字起只计 %1F 编码一；段
+            # 内闭合照计，闭合后余 % 只
+            # 共一。
+            ("%中文%/a.step", 1),
+            ("%café%/a.step", 1),
+            ("%_FOO%/a.step", 1),
+            ("%1FOO%/a.step", 1),
+            ("a%FOO%b.step", 1),
+            ("%FOO%%/a.step", 1)):
+        board, scan = _vw_parse(
+            fp(f'(model "{raw}" {full})'))
+        assert board.footprint_unknown_count \
+            == want, raw
+        assert scan["footprint_unknown_count"] \
+            == want, raw
+    # 路径畸形只计路径一；重复 model
+    # 逐个判（两 MODEL~1 各一共二）。
+    board, _scan = _vw_parse(fp(
+        f'(model 42 {full})'))
+    assert board.footprint_unknown_count == 1
+    board, _scan = _vw_parse(fp(
+        f'(model "MODEL~1.step" {full}) '
+        f'(model "MODEL~1.step" {full})'))
+    assert board.footprint_unknown_count == 2
+
+
+def test_xw_board_edge_dimension_format_prefix_suffix_domain():
+    # Round XW：板框 dimension format
+    # prefix/suffix 文本值域完整性披
+    # 露。合成证明改前真洞：制表/换
+    # 行、零宽/私有区/未分配码点/控
+    # 制字符与合法标注文本同零计数静
+    # 默。现值域外计一入
+    # board_edge_unknown_count（单
+    # 槽一计、两槽各自判）；空串、普
+    # 通空格含首尾分隔、可打印非
+    # ASCII、纯数值与斜杠文本合法。
+    font = ('(font (face "KiCad Font") '
+            '(size 1 1) (thickness 0.15) '
+            '(bold no) (italic no) '
+            '(line_spacing 1.0) '
+            '(color 0 0 0 255))')
+
+    def dim(prefix, suffix,
+            layer="Edge.Cuts", fmt=None):
+        if fmt is None:
+            fmt = (
+                f'(format (prefix "{prefix}") '
+                f'(suffix "{suffix}") '
+                '(units 2) (units_format 1) '
+                '(precision 2) '
+                '(suppress_zeroes yes))')
+        return _VW_HEAD + (
+            '(dimension (type aligned) '
+            f'(layer "{layer}") (uuid "d1") '
+            '(pts (xy 0 0) (xy 10 0)) '
+            f'(height 5) {fmt} '
+            '(style (thickness 0.1) '
+            '(arrow_length 1) '
+            '(arrow_direction inward) '
+            '(text_position_mode 0) '
+            '(keep_text_aligned yes) '
+            '(extension_height 0.5) '
+            '(extension_offset 0.5)) '
+            '(gr_text "10" (uuid "t1") '
+            f'(at 5 2) (layer "{layer}") '
+            f'(effects {font} '
+            '(justify left) (hide no)) '
+            '(render_cache "10" 0))))')
+
+    for prefix, suffix, want in (
+            ("", "", 0),
+            ("R", " mm", 0),
+            ("Ø", "±0.1", 0),
+            ("2x ", "", 0),
+            (" ", " ", 0),
+            ("中文", "", 0),
+            ("dir/R", "mm/s", 0),
+            ("123", "456", 0),
+            ("A\tB", "", 1),
+            ("", "mm\n", 1),
+            (chr(0x200b) + "R", "", 1),
+            ("", chr(0xe000), 1),
+            (chr(0x0378), "", 1),
+            (chr(0x01), "", 1),
+            (chr(0xa0), "", 1),
+            # 两槽各自判共二；单槽多缺陷
+            # 只计一。
+            ("A\tB", "mm\n", 2),
+            ("A\t" + chr(0x200b), "", 1)):
+        board, scan = _vw_parse(
+            dim(prefix, suffix))
+        assert board.board_edge_dimension_count \
+            == 1
+        assert board.board_edge_unknown_count \
+            == want, (repr(prefix),
+                      repr(suffix))
+        if want:
+            assert scan[
+                "board_edge_unknown_count"] \
+                == want
+        else:
+            assert "board_edge_unknown_count" \
+                not in scan
+    # 非 Edge.Cuts 不计数；重复
+    # prefix 逐个判（重复一与两槽值
+    # 域各一共三）。
+    board, _scan = _vw_parse(
+        dim("A\tB", "", layer="F.SilkS"))
+    assert board.board_edge_unknown_count == 0
+    board, _scan = _vw_parse(dim(
+        "", "", fmt=(
+            '(format (prefix "A\tB") '
+            '(prefix "A\tB") (suffix "") '
+            '(units 2) (units_format 1) '
+            '(precision 2) '
+            '(suppress_zeroes yes))')))
+    assert board.board_edge_unknown_count == 3
+    # XV 残留 face 纯数值形态口径：
+    # _signed_mm 按 float 有限有界形
+    # 态判，指数/正号/小数/下划线/全
+    # 角数字计一；inf/nan/溢出指数非
+    # 有限不入数值账、合法零计。
+    for face, want in (
+            ("1e3", 1), ("+1", 1), (".5", 1),
+            ("1_000", 1), ("１２３", 1),
+            ("inf", 0), ("nan", 0),
+            ("1e999", 0)):
+        board, _scan = _vw_parse(_VW_HEAD + (
+            f'(gr_text "T" (uuid "u1") '
+            f'(at 0 0) (layer "Edge.Cuts") '
+            f'(effects (font (face "{face}") '
+            '(size 1 1) (thickness 0.15) '
+            '(bold no) (italic no) '
+            '(line_spacing 1.0) '
+            '(color 0 0 0 255)) '
+            '(justify left) (hide no)) '
+            '(render_cache "T" 0)))'))
+        assert board.board_edge_unknown_count \
+            == want, face
+
 if __name__ == "__main__":
     _run_all()
