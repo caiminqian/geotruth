@@ -11765,6 +11765,70 @@ def test_tz_ab_sr_region_stroke_bounds_malformed():
     assert (30.0, 20.0) in layer.via_points, layer.via_points
     assert layer.step_repeat_expanded_via_point_count == 2
 
+
+def test_ua_add_redefinition_bounds_cache_scope():
+    # Round UA：%ADD 重定义 × %SR/%AB 作用域
+    # bounds 缓存失效。此前缓存只按自身编号失效：
+    # %AB 模板引用父层光圈，flash 模板后重定义被
+    # 引用光圈、再 flash 仍按旧尺寸判 bbox/尺寸；
+    # 引用未定义宏先 flash 缓存降级、其后 %AM 定
+    # 义再 flash 仍降级。现任一 ADD/ABD/AM 定义
+    # 注册全清缓存。定义本身全局作用域（SR 内
+    # ADD 闭块后保留，与 TS ABD 内 SR 口径一致），
+    # modal 选择恢复不变，一并 pin。
+    base = "%FSLAX46Y46*%\n%MOMM*%\nG04 Pad Start*\n"
+    layer = parse_gerber(
+        base + "%ADD11R,2X2*%\n%ABD10*%\nD11*\n"
+        "X0Y0D03*\n%AB*%\nD10*\nX0Y0D03*\n"
+        "%ADD11R,10X10*%\nD10*\nX100000000Y0D03*\n",
+        "top.gtl")
+    assert layer.aperture_geometry_bbox_points == (
+        (-1.0, -1.0), (-1.0, 1.0), (1.0, -1.0),
+        (1.0, 1.0), (95.0, -5.0), (95.0, 5.0),
+        (105.0, -5.0), (105.0, 5.0)), \
+        layer.aperture_geometry_bbox_points
+    assert _aperture_size_mm(layer, 10) == ((10.0, 10.0), "")
+    # SR 内重定义被引用光圈：块内第二次 flash 与
+    # 闭块后 flash 均按新定义展开。
+    layer = parse_gerber(
+        base + "%ADD11R,2X2*%\n%ABD10*%\nD11*\n"
+        "X0Y0D03*\n%AB*%\nD10*\nX0Y0D03*\n"
+        "%SRX1Y1I0J0*%\n%ADD11R,10X10*%\n"
+        "X50000000Y0D03*\n%SR*%\nX100000000Y0D03*\n",
+        "top.gtl")
+    xs = sorted({p[0] for p in
+                 layer.aperture_geometry_bbox_points})
+    assert xs == [-1.0, 1.0, 45.0, 55.0, 95.0, 105.0], xs
+    # 未定义宏先 flash 降级，%AM 定义后同光圈
+    # flash 展开（单行与多行 AM 两形态）。
+    for macro in ("%AMM1*1,1,2,0,0,0*%\n",
+                  "%AMM1*\n1,1,2,0,0,0*%\n"):
+        layer = parse_gerber(
+            base + "%ADD11M1*%\nD11*\nX0Y0D03*\n"
+            + macro + "X10000000Y0D03*\n", "top.gtl")
+        assert layer.aperture_geometry_bbox_points == (
+            (9.0, -1.0), (9.0, 1.0), (11.0, -1.0),
+            (11.0, 1.0)), layer.aperture_geometry_bbox_points
+    # 宏重定义不回溯已快照光圈（TN 口径不变）。
+    layer = parse_gerber(
+        base + "%AMM1*1,1,2,0,0,0*%\n%ADD11M1*%\n"
+        "%AMM1*1,1,10,0,0,0*%\nD11*\nX0Y0D03*\n",
+        "top.gtl")
+    assert _aperture_size_mm(layer, 11) == ((2.0, 2.0), "")
+    # TZ 交叉残留：via region id 同步断言。双 SR
+    # 块 via 展开在断言下照常齐全（TZ pin 形态
+    # 复跑不触发断言）。
+    via_base = ("%FSLAX46Y46*%\n%MOMM*%\n%ADD11C,1*%\n"
+                "G04 Via Start*\nD11*\n")
+    sr20 = "%SRX2Y1I20000000J0*%\n"
+    layer = parse_gerber(
+        via_base + sr20 + "X0Y0D02*\nX10000000Y0D01*\n"
+        "%SR*%\n" + sr20
+        + "X0Y10000000D02*\nX10000000Y10000000D01*\n"
+          "%SR*%\n", "top.gtl")
+    assert layer.step_repeat_expanded_via_point_count == 4
+    assert len(layer.via_points) == 8, layer.via_points
+
 if __name__ == "__main__":
     _tests = [
         fn for name, fn in sorted(globals().items())
