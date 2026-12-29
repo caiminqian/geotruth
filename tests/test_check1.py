@@ -1169,8 +1169,9 @@ def test_ro_extract_float_sites_overflow_and_overlong_strings():
     ])
     st = {}
     got = placements(tmp, st)
+    # Round TK：rotation 归一 [0,360)，-90 现为 270。
     assert [(p.part_id, p.rotation) for p in got] == \
-        [("U1", 0.0), ("U3", -90.0)], got
+        [("U1", 0.0), ("U3", 270.0)], got
     assert st == {"malformed_rotation_inputs": 1,
                   "malformed_placement_coordinate_inputs": 1}, st
     scanned = cli.scan(str(tmp))
@@ -1398,6 +1399,58 @@ def test_tj_schematic_geometry_sweep():
         assert st.get("malformed_record_lines", 0) >= 1, st
 
 
+def test_tk_placement_duplicate_and_rotation_normalize():
+    # Round TK：extract 放置面横扫。完全重复放置行此前静默
+    # 双记无披露；rotation 450/-90 原样进表与 90/270 同姿态
+    # 不同值。同 partId 不同坐标是多实例常态，不计数。
+    recs = [
+        ({"type": "COMPONENT", "id": "c1"},
+         {"x": 0, "y": 0, "partId": "R1", "rotation": 450,
+          "isMirror": True}),
+        ({"type": "COMPONENT", "id": "c2"},
+         {"x": 10, "y": 10, "partId": "R1", "rotation": -90}),
+        ({"type": "COMPONENT", "id": "c3"},
+         {"x": 0, "y": 0, "partId": "R1", "rotation": 90,
+          "isMirror": True}),
+        ({"type": "COMPONENT", "id": "c4"},
+         {"x": 0, "y": 0, "partId": "R1", "rotation": 90}),
+    ]
+    st = {}
+    got = placements(_write_records(recs), st)
+    assert [p.rotation for p in got] == [90.0, 270.0, 90.0, 90.0], got
+    assert [p.mirror for p in got] == [True, False, True, False], got
+    # c3 与 c1 归一后全等计 1；c4 镜像不同不计；行保留不删。
+    assert len(got) == 4 and st == {"duplicate_placement_inputs": 1}, st
+    from geotruth import cli
+    out = cli.scan(str(_write_records(recs)))
+    assert out["duplicate_placement_inputs"] == 1, out.keys()
+    clean = cli.scan(str(_write_records(recs[:2])))
+    assert "duplicate_placement_inputs" not in clean, clean.keys()
+
+
+def test_tk_utf16_rescue_buffer_cap():
+    # Round TK（TJ 交叉残留）：UTF-16 救援整表缓冲设大小
+    # 上限，超限按原编码流式不缓冲；上限内救援不变。
+    from geotruth import parse as parse_mod
+    from geotruth.parse import iter_records
+    line = ('{"type":"COMPONENT","id":"c1"}||'
+            '{"x":1,"y":2,"partId":"R1"}|')
+    with tempfile.TemporaryDirectory() as tmp:
+        path = Path(tmp) / "u16.esch2"
+        # 中文首部 UTF-16LE 无 BOM：嗅探失效、靠二次救援。
+        text = "中文注释行占满首部区域\n" * 600 + line + "\n"
+        path.write_bytes(text.encode("utf-16-le"))
+        assert len(list(iter_records(path))) == 1
+        old = parse_mod._RESCUE_MAX_BYTES
+        try:
+            parse_mod._RESCUE_MAX_BYTES = 10
+            st = {}
+            assert list(iter_records(path, st)) == []
+            assert st.get("malformed_record_lines", 0) >= 1, st
+        finally:
+            parse_mod._RESCUE_MAX_BYTES = old
+
+
 if __name__ == "__main__":
     test_good_fixture_zero_findings()
     test_missing_vcc_stub_flag_unattached()
@@ -1428,4 +1481,6 @@ if __name__ == "__main__":
     test_tf_malformed_record_head_skipped_not_crash()
     test_ti_container_malformed_sweep()
     test_tj_schematic_geometry_sweep()
-    print("29 check1 tests passed")
+    test_tk_placement_duplicate_and_rotation_normalize()
+    test_tk_utf16_rescue_buffer_cap()
+    print("31 check1 tests passed")
