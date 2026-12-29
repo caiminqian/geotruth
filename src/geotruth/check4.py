@@ -2757,8 +2757,17 @@ def parse_gerber(text: str, path: str) -> GerberLayer:
             # 未 strip 的原始行扫描，前导空格 0 注释此前
             # 不剥、注释内假开 token 计深度致外层误判
             # 未闭合、模板几何泄漏；现段首空白后 0 同剥。
+            # 纯 "0" 段同剥（Round SO）：此前 0 注释须
+            # 后随空白，闭合余段 "%AB*%0*%LPC*%"/
+            # "%AB*%G04 note*0*%MOIN*%" 的纯 "0" 段
+            # 不剥，余段 "0*%LP../%MO.." 链救援不认、
+            # 极性/单位静默丢失，与 0 note 链不一致。
+            # 现段首/"*"/"%" 后纯 "0" 段（0 后即 "*"
+            # 分隔）同剥至分隔符，余段 % 命令照常；
+            # "0.5" 等数值段 0 后非空白/"*" 不误剥。
             zero = re.search(
-                r"(?:^[ \t]*|(?<=[*%])[ \t]*)0[ \t]", segment)
+                r"(?:^[ \t]*|(?<=[*%])[ \t]*)0(?:[ \t]|(?=\*))",
+                segment)
             if zero and (index < 0 or zero.start() < index):
                 index = zero.start()
             if index < 0:
@@ -3160,13 +3169,37 @@ def parse_gerber(text: str, path: str) -> GerberLayer:
                             # 一，分行等价形态（0*%ADD..
                             # 行）*% 为真终结零计数。纯
                             # "0" 段后 *% 与分行同为终结
-                            # 符（注释链在前同），不计；
-                            # "0 note"/G04 尾段计一不变。
-                            if segments and segments[-1] != "0" \
-                                    and (trailing_chain or
-                                         am_comment_chain_residual(
-                                             am_body.group(1)) in (
-                                                 "", "%")):
+                            # 符，不计；"0 note"/G04 尾段
+                            # 计一不变。豁免收窄（Round
+                            # SO）：此前注释链在前同豁免，
+                            # G04 note*0*%ADD 同行零计数、
+                            # 分行等价与 0*G04 note*%ADD
+                            # 逆序均计一，序不对称。现尾
+                            # 随注释链全为纯 "0" 段才豁免，
+                            # 链内含 G04/0 note 段计一，
+                            # 与分行/逆序一致。
+                            trailing_segments = []
+                            for segment in reversed(segments):
+                                if segment.startswith("G04") \
+                                        or re.match(
+                                            r"0(?:[ \t]|$)",
+                                            segment):
+                                    trailing_segments.append(
+                                        segment)
+                                else:
+                                    break
+                            pure_zero_chain = bool(
+                                trailing_segments) and all(
+                                    segment == "0"
+                                    for segment
+                                    in trailing_segments)
+                            if segments and (
+                                    (trailing_chain
+                                     and not pure_zero_chain)
+                                    or (segments[-1] != "0" and
+                                        am_comment_chain_residual(
+                                            am_body.group(1)) in (
+                                                "", "%"))):
                                 unclosed_macro_block_count += 1
                     if remainder:
                         logical_lines.insert(line_index, remainder)
@@ -4012,6 +4045,29 @@ def _parse_drill_text(text: str, source: str) -> list[DrillPoint]:
             r"(?<![A-Za-z])G04(?!\d)", code,
             flags=re.IGNORECASE)[0]
 
+    def strip_g_codes(code: str) -> str:
+        # G 码剥离统一（Round SO）：工具表扫描（SN）
+        # 此前只剥非字母后 G 码且空格占位，定义参数
+        # 边界三洞——T2CG91 1.1/T2FG91C1.1 的字母后
+        # G 码不剥、定义不入表；T2G91XYZC1.1 空格
+        # 占位使垃圾尾与 T 编号不相邻、畸形重定义
+        # 沿用旧直径，与 T2XYZC1.1 移除不一致。现
+        # 任意位置 G 码整段剥除（G 码非工具参数，
+        # SL 同口径），仅两侧均为数字/点号时空格
+        # 占位防数值粘连（T2C1G91.1 不拼成 1.1，
+        # 垃圾移除不变）。
+        def replace(match: re.Match) -> str:
+            before = code[match.start() - 1] \
+                if match.start() else ""
+            after = code[match.end()] \
+                if match.end() < len(code) else ""
+            if before in "0123456789." \
+                    and after in "0123456789.":
+                return " "
+            return ""
+        return re.sub(r"G\d+", replace, code,
+                      flags=re.IGNORECASE)
+
     for raw_line in text.splitlines():
         stripped = raw_line.strip()
         if not stripped or stripped.startswith(";"):
@@ -4070,15 +4126,31 @@ def _parse_drill_text(text: str, source: str) -> list[DrillPoint]:
         r"((?:(?![Tt]\d)[^\s]+)?)"
         r"(?:\s+(?![Tt]\d)([^\s]+))?"
         r"|(?<![A-Za-z])T(\d+)"
-        r"(?!(?:[A-BD-SU-Z][+-]?(?:\d+(?:\.\d*)?|\.\d+)"
-        r"(?:[eE][+-]?\d+)?\s*)*"
-        r"(?:[XY][+-]?(?:\d+(?:\.\d*)?|\.\d+)"
-        r"(?:[eE][+-]?\d*)?\s*){0,2}(?:\s|$))"
+        r"(?!(?:\s*[A-BD-SU-Z][+-]?(?:\d+(?:\.\d*)?|\.\d+)"
+        r"(?:[eE][+-]?\d+)?)*"
+        r"(?:\s*[XY][+-]?(?:\d+(?:\.\d*)?|\.\d+)"
+        # 负前瞻终结符认下一 T 段（Round SO）：G 码
+        # 整段剥除后多工具段相邻（T2F00T3C1.1），
+        # 此前终结符只认空白/行尾，合法参数选择段
+        # 被作垃圾移除条目（SN 回归）。空白终结须
+        # 后随行尾/下一 T 段：裸空白终结使空格垃圾
+        # T2 XYZC1.1 被判合法选择不移除（SO）。
+        r"(?:[eE][+-]?\d*)?){0,2}"
+        r"(?:\s*(?:$|(?=[Tt]\d))))"
         # 多工具连写选择（Round SG）：T1T2/T1F00T2 的
         # 后一 T 编号此前被当畸形垃圾尾移除前一工具
         # 条目；现 T 编号起不作垃圾（选择序列口径见
         # 下方选择解析），T 后非数字仍畸形移除。
-        r"(?:(?![Tt]\d)[A-Za-z][^\s]*|\.[^\s]*)",
+        # 空格分隔垃圾尾同移除（Round SO）：此前
+        # T2 XYZC1.1 垃圾与 T 编号不相邻不匹配、
+        # 畸形重定义沿用旧直径，与连写 T2XYZC1.1
+        # 不一致；现垃圾前可带空白，合法参数/坐标/
+        # 下一 T 编号仍由上方负前瞻排除不误移除。
+        # 垃圾 token 不吞下一 T 段（Round SO）：
+        # T2XYZT3C1.1 只移除 T2、T3 定义照常入表。
+        r"(?:\s*(?![Tt]\d)[A-Za-z]"
+        r"(?:(?![Tt]\d)[^\s])*"
+        r"|\s*\.(?:(?![Tt]\d)[^\s])*)",
         re.IGNORECASE,
     )
     # 超长数字串 float() 静默得 inf、超长编号 int() 抛 ValueError
@@ -4098,12 +4170,11 @@ def _parse_drill_text(text: str, source: str) -> list[DrillPoint]:
         # 被移除、次点直径 None，与分行等价口径（选
         # T2+模式、定义 T3 不切换）不一致。G 码是模式/
         # 槽孔指令非工具参数（SL 选择段排除 G 同口
-        # 径），工具表扫描前剥独立 G 码（空格占位防
-        # token 粘连），定义段照常入表、选择段不误
-        # 移除；畸形尾（T1G91XYZ）剥后仍垃圾移除。
-        code = re.sub(
-            r"(?<![A-Za-z])G\d+", " ", code,
-            flags=re.IGNORECASE)
+        # 径），工具表扫描前剥 G 码（strip_g_codes，
+        # Round SO 统一口径），定义段照常入表、选择
+        # 段不误移除；畸形尾（T1G91XYZ）剥后仍垃圾
+        # 移除。
+        code = strip_g_codes(code)
         for m in tool_re.finditer(code):
             try:
                 tool_code = int(m.group(1) or m.group(7))
@@ -4449,14 +4520,20 @@ def _parse_drill_text(text: str, source: str) -> list[DrillPoint]:
                         # C 定义段无段可归、整尾不匹配，
                         # 选择/增量 pending 一并静默丢弃，
                         # 与行首 T1G91C0.6（SL）不一致。
-                        # 现工具段内 G90/G91/G93 逐个抽出
-                        # pending，其后参数/C 定义续段并回
-                        # 工具段校验（定义段不切换、选择段
-                        # 切换同 parse_tool_sequence 口径）；
-                        # G85 等其余 G 码不抽、整尾畸形不猜。
+                        # 现工具段内 G 码逐个抽出，模式码
+                        # pending、其余忽略（Round SO 多
+                        # G 交错：此前只抽 G90/G91/G93，
+                        # T2G05G91C1.1/T2G91G05C1.1 的
+                        # 非模式 G 码使 C 续段无段可归、
+                        # 整尾不匹配、G91 pending 静默
+                        # 丢失，与 R 尾段任意 G 码 SN
+                        # 口径不一致），其后参数/C 定义
+                        # 续段并回工具段校验（定义段不
+                        # 切换、选择段切换同
+                        # parse_tool_sequence 口径）。
                         while True:
                             g_in = re.match(
-                                r"\s*G(90|91|93)(?!\d)",
+                                r"\s*G(\d+)",
                                 text[pos:], re.IGNORECASE)
                             if not g_in:
                                 break
@@ -4536,13 +4613,18 @@ def _parse_drill_text(text: str, source: str) -> list[DrillPoint]:
             # G90/G91/G93 逐个抽出（序列合法才生效，
             # 畸形选择整行降级不猜），90/91 立即切换、
             # 93 待坐标判定，与行首 G 码序列同口径。
+            # 非模式 G 码同剥（Round SO）：此前只剥
+            # 模式码，T2G05C1.1/T2G85C1.1/T2G05 选择/
+            # 定义行序列校验不过、当前工具降级 None
+            # 次点直径丢失，工具表却已入表，与尾段
+            # 任意 G 码（SN/SO）口径不一致。现 pre
+            # 全 G 码经 strip_g_codes 剥除再校验，
+            # 模式码生效口径不变，畸形尾仍降级。
             pre_codes = [
                 int(code) for code in re.findall(
-                    r"(?<![A-Za-z])G(90|91|93)(?!\d)",
+                    r"G(90|91|93)(?!\d)",
                     pre, re.IGNORECASE)]
-            pre_clean = re.sub(
-                r"(?<![A-Za-z])G(?:90|91|93)(?!\d)", " ",
-                pre, flags=re.IGNORECASE)
+            pre_clean = strip_g_codes(pre)
             valid, selected = parse_tool_sequence(pre_clean.strip())
             if not valid:
                 current_tool = None
