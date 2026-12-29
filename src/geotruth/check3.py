@@ -339,11 +339,16 @@ def _pour_containment_margin(element, pour) -> float | None:
                     clearance = value if clearance is None \
                         else min(clearance, value)
             sample = (center[0] + mid, center[1])
+            # 凹多边形舌形归因（Round UG）：此前取样
+            # 点在铜外、圆心落舌形铜内且净距为负时
+            # 仍返负 margin——环形圆大部在 pour 外
+            # 却被归因「包住但余量不足」，与多边形/
+            # 普通圆未包住返 None 口径不一致。取样
+            # 点在铜环带上：其在铜外即未完整包住，
+            # 返 None 维持 HARD；舌形穿环带但取样
+            # 点仍在铜内时负 margin 口径不变。
             if _point_in_polygon_region(
-                    sample, pour.points, holes) or (
-                    clearance is not None and clearance <= 0
-                    and _point_in_polygon_region(
-                        center, pour.points, holes)):
+                    sample, pour.points, holes):
                 return clearance
             return None
         if hole_radius >= element.radius and hole_radius > 0:
