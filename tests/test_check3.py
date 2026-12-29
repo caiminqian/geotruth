@@ -6796,7 +6796,12 @@ def test_tu_poly_fill_duplicate_ring_parity():
         assert ("FOREIGN_NET_SHORT", "HARD") in [
             (f.kind, f.level) for f in findings], findings
     # TT 交叉残留：相交环重叠区同记录重复
-    # finding 去重，只留最强 level 一条。
+    # finding 去重只留一条。POUR 并集口径
+    # （TY/TZ 仲裁）：via 完整包住于外环余量
+    # 达标，第二环内部边 HARD 不压 WARN，
+    # 两序同判 WARN（旧 pin HARD 依赖仲裁后
+    # 置的逆序 bug）；POLY/FILL 无 margin 降
+    # 级，仍 HARD。
     for kind in ("POUR", "POLY", "FILL"):
         elements = load_elements(_write_tmp(doc(
             kind, [outer, ring(40, 40, 160, 60)], (50, 50))))
@@ -6804,7 +6809,9 @@ def test_tu_poly_fill_duplicate_ring_parity():
         shorts = [f for f in findings
                   if f.kind == "FOREIGN_NET_SHORT"]
         assert len(shorts) == 1, (kind, findings)
-        assert shorts[0].level == "HARD", (kind, findings)
+        assert shorts[0].level == (
+            "WARN" if kind == "POUR" else "HARD"), \
+            (kind, findings)
     # TT 交叉残留：多环部分退化环逐环计数，
     # 有效环照常进几何。
     stats = {}
@@ -7126,6 +7133,69 @@ def test_ty_pour_margin_multiring_attribution():
         (f.level, f.detail["pour_id"]) for f in findings
     ) == [("HARD", "p3"), ("WARN", "p4")], findings
 
+
+def test_tz_pour_margin_arc_circle_and_element_holes():
+    # Round TZ：POUR margin 弧边/圆元素多环归因。
+    # 异网多边形带洞时 margin 此前只算外环边到
+    # 铜边距离：pour 洞环落元素洞内、与元素洞边
+    # 仅 2 mil 时 margin 误报 42 mil 假降 WARN，
+    # anti-pad 实际挖不出。现元素洞环边同入段
+    # 距；洞边余量达标仍 WARN。圆元素 margin 到
+    # 最近铜边（洞环）计，口径 pin 锁定。
+    from geotruth.check3 import Circle, Polygon, scan_elements
+    donut = Polygon(
+        "VCC", ((0, 0), (100, 0), (100, 100), (0, 100)),
+        1, "pad1", "PAD", (1,),
+        holes=(((40, 40), (60, 40), (60, 60), (40, 60)),))
+    for hole, level, margin in (
+            (((42, 42), (58, 42), (58, 58), (42, 58)),
+             "HARD", 2.0),
+            (((48, 48), (52, 48), (52, 52), (48, 52)),
+             "WARN", 8.0)):
+        pour = Polygon(
+            "GND",
+            ((-50, -50), (150, -50), (150, 150),
+             (-50, 150)),
+            1, "p1", "POUR", (1,), holes=(hole,))
+        findings = scan_elements([pour, donut], 6.0, 6.0)
+        assert [(f.kind, f.level,
+                 f.detail["containment_margin"])
+                for f in findings] == [
+            ("FOREIGN_NET_SHORT", level, margin)], findings
+    pour = Polygon(
+        "GND", ((-50, -50), (150, -50), (150, 150),
+                (-50, 150)),
+        1, "p2", "POUR", (1,),
+        holes=(((42, 42), (58, 42), (58, 58), (42, 58)),))
+    for center, level, margin in (
+            ((20, 50), "WARN", 12.0),
+            ((35, 50), "HARD", -3.0)):
+        via = Circle("VCC", center, 10, 1, "v1", "VIA",
+                     (1,))
+        findings = scan_elements([pour, via], 6.0, 6.0)
+        assert [(f.kind, f.level,
+                 f.detail["containment_margin"])
+                for f in findings] == [
+            ("FOREIGN_NET_SHORT", level, margin)], findings
+    # TY 交叉残留：多环去重 WARN 优先仲裁须在强
+    # 度比较前。WARN 先到、HARD 后到（逆序）此
+    # 前 WARN 被强度替换覆盖、仲裁无从恢复假报
+    # HARD；两序同判 WARN。
+    ring_a = Polygon(
+        "GND", ((0, 0), (100, 0), (100, 100), (0, 100)),
+        1, "p3", "POUR", (1,))
+    ring_b = Polygon(
+        "GND", ((50, 0), (150, 0), (150, 100), (50, 100)),
+        1, "p3", "POUR", (1,))
+    via = Circle("VCC", (90, 50), 5, 1, "v1", "VIA", (1,))
+    for order in ([ring_a, ring_b, via],
+                  [ring_b, ring_a, via]):
+        findings = scan_elements(order, 6.0, 6.0)
+        assert [(f.kind, f.level,
+                 f.detail["containment_margin"])
+                for f in findings] == [
+            ("FOREIGN_NET_SHORT", "WARN", 35.0)], findings
+
 if __name__ == "__main__":
     test_clean_fixture_has_no_foreign_net_short()
     test_clean_fixture_models_expected_elements()
@@ -7198,4 +7268,5 @@ if __name__ == "__main__":
     test_tw_intersecting_ring_disclosure()
     test_tx_intersecting_ring_finding_attribution()
     test_ty_pour_margin_multiring_attribution()
-    print("71 check3 tests passed")
+    test_tz_pour_margin_arc_circle_and_element_holes()
+    print("72 check3 tests passed")
