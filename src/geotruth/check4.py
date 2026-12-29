@@ -842,6 +842,10 @@ class DrillPoint:
     y: float
     diameter: float | None
     source: str
+    # 槽/铣段另一端点（Round TQ）：G85 槽两端与 route
+    # 进给段两端互记伙伴坐标，孔对账按段几何匹配
+    # （源槽孔中心落在段上即匹配），不再只认端点。
+    segment_to: tuple[float, float] | None = None
 
 
 # ---------------------------------------------------------------------------
@@ -3145,14 +3149,23 @@ def parse_gerber(text: str, path: str,
                     aperture_macro_bodies.pop(code, None)
                     aperture_bounds_cache.pop(code, None)
                 except ValueError:
-                    # 超长编号同 ADD 口径：跳过入表，深度不变。
+                    # 超长编号同 ADD 口径：跳过入表，深度不变
+                    # （Round TQ，TO 交叉残留：此前注释称
+                    # 深度不变、代码仍 push+depth+1，后续
+                    # %ADD 被整吞进畸形块）。
                     code = None
                 for capture in ab_capture_stack:
                     capture[1].append(token.group(0))
-                ab_capture_stack.append(
-                    [code, [], units, decimals])
-                depth += 1
+                if code is not None:
+                    ab_capture_stack.append(
+                        [code, [], units, decimals])
+                    depth += 1
             else:
+                if depth <= 0:
+                    # 游离闭块（超长开块被跳过后的 %AB*%
+                    # 等）：不减深度、不吞余段。
+                    position = token.end()
+                    continue
                 if ab_capture_stack:
                     capture = ab_capture_stack.pop()
                     if capture[0] is not None:
@@ -3383,6 +3396,16 @@ def parse_gerber(text: str, path: str,
             continue
         ab_open = re.match(r"%ABD(\d+)\*%(.*)$", line)
         if ab_open:
+            try:
+                int(ab_open.group(1))
+            except ValueError:
+                # 超长编号不开块（Round TQ）：整行跳过、
+                # 同行余段过块首门救援，后续定义不被吞。
+                remainder = ab_open.group(2).strip()
+                if remainder and re.match(
+                        r"[%GXYDMIJ*]", remainder):
+                    logical_lines.insert(line_index, remainder)
+                continue
             # 开行余段连同开块 token 一并深度扫描（Round
             # SB）：同行嵌套开/闭逐个计数，深度归零余段
             # 过块首门插回；未归零且后文有闭合才进吞噬，
@@ -3403,10 +3426,14 @@ def parse_gerber(text: str, path: str,
                 for token in re.finditer(
                         r"%AB(?:D\d+)?\*%",
                         strip_g04_comment(later)):
-                    later_depth += (
-                        1 if token.group(0).startswith("%ABD")
-                        else -1
-                    )
+                    if token.group(0).startswith("%ABD"):
+                        try:
+                            int(token.group(0)[4:-2])
+                        except ValueError:
+                            continue
+                        later_depth += 1
+                    else:
+                        later_depth -= 1
                     if later_depth == 0:
                         break
                 if later_depth == 0:
@@ -3964,9 +3991,12 @@ def parse_gerber(text: str, path: str,
                             code, None)
                         aperture_bounds_cache.pop(code, None)
                         raw_params = m.group(3) or ""
-                        param_count = len(re.split(
-                            r"[Xx]", raw_params)) \
-                            if raw_params.strip() else 0
+                        # 空段不计参数（Round TQ，TO 交叉
+                        # 残留）：尾部 X/空段此前计 extra。
+                        param_count = len([
+                            part for part in re.split(
+                                r"[Xx]", raw_params)
+                            if part.strip()])
                         if macro_body is not None:
                             referenced = [
                                 int(index) for index in re.findall(
@@ -4779,6 +4809,10 @@ def _parse_drill_text(text: str, source: str) -> list[DrillPoint]:
     last_x = 0.0
     last_y = 0.0
     incremental = False
+    # route 进给模式（Round TQ）：G01/G02/G03 进给段
+    # 与前一点成铣槽段，G00 快速定位只记起点，G05
+    # 回钻孔模式清进给。段几何进孔对账（见 DrillPoint）。
+    route_feed = False
 
     def parse_tool_sequence(text: str) -> tuple[bool, int | None]:
         # 工具序列解析（Round SH 定义段连写）：序列由
@@ -5771,10 +5805,33 @@ def _parse_drill_text(text: str, source: str) -> list[DrillPoint]:
                     resolved.extend(candidates)
                     base_x, base_y = candidates[-1]
         diameter = tools.get(current_tool)
+        # route 模式码（Round TQ）：本行 G01/G02/G03
+        # 进给、G00 定位、G05 回钻孔；末个为准 modal。
+        for route_match in re.finditer(
+                r"(?<![A-Za-z])G0?([0-35])(?!\d)", value,
+                re.IGNORECASE):
+            route_feed = route_match.group(1) in ("1", "2", "3")
+        emitted: list[DrillPoint] = []
         for abs_x, abs_y in resolved:
-            points.append(DrillPoint(
+            point = DrillPoint(
                 abs_x - zero_x, abs_y - zero_y,
-                diameter, source))
+                diameter, source)
+            points.append(point)
+            emitted.append(point)
+        if slot_spec is not None and len(emitted) >= 2 \
+                and len(emitted) % 2 == 0:
+            # G85 槽两端互记伙伴（R 整组重复逐组配对）。
+            for index in range(0, len(emitted), 2):
+                first, second = emitted[index], emitted[index + 1]
+                first.segment_to = (second.x, second.y)
+                second.segment_to = (first.x, first.y)
+        elif route_feed and emitted:
+            # route 进给段：首点与前一点、行内逐点成段。
+            chain = ([points[-len(emitted) - 1]]
+                     if len(points) > len(emitted) else []) + emitted
+            for first, second in zip(chain, chain[1:]):
+                first.segment_to = (second.x, second.y)
+                second.segment_to = (first.x, first.y)
         if resolved:
             last_x, last_y = resolved[-1]
         apply_pending_codes()
@@ -6244,6 +6301,11 @@ def _top_layer_summary(layer: GerberLayer | None) -> dict[str, object]:
     # 宏/%AB flash 展开铜皮角点进 bbox（Round TO）：
     # 此前只进 flash 中心，偏移图元铜皮落在 bbox 外。
     points.extend(layer.aperture_geometry_bbox_points)
+    # flash 中心进 bbox（Round TQ，TO 交叉残留）：
+    # 无区段头/定义前 flash 不进 pad 端点，此前
+    # bbox 整段缺失（None）；中心本就是铜皮位置。
+    points.extend(
+        point for point, _code, _clear in layer.flash_operations)
     summary: dict[str, object] = {
         "available": True,
         "file": layer.display_name,
@@ -9348,8 +9410,31 @@ def check_production(
     drill_points = package.get("drill_points", [])
     if drill_points or package.get("drill_files"):
         drill_centers = [(point.x, point.y) for point in drill_points]
+
+        def segment_distance(point_xy, first, second):
+            # 点到槽/铣段距离（Round TQ）：源槽孔中心
+            # 落在 G85/route 段上即几何匹配，此前只认
+            # 端点，槽孔双假 MISSING+EXTRA。
+            vx, vy = second[0] - first[0], second[1] - first[1]
+            length_sq = vx * vx + vy * vy
+            if length_sq <= 0:
+                return math.hypot(point_xy[0] - first[0],
+                                  point_xy[1] - first[1])
+            t = max(0.0, min(1.0, (
+                (point_xy[0] - first[0]) * vx
+                + (point_xy[1] - first[1]) * vy) / length_sq))
+            return math.hypot(
+                point_xy[0] - (first[0] + t * vx),
+                point_xy[1] - (first[1] + t * vy))
+
+        drill_segments = [
+            ((point.x, point.y), point.segment_to)
+            for point in drill_points if point.segment_to is not None]
         for designator, number, center, diameter in model.holes:
             nearest_index, distance = _nearest_candidate(center, drill_centers)
+            for first, second in drill_segments:
+                distance = min(
+                    distance, segment_distance(center, first, second))
             if distance > tolerance:
                 label = f"{designator} {number}" if designator else "via/TH hole"
                 _append_finding(
@@ -9372,6 +9457,14 @@ def check_production(
             _, distance = _nearest_candidate(
                 (point.x, point.y), [hole[2] for hole in model.holes]
             )
+            if point.segment_to is not None:
+                # 槽/铣段端点：段与任一源孔相交（中心落
+                # 段上容差内）则整段已对账，端点不报
+                # EXTRA；段远离全部源孔时两端照报。
+                for hole in model.holes:
+                    distance = min(distance, segment_distance(
+                        hole[2], (point.x, point.y),
+                        point.segment_to))
             if distance > tolerance:
                 _append_finding(
                     findings,
