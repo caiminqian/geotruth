@@ -3693,6 +3693,13 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
             if seen[inner_name] > 1:
                 unknown += 1
             vals = inner[1:]
+            # text_slots 前置依赖（XY，XX
+            # 交叉残留）：本分支顺序不可
+            # 换——缺槽/非字符串守卫在前，
+            # override_value 空值账次之，
+            # 值域 elif 最后；空/纯空白只
+            # 计空值账一不与值域双计，靠
+            # 此 elif 链前置短路保证。
             if inner_name in text_slots:
                 if not vals or not isinstance(
                         vals[0], str):
@@ -4029,6 +4036,47 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
             if not isinstance(sub, list) or not sub:
                 scalars += 1
                 if scalars > scalar_slots:
+                    unknown += 1
+                elif kind in ("gr_text", "fp_text") \
+                        and scalars == scalar_slots \
+                        and isinstance(sub, str) and (
+                            not sub.strip() or any(
+                                (char.isspace()
+                                 and char
+                                 not in " \n\t\r")
+                                or (not char.isspace()
+                                    and unicodedata
+                                    .category(char) in (
+                                        "Cc", "Cf",
+                                        "Co", "Cn"))
+                                for char in sub)):
+                    # gr_text/fp_text 文本值域
+                    # （Round XY）：此前文本标
+                    # 量只核在场/个数，空/纯空
+                    # 白文本、零宽/私有区/未分
+                    # 配/控制字符与合法标注文
+                    # 本同零计数静默，板框文字
+                    # 不可见偏差无从归因（XW/
+                    # XX 只扩 dimension format
+                    # 文本槽）。现文本槽（gr_
+                    # text 首标量、fp_text 第
+                    # 二标量，dimension 嵌套
+                    # gr_text 递归同口径）值域
+                    # 外计一入同账（单槽一计、
+                    # 多缺陷不叠加）：空/纯空
+                    # 白计一，非普通空格空白
+                    # （NBSP/全角空格/垂直制
+                    # 表等）或非空白 Cc/Cf/
+                    # Co/Cn 字符任一在场计一；
+                    # 多行换行/制表/回车为标
+                    # 注合法形态不收紧（与
+                    # format 文本槽分账），首
+                    # 尾/内部普通空格、可打印
+                    # 非 ASCII、纯数值合法不
+                    # 变。非 Edge.Cuts 不计数
+                    # （调用方先筛 layer，嵌
+                    # 套显式非板框整段不核）。
+                    # 只入披露账、非 finding。
                     unknown += 1
                 continue
             name = str(sub[0])
@@ -6497,7 +6545,36 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
             # 路径混合与既有各账逐项叠加
             # （//server/share\a.step 共三）。
             # 只入披露账、非 finding。
+            # dir_path 前置依赖（XY，XX 交
+            # 叉残留）：混合判定读的是上
+            # 方 scheme/盘符剥离后的
+            # dir_path（权威双分隔符已剥
+            # 不入判、单分隔符不剥照判，
+            # 如 http:\h/a.step 协议一与
+            # 混合一共二），剥离分支须在
+            # 本判定之前、不可后移。
             if "/" in dir_path and "\\" in dir_path:
+                unknown += 1
+            # model 路径波浪号家目录展开
+            # 形态（Round XY）：此前
+            # ~/a.step、~user/a.step、
+            # ~\a.step 与字面相对路径同零
+            # 计数静默——KiCad 变量展开只
+            # 认 ${NAME}，波浪号家目录为
+            # shell 展开形态、KiCad 内不展
+            # 开，模型文件声明不可移植、
+            # 偏差无从归因。现路径首段为
+            # ~ 或 ~user（~+/~- 同）后跟
+            # 分隔符计一入同账（形态一
+            # 计）；无分隔符的 ~model.step
+            # 为字面文件名合法不收紧（XW
+            # pin 不变），中段 dir/~/a.step
+            # 非 shell 展开位置、字面目录
+            # 名合法零计。与保留名/混合分
+            # 隔/变量账逐项叠加不合并
+            # （~/CON/a.step 共二）。只入
+            # 披露账、非 finding。
+            if re.match(r"~[^/\\]*[/\\]", path):
                 unknown += 1
             unknown += max(
                 0, path.count(":")
