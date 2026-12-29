@@ -530,9 +530,10 @@ _UNMATCHED_SCHEMATIC_BASELINE = [
 _EXPECTED_SWAP_D1_SUMMARY = {
     "matched": 2,
     # Round TJ：交换编号后 pin1 原理图网络 GND 与焊盘 $1N1
-    # 不一致新增 PIN_PAD_NET_MISMATCH，错误数 3 -> 4。
-    "error_findings": 4,
-    "info_findings": 0,
+    # 不一致新增 PIN_PAD_NET_MISMATCH；Round TK $ 自动名
+    # 降级 info，错误数 3、info 1。
+    "error_findings": 3,
+    "info_findings": 1,
     "no_reference": 0,
     "by_kind": {"PIN_PAD_NET_MISMATCH": 1,
                 "PIN_FUNCTION_MISMATCH": 2, "POLARITY_NET_SUSPECT": 1},
@@ -584,9 +585,10 @@ _EXPECTED_SYM_R1_COVERAGE = {
 _EXPECTED_COLLAPSE_SUMMARY = {
     "matched": 2,
     # Round TJ：焊盘 2 改 $1N1 后与原理图 GND 亦不一致，
-    # 新增 PIN_PAD_NET_MISMATCH，错误数 1 -> 2。
-    "error_findings": 2,
-    "info_findings": 0,
+    # 新增 PIN_PAD_NET_MISMATCH；Round TK $ 自动名降级
+    # info，错误数 1、info 1。
+    "error_findings": 1,
+    "info_findings": 1,
     "no_reference": 0,
     "by_kind": {"PIN_PAD_NET_MISMATCH": 1, "PIN_NET_COLLAPSE": 1},
 }
@@ -657,9 +659,10 @@ _EXPECTED_NO_REFERENCE_COVERAGE = {
 def _expected_swap_d1_findings() -> list[dict]:
     return [
         {
-            # Round TJ 新增：编号交换后 GND 引脚落到 $1N1 焊盘。
+            # Round TJ 新增：编号交换后 GND 引脚落到 $1N1 焊盘；
+            # Round TK $ 自动名降级 info。
             "kind": "PIN_PAD_NET_MISMATCH",
-            "severity": "error",
+            "severity": "info",
             "message": "器件 D1：引脚 1 原理图网络 'GND' "
                        "与焊盘网络 '$1N1' 不一致",
             "net": "$1N1",
@@ -670,6 +673,7 @@ def _expected_swap_d1_findings() -> list[dict]:
                 "number": "1",
                 "schematic_net": "GND",
                 "pcb_net": "$1N1",
+                "auto_net_name": True,
             },
         },
         {
@@ -993,10 +997,11 @@ def _expected_no_reference_result() -> dict:
 
 def _expected_collapse_net_mismatch_finding() -> dict:
     # Round TJ 新增：collapse 场景焊盘 2 网络改 $1N1，
-    # 原理图引脚 2 网络 GND，两侧不一致。
+    # 原理图引脚 2 网络 GND，两侧不一致。Round TK：$ 自动
+    # 网名降级 info 并披露 auto_net_name。
     return {
         "kind": "PIN_PAD_NET_MISMATCH",
-        "severity": "error",
+        "severity": "info",
         "message": "器件 D1：引脚 2 原理图网络 'GND' "
                    "与焊盘网络 '$1N1' 不一致",
         "net": "$1N1",
@@ -1007,6 +1012,7 @@ def _expected_collapse_net_mismatch_finding() -> dict:
             "number": "2",
             "schematic_net": "GND",
             "pcb_net": "$1N1",
+            "auto_net_name": True,
         },
     }
 
@@ -1253,8 +1259,9 @@ def test_swapping_d1_pin_numbers_is_found():
     tmp = _write_tmp(lines, ".esch2")
     result = check_pin_mapping(tmp, PCB)
     kinds = _error_kinds(result)
+    # Round TK：PIN_PAD_NET_MISMATCH 因 $ 自动名降级 info，
+    # 不在 error kinds 内（findings 全表仍含，见下）。
     assert kinds == [
-        "PIN_PAD_NET_MISMATCH",
         "PIN_FUNCTION_MISMATCH",
         "PIN_FUNCTION_MISMATCH",
         "POLARITY_NET_SUSPECT",
@@ -1329,8 +1336,10 @@ def test_two_pad_component_with_both_pads_on_same_net_collapses():
     assert hits[0]["net"] == "$1N1"
     assert hits[0]["detail"]["designator"] == "D1"
     assert sorted(hits[0]["detail"]["numbers"]) == ["1", "2"]
-    # Round TJ：另有 PIN_PAD_NET_MISMATCH 一条，错误数 2。
-    assert result["summary"]["error_findings"] == 2
+    # Round TJ：另有 PIN_PAD_NET_MISMATCH 一条；Round TK
+    # $ 自动名降级 info，错误数 1、info 1。
+    assert result["summary"]["error_findings"] == 1
+    assert result["summary"]["info_findings"] == 1
     expected_finding = _expected_pin_net_collapse_finding()
     assert hits[0] == expected_finding
     assert result["findings"] == [
@@ -1350,8 +1359,9 @@ def test_pin_net_collapse_detail_exact_kind_and_fields():
     lines = _replace_pad_net(lines, D1_PAD_2_ID, "$1N1")
     tmp = _write_tmp(lines, ".epcb2")
     result = check_pin_mapping(SCHEMATIC, tmp)
-    assert _error_kinds(result) == [
-        "PIN_PAD_NET_MISMATCH", "PIN_NET_COLLAPSE"], result["findings"]
+    # Round TK：mismatch 因 $ 自动名降级 info，不在 error 内。
+    assert _error_kinds(result) == ["PIN_NET_COLLAPSE"], \
+        result["findings"]
     finding = result["findings"][1]
     assert finding["kind"] == "PIN_NET_COLLAPSE"
     assert finding["severity"] == "error"
@@ -1416,8 +1426,8 @@ def test_polarity_net_suspect_detail_exact_kind_and_fields():
     lines = _swap_pin_numbers(lines, D1_PART_ID, {"1": "2", "2": "1"})
     tmp = _write_tmp(lines, ".esch2")
     result = check_pin_mapping(tmp, PCB)
+    # Round TK：mismatch 因 $ 自动名降级 info，不在 error 内。
     assert _error_kinds(result) == [
-        "PIN_PAD_NET_MISMATCH",
         "PIN_FUNCTION_MISMATCH",
         "PIN_FUNCTION_MISMATCH",
         "POLARITY_NET_SUSPECT",
@@ -6271,6 +6281,72 @@ def test_tj_symbol_footprint_mapping_sweep():
     assert len(result["unmatched_schematic"]) == 2
 
 
+def test_tk_auto_net_downgrade_and_model_casefold():
+    # Round TK（TJ 交叉残留）：$ 自动网名 PIN_PAD_NET_MISMATCH
+    # 降级 info+披露；参照查找 casefold 统一。
+    pin = check2_mod._SchematicPin
+    pad = check2_mod._PcbPad
+    sym = check2_mod._SchematicComponent(
+        "s1", "p1", "M", "D1", 0, 0, 0, False,
+        [pin("pin1", "p1", "1", "A", 0, 0, 0),
+         pin("pin2", "p1", "2", "K", 10, 0, 0)])
+    sym.pins[0].net = "$1N1"
+    sym.pins[1].net = "GND"
+    pcb = check2_mod._PcbComponent(
+        "b1", "D1", "M", 0, 0, 0, False,
+        {"pad1": pad("pad1", "1", "$2N3", 0, 0, (0, 0)),
+         "pad2": pad("pad2", "2", "VCC", 10, 0, (10, 0))})
+    findings = []
+    check2_mod._detect_errors(sym, pcb, None, findings)
+    assert [(f.kind, f.severity) for f in findings] == [
+        ("PIN_PAD_NET_MISMATCH", "info"),
+        ("PIN_PAD_NET_MISMATCH", "error")], findings
+    assert findings[0].detail["auto_net_name"] is True
+    assert "auto_net_name" not in findings[1].detail
+
+    def write(records, suffix):
+        return _write_tmp([_join(h, b) for h, b in records], suffix)
+
+    schematic = write([
+        ({"type": "COMPONENT", "id": "c0"},
+         {"partId": "kt-0603r.1", "x": 0, "y": 0}),
+        ({"type": "ATTR", "id": "a0"},
+         {"parentId": "c0", "key": "Designator", "value": "D1"}),
+        ({"type": "PIN", "id": "pin1"},
+         {"partId": "kt-0603r.1", "x": -10, "y": 0}),
+        ({"type": "ATTR", "id": "ap1"},
+         {"parentId": "pin1", "partId": "kt-0603r.1",
+          "key": "Pin Number", "value": "1"}),
+        ({"type": "PIN", "id": "pin2"},
+         {"partId": "kt-0603r.1", "x": 10, "y": 0}),
+        ({"type": "ATTR", "id": "ap2"},
+         {"parentId": "pin2", "partId": "kt-0603r.1",
+          "key": "Pin Number", "value": "2"}),
+    ], ".esch2")
+    pcb_file = write([
+        ({"type": "COMPONENT", "id": "b1"}, {"x": 0, "y": 0}),
+        ({"type": "ATTR", "id": "ba1"},
+         {"parentId": "b1", "key": "Designator", "value": "D1"}),
+        ({"type": "ATTR", "id": "ba2"},
+         {"parentId": "b1", "key": "DeviceName",
+          "value": "0603waf1002t5e"}),
+        ({"type": "PAD", "id": "pad1"},
+         {"centerX": -10, "centerY": 0, "num": "1"}),
+        ({"type": "PAD", "id": "pad2"},
+         {"centerX": 10, "centerY": 0, "num": "2"}),
+        ({"type": "PAD_NET",
+          "id": json.dumps(["PAD_NET", "b1", "1", "pad1"])},
+         {"padNet": "GND"}),
+        ({"type": "PAD_NET",
+          "id": json.dumps(["PAD_NET", "b1", "2", "pad2"])},
+         {"padNet": "VCC"}),
+    ], ".epcb2")
+    result = check_pin_mapping(schematic, pcb_file)
+    kinds = [f["kind"] for f in result["findings"]]
+    assert "MODEL_MISMATCH" in kinds, result["findings"]
+    assert "NO_REFERENCE" not in kinds, result["findings"]
+
+
 if __name__ == "__main__":
     test_baseline_is_handoff_clean()
     test_duplicate_designator_is_reported_not_silently_skipped()
@@ -6325,4 +6401,5 @@ if __name__ == "__main__":
     test_rp_coordinate_bound_entry_clamp()
     test_th_reference_loading_malformed_sweep()
     test_tj_symbol_footprint_mapping_sweep()
-    print("53 check2 tests passed")
+    test_tk_auto_net_downgrade_and_model_casefold()
+    print("54 check2 tests passed")
