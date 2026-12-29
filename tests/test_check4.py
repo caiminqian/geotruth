@@ -13301,6 +13301,32 @@ def test_us_nested_ab_redefinition_bounds_memo_timing():
     assert size == ((2.0, 2.0), "")
 
 
+def test_ut_check4_kicad_source_routing():
+    # Round UT：check4 对 .kicad_pcb 此前落入记录
+    # 解析，源器件/焊盘/孔静默为零、BOM/PnP/钻孔
+    # 全报 EXTRA。现走 kicad 直解建 PcbModel：位号
+    # U1/C1/J1、孔 4、铜层按类型映射 Top/Bottom。
+    accident = (Path(__file__).parent / "fixtures"
+                / "kicad" / "sht40-bare-accident.kicad_pcb")
+    model = load_pcb(accident)
+    assert sorted(c.designator
+                  for c in model.components.values()) == [
+        "C1", "J1", "U1"]
+    assert len(model.holes) == 4
+    assert {info["layerType"]
+            for info in model.layers.values()} == {
+        "top", "bottom"}
+    out = cli.check4(str(PRODUCTION), str(accident))
+    assert out["source"]["designators"] == ["C1", "J1", "U1"]
+    assert out["source"]["hole_count"] == 4
+    assert all(c["mapped"] for c in out["copper_layers"])
+    kinds = [f["kind"] for f in out["findings"]]
+    # 源器件在场：BOM 缺源器件与多源器件双向报，
+    # 不再是源零器件的单向全 EXTRA。
+    assert "BOM_DEVICE_MISSING" in kinds
+    assert "BOM_DEVICE_EXTRA" in kinds
+
+
 if __name__ == "__main__":
     _tests = [
         fn for name, fn in sorted(globals().items())
