@@ -30,7 +30,9 @@ KiCad 的原生渲染语义会再加一次足迹原点，得到 63.81 mm（板�
   无填充结果时 ``polygon`` 外框按 kind ``POUR`` 意图口径；
   ``(fill no)`` 不产铜；``keepout`` 区按限制项判
   ``KEEPOUT_VIOLATION``。``gr_rect`` / ``gr_line`` /
-  ``gr_text`` / ``fp_line`` / ``fp_text`` 不进判定。
+  ``gr_text`` / ``fp_line`` / ``fp_text`` 不进铜判定
+  （Edge.Cuts 板框段除外，Round VS/VT 绑定供
+  铜边距判定）。
 - ``arc``（Round TQ）：圆弧走线三点采样折线进判定；
   ``dimension`` 等非铜标注不进判定。
 - 规则面（Round TR/TS）：netclass ``clearance`` /
@@ -809,6 +811,21 @@ class KicadBoard:
     setup_min_microvia_diameter: float | None = None
     setup_min_microvia_drill: float | None = None
     setup_min_copper_edge_clearance: float | None = None
+    # setup 孔距/孔铜距规则（Round VT，mil）：
+    # (min_hole_to_hole ..) (min_hole_clearance ..)
+    # 此前不在 VS 七规则名单整段静默——声明
+    # 0.5mm 孔距下孔边距 0.2mm、声明 0.5mm
+    # 孔铜距下异网走线贴孔边全假绿。现绑定
+    # 入判定：孔边到孔边（pad/via 钻孔）小于
+    # 声明报 HOLE_TO_HOLE_VIOLATION；孔边到
+    # 异网铜（POUR 外框不判、FILL 照判，同
+    # 铜边距口径）小于声明报
+    # HOLE_CLEARANCE_VIOLATION。同网铜（孔自
+    # 身焊盘环）不判。零声明合法同
+    # min_clearance。oval drill 未建模不入孔
+    # 表（既有口径，不猜等效圆）。
+    setup_min_hole_to_hole: float | None = None
+    setup_min_hole_clearance: float | None = None
     board_setup_unknown_count: int = 0
     # Edge.Cuts 板框段（Round VS，mm）：顶层
     # gr_line/gr_rect/gr_arc/gr_circle/gr_poly
@@ -2433,8 +2450,8 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
                         net_name, 0) + 1
             nets[nid] = net_name
         elif child[0] == "setup":
-            # board setup 全局规则（Round VR/VS）：
-            # 只认七项 min_* 声明，其余 setup 子节点
+            # board setup 全局规则（Round VR/VS/VT）：
+            # 只认九项 min_* 声明，其余 setup 子节点
             # （stackup/pcbplotparams 等合法形态）
             # 不计数不猜。规则首合法胜，重复/缺值/
             # 多余 token/畸形值逐项计 board_setup_
@@ -2458,7 +2475,9 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
                         "min_via_diameter", "min_via_drill",
                         "min_microvia_diameter",
                         "min_microvia_drill",
-                        "min_copper_edge_clearance"):
+                        "min_copper_edge_clearance",
+                        "min_hole_to_hole",
+                        "min_hole_clearance"):
                     continue
                 if len(item) != 2:
                     board_setup_unknown_count += max(
@@ -2469,7 +2488,9 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
                 if value is None or (
                         value == 0 and rule_name not in (
                             "min_clearance",
-                            "min_copper_edge_clearance")):
+                            "min_copper_edge_clearance",
+                            "min_hole_to_hole",
+                            "min_hole_clearance")):
                     board_setup_unknown_count += 1
                     continue
                 if rule_name in setup_rules:
@@ -3003,17 +3024,20 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
             # 贝塞尔不猜计 unknown，畸形点逐项计
             # board_edge_unknown_count、整图元不
             # 猜几何。重复 layer 节点逐个计。
+            # 重复 layer 先筛 Edge.Cuts 再计数绑定
+            # （Round VT，VS 交叉残留）：此前只看
+            # 首个 layer，首丝印次 Edge.Cuts 的板
+            # 框整段静默丢弃零计数。现任一 layer
+            # 为 Edge.Cuts 即绑定，重复 layer 节点
+            # 逐个计 unknown；无 Edge.Cuts 不计数。
             layer_children = _children(child, "layer")
-            board_edge_unknown_count += max(
-                0, len(layer_children) - 1) \
-                if layer_children and len(
-                    layer_children[0]) > 1 and str(
-                    layer_children[0][1]) == \
-                "Edge.Cuts" else 0
-            if not layer_children or len(
-                    layer_children[0]) < 2 or str(
-                    layer_children[0][1]) != "Edge.Cuts":
+            if not any(
+                    len(item) > 1 and str(item[1])
+                    == "Edge.Cuts"
+                    for item in layer_children):
                 continue
+            board_edge_unknown_count += max(
+                0, len(layer_children) - 1)
             kind = str(child[0])
             if kind == "gr_curve":
                 board_edge_unknown_count += 1
@@ -3024,6 +3048,31 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
                 bad = 0
                 for item in (pts_child[1:]
                              if pts_child else []):
+                    # pts 内 arc 子节点采样入段
+                    # （Round VT，VS 交叉残留）：弧形
+                    # 板框边此前当畸形点计 unknown
+                    # 且弧段几何整段丢失。现三点采
+                    # 样同 gr_arc 弦高口径入点表；
+                    # 畸形 arc 逐缺失点计数不猜。
+                    if isinstance(item, list) and item \
+                            and item[0] == "arc":
+                        coords = [
+                            _coord(_first_child(item, name))
+                            for name in
+                            ("start", "mid", "end")]
+                        if any(point is None
+                               for point in coords):
+                            bad += sum(
+                                1 for point in coords
+                                if point is None)
+                            continue
+                        samples = _arc_sample_points(
+                            *coords)
+                        if points and samples and \
+                                points[-1] == samples[0]:
+                            samples = samples[1:]
+                        points.extend(samples)
+                        continue
                     point = _coord(item) if isinstance(
                         item, list) and item and \
                         item[0] == "xy" else None
@@ -4065,6 +4114,169 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
             footprint_mirrored = bool(
                 layer_child and len(layer_child) > 1
                 and str(layer_child[1]) == "B.Cu")
+            # footprint 内 Edge.Cuts 板框（Round
+            # VT）：fp_line/fp_arc（及同族 fp_rect/
+            # fp_circle/fp_poly）板框段此前整段忽
+            # 略——板框只写在 footprint 内时铜边距
+            # 判定无段可判、只计 unknown 假绿。现
+            # 按 footprint 原点/角度/镜像变换绑定
+            # 入 board_edge_segments（镜像口径同
+            # pad transform：y 取反后旋转）；只认
+            # layer Edge.Cuts，fp_curve 不猜计
+            # unknown，畸形点逐项计、整图元不猜，
+            # 重复 layer 逐个计，同顶层 gr_* 口径。
+            def _fp_edge_point(point):
+                x, y = point.x, point.y
+                if footprint_mirrored:
+                    y = -y
+                if abs(angle) > 1e-12:
+                    rad = math.radians(angle)
+                    cos_r, sin_r = math.cos(rad), \
+                        math.sin(rad)
+                    x, y = (x * cos_r - y * sin_r,
+                            x * sin_r + y * cos_r)
+                return Point(origin.x + x, origin.y + y)
+
+            for item in child[1:]:
+                if not isinstance(item, list) or not item \
+                        or str(item[0]) not in (
+                            "fp_line", "fp_arc", "fp_rect",
+                            "fp_circle", "fp_poly",
+                            "fp_curve"):
+                    continue
+                # 重复 layer 先筛 Edge.Cuts 再计数
+                # 绑定（Round VT，VS 交叉残留），同
+                # 顶层 gr_* 口径。
+                layer_children = _children(item, "layer")
+                if not any(
+                        len(sub) > 1 and str(sub[1])
+                        == "Edge.Cuts"
+                        for sub in layer_children):
+                    continue
+                board_edge_unknown_count += max(
+                    0, len(layer_children) - 1)
+                kind = str(item[0])
+                if kind == "fp_curve":
+                    board_edge_unknown_count += 1
+                    continue
+                if kind == "fp_poly":
+                    pts_child = _first_child(item, "pts")
+                    points = []
+                    bad = 0
+                    for sub in (pts_child[1:]
+                                if pts_child else []):
+                        # pts 内 arc 采样入段（Round
+                        # VT，VS 交叉残留），同 gr_poly
+                        # 口径，采样点逐个变换。
+                        if isinstance(sub, list) and sub \
+                                and sub[0] == "arc":
+                            coords = [
+                                _coord(_first_child(
+                                    sub, name))
+                                for name in
+                                ("start", "mid", "end")]
+                            if any(point is None
+                                   for point in coords):
+                                bad += sum(
+                                    1 for point in coords
+                                    if point is None)
+                                continue
+                            samples = [
+                                _fp_edge_point(point)
+                                for point in
+                                _arc_sample_points(
+                                    *coords)]
+                            if points and samples and \
+                                    points[-1] == samples[0]:
+                                samples = samples[1:]
+                            points.extend(samples)
+                            continue
+                        point = _coord(sub) if isinstance(
+                            sub, list) and sub and \
+                            sub[0] == "xy" else None
+                        if point is None:
+                            bad += 1
+                        else:
+                            points.append(
+                                _fp_edge_point(point))
+                    board_edge_unknown_count += bad
+                    if len(points) < 3:
+                        board_edge_unknown_count += 1
+                        continue
+                    board_edge_segments.extend(zip(
+                        points, points[1:] + points[:1]))
+                    continue
+                named = {
+                    "fp_line": ("start", "end"),
+                    "fp_rect": ("start", "end"),
+                    "fp_arc": ("start", "mid", "end"),
+                    "fp_circle": ("center", "end"),
+                }[kind]
+                coords = [_coord(_first_child(item, name))
+                          for name in named]
+                if any(point is None for point in coords):
+                    board_edge_unknown_count += sum(
+                        1 for point in coords
+                        if point is None)
+                    continue
+                if kind == "fp_rect":
+                    # 本地对角四角先构造再逐点变换，
+                    # 旋转/镜像下不按变换后坐标重组
+                    # 轴对齐矩形（会改写板框形状）。
+                    (x1, y1), (x2, y2) = (
+                        (coords[0].x, coords[0].y),
+                        (coords[1].x, coords[1].y))
+                    if x1 == x2 or y1 == y2:
+                        board_edge_unknown_count += 1
+                        continue
+                    corners = [
+                        _fp_edge_point(point) for point in (
+                            Point(x1, y1), Point(x2, y1),
+                            Point(x2, y2), Point(x1, y2))]
+                    board_edge_segments.extend(zip(
+                        corners,
+                        corners[1:] + corners[:1]))
+                    continue
+                coords = [_fp_edge_point(point)
+                          for point in coords]
+                if kind == "fp_line":
+                    board_edge_segments.append(
+                        (coords[0], coords[1]))
+                elif kind == "fp_arc":
+                    samples = _arc_sample_points(*coords)
+                    board_edge_segments.extend(
+                        zip(samples, samples[1:]))
+                else:  # fp_circle
+                    center, rim = coords
+                    radius = math.hypot(
+                        rim.x - center.x, rim.y - center.y)
+                    if radius <= 0:
+                        board_edge_unknown_count += 1
+                        continue
+                    radius_mil = radius * MIL_PER_MM
+                    steps = 16
+                    if radius_mil > 0.02:
+                        seg_rad = 2.0 * math.acos(max(
+                            -1.0, 1.0 - 0.02 / radius_mil))
+                        if seg_rad > 0.0:
+                            steps = max(steps, int(
+                                math.ceil(
+                                    2.0 * math.pi
+                                    / seg_rad)))
+                    steps = min(steps, 8192)
+                    base = math.atan2(
+                        rim.y - center.y,
+                        rim.x - center.x)
+                    samples = [Point(
+                        center.x + radius * math.cos(
+                            base + 2.0 * math.pi * i
+                            / steps),
+                        center.y + radius * math.sin(
+                            base + 2.0 * math.pi * i
+                            / steps))
+                        for i in range(steps + 1)]
+                    board_edge_segments.extend(
+                        zip(samples, samples[1:]))
             # 位号（Round UT）：fp_text reference 与
             # property "Reference" 两形态首个非空
             # 字符串胜，缺失/畸形为 None 不猜。
@@ -4821,6 +5033,20 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
             netclass_unknown_by_net.get(
                 _blank_name, 0) + _blank_count
 
+    # 退化零长板框段计 unknown（Round VT，VS
+    # 交叉残留）：gr_line/fp_line 起终重合、
+    # poly 相邻重合点此前成零长段入表，铜边
+    # 距按点距离判定且零信号。现逐段计数并
+    # 剔除（全零长则无板框段，声明边距的无
+    # 板框 unknown 照常叠加）。
+    _edge_kept = []
+    for _first, _second in board_edge_segments:
+        if _first == _second:
+            board_edge_unknown_count += 1
+        else:
+            _edge_kept.append((_first, _second))
+    board_edge_segments = _edge_kept
+
     return KicadBoard(
         pads=tuple(pads),
         footprints=tuple(footprints),
@@ -4884,13 +5110,18 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
         setup_min_copper_edge_clearance=(
             setup_rules.get(
                 "min_copper_edge_clearance")),
+        setup_min_hole_to_hole=setup_rules.get(
+            "min_hole_to_hole"),
+        setup_min_hole_clearance=setup_rules.get(
+            "min_hole_clearance"),
         board_setup_unknown_count=(
             board_setup_unknown_count),
         board_edge_segments=tuple(board_edge_segments),
         # 声明铜边距却无板框段（Round VS）：边
         # 距判定无从执行此前假绿，现计 unknown
-        # 披露（板框在 footprint fp_line 等未
-        # 建模形态同此归因，不猜几何）。
+        # 披露（顶层 gr_* 与 footprint fp_* 板
+        # 框均已绑定，Round VT；仍无段即真缺
+        # 板框，不猜几何）。
         board_edge_unknown_count=(
             board_edge_unknown_count + (
                 1 if setup_rules.get(
@@ -4937,7 +5168,9 @@ def check_board(
     """对已解析的 :class:`KicadBoard` 跑同一套判定。"""
     from .check3 import Polygon as Check3Polygon
     from .check3 import Segment as Check3Segment
-    from .check3 import PourFinding, _anchor, _distance, scan_elements
+    from .check3 import (PourFinding, _anchor, _bbox_gap,
+                         _distance, _element_bbox,
+                         scan_elements)
 
     elements = board.to_check3_elements(track_width=track_width)
     # netclass clearance（Round TR）：按最大规则阈值
@@ -6037,13 +6270,28 @@ def check_board(
                 (), 0.0)
             for index, (first, second) in enumerate(
                 board.board_edge_segments)]
+        # 包围盒预筛（Round VT，VS 交叉残留）：
+        # 圆板框采样段数千 × 铜元素全对精确距
+        # 离大板约 22s。包围盒间隔是精确距离
+        # 下界，≥ 声明边距者不可能违规，先筛
+        # 后算，判定不变。
+        edge_boxes = [_element_bbox(edge)
+                      for edge in edge_elements]
         seen_edge = set()
         for element in elements:
             if element.kind == "POUR":
                 continue
+            element_box = _element_bbox(element)
+            candidates = [
+                edge for edge, box in zip(
+                    edge_elements, edge_boxes)
+                if _bbox_gap(element_box, box)
+                < edge_clearance]
+            if not candidates:
+                continue
             gap = min(
                 _distance(element, edge)
-                for edge in edge_elements)
+                for edge in candidates)
             if not math.isfinite(gap) \
                     or gap >= edge_clearance - 1e-6:
                 continue
@@ -6078,6 +6326,129 @@ def check_board(
                     "board_min_copper_edge_clearance":
                         edge_clearance,
                 }))
+    # setup min_hole_to_hole/min_hole_clearance
+    # （Round VT）：孔边距/孔铜距声明此前整段
+    # 静默假绿，现报 HOLE_TO_HOLE_VIOLATION /
+    # HOLE_CLEARANCE_VIOLATION。孔表取 pad/via
+    # 钻孔（oval drill 未建模不入表）；孔铜距
+    # 只判异网铜，POUR 外框不判、FILL 照判
+    # （同铜边距口径），同图元组去重。
+    hole_to_hole = board.setup_min_hole_to_hole or 0.0
+    hole_clearance = \
+        board.setup_min_hole_clearance or 0.0
+    if hole_to_hole > 0 or hole_clearance > 0:
+        holes = []
+        for pad in board.pads:
+            if pad.drill and pad.drill > 0:
+                holes.append((
+                    pad.at.x * MIL_PER_MM,
+                    pad.at.y * MIL_PER_MM,
+                    pad.drill * MIL_PER_MM / 2.0,
+                    pad.net or "",
+                    f"pad:{pad.footprint or ''}:{pad.id}"))
+        for via in board.vias:
+            if via.drill_mm and via.drill_mm > 0:
+                holes.append((
+                    via.center.x * MIL_PER_MM,
+                    via.center.y * MIL_PER_MM,
+                    via.drill_mm * MIL_PER_MM / 2.0,
+                    via.net or "",
+                    f"via:{via.net_number}"))
+        if hole_to_hole > 0 and len(holes) > 1:
+            ordered = sorted(holes, key=lambda h: h[0])
+            max_radius = max(h[2] for h in ordered)
+            for i, first in enumerate(ordered):
+                for second in ordered[i + 1:]:
+                    if second[0] - first[0] >= \
+                            first[2] + max_radius \
+                            + hole_to_hole:
+                        break
+                    gap = math.hypot(
+                        second[0] - first[0],
+                        second[1] - first[1]) \
+                        - first[2] - second[2]
+                    if gap >= hole_to_hole - 1e-6:
+                        continue
+                    findings.append(PourFinding(
+                        "HOLE_TO_HOLE_VIOLATION",
+                        f"孔 {first[4]!r} 与 {second[4]!r} "
+                        f"孔边距 {gap:.3f} mil 小于声明 "
+                        f"{hole_to_hole:g} mil",
+                        net=first[3] or None,
+                        x=first[0], y=first[1],
+                        level="HARD",
+                        detail={
+                            "kind_a": "HOLE",
+                            "primitive_id_a": first[4],
+                            "net_a": first[3],
+                            "kind_b": "HOLE",
+                            "primitive_id_b": second[4],
+                            "net_b": second[3],
+                            "gap": round(gap, 3),
+                            "threshold": hole_to_hole,
+                            "board_min_hole_to_hole":
+                                hole_to_hole,
+                        }))
+        if hole_clearance > 0 and holes:
+            from .check3 import Circle as Check3Circle
+            seen_hole = set()
+            element_boxes = [_element_bbox(element)
+                             for element in elements]
+            for hx, hy, hr, hnet, hid in holes:
+                hole_circle = Check3Circle(
+                    hnet, (hx, hy), hr, 0, hid, "HOLE",
+                    (0,))
+                hole_box = (hx - hr, hy - hr,
+                            hx + hr, hy + hr)
+                for element, element_box in zip(
+                        elements, element_boxes):
+                    if element.kind == "POUR" \
+                            or element.net == hnet:
+                        continue
+                    # 包围盒预筛同铜边距口径
+                    # （Round VT）。
+                    if _bbox_gap(element_box, hole_box) \
+                            >= hole_clearance:
+                        continue
+                    gap = _distance(element, hole_circle)
+                    if not math.isfinite(gap) \
+                            or gap >= hole_clearance - 1e-6:
+                        continue
+                    group = element.primitive_id.rsplit(
+                        ":", 1)[0] \
+                        if element.primitive_id.startswith(
+                            "arc:") else \
+                        element.primitive_id
+                    dedup_key = (
+                        hid, element.kind, group,
+                        None if element.kind == "FILL"
+                        else element.net)
+                    if dedup_key in seen_hole:
+                        continue
+                    seen_hole.add(dedup_key)
+                    findings.append(PourFinding(
+                        "HOLE_CLEARANCE_VIOLATION",
+                        f"孔 {hid!r}（{hnet!r}）到异网铜 "
+                        f"{element.kind} "
+                        f"{element.primitive_id!r}"
+                        f"（{element.net!r}）距离 "
+                        f"{gap:.3f} mil 小于声明 "
+                        f"{hole_clearance:g} mil",
+                        net=hnet or None, x=hx, y=hy,
+                        level="HARD",
+                        detail={
+                            "kind_a": "HOLE",
+                            "primitive_id_a": hid,
+                            "net_a": hnet,
+                            "kind_b": element.kind,
+                            "primitive_id_b": group,
+                            "net_b": element.net,
+                            "layer": element.layer,
+                            "gap": round(gap, 3),
+                            "threshold": hole_clearance,
+                            "board_min_hole_clearance":
+                                hole_clearance,
+                        }))
     return findings
 
 
