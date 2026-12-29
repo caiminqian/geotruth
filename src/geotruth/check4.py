@@ -4885,6 +4885,13 @@ def _parse_drill_text(text: str, source: str) -> list[DrillPoint]:
             flags=re.IGNORECASE)[0].strip()
         if not value or value.startswith("%"):
             continue
+        if not re.search(r"[XYxy]\s*[+-]?(?:\d|\.)", value):
+            # 裸模式行（Round TQ）：G05/G01 单独成行
+            # 同样切换 route 进给模式。
+            for route_match in re.finditer(
+                    r"(?<![A-Za-z])G0?([0-35])(?!\d)", value,
+                    re.IGNORECASE):
+                route_feed = route_match.group(1) in ("1", "2", "3")
         # 单轴 modal 继承/R 重复/G85 槽孔（Round SJ）：
         # 此前坐标须 X..Y.. 成对，单轴行整点丢失、
         # R3X5Y0 的偏移被当坐标点 (5,0) 入账、G85
@@ -5818,7 +5825,9 @@ def _parse_drill_text(text: str, source: str) -> list[DrillPoint]:
                 diameter, source)
             points.append(point)
             emitted.append(point)
-        if slot_spec is not None and len(emitted) >= 2 \
+        if (slot_spec is not None or re.search(
+                r"(?<![A-Za-z])G0*85(?!\d)", value,
+                re.IGNORECASE)) and len(emitted) >= 2 \
                 and len(emitted) % 2 == 0:
             # G85 槽两端互记伙伴（R 整组重复逐组配对）。
             for index in range(0, len(emitted), 2):
@@ -6602,8 +6611,13 @@ def _macro_aperture_bounds_mm(
             # （Round TP）；其余图元首参为曝光。
             rotation = 0.0
             if code == 6:
-                if len(values) not in (8, 9):
+                # 6 参无十字线形态（Round TQ，TP 交叉
+                # 残留）：中心/外径/环厚/间隙/环数，
+                # 十字线缺省为零，包围盒即外径圆。
+                if len(values) not in (6, 8, 9):
                     return None
+                if len(values) == 6:
+                    values = values + [0.0, 0.0]
                 (cx, cy, outer, ring_t, gap, max_rings,
                  cross_t, cross_len) = values[:8]
                 rotation = values[8] if len(values) == 9 else 0.0
