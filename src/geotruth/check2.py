@@ -2420,6 +2420,7 @@ def check_pin_mapping(schematic_path: str | Path, pcb_path: str | Path,
         "reference_pins_dropped": 0,
         "reference_duplicate_keys": 0,
         "duplicate_reference_models": 0,
+        "casefold_reference_model_conflicts": 0,
         "reference_pins_unmatched": 0,
         "symbol_pins_without_reference": 0,
     }
@@ -2471,9 +2472,19 @@ def check_pin_mapping(schematic_path: str | Path, pcb_path: str | Path,
     # 位号配对与型号比较已 casefold，参照表查找却精确匹配，
     # 型号大小写变体（kt-0603r）查不到参照、MODEL_MISMATCH
     # 与功能判定整组静默失效。精确命中优先，casefold 兜底。
-    references_by_model_fold = {
-        model.casefold(): reference
-        for model, reference in references_by_model.items()}
+    # casefold 冲突披露（Round TL，TK 交叉残留）：参照表同时
+    # 有 KT-0603R 与 kt-0603r 时 fold 字典此前静默后写胜，
+    # 大小写变体型号任意命中其一。现冲突计数披露，冲突组
+    # fold 查找不猜（返回 None 走 NO_REFERENCE），精确命中
+    # 不受影响。
+    references_by_model_fold: dict[str, _Reference | None] = {}
+    for model, reference in references_by_model.items():
+        fold = model.casefold()
+        if fold in references_by_model_fold:
+            references_by_model_fold[fold] = None
+            reference_stats["casefold_reference_model_conflicts"] += 1
+        else:
+            references_by_model_fold[fold] = reference
 
     def _lookup_reference(model: str | None) -> _Reference | None:
         if not model:
