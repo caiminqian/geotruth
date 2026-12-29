@@ -2692,13 +2692,24 @@ def check_board(
     # 时余量不足者恢复 HARD（此前误降 WARN 假
     # 绿），声明更小时余量达标者降 WARN（此前误
     # 报 HARD）。filled 实际铜皮（FILL）不适用。
-    zone_clearances = {
-        zone_index + 1: zone.connect_pads_clearance_mm
-        * MIL_PER_MM
+    # netclass clearance 组合（Round UK）：重判余
+    # 量要求此前只看 connect_pads 声明（无声明时
+    # 只看全局 pour_clearance），两网 netclass 间
+    # 隙更大时余量不足仍降 WARN 假绿——connect
+    # 0.05mm + netclass 0.2mm、余量 3.9mil 实测
+    # WARN。现要求取 connect（仅 PAD）/全局假设
+    # 与两网 netclass 对阈值之大，netclass 占优
+    # 时 detail 披露两声明值；LINE/VIA 不受
+    # connect 约束但受 netclass 约束（Round TT
+    # 口径不变）。
+    zone_by_index = {
+        zone_index + 1: zone
         for zone_index, zone in enumerate(board.zones)
-        if zone.connect_pads_clearance_mm is not None
-        and not zone.filled and not zone.keepout}
-    if zone_clearances:
+        if not zone.filled and not zone.keepout}
+    if zone_by_index and (
+            net_clearances or any(
+                zone.connect_pads_clearance_mm is not None
+                for zone in zone_by_index.values())):
         for finding in findings:
             detail = finding.detail or {}
             pour_id = detail.get("pour_id") or ""
@@ -2708,10 +2719,10 @@ def check_board(
             if len(match) < 2 or match[0] != "zone":
                 continue
             try:
-                required = zone_clearances.get(int(match[1]))
+                zone = zone_by_index.get(int(match[1]))
             except ValueError:
                 continue
-            if required is None:
+            if zone is None:
                 continue
             margin = detail.get("containment_margin")
             # connect_pads 间隙只管焊盘（Round TT，TS
@@ -2720,10 +2731,38 @@ def check_board(
             # 只在 FOREIGN_NET_SHORT 且 margin 有效
             # 分支内赋值，不污染其余 finding。
             if finding.kind != "FOREIGN_NET_SHORT" \
-                    or margin is None \
-                    or detail.get("foreign_kind") != "PAD":
+                    or margin is None:
+                continue
+            connect_required = None
+            if detail.get("foreign_kind") == "PAD" and \
+                    zone.connect_pads_clearance_mm is not None:
+                connect_required = \
+                    zone.connect_pads_clearance_mm * MIL_PER_MM
+            base_required = connect_required \
+                if connect_required is not None \
+                else pour_clearance
+            netclass_required = max(
+                net_clearances.get(detail.get("net_a") or "", 0.0),
+                net_clearances.get(detail.get("net_b") or "", 0.0))
+            required = max(base_required, netclass_required)
+            if connect_required is None and \
+                    required == base_required:
+                # 无 connect 声明且 netclass 不占优：
+                # check3 全局假设口径已判，不改写。
                 continue
             detail["pour_clearance"] = required
+            if netclass_required > base_required:
+                detail["netclass_clearance"] = \
+                    netclass_required
+                if connect_required is not None:
+                    detail["connect_pads_clearance"] = \
+                        connect_required
+                required_label = (
+                    f"netclass 间隙 {required:g} mil")
+            else:
+                required_label = (
+                    f"zone 声明 connect_pads 间隙 "
+                    f"{required:g} mil")
             if margin + 1e-6 >= required:
                 finding.level = "WARN"
                 detail["level"] = "WARN"
@@ -2734,9 +2773,8 @@ def check_board(
                     f"POUR {pour_id!r} 的 "
                     f"{detail.get('pour_net')!r} 铜包络与 "
                     f"{detail.get('foreign_kind')} "
-                    f"重叠；按 zone 声明 connect_pads "
-                    f"间隙 {required:g} mil 处理由 fill "
-                    f"意图叠合，待人工复核")
+                    f"重叠；按 {required_label} 处理由 "
+                    f"fill 意图叠合，待人工复核")
             else:
                 finding.level = "HARD"
                 detail["level"] = "HARD"
@@ -2747,8 +2785,7 @@ def check_board(
                     f"异网元素 POUR {detail.get('pour_net')!r} "
                     f"与 {detail.get('foreign_kind')} "
                     f"接触/重叠，包络余量 {margin:.3f} mil "
-                    f"小于 zone 声明 connect_pads 间隙 "
-                    f"{required:g} mil")
+                    f"小于 {required_label}")
     # netclass 线宽（Round TS）：走线（含 arc 采样段，
     # 同 identifier 前缀只报一条）窄于声明
     # track_width（差分对网另比 diff_pair_width 取
