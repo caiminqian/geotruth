@@ -4318,5 +4318,1902 @@ def test_uu_zone_priority_stale_area_arbitration():
     assert [f.kind for f in findings] == [
         "VIA_DRILL_VIOLATION"], findings
 
+def test_uv_zone_priority_island_overlap_selfx_arbitration():
+    # Round UV：KiCad zone priority 降级与 filled
+    # 岛重叠/自交组合仲裁。板级 overlap/selfx
+    # 计数此前无从归因到裁决对象：重叠岛/自交
+    # 环 filled 铜形本身不可靠时降级 WARN 对象
+    # 不可见。现逐 zone 标记、detail 逐侧披露
+    # 真值，未标记不虚构键，判定不变。
+    head = ('(kicad_pcb (version 20240108) '
+            '(layers (0 "F.Cu" signal) (31 "B.Cu" signal)) '
+            '(net 0 "") (net 1 "GND") (net 2 "VCC") ')
+
+    def check(text):
+        handle = _tracked_named_temporary_file(
+            "w", suffix=".kicad_pcb", delete=False)
+        handle.write(head + text)
+        handle.close()
+        try:
+            board = kicad.parse_kicad_pcb(handle.name)
+        finally:
+            _cleanup_temp_file(handle.name)
+        assert handle.name not in _TEMP_PATHS
+        return kicad.check_board(board), board
+
+    def poly(x0, x1):
+        return (f'(polygon (pts (xy {x0} 0) (xy {x1} 0) '
+                f'(xy {x1} 10) (xy {x0} 10)))')
+
+    def filled(x0, x1):
+        return (f'(filled_polygon (layer "F.Cu") '
+                f'(pts (xy {x0} 0) (xy {x1} 0) '
+                f'(xy {x1} 10) (xy {x0} 10)))')
+
+    def zone(net, name, prio, inner):
+        return (f'(zone (net {net}) (net_name "{name}") '
+                f'(layer "F.Cu") (priority {prio}) {inner})')
+
+    # 重叠双岛：overlap 标记在场、自交无键，
+    # 另一侧双无键；计数一不变。
+    findings, board = check(
+        zone(1, "GND", 2,
+             poly(0, 10) + filled(0, 6) + filled(4, 10))
+        + zone(2, "VCC", 1, poly(5, 15)) + ")")
+    assert findings and all(
+        f.level == "WARN" for f in findings), findings
+    assert board.zone_fill_island_overlap_count == 1
+    assert board.zone_fill_island_overlap_flags == (True, False)
+    assert board.zone_fill_self_intersecting_flags == (
+        False, False)
+    detail = findings[0].detail
+    assert detail["zone_fill_island_overlap_a"] is True
+    assert "zone_fill_self_intersecting_a" not in detail
+    assert "zone_fill_island_overlap_b" not in detail
+    # 自交 bowtie filled：selfx 标记在场、重叠无键。
+    bow = ('(filled_polygon (layer "F.Cu") (pts (xy 0 0) '
+           '(xy 10 10) (xy 10 0) (xy 0 10)))')
+    findings, board = check(
+        zone(1, "GND", 2, poly(0, 10) + bow)
+        + zone(2, "VCC", 1, poly(5, 15)) + ")")
+    assert findings[0].level == "WARN"
+    assert board.zone_fill_self_intersecting_count == 1
+    assert board.zone_fill_self_intersecting_flags == (
+        True, False)
+    assert board.zone_fill_island_overlap_flags == (
+        False, False)
+    detail = findings[0].detail
+    assert detail["zone_fill_self_intersecting_a"] is True
+    assert "zone_fill_island_overlap_a" not in detail
+    # 干净 filled：双标记皆无，detail 不虚构键。
+    findings, board = check(
+        zone(1, "GND", 2, poly(0, 10) + filled(0, 10))
+        + zone(2, "VCC", 1, poly(5, 15)) + ")")
+    assert findings[0].level == "WARN"
+    assert board.zone_fill_island_overlap_flags == (
+        False, False)
+    assert board.zone_fill_self_intersecting_flags == (
+        False, False)
+    detail = findings[0].detail
+    assert "zone_fill_island_overlap_a" not in detail
+    assert "zone_fill_self_intersecting_a" not in detail
+
+
+
+def test_uw_zone_priority_keepout_unknown_layer_arbitration():
+    # Round UW：KiCad zone priority 降级与
+    # keepout 限制/zone 未知层组合仲裁。此前
+    # 未知层/未知限制只有板级计数，priority
+    # 降级与 KEEPOUT detail 无从归因声明层不
+    # 存在（该层裁决整段缺席）、限制拼写错误
+    # 被丢弃后限制集不完整。现逐区入表、detail
+    # 逐侧披露，空集不虚构键，判定不变。
+    head = ('(kicad_pcb (version 20240108) '
+            '(layers (0 "F.Cu" signal) (31 "B.Cu" signal)) '
+            '(net 0 "") (net 1 "GND") (net 2 "VCC") ')
+
+    def check(text):
+        handle = _tracked_named_temporary_file(
+            "w", suffix=".kicad_pcb", delete=False)
+        handle.write(head + text)
+        handle.close()
+        try:
+            board = kicad.parse_kicad_pcb(handle.name)
+        finally:
+            _cleanup_temp_file(handle.name)
+        assert handle.name not in _TEMP_PATHS
+        return kicad.check_board(board), board
+
+    def poly(x0, x1):
+        return (f'(polygon (pts (xy {x0} 0) (xy {x1} 0) '
+                f'(xy {x1} 10) (xy {x0} 10)))')
+
+    # priority 降级侧声明未知层：detail 逐侧
+    # 披露，另一侧无键，WARN 不变。
+    findings, board = check(
+        '(zone (net 1) (net_name "GND") '
+        '(layers "F.Cu" "Nope.Cu") (priority 2) '
+        + poly(0, 10) + ') '
+        '(zone (net 2) (net_name "VCC") '
+        '(layer "F.Cu") (priority 1) '
+        + poly(5, 15) + '))')
+    assert findings[0].level == "WARN"
+    assert board.zones[0].unknown_layer_names == ("Nope.Cu",)
+    assert board.zone_unknown_layer_count == 1
+    detail = findings[0].detail
+    assert detail["zone_unknown_layers_a"] == ["Nope.Cu"]
+    assert "zone_unknown_layers_b" not in detail
+    # keepout 违规：未知限制/未知层入 detail，
+    # priority 不同仍 HARD 不裁决。
+    findings, board = check(
+        '(zone (net 1) (net_name "GND") '
+        '(layer "F.Cu") (priority 2) '
+        + poly(0, 10) + ') '
+        '(zone (net 0) (layers "F.Cu" "Ghost.Cu") '
+        '(priority 1) (keepout '
+        '(copperpour not_allowed) (bogus not_allowed)) '
+        + poly(5, 15) + '))')
+    assert [f.kind for f in findings] == ["KEEPOUT_VIOLATION"]
+    assert findings[0].level == "HARD"
+    assert board.zones[1].keepout_unknown_restrictions == (
+        "bogus",)
+    assert board.keepout_unknown_restriction_count == 1
+    detail = findings[0].detail
+    assert detail["keepout_unknown_restrictions"] == ["bogus"]
+    assert detail["keepout_unknown_layers"] == ["Ghost.Cu"]
+    assert detail["keepout_restrictions"] == ["copperpour"]
+    # 干净声明：detail 不虚构未知键。
+    findings, _board = check(
+        '(zone (net 1) (net_name "GND") '
+        '(layer "F.Cu") (priority 2) '
+        + poly(0, 10) + ') '
+        '(zone (net 2) (net_name "VCC") '
+        '(layer "F.Cu") (priority 1) '
+        + poly(5, 15) + '))')
+    detail = findings[0].detail
+    assert "zone_unknown_layers_a" not in detail
+    assert "zone_keepout_unknown_restrictions_a" not in detail
+
+
+
+
+def test_ux_zone_priority_fill_connect_unknown_arbitration():
+    # Round UX：KiCad zone priority 降级与
+    # fill/connect_pads 未知形态组合仲裁。
+    # 此前未知 fill/connect 形态只有板级计
+    # 数、fill yes/no 与 connect 模式不入
+    # detail，priority 裁决对象声明畸形（未
+    # 知 fill 当 yes、畸形 clearance 回退）
+    # 无从归因。现逐区计数入 Zone、detail
+    # 逐侧披露，判定不变。
+    head = ('(kicad_pcb (version 20240108) '
+            '(layers (0 "F.Cu" signal) (31 "B.Cu" signal)) '
+            '(net 0 "") (net 1 "GND") (net 2 "VCC") ')
+
+    def check(text):
+        handle = _tracked_named_temporary_file(
+            "w", suffix=".kicad_pcb", delete=False)
+        handle.write(head + text)
+        handle.close()
+        try:
+            board = kicad.parse_kicad_pcb(handle.name)
+        finally:
+            _cleanup_temp_file(handle.name)
+        assert handle.name not in _TEMP_PATHS
+        return kicad.check_board(board), board
+
+    def poly(x0, x1):
+        return (f'(polygon (pts (xy {x0} 0) (xy {x1} 0) '
+                f'(xy {x1} 10) (xy {x0} 10)))')
+
+    findings, board = check(
+        '(zone (net 1) (net_name "GND") '
+        '(layer "F.Cu") (priority 2) '
+        '(fill bogus (thermal_gap 0.3)) '
+        '(connect_pads bogus_mode (clearance xyz)) '
+        + poly(0, 10) + ') '
+        '(zone (net 2) (net_name "VCC") '
+        '(layer "F.Cu") (priority 1) (fill yes) '
+        '(connect_pads thru_hole_only '
+        '(clearance 0.5)) '
+        + poly(5, 15) + '))')
+    assert findings[0].level == "WARN"
+    assert board.zones[0].unknown_fill_count == 1
+    assert board.zones[0].unknown_connect_pads_count == 2
+    assert board.zones[0].connect_pads_mode is None
+    assert board.zones[1].unknown_fill_count == 0
+    assert board.zones[1].unknown_connect_pads_count == 0
+    assert board.zones[1].connect_pads_mode == \
+        "thru_hole_only"
+    # 逐区计数与板级计数同账。
+    assert board.zone_unknown_fill_count == 1
+    assert board.zone_unknown_connect_pads_count == 2
+    detail = findings[0].detail
+    assert detail["zone_fill_a"] is True
+    assert detail["zone_fill_b"] is True
+    assert detail["zone_unknown_fill_count_a"] == 1
+    assert detail["zone_unknown_connect_pads_count_a"] == 2
+    assert "zone_unknown_fill_count_b" not in detail
+    assert "zone_unknown_connect_pads_count_b" not in detail
+    assert "zone_connect_pads_mode_a" not in detail
+    assert detail["zone_connect_pads_mode_b"] == \
+        "thru_hole_only"
+    # 干净声明：fill/mode 披露在场，未知键不虚构。
+    findings, _board = check(
+        '(zone (net 1) (net_name "GND") '
+        '(layer "F.Cu") (priority 2) (fill yes) '
+        '(connect_pads yes (clearance 0.5)) '
+        + poly(0, 10) + ') '
+        '(zone (net 2) (net_name "VCC") '
+        '(layer "F.Cu") (priority 1) (fill yes) '
+        + poly(5, 15) + '))')
+    detail = findings[0].detail
+    assert detail["zone_connect_pads_mode_a"] == "yes"
+    assert "zone_unknown_fill_count_a" not in detail
+    assert "zone_unknown_connect_pads_count_a" not in detail
+    # UW 交叉残留：keepout 多余项/嵌套/裸标
+    # 量形态入逐区披露名（此前只计数），限制
+    # 集与板级计数不变。
+    _findings, board = check(
+        '(zone (net 0) (layer "F.Cu") (keepout '
+        '(tracks not_allowed extra) '
+        '((vias not_allowed)) bogus_scalar '
+        '(pads not_allowed)) '
+        + poly(0, 10) + '))')
+    assert board.zones[0].keepout == frozenset(
+        {"tracks", "pads"})
+    assert board.zones[0].keepout_unknown_restrictions == (
+        "tracks", "vias", "bogus_scalar")
+    assert board.keepout_unknown_restriction_count == 3
+    # UW 交叉残留：gr_poly 畸形点逐点计数键
+    # + cli 白名单（scan/check3 动态披露），
+    # 整图元丢弃口径不变。
+    from geotruth import cli
+    handle = _tracked_named_temporary_file(
+        "w", suffix=".kicad_pcb", delete=False)
+    handle.write(
+        head
+        + '(footprint "X" (layer "F.Cu") (at 0 0) '
+        '(pad "1" smd custom (at 0 0) '
+        '(size 0.254 0.254) (layers "F.Cu") '
+        '(net 1 "GND") (options (anchor rect)) '
+        '(primitives (gr_poly '
+        '(pts (xy 1 0) (xy bogus 0) (xy 2) (xy 0 1)) '
+        '(stroke (width 0.254)) (fill solid))))))')
+    handle.close()
+    try:
+        board = kicad.parse_kicad_pcb(handle.name)
+        assert board.custom_primitive_malformed_point_count == 2
+        assert board.pads[0].custom_primitives == ()
+        assert cli.scan(handle.name)[
+            "custom_primitive_malformed_point_count"] == 2
+        assert cli.check3(handle.name)[
+            "custom_primitive_malformed_point_count"] == 2
+    finally:
+        _cleanup_temp_file(handle.name)
+
+
+def test_uy_zone_polygon_unknown_and_custom_anchor_unknown():
+    # Round UY：zone priority 降级与 polygon/
+    # filled_polygon 未知形态逐区披露。此前未
+    # 知 polygon 形态只有板级计数，裁决对象
+    # 外框/填充环被畸形改写无从归因。现逐区
+    # 计数入 Zone、detail 非零逐侧披露，逐区
+    # 与板级同账，判定不变。另 custom 未知
+    # anchor/图元 kind 此前静默回退/丢弃，现
+    # 计 custom_primitive_unknown_count 入
+    # cli scan/check3 动态披露。
+    head = ('(kicad_pcb (version 20240108) '
+            '(layers (0 "F.Cu" signal) '
+            '(31 "B.Cu" signal)) '
+            '(net 0 "") (net 1 "GND") (net 2 "VCC") ')
+
+    def check(text):
+        from geotruth import cli
+        handle = _tracked_named_temporary_file(
+            "w", suffix=".kicad_pcb", delete=False)
+        handle.write(head + text)
+        handle.close()
+        try:
+            board = kicad.parse_kicad_pcb(handle.name)
+            scan = cli.scan(handle.name)
+        finally:
+            _cleanup_temp_file(handle.name)
+        return kicad.check_board(board), board, scan
+
+    def poly(x0, x1, extra=""):
+        return (f'(polygon {extra}(pts (xy {x0} 0) '
+                f'(xy {x1} 0) (xy {x1} 10) '
+                f'(xy {x0} 10)))')
+
+    findings, board, _scan = check(
+        '(zone (net 1) (net_name "GND") '
+        '(layer "F.Cu") (priority 2) (fill yes) '
+        '(bogus_child 1) '
+        + poly(0, 10, "(bogus 1) ")
+        + '(filled_polygon (pts (xy 6 0) '
+          '(xy 7 0) (xy 7 1)))'
+        + ') '
+        '(zone (net 2) (net_name "VCC") '
+        '(layer "F.Cu") (priority 1) (fill yes) '
+        + poly(5, 15) + '))')
+    assert findings[0].level == "WARN"
+    # 未知子节点 1 + polygon 多余子节点 1 +
+    # filled 缺 layer 1 = 3，逐区与板级同账。
+    assert board.zones[0].unknown_polygon_count == 3
+    assert board.zones[1].unknown_polygon_count == 0
+    assert board.zone_unknown_polygon_count == 3
+    detail = findings[0].detail
+    assert detail["zone_unknown_polygon_count_a"] == 3
+    assert "zone_unknown_polygon_count_b" not in detail
+    # custom 未知 anchor/图元：anchor bogus 回
+    # 退 rect 计数、未知 gr_future 整图元丢弃
+    # 计数，合法 gr_circle fill none 照常入表。
+    _findings, board, scan = check(
+        '(footprint "X" (layer "F.Cu") (at 0 0) '
+        '(pad "1" smd custom (at 0 0) '
+        '(size 1 1) (layers "F.Cu") (net 1 "GND") '
+        '(options (anchor bogus)) '
+        '(primitives '
+        '(gr_future (center 0 0) (end 1 0)) '
+        '(gr_circle (center 2 0) (end 3 0) '
+        '(stroke (width 0.254)) (fill none))'
+        '))))')
+    assert board.custom_primitive_unknown_count == 2
+    assert board.pads[0].custom_anchor == "rect"
+    assert [p.kind for p in
+            board.pads[0].custom_primitives] == [
+                "gr_circle"]
+    assert scan["custom_primitive_unknown_count"] == 2
+    # UX 交叉残留：未知 fill 值计数、保守实心；
+    # gr_line (fill none) 无填充语义描边铜照
+    # 常（矩形+两端帽），不计数。
+    _findings, board, scan = check(
+        '(footprint "X" (layer "F.Cu") (at 0 0) '
+        '(pad "1" smd custom (at 0 0) '
+        '(size 1 1) (layers "F.Cu") (net 1 "GND") '
+        '(options (anchor rect)) '
+        '(primitives '
+        '(gr_circle (center 2 0) (end 3 0) '
+        '(stroke (width 0.254)) (fill bogus)) '
+        '(gr_line (start 0 2) (end 2 2) '
+        '(stroke (width 0.254)) (fill none))'
+        '))))')
+    assert board.custom_primitive_unknown_count == 1
+    prims = board.pads[0].custom_primitives
+    assert prims[0].fill is True
+    assert prims[1].kind == "gr_line"
+    # 锚点矩形 + 实心圆 + 线矩形 + 两端帽。
+    assert len(board.to_check3_elements()) == 5
+    assert scan["custom_primitive_unknown_count"] == 1
+
+
+def test_uz_zone_priority_netclass_keepout_unknown():
+    # Round UZ：zone priority 降级与 netclass/
+    # keepout 未知形态逐区披露。合成证明：
+    # netclass clearance 首声明畸形阻断后续合
+    # 法 0.3、未知子节点/add_net 重复与不在网
+    # 表全静默（间隙规则消失假绿）；keepout 重
+    # 复/空/同名重复只有板级计数，priority
+    # detail 无从归因。现 netclass 未知逐项计
+    # 数入白名单、规则首合法胜、逐网归因入
+    # detail；keepout 逐区计数入 detail。
+    head = ('(kicad_pcb (version 20240108) '
+            '(layers (0 "F.Cu" signal) '
+            '(31 "B.Cu" signal)) '
+            '(net 0 "") (net 1 "GND") (net 2 "VCC") ')
+
+    def check(text):
+        from geotruth import cli
+        handle = _tracked_named_temporary_file(
+            "w", suffix=".kicad_pcb", delete=False)
+        handle.write(head + text)
+        handle.close()
+        try:
+            board = kicad.parse_kicad_pcb(handle.name)
+            scan = cli.scan(handle.name)
+        finally:
+            _cleanup_temp_file(handle.name)
+        return kicad.check_board(board), board, scan
+
+    def poly(x0, x1):
+        return (f'(polygon (pts (xy {x0} 0) '
+                f'(xy {x1} 0) (xy {x1} 10) '
+                f'(xy {x0} 10)))')
+
+    findings, board, scan = check(
+        '(net_class "HV" "desc" (clearance bogus) '
+        '(clearance 0.3) (bogus_rule 1) '
+        '(add_net "GND") (add_net "GND") '
+        '(add_net "NOPE") (add_net)) '
+        '(zone (net 1) (net_name "GND") '
+        '(layer "F.Cu") (priority 2) (fill yes) '
+        '(keepout (tracks allowed) '
+        '(tracks allowed) (bogus allowed)) '
+        '(keepout) '
+        + poly(0, 10) + ') '
+        '(zone (net 2) (net_name "VCC") '
+        '(layer "F.Cu") (priority 1) (fill yes) '
+        + poly(5, 15) + '))')
+    # 首合法 clearance 生效（0.3mm），未知六项：
+    # 畸形值+重复规则+未知子节点+add_net 重复
+    # +不在网表+缺名。
+    assert abs(board.net_clearances["GND"]
+               - 0.3 * kicad.MIL_PER_MM) < 1e-9
+    assert board.netclass_unknown_count == 6
+    assert board.netclass_unknown_by_net["GND"] == 6
+    assert scan["netclass_unknown_count"] == 6
+    # keepout 未知四项逐区与板级同账。
+    assert board.zones[0].unknown_keepout_count == 4
+    assert board.zones[1].unknown_keepout_count == 0
+    assert board.keepout_unknown_restriction_count == 4
+    assert findings[0].level == "WARN"
+    detail = findings[0].detail
+    assert detail["zone_unknown_keepout_count_a"] == 4
+    assert "zone_unknown_keepout_count_b" not in detail
+    assert detail["zone_netclass_unknown_count_a"] == 6
+    assert "zone_netclass_unknown_count_b" not in detail
+    # 干净 netclass/keepout 不计数、不虚构键。
+    findings, board, scan = check(
+        '(net_class "HV" "desc" (clearance 0.3) '
+        '(add_net "GND")) '
+        '(zone (net 1) (net_name "GND") '
+        '(layer "F.Cu") (priority 2) (fill yes) '
+        '(keepout (tracks allowed)) '
+        + poly(0, 10) + ') '
+        '(zone (net 2) (net_name "VCC") '
+        '(layer "F.Cu") (priority 1) (fill yes) '
+        + poly(5, 15) + '))')
+    assert board.netclass_unknown_count == 0
+    assert "netclass_unknown_count" not in scan
+    detail = findings[0].detail
+    assert "zone_unknown_keepout_count_a" not in detail
+    assert "zone_netclass_unknown_count_a" not in detail
+    # UY 交叉残留：重复 options 逐项计数（首
+    # options 口径）、anchor 首合法补位、重复
+    # fill 逐项计数。此前重复 options 内 anchor
+    # 不计数、首 anchor 畸形阻断后续合法、重复
+    # fill 静默首胜。
+    _findings, board, _scan = check(
+        '(footprint "X" (layer "F.Cu") (at 0 0) '
+        '(pad "1" smd custom (at 0 0) '
+        '(size 1 1) (layers "F.Cu") (net 1 "GND") '
+        '(options (anchor bogus) (anchor circle)) '
+        '(options (anchor rect) (anchor rect)) '
+        '(primitives '
+        '(gr_circle (center 2 0) (end 3 0) '
+        '(stroke (width 0.254)) (fill none) '
+        '(fill solid) (fill solid extra))'
+        '))))')
+    # anchor: 重复1+畸形1=2，首合法 circle 补位；
+    # 重复 options: 1+内 anchor 2=3；fill: 重复
+    # 2（多余 token 在重复声明内不另计）。
+    assert board.pads[0].custom_anchor == "circle"
+    assert board.pads[0].custom_primitives[0].fill \
+        is False
+    assert board.custom_primitive_unknown_count == 7
+
+
+def test_va_zone_priority_diff_pair_via_unknown():
+    # Round VA：zone priority 降级与 netclass
+    # diff_pair 对端缺失/via 规则未知形态逐区
+    # 披露。合成证明：diff_pair_gap/width 声明
+    # 在场但对端不在同类 add_net 此前静默不绑
+    # 定（规则消失零披露）；via_dia 零声明入表
+    # 恒不触发且阻断后续合法；via_dia<via_
+    # drill 不可能组合静默接受。现逐未绑定网
+    # 计 unknown 入逐区归因、via 零按畸形后续
+    # 合法补位、dia<drill 计 unknown 照常绑
+    # 定。UZ 残留：gr_line 未知/重复 fill 计
+    # 数、netclass 逐网全额摊派口径、gr_arc
+    # 缺省 fill 按 solid。
+    head = ('(kicad_pcb (version 20240108) '
+            '(layers (0 "F.Cu" signal) '
+            '(31 "B.Cu" signal)) '
+            '(net 0 "") (net 1 "GND") (net 2 "VCC") '
+            '(net 3 "USB_P") (net 4 "USB_N") ')
+
+    def check(text):
+        from geotruth import cli
+        handle = _tracked_named_temporary_file(
+            "w", suffix=".kicad_pcb", delete=False)
+        handle.write(head + text)
+        handle.close()
+        try:
+            board = kicad.parse_kicad_pcb(handle.name)
+            scan = cli.scan(handle.name)
+        finally:
+            _cleanup_temp_file(handle.name)
+        return kicad.check_board(board), board, scan
+
+    def poly(x0, x1):
+        return (f'(polygon (pts (xy {x0} 0) '
+                f'(xy {x1} 0) (xy {x1} 10) '
+                f'(xy {x0} 10)))')
+
+    zones = ('(zone (net 3) (net_name "USB_P") '
+             '(layer "F.Cu") (priority 2) (fill yes) '
+             + poly(0, 10) + ') '
+             '(zone (net 2) (net_name "VCC") '
+             '(layer "F.Cu") (priority 1) (fill yes) '
+             + poly(5, 15) + '))')
+    # 对端缺失：gap+width 两规则各计 1，逐区
+    # detail 披露；对端齐全不计数照常绑定。
+    findings, board, scan = check(
+        '(net_class "DP" "d" (diff_pair_gap 0.5) '
+        '(diff_pair_width 0.2) (add_net "USB_P")) '
+        + zones)
+    assert board.net_diff_pair_gaps == {}
+    assert board.netclass_unknown_count == 2
+    assert board.netclass_unknown_by_net["USB_P"] == 2
+    assert scan["netclass_unknown_count"] == 2
+    assert findings[0].level == "WARN"
+    assert findings[0].detail[
+        "zone_netclass_unknown_count_a"] == 2
+    findings, board, scan = check(
+        '(net_class "DP" "d" (diff_pair_gap 0.5) '
+        '(add_net "USB_P") (add_net "USB_N")) '
+        + zones)
+    assert board.netclass_unknown_count == 0
+    assert "netclass_unknown_count" not in scan
+    assert abs(board.net_diff_pair_gaps["USB_P"]
+               - 0.5 * kicad.MIL_PER_MM) < 1e-9
+    # 非差分网名挂 diff 规则同计未绑定。
+    _f, board, _s = check(
+        '(net_class "DP" "d" (diff_pair_gap 0.5) '
+        '(add_net "GND")) ' + zones)
+    assert board.netclass_unknown_count == 1
+    # via 零声明畸形后续合法补位；dia<drill 计
+    # unknown 照常绑定。
+    _f, board, _s = check(
+        '(net_class "V" "d" (via_dia 0) '
+        '(via_dia 0.6) (via_drill 0.3) '
+        '(add_net "USB_P")) ' + zones)
+    assert abs(board.net_via_dias["USB_P"]
+               - 0.6 * kicad.MIL_PER_MM) < 1e-9
+    assert board.netclass_unknown_count == 2
+    _f, board, _s = check(
+        '(net_class "V" "d" (via_dia 0.2) '
+        '(via_drill 0.3) (add_net "USB_P")) '
+        + zones)
+    assert board.netclass_unknown_count == 1
+    assert board.net_via_dias["USB_P"] > 0
+    # 逐网全额摊派口径：两网各得本类未知全额，
+    # by_net 之和（2+2）大于板级（2）。
+    _f, board, _s = check(
+        '(net_class "HV" "d" (clearance bogus) '
+        '(bogus_rule 1) (add_net "GND") '
+        '(add_net "VCC")) ' + zones)
+    assert board.netclass_unknown_count == 2
+    assert board.netclass_unknown_by_net == {
+        "GND": 2, "VCC": 2}
+    # gr_line 未知/重复 fill 计数同其它图元，
+    # fill none 描边照常；gr_arc 缺省 fill 按
+    # solid 入表。
+    _f, board, _s = check(
+        '(footprint "X" (layer "F.Cu") (at 0 0) '
+        '(pad "1" smd custom (at 0 0) '
+        '(size 1 1) (layers "F.Cu") (net 1 "GND") '
+        '(options (anchor rect)) '
+        '(primitives '
+        '(gr_line (start 0 0) (end 1 0) '
+        '(stroke (width 0.254)) (fill bogus) '
+        '(fill none) (fill none extra))'
+        '(gr_arc (start 1 0) (mid 0 1) (end -1 0) '
+        '(stroke (width 0.254)))'
+        '))))')
+    # gr_line fill: 未知首声明 1 + 重复 2 = 3
+    # （重复声明内多余 token 不另计，同 UZ）。
+    assert board.custom_primitive_unknown_count == 3
+    prims = board.pads[0].custom_primitives
+    assert prims[0].kind == "gr_line"
+    assert prims[0].fill is True
+    assert prims[1].kind == "gr_arc"
+    assert prims[1].fill is True
+
+
+
+def test_vb_zone_priority_track_diff_width_zero_unknown():
+    # Round VB：zone priority 降级与 netclass
+    # track_width/diff_pair_width 未知形态逐区
+    # 披露。合成证明：track/diff width（及
+    # clearance/diff gap）零声明此前入表恒不
+    # 触发且阻断后续合法声明（同 VA via 零），
+    # 规则静默消失。现零声明计 unknown、后续
+    # 合法补位绑定，priority detail 逐侧披露；
+    # 只有零声明不入表；重复合法首胜、额外
+    # token 计数照常绑定、负值不入表。
+    head = ('(kicad_pcb (version 20240108) '
+            '(layers (0 "F.Cu" signal) '
+            '(31 "B.Cu" signal)) '
+            '(net 0 "") (net 1 "GND") (net 2 "VCC") '
+            '(net 3 "USB_P") (net 4 "USB_N") ')
+
+    def check(text):
+        from geotruth import cli
+        handle = _tracked_named_temporary_file(
+            "w", suffix=".kicad_pcb", delete=False)
+        handle.write(head + text)
+        handle.close()
+        try:
+            board = kicad.parse_kicad_pcb(handle.name)
+            scan = cli.scan(handle.name)
+        finally:
+            _cleanup_temp_file(handle.name)
+        return kicad.check_board(board), board, scan
+
+    def poly(x0, x1):
+        return (f'(polygon (pts (xy {x0} 0) '
+                f'(xy {x1} 0) (xy {x1} 10) '
+                f'(xy {x0} 10)))')
+
+    zones = ('(zone (net 3) (net_name "USB_P") '
+             '(layer "F.Cu") (priority 2) (fill yes) '
+             + poly(0, 10) + ') '
+             '(zone (net 2) (net_name "VCC") '
+             '(layer "F.Cu") (priority 1) (fill yes) '
+             + poly(5, 15) + '))')
+    # track_width 零后合法补位，unknown 入逐区
+    # detail（重复 1 + 零 1 = 2）。
+    findings, board, scan = check(
+        '(net_class "C" "d" (track_width 0) '
+        '(track_width 0.5) (add_net "USB_P")) '
+        + zones)
+    assert abs(board.net_track_widths["USB_P"]
+               - 0.5 * kicad.MIL_PER_MM) < 1e-9
+    assert board.netclass_unknown_count == 2
+    assert board.netclass_unknown_by_net["USB_P"] == 2
+    assert scan["netclass_unknown_count"] == 2
+    assert findings[0].level == "WARN"
+    assert findings[0].detail[
+        "zone_netclass_unknown_count_a"] == 2
+    # diff_pair_width 零后合法补位双网绑定。
+    _f, board, _s = check(
+        '(net_class "C" "d" (diff_pair_width 0) '
+        '(diff_pair_width 0.2) (add_net "USB_P") '
+        '(add_net "USB_N")) ' + zones)
+    assert abs(board.net_diff_pair_widths["USB_P"]
+               - 0.2 * kicad.MIL_PER_MM) < 1e-9
+    assert abs(board.net_diff_pair_widths["USB_N"]
+               - 0.2 * kicad.MIL_PER_MM) < 1e-9
+    assert board.netclass_unknown_count == 2
+    # clearance/diff_pair_gap 零语义（Round
+    # VC，VB 交叉残留核规范后更正）：最小间
+    # 距约束的 0 是合法最小值，恢复绑定首胜
+    # （VB 按畸形补位口径作废）；重复声明各
+    # 计 1，零本身不计 unknown。
+    _f, board, _s = check(
+        '(net_class "C" "d" (clearance 0) '
+        '(clearance 0.5) (diff_pair_gap 0) '
+        '(diff_pair_gap 0.4) (add_net "USB_P") '
+        '(add_net "USB_N")) ' + zones)
+    assert board.net_clearances["USB_P"] == 0.0
+    assert board.net_diff_pair_gaps["USB_P"] == 0.0
+    assert board.netclass_unknown_count == 2
+    # 只有零声明：不入表、unknown 披露。
+    _f, board, _s = check(
+        '(net_class "C" "d" (track_width 0) '
+        '(add_net "GND")) ' + zones)
+    assert board.net_track_widths == {}
+    assert board.netclass_unknown_count == 1
+    # 重复合法首胜、额外 token 计数照常绑定、
+    # 负值不入表。
+    _f, board, _s = check(
+        '(net_class "C" "d" (track_width 0.5) '
+        '(track_width 0.9) (add_net "GND")) '
+        + zones)
+    assert abs(board.net_track_widths["GND"]
+               - 0.5 * kicad.MIL_PER_MM) < 1e-9
+    assert board.netclass_unknown_count == 1
+    _f, board, _s = check(
+        '(net_class "C" "d" (track_width 0.5 extra) '
+        '(add_net "GND")) ' + zones)
+    assert board.net_track_widths["GND"] > 0
+    assert board.netclass_unknown_count == 1
+    _f, board, _s = check(
+        '(net_class "C" "d" (track_width -0.5) '
+        '(add_net "GND")) ' + zones)
+    assert board.net_track_widths == {}
+    assert board.netclass_unknown_count == 1
+
+def test_vc_zone_priority_netclass_cross_class_conflict():
+    # Round VC：zone priority 降级与 netclass
+    # 规则跨类同网最大值/冲突未知逐区披露。
+    # 合成证明：同网被两类绑定异值 clearance/
+    # track_width 此前逐网取最大静默合并、冲
+    # 突零披露；via_dia/via_drill 分属两类合
+    # 并后 dia<drill 类内检查看不见。现异值
+    # 逐声明计 unknown 入逐区 detail（最大值
+    # 口径不变）、同值不计、跨类 via 不可能
+    # 组合逐网计数归因，类内已计不重复。
+    head = ('(kicad_pcb (version 20240108) '
+            '(layers (0 "F.Cu" signal) '
+            '(31 "B.Cu" signal)) '
+            '(net 0 "") (net 1 "GND") (net 2 "VCC") '
+            '(net 3 "USB_P") (net 4 "USB_N") ')
+
+    def check(text):
+        from geotruth import cli
+        handle = _tracked_named_temporary_file(
+            "w", suffix=".kicad_pcb", delete=False)
+        handle.write(head + text)
+        handle.close()
+        try:
+            board = kicad.parse_kicad_pcb(handle.name)
+            scan = cli.scan(handle.name)
+        finally:
+            _cleanup_temp_file(handle.name)
+        return kicad.check_board(board), board, scan
+
+    def poly(x0, x1):
+        return (f'(polygon (pts (xy {x0} 0) '
+                f'(xy {x1} 0) (xy {x1} 10) '
+                f'(xy {x0} 10)))')
+
+    zones = ('(zone (net 3) (net_name "USB_P") '
+             '(layer "F.Cu") (priority 2) (fill yes) '
+             + poly(0, 10) + ') '
+             '(zone (net 2) (net_name "VCC") '
+             '(layer "F.Cu") (priority 1) (fill yes) '
+             + poly(5, 15) + '))')
+    # 跨类 clearance 异值：取最大、冲突计 1
+    # 入 priority detail 逐侧披露。
+    findings, board, scan = check(
+        '(net_class "A" "d" (clearance 0.2) '
+        '(add_net "USB_P")) '
+        '(net_class "B" "d" (clearance 0.5) '
+        '(add_net "USB_P")) ' + zones)
+    assert abs(board.net_clearances["USB_P"]
+               - 0.5 * kicad.MIL_PER_MM) < 1e-9
+    assert board.netclass_unknown_count == 1
+    assert board.netclass_unknown_by_net["USB_P"] == 1
+    assert scan["netclass_unknown_count"] == 1
+    assert findings[0].level == "WARN"
+    assert findings[0].detail[
+        "zone_netclass_unknown_count_a"] == 1
+    # 同值跨类重复绑定不计冲突。
+    _f, board, _s = check(
+        '(net_class "A" "d" (clearance 0.5) '
+        '(add_net "USB_P")) '
+        '(net_class "B" "d" (clearance 0.5) '
+        '(add_net "USB_P")) ' + zones)
+    assert board.netclass_unknown_count == 0
+    # track_width 跨类异值同口径；三类两异值
+    # 逐声明计 2。
+    _f, board, _s = check(
+        '(net_class "A" "d" (track_width 0.2) '
+        '(add_net "USB_P")) '
+        '(net_class "B" "d" (track_width 0.5) '
+        '(add_net "USB_P")) '
+        '(net_class "C" "d" (track_width 0.3) '
+        '(add_net "USB_P")) ' + zones)
+    assert abs(board.net_track_widths["USB_P"]
+               - 0.5 * kicad.MIL_PER_MM) < 1e-9
+    assert board.netclass_unknown_count == 2
+    # via 跨类 dia<drill：合并复核计数归因；
+    # 类内已计形态不重复（仍 1）。
+    findings, board, _s = check(
+        '(net_class "A" "d" (via_dia 0.3) '
+        '(add_net "USB_P")) '
+        '(net_class "B" "d" (via_drill 0.5) '
+        '(add_net "USB_P")) ' + zones)
+    assert board.netclass_unknown_count == 1
+    assert board.netclass_unknown_by_net["USB_P"] == 1
+    assert findings[0].detail[
+        "zone_netclass_unknown_count_a"] == 1
+    _f, board, _s = check(
+        '(net_class "A" "d" (via_dia 0.3) '
+        '(via_drill 0.5) (add_net "USB_P")) '
+        + zones)
+    assert board.netclass_unknown_count == 1
+    # 跨类合并后 dia>=drill 不计。
+    _f, board, _s = check(
+        '(net_class "A" "d" (via_dia 0.6) '
+        '(add_net "USB_P")) '
+        '(net_class "B" "d" (via_drill 0.5) '
+        '(add_net "USB_P")) ' + zones)
+    assert board.netclass_unknown_count == 0
+    # VB 交叉残留：clearance/diff_pair_gap 零
+    # 为合法最小间距恢复绑定（不计 unknown、
+    # 入表 0.0，判定阈值取 max 不降全局门
+    # 槛）；跨类零 vs 正值属异值冲突计数取
+    # 最大；尺寸类零仍畸形（VB pin 锁定）。
+    _f, board, _s = check(
+        '(net_class "A" "d" (clearance 0) '
+        '(diff_pair_gap 0) (add_net "USB_P") '
+        '(add_net "USB_N")) ' + zones)
+    assert board.net_clearances["USB_P"] == 0.0
+    assert board.net_diff_pair_gaps["USB_N"] == 0.0
+    assert board.netclass_unknown_count == 0
+    _f, board, _s = check(
+        '(net_class "A" "d" (clearance 0) '
+        '(add_net "USB_P")) '
+        '(net_class "B" "d" (clearance 0.5) '
+        '(add_net "USB_P")) ' + zones)
+    assert abs(board.net_clearances["USB_P"]
+               - 0.5 * kicad.MIL_PER_MM) < 1e-9
+    assert board.netclass_unknown_count == 1
+
+def test_vd_zone_priority_netclass_diff_pair_split_multi_class():
+    # Round VD：zone priority 降级与 netclass
+    # diff_pair 跨类拆对/同网多类绑定未知逐
+    # 区披露。探针全口径正确 pin 锁定：P/N
+    # 分属两类各带 diff_pair_gap/width 时规
+    # 则不绑定、逐未绑定网计 unknown 入
+    # priority detail；整对类 + 拆对异值类
+    # 计 unknown 且整对值不被拆对类覆盖；两
+    # 整对类异 gap 同 width 逐网计冲突取最
+    # 大；同网多类分绑不同规则无冲突不计。
+    head = ('(kicad_pcb (version 20240108) '
+            '(layers (0 "F.Cu" signal) '
+            '(31 "B.Cu" signal)) '
+            '(net 0 "") (net 1 "GND") (net 2 "VCC") '
+            '(net 3 "USB_P") (net 4 "USB_N") ')
+
+    def check(text):
+        from geotruth import cli
+        handle = _tracked_named_temporary_file(
+            "w", suffix=".kicad_pcb", delete=False)
+        handle.write(head + text)
+        handle.close()
+        try:
+            board = kicad.parse_kicad_pcb(handle.name)
+            scan = cli.scan(handle.name)
+        finally:
+            _cleanup_temp_file(handle.name)
+        return kicad.check_board(board), board, scan
+
+    def poly(x0, x1):
+        return (f'(polygon (pts (xy {x0} 0) '
+                f'(xy {x1} 0) (xy {x1} 10) '
+                f'(xy {x0} 10)))')
+
+    zones = ('(zone (net 3) (net_name "USB_P") '
+             '(layer "F.Cu") (priority 2) (fill yes) '
+             + poly(0, 10) + ') '
+             '(zone (net 2) (net_name "VCC") '
+             '(layer "F.Cu") (priority 1) (fill yes) '
+             + poly(5, 15) + '))')
+    # 跨类拆对 gap/width：不绑定、逐网计 1、
+    # detail 逐侧披露，scan 同账。
+    for rule, table in (
+            ("diff_pair_gap", "net_diff_pair_gaps"),
+            ("diff_pair_width", "net_diff_pair_widths")):
+        findings, board, scan = check(
+            f'(net_class "A" "d" ({rule} 0.3) '
+            '(add_net "USB_P")) '
+            f'(net_class "B" "d" ({rule} 0.3) '
+            '(add_net "USB_N")) ' + zones)
+        assert getattr(board, table) == {}
+        assert board.netclass_unknown_count == 2
+        assert board.netclass_unknown_by_net == {
+            "USB_P": 1, "USB_N": 1}
+        assert scan["netclass_unknown_count"] == 2
+        assert findings[0].detail[
+            "zone_netclass_unknown_count_a"] == 1
+    # 整对类 + 拆对异值类：拆对计 unknown，
+    # 整对绑定值不被覆盖。
+    _f, board, _s = check(
+        '(net_class "A" "d" (diff_pair_gap 0.3) '
+        '(add_net "USB_P") (add_net "USB_N")) '
+        '(net_class "B" "d" (diff_pair_gap 0.5) '
+        '(add_net "USB_P")) ' + zones)
+    assert abs(board.net_diff_pair_gaps["USB_P"]
+               - 0.3 * kicad.MIL_PER_MM) < 1e-9
+    assert board.netclass_unknown_count == 1
+    assert board.netclass_unknown_by_net == {
+        "USB_P": 1}
+    # 两整对类异 gap 同 width：gap 逐网冲突
+    # 计 2 取最大，width 同值不计，detail
+    # 精确归因该网 1（Round VD，VC 交叉残
+    # 留：冲突不经 class_unknown 摊派）。
+    findings, board, _s = check(
+        '(net_class "A" "d" (diff_pair_gap 0.3) '
+        '(diff_pair_width 0.2) (add_net "USB_P") '
+        '(add_net "USB_N")) '
+        '(net_class "B" "d" (diff_pair_gap 0.5) '
+        '(diff_pair_width 0.2) (add_net "USB_P") '
+        '(add_net "USB_N")) ' + zones)
+    assert abs(board.net_diff_pair_gaps["USB_N"]
+               - 0.5 * kicad.MIL_PER_MM) < 1e-9
+    assert abs(board.net_diff_pair_widths["USB_P"]
+               - 0.2 * kicad.MIL_PER_MM) < 1e-9
+    assert board.netclass_unknown_count == 2
+    assert board.netclass_unknown_by_net == {
+        "USB_P": 1, "USB_N": 1}
+    assert findings[0].detail[
+        "zone_netclass_unknown_count_a"] == 1
+    # 精确归因：冲突类含无冲突网 GND 时，
+    # GND 不摊派冲突计数。
+    _f, board, _s = check(
+        '(net_class "A" "d" (clearance 0.2) '
+        '(add_net "USB_P")) '
+        '(net_class "B" "d" (clearance 0.5) '
+        '(add_net "USB_P") (add_net "GND")) '
+        + zones)
+    assert board.netclass_unknown_count == 1
+    assert board.netclass_unknown_by_net == {
+        "USB_P": 1}
+    # 同网多类分绑不同规则：各自绑定、无冲突。
+    _f, board, _s = check(
+        '(net_class "A" "d" (clearance 0.2) '
+        '(add_net "USB_P")) '
+        '(net_class "B" "d" (track_width 0.3) '
+        '(add_net "USB_P")) ' + zones)
+    assert abs(board.net_clearances["USB_P"]
+               - 0.2 * kicad.MIL_PER_MM) < 1e-9
+    assert abs(board.net_track_widths["USB_P"]
+               - 0.3 * kicad.MIL_PER_MM) < 1e-9
+    assert board.netclass_unknown_count == 0
+    # 单侧声明无对端规则类：只计声明网，
+    # 对端网不摊派。
+    _f, board, _s = check(
+        '(net_class "A" "d" (diff_pair_gap 0.3) '
+        '(add_net "USB_P")) ' + zones)
+    assert board.net_diff_pair_gaps == {}
+    assert board.netclass_unknown_by_net == {
+        "USB_P": 1}
+
+def test_ve_zone_priority_netclass_via_split_multi_class():
+    # Round VE：zone priority 降级与 netclass
+    # via 跨类拆对/同网多类绑定未知逐区披
+    # 露。探针全口径正确 pin 锁定：via_dia/
+    # via_drill 分属两类同网各自绑定、合并
+    # dia<drill 计 unknown 入 detail（VC 已
+    # 覆盖同网拆对，本轮补异网拆对不互扰、
+    # dia/drill 各自跨类异值冲突逐声明计、
+    # 拆对+第三类异值救援/恶化计数、类内
+    # 不可能+救援不重复、单侧规则只绑本
+    # 网、同值拆对不计）。
+    head = ('(kicad_pcb (version 20240108) '
+            '(layers (0 "F.Cu" signal) '
+            '(31 "B.Cu" signal)) '
+            '(net 0 "") (net 1 "GND") (net 2 "VCC") '
+            '(net 3 "USB_P") (net 4 "USB_N") ')
+
+    def check(text):
+        from geotruth import cli
+        handle = _tracked_named_temporary_file(
+            "w", suffix=".kicad_pcb", delete=False)
+        handle.write(head + text)
+        handle.close()
+        try:
+            board = kicad.parse_kicad_pcb(handle.name)
+            scan = cli.scan(handle.name)
+        finally:
+            _cleanup_temp_file(handle.name)
+        return kicad.check_board(board), board, scan
+
+    def poly(x0, x1):
+        return (f'(polygon (pts (xy {x0} 0) '
+                f'(xy {x1} 0) (xy {x1} 10) '
+                f'(xy {x0} 10)))')
+
+    zones = ('(zone (net 3) (net_name "USB_P") '
+             '(layer "F.Cu") (priority 2) (fill yes) '
+             + poly(0, 10) + ') '
+             '(zone (net 2) (net_name "VCC") '
+             '(layer "F.Cu") (priority 1) (fill yes) '
+             + poly(5, 15) + '))')
+    mil = kicad.MIL_PER_MM
+    # 异网拆对：dia 绑 P、drill 绑 N 互不
+    # 扰、无 unknown。
+    _f, board, _s = check(
+        '(net_class "A" "d" (via_dia 0.3) '
+        '(add_net "USB_P")) '
+        '(net_class "B" "d" (via_drill 0.5) '
+        '(add_net "USB_N")) ' + zones)
+    assert abs(board.net_via_dias["USB_P"]
+               - 0.3 * mil) < 1e-9
+    assert abs(board.net_via_drills["USB_N"]
+               - 0.5 * mil) < 1e-9
+    assert board.netclass_unknown_count == 0
+    # dia/drill 各自跨类异值：逐声明计冲突
+    # 取最大，detail 精确归因。
+    findings, board, scan = check(
+        '(net_class "A" "d" (via_dia 0.3) '
+        '(via_drill 0.2) (add_net "USB_P")) '
+        '(net_class "B" "d" (via_dia 0.6) '
+        '(via_drill 0.5) (add_net "USB_P")) '
+        + zones)
+    assert abs(board.net_via_dias["USB_P"]
+               - 0.6 * mil) < 1e-9
+    assert abs(board.net_via_drills["USB_P"]
+               - 0.5 * mil) < 1e-9
+    assert board.netclass_unknown_count == 2
+    assert board.netclass_unknown_by_net == {
+        "USB_P": 2}
+    assert scan["netclass_unknown_count"] == 2
+    assert findings[0].detail[
+        "zone_netclass_unknown_count_a"] == 2
+    # 拆对不可能 + 第三类大 dia 救援：只计
+    # dia 异值冲突 1，合并后 dia>=drill 不
+    # 再计不可能。
+    _f, board, _s = check(
+        '(net_class "A" "d" (via_dia 0.3) '
+        '(add_net "USB_P")) '
+        '(net_class "B" "d" (via_drill 0.5) '
+        '(add_net "USB_P")) '
+        '(net_class "C" "d" (via_dia 0.6) '
+        '(add_net "USB_P")) ' + zones)
+    assert board.netclass_unknown_count == 1
+    assert board.netclass_unknown_by_net == {
+        "USB_P": 1}
+    # 拆对可行 + 第三类大 drill 恶化：drill
+    # 冲突 1 + 合并不可能 1。
+    _f, board, _s = check(
+        '(net_class "A" "d" (via_dia 0.6) '
+        '(add_net "USB_P")) '
+        '(net_class "B" "d" (via_drill 0.5) '
+        '(add_net "USB_P")) '
+        '(net_class "C" "d" (via_drill 0.7) '
+        '(add_net "USB_P")) ' + zones)
+    assert board.netclass_unknown_count == 2
+    # 类内不可能 + 第三类救援：类内计 1 +
+    # dia 冲突 1，跨类复核不重复计不可能。
+    _f, board, _s = check(
+        '(net_class "A" "d" (via_dia 0.3) '
+        '(via_drill 0.5) (add_net "USB_P")) '
+        '(net_class "B" "d" (via_dia 0.6) '
+        '(add_net "USB_P")) ' + zones)
+    assert board.netclass_unknown_count == 2
+    # 同网多类分绑 via 与其它规则无冲突；
+    # 单侧 via 规则只绑本网不猜对侧；同值
+    # 拆对 dia 不计冲突。
+    _f, board, _s = check(
+        '(net_class "A" "d" (via_dia 0.6) '
+        '(clearance 0.2) (add_net "USB_P")) '
+        '(net_class "B" "d" (via_drill 0.5) '
+        '(track_width 0.3) (add_net "USB_P")) '
+        + zones)
+    assert board.netclass_unknown_count == 0
+    _f, board, _s = check(
+        '(net_class "A" "d" (via_dia 0.6) '
+        '(add_net "USB_P")) ' + zones)
+    assert board.net_via_drills == {}
+    assert board.netclass_unknown_count == 0
+    _f, board, _s = check(
+        '(net_class "A" "d" (via_dia 0.6) '
+        '(add_net "USB_P")) '
+        '(net_class "B" "d" (via_dia 0.6) '
+        '(via_drill 0.5) (add_net "USB_P")) '
+        + zones)
+    assert board.netclass_unknown_count == 0
+    # VD 交叉残留：precise 精确归因与
+    # class_unknown 摊派叠加口径——同类既
+    # 有未知子节点（摊派本类全部 add_net）
+    # 又有跨类异值冲突（precise 只归冲突
+    # 网）时，冲突网 by_net 为两者叠加、
+    # 无冲突网只得摊派，板级计数为两者之
+    # 和不重复计，detail 同叠加值。
+    findings, board, scan = check(
+        '(net_class "A" "d" (clearance 0.2) '
+        '(bogus_rule 1) (add_net "USB_P") '
+        '(add_net "GND")) '
+        '(net_class "B" "d" (clearance 0.5) '
+        '(add_net "USB_P")) ' + zones)
+    assert board.netclass_unknown_count == 2
+    assert board.netclass_unknown_by_net == {
+        "USB_P": 2, "GND": 1}
+    assert scan["netclass_unknown_count"] == 2
+    assert findings[0].detail[
+        "zone_netclass_unknown_count_a"] == 2
+
+
+def test_vf_zone_priority_netclass_duplicate_extra_token():
+    # Round VF：zone priority 降级与 netclass
+    # 同类重复声明首胜/额外 token 未知逐区
+    # 披露。合成证明：重复声明首合法胜、首
+    # 畸形后续合法补位，pin 锁定。真洞三处：
+    # 首合法后重复声明的畸形值/额外 token
+    # 此前不再计数且额外 token 无论几个只
+    # 计 1（add_net 同）；类名/描述后裸标量
+    # 子项整项静默（裸规则名整条消失零信
+    # 号）；同名 net_class 重复声明同值零信
+    # 号。现全声明逐项校验计数、额外 token
+    # 逐个计、标量逐个计、重名类逐个计，
+    # 绑定口径不变，detail/scan 同账。
+    head = ('(kicad_pcb (version 20240108) '
+            '(layers (0 "F.Cu" signal) '
+            '(31 "B.Cu" signal)) '
+            '(net 0 "") (net 1 "GND") (net 2 "VCC") '
+            '(net 3 "USB_P") (net 4 "USB_N") ')
+
+    def check(text):
+        from geotruth import cli
+        handle = _tracked_named_temporary_file(
+            "w", suffix=".kicad_pcb", delete=False)
+        handle.write(head + text)
+        handle.close()
+        try:
+            board = kicad.parse_kicad_pcb(handle.name)
+            scan = cli.scan(handle.name)
+        finally:
+            _cleanup_temp_file(handle.name)
+        return kicad.check_board(board), board, scan
+
+    def poly(x0, x1):
+        return (f'(polygon (pts (xy {x0} 0) '
+                f'(xy {x1} 0) (xy {x1} 10) '
+                f'(xy {x0} 10)))')
+
+    zones = ('(zone (net 3) (net_name "USB_P") '
+             '(layer "F.Cu") (priority 2) (fill yes) '
+             + poly(0, 10) + ') '
+             '(zone (net 2) (net_name "VCC") '
+             '(layer "F.Cu") (priority 1) (fill yes) '
+             + poly(5, 15) + '))')
+    mil = kicad.MIL_PER_MM
+    # 重复首胜异值计 1 取首值；首畸形补位
+    # 计 2（重复+畸形）取合法值。
+    findings, board, scan = check(
+        '(net_class "A" "d" (clearance 0.2) '
+        '(clearance 0.5) (add_net "USB_P")) ' + zones)
+    assert abs(board.net_clearances["USB_P"]
+               - 0.2 * mil) < 1e-9
+    assert board.netclass_unknown_count == 1
+    assert findings[0].detail[
+        "zone_netclass_unknown_count_a"] == 1
+    assert scan["netclass_unknown_count"] == 1
+    _f, board, _s = check(
+        '(net_class "A" "d" (clearance bogus) '
+        '(clearance 0.5) (add_net "USB_P")) ' + zones)
+    assert abs(board.net_clearances["USB_P"]
+               - 0.5 * mil) < 1e-9
+    assert board.netclass_unknown_count == 2
+    # 首合法后重复畸形/额外 token 逐项计：
+    # 重复 1 + 畸形 1 = 2；额外 token 两个
+    # 计 2；重复声明带额外 token 计 2。
+    _f, board, _s = check(
+        '(net_class "A" "d" (clearance 0.2) '
+        '(clearance bogus) (add_net "USB_P")) '
+        + zones)
+    assert board.netclass_unknown_count == 2
+    assert board.netclass_unknown_by_net == {
+        "USB_P": 2}
+    _f, board, _s = check(
+        '(net_class "A" "d" '
+        '(clearance 0.2 extra1 extra2) '
+        '(add_net "USB_P")) ' + zones)
+    assert board.netclass_unknown_count == 2
+    _f, board, _s = check(
+        '(net_class "A" "d" (clearance 0.2) '
+        '(clearance 0.5 extra) (add_net "USB_P")) '
+        + zones)
+    assert board.netclass_unknown_count == 2
+    assert abs(board.net_clearances["USB_P"]
+               - 0.2 * mil) < 1e-9
+    # add_net 额外 token 逐个计。
+    _f, board, _s = check(
+        '(net_class "A" "d" (clearance 0.2) '
+        '(add_net "USB_P" x y)) ' + zones)
+    assert board.netclass_unknown_count == 2
+    # 裸标量子项逐个计：未知词、裸规则名、
+    # 多余描述串均计 1，绑定不变/不猜。
+    _f, board, _s = check(
+        '(net_class "A" "d" bogus (clearance 0.2) '
+        '(add_net "USB_P")) ' + zones)
+    assert board.netclass_unknown_count == 1
+    assert abs(board.net_clearances["USB_P"]
+               - 0.2 * mil) < 1e-9
+    _f, board, _s = check(
+        '(net_class "A" "d" clearance '
+        '(add_net "USB_P")) ' + zones)
+    assert board.netclass_unknown_count == 1
+    assert board.net_clearances == {}
+    _f, board, _s = check(
+        '(net_class "A" "d" "extra" (clearance 0.2) '
+        '(add_net "USB_P")) ' + zones)
+    assert board.netclass_unknown_count == 1
+    # 同名类重复：同值计 1（重名本身），异
+    # 值计 2（重名+跨类冲突）取最大。
+    _f, board, _s = check(
+        '(net_class "A" "d" (clearance 0.2) '
+        '(add_net "USB_P")) '
+        '(net_class "A" "d" (clearance 0.2) '
+        '(add_net "USB_P")) ' + zones)
+    assert board.netclass_unknown_count == 1
+    findings, board, scan = check(
+        '(net_class "A" "d" (clearance 0.2) '
+        '(add_net "USB_P")) '
+        '(net_class "A" "d" (clearance 0.5) '
+        '(add_net "USB_P")) ' + zones)
+    assert board.netclass_unknown_count == 2
+    assert abs(board.net_clearances["USB_P"]
+               - 0.5 * mil) < 1e-9
+    assert findings[0].detail[
+        "zone_netclass_unknown_count_a"] == 2
+    assert scan["netclass_unknown_count"] == 2
+    # 无 add_net 重复声明仍板级计数、detail
+    # 不虚构逐区归因。
+    findings, board, scan = check(
+        '(net_class "A" "d" (clearance 0.2) '
+        '(clearance 0.5)) ' + zones)
+    assert board.netclass_unknown_count == 1
+    assert board.netclass_unknown_by_net == {}
+    assert scan["netclass_unknown_count"] == 1
+
+
+def test_vg_zone_priority_netclass_name_description_malformed():
+    # Round VG：zone priority 降级与 netclass
+    # 类名/描述畸形形态未知逐区披露。合成证
+    # 明：合法名/描述（含空描述、数字串名）
+    # 不计数、大小写异名不算重复 pin 锁定。
+    # 真洞：(net_class) 无名整段静默跳过；
+    # 类名槽为规则子节点、空/全空格类名、
+    # 描述槽缺失或为规则子节点时规则照常绑
+    # 定且 unknown 零信号，priority detail
+    # 无从归因。现逐项计 unknown 入本类归
+    # 因（未知子节点槽不重复计），绑定不变，
+    # detail/scan 同账；无 add_net 只板级计。
+    head = ('(kicad_pcb (version 20240108) '
+            '(layers (0 "F.Cu" signal) '
+            '(31 "B.Cu" signal)) '
+            '(net 0 "") (net 1 "GND") (net 2 "VCC") '
+            '(net 3 "USB_P") (net 4 "USB_N") ')
+
+    def check(text):
+        from geotruth import cli
+        handle = _tracked_named_temporary_file(
+            "w", suffix=".kicad_pcb", delete=False)
+        handle.write(head + text)
+        handle.close()
+        try:
+            board = kicad.parse_kicad_pcb(handle.name)
+            scan = cli.scan(handle.name)
+        finally:
+            _cleanup_temp_file(handle.name)
+        return kicad.check_board(board), board, scan
+
+    def poly(x0, x1):
+        return (f'(polygon (pts (xy {x0} 0) '
+                f'(xy {x1} 0) (xy {x1} 10) '
+                f'(xy {x0} 10)))')
+
+    zones = ('(zone (net 3) (net_name "USB_P") '
+             '(layer "F.Cu") (priority 2) (fill yes) '
+             + poly(0, 10) + ') '
+             '(zone (net 2) (net_name "VCC") '
+             '(layer "F.Cu") (priority 1) (fill yes) '
+             + poly(5, 15) + '))')
+    mil = kicad.MIL_PER_MM
+    # 合法形态零计数：空描述、数字串类名、
+    # 大小写异名两类。
+    _f, board, _s = check(
+        '(net_class "C" "" (clearance 0.2) '
+        '(add_net "USB_P")) ' + zones)
+    assert board.netclass_unknown_count == 0
+    _f, board, _s = check(
+        '(net_class "123" "d" (clearance 0.2) '
+        '(add_net "USB_P")) '
+        '(net_class "c" "d" (clearance 0.2) '
+        '(add_net "USB_P")) ' + zones)
+    assert board.netclass_unknown_count == 0
+    # 无名整段板级计 1、不虚构逐区归因。
+    _f, board, scan = check('(net_class) ' + zones)
+    assert board.netclass_unknown_count == 1
+    assert board.netclass_unknown_by_net == {}
+    assert scan["netclass_unknown_count"] == 1
+    # 类名槽为规则子节点+描述槽为 add_net：
+    # 两槽缺失计 2，规则照常绑定，detail
+    # 逐侧披露。
+    findings, board, scan = check(
+        '(net_class (clearance 0.2) '
+        '(add_net "USB_P")) ' + zones)
+    assert board.netclass_unknown_count == 2
+    assert abs(board.net_clearances["USB_P"]
+               - 0.2 * mil) < 1e-9
+    assert findings[0].detail[
+        "zone_netclass_unknown_count_a"] == 2
+    assert scan["netclass_unknown_count"] == 2
+    # 空/全空格类名、描述缺失各计 1。
+    for cls in ('(net_class "" "d" (clearance 0.2) '
+                '(add_net "USB_P")) ',
+                '(net_class "  " "d" (clearance 0.2) '
+                '(add_net "USB_P")) ',
+                '(net_class "C" (clearance 0.2) '
+                '(add_net "USB_P")) '):
+        findings, board, _s = check(cls + zones)
+        assert board.netclass_unknown_count == 1, cls
+        assert findings[0].detail[
+            "zone_netclass_unknown_count_a"] == 1
+    # 类名/描述槽未知子节点只计一次不重复。
+    for cls in ('(net_class (name "C") "d" '
+                '(clearance 0.2) (add_net "USB_P")) ',
+                '(net_class "C" (description "d") '
+                '(clearance 0.2) (add_net "USB_P")) '):
+        _f, board, _s = check(cls + zones)
+        assert board.netclass_unknown_count == 1, cls
+    # 重复空类名逐项计：空名两条+重复一条。
+    _f, board, _s = check(
+        '(net_class "" "d" (clearance 0.2) '
+        '(add_net "USB_P")) '
+        '(net_class "" "d" (clearance 0.2) '
+        '(add_net "USB_P")) ' + zones)
+    assert board.netclass_unknown_count == 3
+    # VF 交叉残留：描述位裸标量计数——描述
+    # 槽为已知规则名（裸 clearance 被当描述
+    # 吞掉、规则消失）计 1 且不绑定；描述
+    # 槽普通标量串与合法描述不可区分不计数。
+    _f, board, _s = check(
+        '(net_class "C" clearance '
+        '(add_net "USB_P")) ' + zones)
+    assert board.netclass_unknown_count == 1
+    assert "USB_P" not in board.net_clearances
+    _f, board, _s = check(
+        '(net_class "C" "bogus" (clearance 0.2) '
+        '(add_net "USB_P")) ' + zones)
+    assert board.netclass_unknown_count == 0
+
+
+
+def test_vh_zone_priority_netclass_add_net_name_normalize():
+    # Round VH：zone priority 降级与 netclass
+    # add_net 网名大小写/空白归一未知逐区披
+    # 露。合成证明：精确网名零计数 pin 锁
+    # 定。真洞：add_net " GND " 原样入绑定
+    # 表与归因键，clearance 绑幻影网名不生
+    # 效、unknown 归因 zone detail 查无；
+    # add_net "gnd" 对声明网 "GND" 大小写异
+    # 名同理归因落空。现空白去首尾绑定/归
+    # 因且空白形态计 unknown；大小写异名不
+    # 绑定（KiCad 网名大小写敏感）但 unknown
+    # 归因唯一大小写折叠匹配的声明网，detail
+    # 逐侧披露。
+    head = ('(kicad_pcb (version 20240108) '
+            '(layers (0 "F.Cu" signal) '
+            '(31 "B.Cu" signal)) '
+            '(net 0 "") (net 1 "GND") (net 2 "VCC") ')
+
+    def poly(x0, x1):
+        return (f'(polygon (pts (xy {x0} 0) '
+                f'(xy {x1} 0) (xy {x1} 10) '
+                f'(xy {x0} 10)))')
+
+    zones = ('(zone (net 1) (net_name "GND") '
+             '(layer "F.Cu") (priority 2) (fill yes) '
+             + poly(0, 10) + ') '
+             '(zone (net 2) (net_name "VCC") '
+             '(layer "F.Cu") (priority 1) (fill yes) '
+             + poly(5, 15) + '))')
+    mil = kicad.MIL_PER_MM
+
+    def check(text):
+        from geotruth import cli
+        handle = _tracked_named_temporary_file(
+            "w", suffix=".kicad_pcb", delete=False)
+        handle.write(head + text)
+        handle.close()
+        try:
+            board = kicad.parse_kicad_pcb(handle.name)
+            scan = cli.scan(handle.name)
+        finally:
+            _cleanup_temp_file(handle.name)
+        return kicad.check_board(board), board, scan
+
+    # 精确网名零计数、绑定生效。
+    _f, board, _s = check(
+        '(net_class "C" "d" (clearance 0.5) '
+        '(add_net "GND")) ' + zones)
+    assert board.netclass_unknown_count == 0
+    assert abs(board.net_clearances["GND"]
+               - 0.5 * mil) < 1e-9
+    # 空白形态计 1、去空白绑定、detail 披露。
+    findings, board, scan = check(
+        '(net_class "C" "d" (clearance 0.5) '
+        '(add_net " GND ")) ' + zones)
+    assert board.netclass_unknown_count == 1
+    assert abs(board.net_clearances["GND"]
+               - 0.5 * mil) < 1e-9
+    assert board.netclass_unknown_by_net == {"GND": 1}
+    assert findings[0].detail[
+        "zone_netclass_unknown_count_a"] == 1
+    assert scan["netclass_unknown_count"] == 1
+    # 大小写异名不绑定、unknown 归因声明网。
+    findings, board, _s = check(
+        '(net_class "C" "d" (clearance 0.5) '
+        '(add_net "gnd")) ' + zones)
+    assert board.netclass_unknown_count == 1
+    assert "GND" not in board.net_clearances
+    assert board.netclass_unknown_by_net == {"GND": 1}
+    assert findings[0].detail[
+        "zone_netclass_unknown_count_a"] == 1
+    # 精确+空白重复：空白计 1 + 重复计 1，
+    # 归因同网叠加 2。
+    findings, board, _s = check(
+        '(net_class "C" "d" (clearance 0.5) '
+        '(add_net "GND") (add_net " GND ")) ' + zones)
+    assert board.netclass_unknown_count == 2
+    assert board.netclass_unknown_by_net == {"GND": 2}
+    assert findings[0].detail[
+        "zone_netclass_unknown_count_a"] == 2
+
+
+
+def test_vi_zone_priority_netclass_diff_pair_name_normalize():
+    # Round VI：zone priority 与 netclass
+    # add_net 差分对端大小写/空白归一未知逐区
+    # 披露。合成证明：精确差分对绑
+    # diff_pair_gap、add_net 空白 strip 绑+
+    # 计数、大小写异名不绑逐区归因 pin 锁定。
+    # 真洞：声明侧网表名带空白此前原样入表，
+    # zone/trace 网名带空白、差分对端识别与
+    # 规则绑定静默失败且 unknown=0（VH 只归
+    # 一 add_net 侧）；重复 net id 静默覆盖改
+    # 名、add_net 旧名绑幽灵；重复 net 名静
+    # 默。现声明侧 strip 入表+计数归因、重复
+    # id 首胜计数、重复名计数，大小写仍敏感
+    # 不绑。VH 交叉残留：class_unknown 摊派
+    # 归因目标去重，大小写异名+精确条目同类
+    # 不再双倍摊派同一声明网。
+    def poly(x0, x1):
+        return (f"(polygon (pts (xy {x0} 0) (xy {x1} 0) "
+                f"(xy {x1} 10) (xy {x0} 10)))")
+
+    def run(net_table, add_p, add_n, zone_nets):
+        text = (
+            "(kicad_pcb (version 20240108) "
+            '(layers (0 "F.Cu" signal)) (net 0 "") '
+            + net_table
+            + '(net_class "HS" "d" (diff_pair_gap 0.5) '
+            f'(add_net "{add_p}") (add_net "{add_n}")) '
+            f'(zone (net 1) (net_name "{zone_nets[0]}") '
+            '(layer "F.Cu") (priority 2) (fill yes) '
+            + poly(0, 10)
+            + f') (zone (net 2) (net_name "{zone_nets[1]}") '
+            '(layer "F.Cu") (priority 1) (fill yes) '
+            + poly(5, 15) + "))")
+        handle = _tracked_named_temporary_file(
+            "w", suffix=".kicad_pcb", delete=False)
+        handle.write(text)
+        handle.close()
+        try:
+            board = kicad.parse_kicad_pcb(handle.name)
+            findings = kicad.check_board(board)
+        finally:
+            _cleanup_temp_file(handle.name)
+        shorts = [f for f in findings
+                  if f.kind == "FOREIGN_NET_SHORT"]
+        assert len(shorts) == 1, findings
+        return board, shorts[0]
+
+    exact = '(net 1 "USB_P") (net 2 "USB_N") '
+    # 精确差分对：绑 gap、零未知、逐区披露。
+    board, short = run(exact, "USB_P", "USB_N",
+                       ("USB_P", "USB_N"))
+    assert board.netclass_unknown_count == 0
+    assert short.detail["zone_priority_a"] == 2
+    assert short.detail["zone_priority_b"] == 1
+    assert set(board.net_diff_pair_gaps) == {"USB_P", "USB_N"}
+    # 声明侧空白：strip 入表、计数归因、绑 gap。
+    board, short = run(
+        '(net 1 " USB_P ") (net 2 " USB_N ") ',
+        "USB_P", "USB_N", ("USB_P", "USB_N"))
+    assert board.netclass_unknown_count == 2
+    assert board.netclass_unknown_by_net == {
+        "USB_P": 1, "USB_N": 1}
+    assert set(board.net_diff_pair_gaps) == {"USB_P", "USB_N"}
+    assert short.detail[
+        "zone_netclass_unknown_count_a"] == 1
+    assert short.detail[
+        "zone_netclass_unknown_count_b"] == 1
+    # 重复 net id 首胜计数，zone 网名不变。
+    board, short = run(
+        '(net 1 "USB_P") (net 1 "OTHER") '
+        '(net 2 "USB_N") ',
+        "USB_P", "USB_N", ("USB_P", "USB_N"))
+    assert board.netclass_unknown_count == 1
+    assert board.netclass_unknown_by_net == {"USB_P": 1}
+    assert board.zones[0].net == "USB_P"
+    # 重复 net 名不同 id 计数。
+    board, _short = run(
+        '(net 1 "USB_P") (net 2 "USB_N") '
+        '(net 3 "USB_P") ',
+        "USB_P", "USB_N", ("USB_P", "USB_N"))
+    assert board.netclass_unknown_count == 1
+    assert board.netclass_unknown_by_net == {"USB_P": 1}
+    # 大小写异名不绑、逐区归因（大小写敏感）。
+    board, short = run(exact, "usb_p", "usb_n",
+                       ("USB_P", "USB_N"))
+    assert board.netclass_unknown_count == 4
+    assert board.net_diff_pair_gaps == {}
+    assert short.detail[
+        "zone_netclass_unknown_count_a"] == 4
+    assert short.detail[
+        "zone_netclass_unknown_count_b"] == 4
+    # VH 残留：class_unknown 摊派去重。
+    text = (
+        "(kicad_pcb (version 20240108) "
+        '(layers (0 "F.Cu" signal)) (net 0 "") '
+        '(net 1 "GND") (net 2 "VCC") '
+        '(net_class "C" "d" (clearance bogus) '
+        '(add_net "gnd") (add_net "GND")) '
+        '(zone (net 1) (net_name "GND") '
+        '(layer "F.Cu") (priority 2) (fill yes) '
+        + poly(0, 10)
+        + ') (zone (net 2) (net_name "VCC") '
+        '(layer "F.Cu") (priority 1) (fill yes) '
+        + poly(5, 15) + "))")
+    handle = _tracked_named_temporary_file(
+        "w", suffix=".kicad_pcb", delete=False)
+    handle.write(text)
+    handle.close()
+    try:
+        board = kicad.parse_kicad_pcb(handle.name)
+    finally:
+        _cleanup_temp_file(handle.name)
+    assert board.netclass_unknown_count == 2
+    assert board.netclass_unknown_by_net == {"GND": 2}
+
+
+def test_vj_zone_priority_netclass_inline_blank_net_name():
+    # Round VJ：zone priority 与 netclass
+    # diff_pair_width/track_width 声明侧空白
+    # 网名逐区披露。合成证明改前：声明侧网表
+    # 名（VI）与 add_net 名（VH）已去空白绑
+    # 定，唯 (net id " GND ") 内联名与 zone
+    # (net_name " GND ") 原样入网名，宽度规
+    # 则表按去空白名键控全落空静默失效、
+    # priority detail 逐区 netclass unknown
+    # 归因查无、zone 冲突比较误计。现内联名
+    # 同口径去首尾绑定，空白形态逐处计
+    # netclass unknown 归因声明网，冲突比较
+    # strip 感知。VI 交叉残留：重复
+    # (net 0 "") 豁免重复计数；net 预扫与主
+    # 表首胜统一（首声明空/畸形后声明合法名
+    # 不入声明集，add_net 绑幽灵网计数归因，
+    # 声明集为空不短路在表检查）。
+    head = ('(kicad_pcb (version 20240108) '
+            '(layers (0 "F.Cu" signal) (2 "B.Cu" signal)) '
+            '(net 0 "") (net 1 "GND") (net 2 "VCC") '
+            '(net 3 "USB_P") (net 4 "USB_N") ')
+
+    def board_findings(text):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "b.kicad_pcb"
+            path.write_text(text, encoding="utf-8")
+            board = kicad.parse_kicad_pcb(path)
+            return board, kicad.check_board(board)
+
+    dp = ('(net_class "DP" "dp" (track_width 0.1) '
+          '(diff_pair_width 0.2) (add_net "USB_P") '
+          '(add_net "USB_N")) ')
+    seg = ('(segment (start 0 5) (end 10 5) '
+           '(width 0.15) (layer "F.Cu") (net 3))')
+    board, found = board_findings(
+        head + dp + seg.replace(
+            "(net 3)", '(net 3 " USB_P ")') + ")")
+    assert [f.kind for f in found] == [
+        "TRACK_WIDTH_VIOLATION"], found
+    assert board.netclass_unknown_count == 1
+    assert board.netclass_unknown_by_net == {"USB_P": 1}
+    pwr = ('(net_class "PWR" "p" (track_width 0.25) '
+           '(add_net "GND")) ')
+    seg1 = ('(segment (start 0 5) (end 10 5) '
+            '(width 0.1) (layer "F.Cu") (net 1))')
+    board, found = board_findings(
+        head + pwr + seg1.replace(
+            "(net 1)", '(net 1 " GND ")') + ")")
+    assert [f.kind for f in found] == [
+        "TRACK_WIDTH_VIOLATION"], found
+    assert board.netclass_unknown_by_net == {"GND": 1}
+    # zone 内联空白/net_name 空白：区网名归一，
+    # priority detail 逐区归因在场、冲突不误计。
+    cls = ('(net_class "PWR" "p" (track_width 0.25) '
+           '(add_net " GND ") (bogus_rule 1)) ')
+    zone = ('(zone (net {n}) (net_name "{nn}") '
+            '(layer "F.Cu") (priority {p}) '
+            '(polygon (pts (xy {x} 0) (xy {x2} 0) '
+            '(xy {x2} 10) (xy {x} 10)))) ')
+    z1 = zone.format(n=1, nn="GND", p=1, x=0, x2=10)
+    z2 = zone.format(n=2, nn="VCC", p=2, x=5, x2=15)
+    for z1_variant in (
+            z1.replace("(net 1)", '(net 1 " GND ")'),
+            '(zone (net_name " GND ") (layer "F.Cu") '
+            '(priority 1) (polygon (pts (xy 0 0) '
+            '(xy 10 0) (xy 10 10) (xy 0 10)))) '):
+        board, found = board_findings(
+            head + cls + z1_variant + z2 + ")")
+        assert board.zones[0].net == "GND"
+        assert board.zone_unknown_net_layer_count == 0
+        assert found[0].detail[
+            "zone_netclass_unknown_count_a"] == 3, found
+    # VI 残留：重复 (net 0 "") 豁免，带名冲突照计。
+    board, _found = board_findings(
+        '(kicad_pcb (version 1) '
+        '(layers (0 "F.Cu" signal)) '
+        '(net 0 "") (net 0 "") (net 1 "GND"))')
+    assert board.netclass_unknown_count == 0
+    board, _found = board_findings(
+        '(kicad_pcb (version 1) '
+        '(layers (0 "F.Cu" signal)) '
+        '(net 0 "") (net 0 "GND") (net 1 "VCC"))')
+    assert board.netclass_unknown_count == 1
+    # VI 残留：预扫首胜统一，幽灵绑定计数归因；
+    # 合法声明在场时 add_net 照常绑定不误计。
+    for nets in ('(net 0 "") (net 1 "") (net 1 "GND")',
+                 '(net 0 "") (net 1 (foo)) (net 1 "GND")'):
+        board, _found = board_findings(
+            '(kicad_pcb (version 1) '
+            '(layers (0 "F.Cu" signal)) ' + nets
+            + '(net_class "PWR" "p" (track_width 0.25) '
+              '(add_net "GND"))'
+            + '(segment (start 0 5) (end 10 5) '
+              '(width 0.1) (layer "F.Cu") (net 1)))')
+        assert board.netclass_unknown_count == 3, nets
+        assert board.netclass_unknown_by_net == {
+            "GND": 1}, nets
+    board, found = board_findings(
+        '(kicad_pcb (version 1) '
+        '(layers (0 "F.Cu" signal)) '
+        '(net 0 "") (net 2 "GND") (net 1 "") '
+        '(net 1 "GND")'
+        '(net_class "PWR" "p" (track_width 0.25) '
+        '(add_net "GND"))'
+        '(segment (start 0 5) (end 10 5) '
+        '(width 0.1) (layer "F.Cu") (net 2)))')
+    assert board.netclass_unknown_count == 2
+    assert [f.kind for f in found] == [
+        "TRACK_WIDTH_VIOLATION"], found
+
+
+def test_vk_zone_priority_netclass_clearance_via_inline_blank():
+    # Round VK：zone priority 与 netclass
+    # clearance/via 声明侧内联空白网名逐区披露。
+    # 合成证明改前：(net 1 " ") 空白-only 内联名
+    # 使 via 整条静默丢弃、zone 网名成 None，
+    # (net 1 (GND)) 非标量名成幻影网名
+    # "['GND']"，(net 1 "GND" extra) 额外 token
+    # 静默——clearance/via 规则按声明名键控全
+    # 落空、unknown 零计数。现回退网表声明名
+    # 绑定（规则照常判定）、逐处计 netclass
+    # unknown 归因声明网，zone net_name 空白-
+    # only/非标量同计，priority detail 逐侧同账。
+    head = ('(kicad_pcb (version 20221018) '
+            '(layers (0 "F.Cu" signal) '
+            '(31 "B.Cu" signal)) '
+            '(net 0 "") (net 1 "GND") (net 2 "VCC") '
+            '(net_class "HV" "" (clearance 0.5) '
+            '(via_dia 0.8) (via_drill 0.4) '
+            '(add_net "GND")) ')
+
+    def board_of(body):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "b.kicad_pcb"
+            path.write_text(head + body + ")",
+                            encoding="utf-8")
+            board = kicad.parse_kicad_pcb(path)
+            return board, kicad.summarize_board(board), \
+                kicad.check_board(board)
+
+    for netnode in ('(net 1 " ")', '(net 1 (GND))',
+                    '(net 1 "GND" extra)',
+                    '(net 1 " GND ")'):
+        board, summary, findings = board_of(
+            f'(via (at 10 10) (size 0.6) (drill 0.3) '
+            f'(layers "F.Cu" "B.Cu") {netnode})')
+        assert board.vias[0].net == "GND", netnode
+        assert summary["netclass_unknown_count"] == 1, \
+            (netnode, summary)
+        assert board.netclass_unknown_by_net == \
+            {"GND": 1}, netnode
+        kinds = [f.kind for f in findings]
+        assert "VIA_DIAMETER_VIOLATION" in kinds, \
+            (netnode, kinds)
+        assert "VIA_DRILL_VIOLATION" in kinds, \
+            (netnode, kinds)
+    # segment 纯空白内联名不静默丢段（VJ 交叉
+    # 残留）：回退声明名、计数披露。
+    board, summary, _findings = board_of(
+        '(segment (start 0 0) (end 10 0) '
+        '(width 0.25) (layer "F.Cu") (net 1 " "))')
+    assert len(board.traces) == 1
+    assert board.traces[0].net == "GND"
+    assert summary["netclass_unknown_count"] == 1
+    # 正常内联名零计数、规则照常。
+    board, summary, _findings = board_of(
+        '(via (at 10 10) (size 0.6) (drill 0.3) '
+        '(layers "F.Cu" "B.Cu") (net 1 "GND"))')
+    assert "netclass_unknown_count" not in summary
+    # zone 内联空白-only/list 名：区网名回退声明
+    # 名，priority 降级 detail 归因同账。
+    zone = ('(zone {netnode} (layer "F.Cu") '
+            '(priority 1) '
+            '(connect_pads (clearance 0.5)) '
+            '(polygon (pts (xy 0 0) (xy 20 0) '
+            '(xy 20 20) (xy 0 20))) '
+            '(filled_polygon (layer "F.Cu") '
+            '(pts (xy 0 0) (xy 20 0) (xy 20 20) '
+            '(xy 0 20)))) '
+            '(segment (start 5 5) (end 15 5) '
+            '(width 0.25) (layer "F.Cu") '
+            '(net 2 "VCC"))')
+    for netnode in ('(net 1 " ")', '(net 1 (GND))',
+                    '(net 1) (net_name " ")',
+                    '(net 1) (net_name (GND))'):
+        board, summary, findings = board_of(
+            zone.format(netnode=netnode))
+        assert board.zones[0].net == "GND", netnode
+        assert summary["netclass_unknown_count"] >= 1, \
+            (netnode, summary)
+        assert board.netclass_unknown_by_net.get(
+            "GND", 0) >= 1, netnode
+
+
+
+def test_vl_zone_priority_netclass_diff_pair_gap_inline_blank():
+    # Round VL：zone priority 与 netclass
+    # diff_pair_gap 声明侧内联空白网名逐区披
+    # 露。合成证明改前：两区分离间距违
+    # diff_pair_gap、或 filled 铜重叠 SHORT
+    # （priority 不裁决）时 detail 无 priority/
+    # diff_pair_gap/netclass unknown 归因，内
+    # 联空白计数只在板级逐区查无。现 zone-zone
+    # 项逐侧补 priority、差分对 gap、unknown
+    # 非零计数，只披露不改判。
+    def poly(x0, x1, filled=True):
+        pts = (f"(pts (xy {x0} 0) (xy {x1} 0) "
+               f"(xy {x1} 10) (xy {x0} 10))")
+        text = f"(polygon {pts})"
+        if filled:
+            text += f' (filled_polygon (layer "F.Cu") {pts})'
+        return text
+
+    def run(z1, z2, x2=10.3):
+        text = (
+            "(kicad_pcb (version 20240108) "
+            '(layers (0 "F.Cu" signal)) (net 0 "") '
+            '(net 1 "USB_P") (net 2 "USB_N") '
+            '(net_class "HS" "d" (diff_pair_gap 0.5) '
+            '(add_net "USB_P") (add_net "USB_N")) '
+            f'(zone {z1} (layer "F.Cu") (priority 2) '
+            f'(fill yes) {poly(0, 10)}) '
+            f'(zone {z2} (layer "F.Cu") (priority 1) '
+            f'(fill yes) {poly(x2, x2 + 10)}))')
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "b.kicad_pcb"
+            path.write_text(text, encoding="utf-8")
+            board = kicad.parse_kicad_pcb(path)
+            return board, kicad.check_board(board)
+
+    # 分离 0.3mm 违 gap 0.5：HARD 不变，detail
+    # 逐侧 priority/gap，内联空白 unknown 归因。
+    for z1 in ('(net 1 "USB_P")', '(net 1 " ")',
+               '(net 1) (net_name " ")'):
+        board, findings = run(z1, '(net 2 "USB_N")')
+        spacing = [f for f in findings
+                   if f.kind == "SPACING_VIOLATION"]
+        assert len(spacing) == 1, (z1, findings)
+        detail = spacing[0].detail
+        assert spacing[0].level == "HARD"
+        assert detail["zone_priority_a"] == 2
+        assert detail["zone_priority_b"] == 1
+        assert abs(detail["diff_pair_gap"]
+                   - 0.5 * kicad.MIL_PER_MM) < 1e-9
+        if "USB_P" in z1:
+            assert "zone_netclass_unknown_count_a" \
+                not in detail
+        else:
+            assert detail[
+                "zone_netclass_unknown_count_a"] == 1
+    # filled 重叠 SHORT：priority 不裁决 HARD
+    # 不变，逐侧归因同账。
+    board, findings = run('(net 1 " ")', '(net 2 " ")',
+                          x2=5)
+    shorts = [f for f in findings
+              if f.kind == "FOREIGN_NET_SHORT"]
+    assert len(shorts) == 1, findings
+    assert shorts[0].level == "HARD"
+    detail = shorts[0].detail
+    assert detail["zone_priority_a"] == 2
+    assert detail["zone_priority_b"] == 1
+    assert detail["zone_netclass_unknown_count_a"] == 1
+    assert detail["zone_netclass_unknown_count_b"] == 1
+    assert abs(detail["diff_pair_gap"]
+               - 0.5 * kicad.MIL_PER_MM) < 1e-9
+
+def test_vl_vk_residual_hide_empty_inline_conflict_pcb_property():
+    # VK 交叉验证窄残留四项（Round VL）：
+    # 1 property (hide yes)/(hide) KiCad 7 合法形态
+    #   此前计 malformed 3；2 空串内联名/zone
+    #   net_name "" 与空格形态同计 unknown（net 0
+    #   空名规范不计）；3 内联名与声明名冲突计数
+    #   披露（绑定不变）；4 PCB property 非标量值
+    #   计冲突不静默跳过。
+    from geotruth import cli as _cli
+    sch = (
+        '(kicad_sch (version 20230121) (lib_symbols '
+        '(symbol "Device:R" (symbol "R_1_1" '
+        '(pin passive line (at 0 0 0) (length 1) '
+        '(name "~") (number "1"))))) '
+        '(symbol (lib_id "Device:R") (at 10 10 0) '
+        '(unit 1) (property "Reference" "R1" (hide yes)) '
+        '(property "Value" "10k" (hide)) '
+        '(property "Footprint" "Lib:R" (id 0) '
+        '(hide yes))))')
+    with tempfile.TemporaryDirectory() as tmp:
+        p = Path(tmp) / "a.kicad_sch"
+        p.write_text(sch)
+        assert "kicad_sch_malformed_properties" not in \
+            _cli.check1(str(p))
+        place = _cli.scan(str(p))["placements"][0]
+        assert place["reference"] == "R1"
+        assert place["value"] == "10k"
+    head = ('(kicad_pcb (version 20240108) '
+            '(layers (0 "F.Cu" signal)) (net 0 "") '
+            '(net 1 "GND") (net 2 "VCC") '
+            '(net_class "C" "d" (clearance 0.5) '
+            '(add_net "GND")) ')
+
+    def board(body):
+        with tempfile.TemporaryDirectory() as tmp:
+            p = Path(tmp) / "b.kicad_pcb"
+            p.write_text(head + body + ")")
+            return kicad.parse_kicad_pcb(p)
+
+    for body, net, by_net in [
+            ('(segment (start 0 0) (end 10 0) '
+             '(width 0.25) (layer "F.Cu") (net 1 ""))',
+             "GND", {"GND": 1}),
+            ('(segment (start 0 0) (end 10 0) '
+             '(width 0.25) (layer "F.Cu") (net 1 " "))',
+             "GND", {"GND": 1}),
+            ('(segment (start 0 0) (end 10 0) '
+             '(width 0.25) (layer "F.Cu") '
+             '(net 1 "VCC"))',
+             "VCC", {"VCC": 1}),
+            ('(via (at 10 10) (size 0.6) (drill 0.3) '
+             '(layers "F.Cu") (net 1 ""))',
+             "GND", {"GND": 1}),
+            ('(zone (net 1) (net_name "") '
+             '(layer "F.Cu") (priority 1) (fill yes) '
+             '(polygon (pts (xy 0 0) (xy 10 0) '
+             '(xy 10 10) (xy 0 10))))',
+             "GND", {"GND": 1}),
+            ('(zone (net 1) (net_name "VCC") '
+             '(layer "F.Cu") (priority 1) (fill yes) '
+             '(polygon (pts (xy 0 0) (xy 10 0) '
+             '(xy 10 10) (xy 0 10))))',
+             "GND", {"GND": 1}),
+            ('(segment (start 0 0) (end 10 0) '
+             '(width 0.25) (layer "F.Cu") (net 0 ""))',
+             None, {})]:
+        b = board(body)
+        nets = ([t.net for t in b.traces]
+                + [v.net for v in b.vias]
+                + [z.net for z in b.zones])
+        assert nets == ([] if net is None else [net]), \
+            (body, nets)
+        assert b.netclass_unknown_by_net == by_net, \
+            (body, b.netclass_unknown_by_net)
+    for props in [
+            '(property "Reference" "R1") '
+            '(property "Value" (bogus 1))',
+            '(property "Reference" "R1") '
+            '(property "Value")',
+            '(property "Reference" "R1") '
+            '(property "Footprint" (bogus))',
+            '(property "Reference" (bogus)) '
+            '(property "Value" "10k")',
+            '(property (bogus) "R1") '
+            '(property "Value" "10k")',
+            '(property "Reference" "R1" extra) '
+            '(property "Value" "10k")']:
+        b = board(
+            '(footprint "Lib:R" (layer "F.Cu") (at 0 0) '
+            + props
+            + ' (pad "1" smd rect (at 0 0) (size 1 1) '
+              '(layers "F.Cu") (net 1 "GND")))')
+        assert b.footprint_property_conflict_count == 1, \
+            (props, b.footprint_property_conflict_count)
+    # 合法附属列表节点与空串未填值不计数
+    b = board(
+        '(footprint "Lib:R" (layer "F.Cu") (at 0 0) '
+        '(property "Reference" "R1" (at 0 0) '
+        '(hide yes)) (property "Value" "") '
+        '(pad "1" smd rect (at 0 0) (size 1 1) '
+        '(layers "F.Cu") (net 1 "GND")))')
+    assert b.footprint_property_conflict_count == 0
+
 if __name__ == "__main__":
     _run_all()
