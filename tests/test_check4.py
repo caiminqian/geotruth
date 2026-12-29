@@ -10610,6 +10610,126 @@ def test_tg_csv_malformed_sweep_and_cli_oserror():
     assert cli.main(["scan", "/nonexistent-tg"]) == 1
     assert cli.main(["check1", "/nonexistent-tg"]) == 1
 
+def test_th_zip_package_layer_mapping_and_tg_residuals():
+    """Round TH：zip 包面/层名映射横扫 + TG 交叉残留四项。"""
+    import io
+    import warnings
+
+    from geotruth.check4 import (
+        _delimited_table, _is_copper_layer_file, _read_gerber_package,
+        _top_gerber_rank)
+
+    def gerber(layer="TopLayer"):
+        return (f"G04 Layer: {layer}*\n%FSLAX45Y45*%\n%MOMM*%\n"
+                "%ADD10C,1.0*%\nD10*\nX100000Y200000D03*\nM02*\n")
+
+    drill = "M48\nMETRIC,TZ\nT1C0.8\n%\nG90\nT1\nX1.0Y2.0\nM30\n"
+
+    def mkzip(path, members):
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as z:
+                for name, data in members:
+                    z.writestr(name, data)
+
+    with tempfile.TemporaryDirectory() as td:
+        root = Path(td)
+        # 损坏 zip 不陪葬散装 Gerber；无 Gerber 的 zip 不压过散装。
+        d = root / "c1"; d.mkdir()
+        (d / "board.gtl").write_text(gerber())
+        (d / "bad.zip").write_bytes(b"PK\x03\x04garbagegarbage")
+        assert _read_gerber_package(d)["top"] is not None
+        d = root / "c2"; d.mkdir()
+        (d / "board.gtl").write_text(gerber())
+        mkzip(d / "readme.zip", [("readme.txt", "hi")])
+        assert _read_gerber_package(d)["top"] is not None
+        # 重复成员只入账一次并计数；嵌套 zip 计数披露。
+        d = root / "c3"; d.mkdir()
+        inner = io.BytesIO()
+        with zipfile.ZipFile(inner, "w") as z:
+            z.writestr("board.gtl", gerber())
+        mkzip(d / "p.zip", [("board.gtl", gerber()), ("board.gtl", gerber()),
+                            ("drill.drl", drill), ("drill.drl", drill),
+                            ("inner.zip", inner.getvalue())])
+        pkg = _read_gerber_package(d)
+        assert len(pkg["copper_layers"]) == 1, pkg["copper_layers"]
+        assert pkg["drill_files"] == ["drill.drl"], pkg["drill_files"]
+        assert pkg["package_notes"]["duplicate_zip_member_count"] == 2
+        assert pkg["package_notes"]["nested_zip_member_count"] == 1
+        # CRC 损坏顶层/钻孔成员降级计数，不裸崩。
+        for label, members, flip in (
+                ("top", [("board.gtl", gerber())], b"TopLayer"),
+                ("drill", [("board.gtl", gerber()), ("drill.drl", drill)],
+                 b"METRIC")):
+            d = root / f"crc-{label}"; d.mkdir()
+            path = d / "p.zip"
+            with zipfile.ZipFile(path, "w", zipfile.ZIP_STORED) as z:
+                for name, data in members:
+                    z.writestr(name, data)
+            raw = bytearray(path.read_bytes())
+            raw[raw.find(flip)] ^= 0xFF
+            path.write_bytes(bytes(raw))
+            pkg = _read_gerber_package(d)
+            assert pkg["package_notes"]["unreadable_package_member_count"] == 1
+            if label == "top":
+                assert pkg["top"] is None
+            else:
+                assert pkg["drill_points"] == []
+        # 钻孔扩展名 .nc 与 .txt 内容嗅探；普通 txt 不误认。
+        d = root / "c4"; d.mkdir()
+        mkzip(d / "p.zip", [("board.gtl", gerber()), ("drill.nc", drill),
+                            ("drill.txt", drill), ("readme.txt", "hello\n")])
+        pkg = _read_gerber_package(d)
+        assert pkg["drill_files"] == ["drill.nc", "drill.txt"], pkg["drill_files"]
+        # 非铜皮候选计数（无 Layer 头的 .gbr 此前静默丢弃）。
+        d = root / "c5"; d.mkdir()
+        mkzip(d / "p.zip", [("board.gtl", gerber()),
+                            ("mystery.gbr", gerber(layer=""))])
+        pkg = _read_gerber_package(d)
+        assert pkg["package_notes"]["non_copper_gerber_candidate_count"] == 1
+
+    # 层名映射：basename 判定、扩展名优先、底/内层不冒充顶层。
+    assert _top_gerber_rank("maskless.gtl") == 0
+    assert _top_gerber_rank("silkscreen/board.gtl") == 0
+    assert _top_gerber_rank("top_layer/bottom.gbr") is None
+    assert _top_gerber_rank("TopLayer.gbl") is None
+    assert _top_gerber_rank("inner_top_layer.g2") is None
+    assert _top_gerber_rank("Gerber_TopLayer.GTL") == 0
+    assert _is_copper_layer_file("board.g2", "") is True
+    assert _is_copper_layer_file("board.g2", "TopSilkscreenLayer") is False
+    assert _is_copper_layer_file("board.gbr", "") is False
+
+    # TG 残留：英寸引号/″、千分位二义拒绝、分隔符引号感知回退、
+    # BOM/PnP 重复计数同口径。
+    assert _parse_length_mm('1"') == 25.4
+    assert _parse_length_mm("1\u2033") == 25.4
+    assert _parse_length_mm('"1"') == 1.0
+    assert _parse_length_mm('"1mm"') == 1.0
+    assert _parse_length_mm("1,000") is None
+    assert _parse_length_mm("1,000mm") is None
+    assert _parse_length_mm("12,345") is None
+    assert _parse_length_mm("1,5") == 1.5
+    assert _parse_length_mm("1000,5") == 1000.5
+    with tempfile.TemporaryDirectory() as td:
+        root = Path(td)
+        p = root / "a.csv"
+        p.write_text('"a;b;c",Designator,Quantity\n"x;y;z",R1,1\n',
+                     encoding="utf-8")
+        table = _delimited_table(p)
+        assert table["delimiter"] == "," and "Designator" in table["header"]
+        p.write_text("Designator,Comment;Note;More\nR1,a;b;c\n",
+                     encoding="utf-8")
+        table = _delimited_table(p)
+        assert table["delimiter"] == "," and "Designator" in table["header"]
+        p.write_text("Designator;Quantity\nR1;1\n", encoding="utf-8")
+        assert _delimited_table(p)["delimiter"] == ";"
+        p.write_text("Designator,Mid X,Mid Y\nR1,,2\nR1,1,2\nR1,3,4\n",
+                     encoding="utf-8")
+        info = parse_pick_and_place(p)
+        assert info["duplicate_designator_count"] == 2, info
+        assert info["positions_mm"] == {"R1": [1.0, 2.0]}, info
+
+
 if __name__ == "__main__":
     _tests = [
         fn for name, fn in sorted(globals().items())
