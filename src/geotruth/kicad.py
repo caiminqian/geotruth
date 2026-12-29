@@ -199,6 +199,12 @@ class Pad:
     # 的焊盘 0.2mm 边距假绿。None 表示未声明/畸形
     # 不猜，口径不变。
     clearance_mm: float | None = None
+    # 封装位号（Round UT）：(fp_text reference "U1")
+    # / (property "Reference" "U1") 此前整段忽略，
+    # cli scan/check4 对 .kicad_pcb 无位号可对账
+    # （源器件静默为零、BOM/PnP 全报 EXTRA）。
+    # 现首个非空字符串入表，缺失为 None 不猜。
+    reference: str | None = None
 
     @property
     def number(self) -> str:
@@ -348,11 +354,30 @@ class Zone:
     uuid: str | None = None
 
 
+@dataclass(frozen=True)
+class FootprintPlacement:
+    """``(footprint ...)`` 放置记录（Round UT，mm）。
+
+    无焊盘封装此前无任何记录，cli scan 放置表与
+    check4 源器件对 .kicad_pcb 静默为零。现逐
+    footprint 记录位号/封装名/原点/角度/镜像，
+    位号缺失为 None 不猜。
+    """
+
+    reference: str | None
+    name: str
+    at: Point
+    angle: float = 0.0
+    mirrored: bool = False
+    layer: str = ""
+
+
 @dataclass
 class KicadBoard:
     """一块 PCB 的直解结果（source units: mm）。"""
 
     pads: tuple[Pad, ...] = ()
+    footprints: tuple[FootprintPlacement, ...] = ()
     traces: tuple[Trace, ...] = ()
     vias: tuple[Via, ...] = ()
     zones: tuple[Zone, ...] = ()
@@ -757,6 +782,17 @@ class KicadBoard:
                             add_polygon(pad, line_rectangle(
                                 pts[0], pts[1], item.width_mm),
                                 primitive, layer_ids)
+                            # 圆端帽（Round UT）：矩形为
+                            # 平头帽，KiCad 描边端点为
+                            # 半宽圆盘——舌尖指向环形
+                            # 圆时 gap 偏大至半宽量级、
+                            # 阈值附近可假绿。两端补圆
+                            # 盘（精确圆元素，无采样）。
+                            for cap in pts:
+                                add_circle(
+                                    pad, cap,
+                                    item.width_mm / 2.0,
+                                    primitive, layer_ids)
                         elif item.kind == "gr_rect" and len(pts) == 2:
                             grow = item.width_mm / 2.0
                             x1, x2 = sorted((pts[0][0], pts[1][0]))
@@ -779,6 +815,16 @@ class KicadBoard:
                                     add_polygon(pad, line_rectangle(
                                         start, pts[(i + 1) % len(pts)],
                                         item.width_mm), primitive, layer_ids)
+                                    # 圆拐角（Round UT）：边矩
+                                    # 形平头拼接在凸顶点外侧
+                                    # 留缺口，描边圆 join 为
+                                    # 半宽圆盘——舌尖顶点 gap
+                                    # 偏大可假绿。逐顶点补圆
+                                    # 盘，同 gr_line 端帽口径。
+                                    add_circle(
+                                        pad, start,
+                                        item.width_mm / 2.0,
+                                        primitive, layer_ids)
                         elif item.kind == "gr_arc" and len(pts) == 3 \
                                 and item.width_mm > 0:
                             start, mid, end = pts
@@ -1616,6 +1662,7 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
                            if layer.is_copper)
 
     pads: list[Pad] = []
+    footprints: list[FootprintPlacement] = []
     traces: list[Trace] = []
     vias: list[Via] = []
     zones: list[Zone] = []
@@ -1988,12 +2035,15 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
                         0, len(meta) - 2)
                     if isinstance(meta[1], list):
                         zone_unknown_meta_count += 1
-                    elif meta_name in ("name", "uuid") \
+                    elif meta_name == "uuid" \
                             and not str(meta[1]):
-                        # 空 name 与空 uuid 同口径计畸形
-                        # 不入表（Round US，UR 交叉残
-                        # 留）：此前 (name "") 入表披露
-                        # 空标识，与 uuid 空计数分裂。
+                        # 空 uuid 计畸形不入表；空 name
+                        # 为合法空值不计畸形、入表披露
+                        # ""（Round UT，US 交叉残留：
+                        # US 曾把空 name 与空 uuid 同
+                        # 口径计畸形，name 是人读标识
+                        # 可为空、uuid 是追踪键不可空，
+                        # 两者语义不同）。
                         zone_unknown_meta_count += 1
                     elif meta_name == "min_thickness" and \
                             _size_mm(meta[1]) is None:
@@ -2586,6 +2636,32 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
             footprint_mirrored = bool(
                 layer_child and len(layer_child) > 1
                 and str(layer_child[1]) == "B.Cu")
+            # 位号（Round UT）：fp_text reference 与
+            # property "Reference" 两形态首个非空
+            # 字符串胜，缺失/畸形为 None 不猜。
+            reference = None
+            for item in child[1:]:
+                if not isinstance(item, list) or len(item) < 3:
+                    continue
+                if (str(item[0]) == "fp_text"
+                        and str(item[1]) == "reference"
+                        and isinstance(item[2], str)
+                        and item[2].strip()):
+                    reference = item[2].strip()
+                    break
+                if (str(item[0]) == "property"
+                        and str(item[1]) == "Reference"
+                        and isinstance(item[2], str)
+                        and item[2].strip()):
+                    reference = item[2].strip()
+                    break
+            footprints.append(FootprintPlacement(
+                reference=reference, name=fprint_name,
+                at=origin, angle=angle,
+                mirrored=footprint_mirrored,
+                layer=(str(layer_child[1])
+                       if layer_child is not None
+                       and len(layer_child) > 1 else "")))
             for pad_child in _children(child, "pad"):
                 if len(pad_child) < 4:
                     continue
@@ -2776,10 +2852,12 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
                     custom_primitives=tuple(custom_primitives),
                     padstack_layers=tuple(padstack_layers),
                     clearance_mm=pad_clearance,
+                    reference=reference,
                 ))
 
     return KicadBoard(
         pads=tuple(pads),
+        footprints=tuple(footprints),
         traces=tuple(traces),
         vias=tuple(vias),
         zones=tuple(zones),
@@ -3241,6 +3319,21 @@ def check_board(
             if zone.layer_names:
                 detail[f"zone_layers_{side}"] = list(
                     zone.layer_names)
+            # outline/filled 层声明逐侧披露（Round
+            # UT）：US 披露声明层集，但 filled 实际
+            # 落在哪几层、outline 是否在场无从归
+            # 因——filled 层与声明层集不一致（改层
+            # 未重填）时裁决对象是陈旧铜还是意图
+            # 外框不可见。现披露 filled 层名集（声
+            # 明序去重）与 outline 在场性；无 filled
+            # 不虚构键，只披露不改判。
+            filled_layers = list(dict.fromkeys(
+                name for name, _ring in zone.filled))
+            if filled_layers:
+                detail[f"zone_filled_layers_{side}"] = \
+                    filled_layers
+            if len(zone.outline) >= 3:
+                detail[f"zone_outline_present_{side}"] = True
         if finding.kind == "SPACING_VIOLATION" and \
                 "fill 按优先级裁决" not in finding.message:
             finding.message += (
@@ -3507,6 +3600,31 @@ def check_board(
     return findings
 
 
+# zone 披露计数键显式枚举（Round UT，US 交叉
+# 残留）：cli/report 合并 summarize_board 此前
+# 以排除 pads/traces 等基础键的方式取剩余键，
+# summary 新增基础键时会静默漏入结果。现三处
+# 合并统一按本枚举取键，新增披露计数须先入列。
+ZONE_DISCLOSURE_KEYS = (
+    "stale_zone_fill_count",
+    "zone_fill_area_mismatch_count",
+    "zone_fill_island_overlap_count",
+    "zone_fill_self_intersecting_count",
+    "malformed_zone_priority_count",
+    "zone_rule_conflict_count",
+    "padstack_unrecognized_layer_count",
+    "keepout_unknown_restriction_count",
+    "zone_unknown_layer_count",
+    "zone_unknown_fill_count",
+    "zone_unknown_connect_pads_count",
+    "zone_unknown_hatch_count",
+    "zone_unknown_polygon_count",
+    "zone_unknown_net_layer_count",
+    "zone_unknown_meta_count",
+    "zone_unknown_attr_count",
+)
+
+
 def summarize_board(board: KicadBoard) -> dict[str, int]:
     """语料盘点：焊盘、走线、过孔、网络数。
 
@@ -3524,23 +3642,7 @@ def summarize_board(board: KicadBoard) -> dict[str, int]:
         "nets": len(board.nets),
         "copper_layers": len(board.copper_layer_ids),
     }
-    for key in (
-            "stale_zone_fill_count",
-            "zone_fill_area_mismatch_count",
-            "zone_fill_island_overlap_count",
-            "zone_fill_self_intersecting_count",
-            "malformed_zone_priority_count",
-            "zone_rule_conflict_count",
-            "padstack_unrecognized_layer_count",
-            "keepout_unknown_restriction_count",
-            "zone_unknown_layer_count",
-            "zone_unknown_fill_count",
-            "zone_unknown_connect_pads_count",
-            "zone_unknown_hatch_count",
-            "zone_unknown_polygon_count",
-            "zone_unknown_net_layer_count",
-            "zone_unknown_meta_count",
-            "zone_unknown_attr_count"):
+    for key in ZONE_DISCLOSURE_KEYS:
         value = getattr(board, key, 0)
         if value:
             summary[key] = value
