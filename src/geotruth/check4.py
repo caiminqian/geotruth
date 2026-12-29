@@ -3002,6 +3002,12 @@ def parse_gerber(text: str, path: str,
                 via_points.extend(current_points)
                 via_point_region_ids.extend(
                     current_point_region_ids)
+                # 两序列恒等长断言（Round UA，TZ 交
+                # 叉残留）：同步靠成对 extend/删除维
+                # 持，失同步时后续 SR 切片静默错位，
+                # 断言使回归当场暴露不假绿。
+                assert len(via_points) == len(
+                    via_point_region_ids)
         crossing_stroke_pending = False
         substroke_start = 0
         crossing_substroke_ranges = []
@@ -3300,7 +3306,10 @@ def parse_gerber(text: str, path: str,
                     aperture_block_contexts.pop(code, None)
                     aperture_block_macro_definitions.pop(code, None)
                     aperture_macro_bodies.pop(code, None)
-                    aperture_bounds_cache.pop(code, None)
+                    # bounds 缓存全清（Round UA）：模板可
+                    # 被其它 %AB 模板引用，引用方缓存只
+                    # 按自身编号失效会沿用旧几何。
+                    aperture_bounds_cache.clear()
                 except ValueError:
                     # 超长编号同 ADD 口径：跳过入表，深度不变
                     # （Round TQ，TO 交叉残留：此前注释称
@@ -3359,6 +3368,11 @@ def parse_gerber(text: str, path: str,
                 am_capture[1].append(line[:end])
                 macro_definitions[am_capture[0]] = "*".join(
                     am_capture[1])
+                # 宏定义注册失效 bounds 缓存（Round
+                # UA）：引用未定义宏的 %ADD 先 flash
+                # 缓存降级 None，其后 %AM 定义该宏再
+                # flash 此前仍沿用降级。
+                aperture_bounds_cache.clear()
             am_capture = None
             if line[end] == "%":
                 # 纯 "0" 段救援点（Round TB）：宏未闭合
@@ -3780,6 +3794,9 @@ def parse_gerber(text: str, path: str,
                 if am_match:
                     macro_definitions[
                         am_match.group(1).strip()] = am_match.group(2)
+                    # 同上（Round UA）：单行 %AM 注册同
+                    # 失效 bounds 缓存。
+                    aperture_bounds_cache.clear()
             if line.startswith("%FS") and line.endswith("*%"):
                 info = line[3:-2]
                 match = re.match(r"(?:[A-Z]{2})?X(\d)(\d)Y(\d)(\d)$", info)
@@ -3942,6 +3959,8 @@ def parse_gerber(text: str, path: str,
                         # via_points 计、region id 切片
                         # 错位截断，块内 via 点整段不展
                         # 开。现基点带 region id 成对展开。
+                        assert len(via_points) == len(
+                            via_point_region_ids)
                         base_via_points = [
                             (point, region_id)
                             for index, (point, region_id) in
@@ -4476,11 +4495,16 @@ def parse_gerber(text: str, path: str,
                             aperture_macro_bodies.pop(code, None)
                         # %ADD 重定义清除 %AB 模板与 bounds
                         # 缓存（Round TO），不留陈旧几何。
+                        # 缓存全清（Round UA）：%AB 模板引
+                        # 用父层光圈时引用方 bounds 随被
+                        # 引用定义变化，此前只失效自身编
+                        # 号——flash 模板、重定义被引用光
+                        # 圈、再 flash 仍按旧尺寸判 bbox。
                         aperture_block_bodies.pop(code, None)
                         aperture_block_contexts.pop(code, None)
                         aperture_block_macro_definitions.pop(
                             code, None)
-                        aperture_bounds_cache.pop(code, None)
+                        aperture_bounds_cache.clear()
                         raw_params = m.group(3) or ""
                         # 只剥尾部空段（Round TR，TQ 交叉
                         # 残留）：尾部 X 不计参数，中间空
@@ -4808,8 +4832,14 @@ def parse_gerber(text: str, path: str,
                     (point, current_aperture, polarity_clear))
                 if not polarity_clear and current_aperture is not None:
                     aperture = apertures.get(current_aperture, {})
+                    # 宏后定义同入展开门（Round UA）：
+                    # %ADD 引用未定义宏无快照、其后
+                    # %AM 定义时展开函数本可回退宏表，
+                    # 此前门只认快照整段跳过 bbox。
                     if aperture.get("shape") in ("AB", "O", "P") or \
-                            current_aperture in aperture_macro_bodies:
+                            current_aperture in aperture_macro_bodies \
+                            or aperture.get("shape") \
+                            in macro_definitions:
                         if current_aperture not in \
                                 aperture_bounds_cache:
                             aperture_bounds_cache[
