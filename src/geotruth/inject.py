@@ -1059,12 +1059,37 @@ def inject_all(fixtures: FixtureSet, workspace: Path,
     所有产物只落到 ``workspace``；fixture 本身从不被修改。
     """
 
+    # 参数前置校验（Round TL）：此前 seed 畸形（str/None）在
+    # 全部产物写完后才 TypeError 崩溃、留半成品 workspace 无
+    # manifest，bool/float seed 静默接受进 manifest；workspace
+    # 与 fixture 重叠时 production 自复制递归嵌套至
+    # ENAMETOOLONG、产物污染 fixture 树；重复注入同 workspace
+    # 在 copytree 处 FileExistsError 崩溃且陈旧 manifest 仍
+    # 声称旧 seed。现全部写盘前拒绝。
+    if isinstance(seed, bool) or not isinstance(seed, int):
+        raise ValueError(f"seed 须为 int，实际 {seed!r}")
     for path in (fixtures.schematic, fixtures.pcb, fixtures.sixlayer):
         if not path.is_file():
             raise FileNotFoundError(path)
     if not fixtures.production.is_dir():
         raise FileNotFoundError(fixtures.production)
     workspace = Path(workspace)
+    resolved_workspace = workspace.resolve()
+    for fixture_path in (fixtures.schematic, fixtures.pcb,
+                         fixtures.sixlayer, fixtures.production):
+        resolved_fixture = Path(fixture_path).resolve()
+        if (resolved_workspace == resolved_fixture
+                or resolved_workspace in resolved_fixture.parents
+                or resolved_fixture in resolved_workspace.parents):
+            raise ValueError(
+                f"workspace 不得与 fixture 路径重叠: {workspace} vs "
+                f"{fixture_path}")
+    if workspace.is_file():
+        raise ValueError(f"workspace 是文件而非目录: {workspace}")
+    if workspace.is_dir() and any(workspace.iterdir()):
+        raise ValueError(
+            f"workspace 非空，拒绝重复注入（陈旧产物/manifest "
+            f"会与新样本混杂）: {workspace}")
     workspace.mkdir(parents=True, exist_ok=True)
 
     schematic_lines = _read_lines(fixtures.schematic)
