@@ -3711,16 +3711,20 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
                     # 分）。缺槽/列表/多余/重复
                     # 既有口径不变。
                     unknown += 1
-                elif inner_name in (
-                        "prefix", "suffix") and any(
-                        (char.isspace()
-                         and char != " ")
-                        or (not char.isspace()
-                            and unicodedata.category(
-                                char) in (
+                elif inner_name in text_slots and (
+                        (inner_name
+                         == "override_value"
+                         and vals[0]
+                         != vals[0].strip(" "))
+                        or any(
+                            (char.isspace()
+                             and char != " ")
+                            or (not char.isspace()
+                                and unicodedata
+                                .category(char) in (
                                     "Cc", "Cf",
                                     "Co", "Cn"))
-                        for char in vals[0]):
+                            for char in vals[0])):
                     # format prefix/suffix 文本
                     # 值域（Round XW）：此前两
                     # 槽只认单字符串，制表/换行
@@ -3740,6 +3744,22 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
                     # 纯数值与斜杠文本合法不收
                     # 紧。只入披露账、非
                     # finding。
+                    # format override_value 文本
+                    # 值域（Round XX）：XW 只扩
+                    # prefix/suffix，override_
+                    # value 非空后制表/换行、零
+                    # 宽/私有区/未分配/控制字符
+                    # 仍与合法覆盖文本同零计数
+                    # 静默。现同值域计一（单槽
+                    # 一计、多缺陷不叠加，空/纯
+                    # 空白已由 XB 空值账计一不
+                    # 双计）；override 为整段显
+                    # 示文本、非分隔槽，首尾普
+                    # 通空格为不可见偏差同计一
+                    # （与 prefix/suffix 首尾分
+                    # 隔空格合法分账），内部普
+                    # 通空格（"10 mm"）、可打印
+                    # 非 ASCII、纯数值合法不变。
                     unknown += 1
             elif inner_name in yes_no_slots:
                 if not vals or str(vals[0]) not in (
@@ -6439,12 +6459,46 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
             # （LONGDI~1/LONGFI~1.STE 别名
             # 二与扩展名一共三）。只入披露
             # 账、非 finding。
+            # 别名编号只认 ASCII 数字（XX，
+            # XW 交叉残留）：\d 在 Unicode
+            # 模式下同认阿拉伯-印度数字等，
+            # MODEL~١ 非 Win32 别名形态、
+            # 不计；编号尾随非 ASCII 数字
+            # 同不认。隐藏段口径明示（XX）：
+            # 点起段（.hidden/a.step、
+            # dir/.hidden/a.step、.a.step）
+            # 为 POSIX 隐藏文件/目录字面形
+            # 态、合法零计，不入保留名/尾
+            # 随点/别名账（./.. 点段既有
+            # 豁免/上跳口径不变）。
             for segment in segments:
                 stem = segment.split(".")[0]
                 if len(stem) <= 8 and re.fullmatch(
-                        r"[^./\\~\s]{1,6}~[1-9]\d*",
+                        r"[^./\\~\s]{1,6}~[1-9][0-9]*",
                         stem):
                     unknown += 1
+            # model 路径混合分隔符形态
+            # （Round XX）：此前 dir/sub\a.step、
+            # dir\sub/a.step 与纯斜杠/纯反斜
+            # 杠相对路径同零计数静默——反斜
+            # 杠在 POSIX 上非分隔符、为文件
+            # 名普通字符，混合形态声明跨平
+            # 台不可复现、偏差无从归因。现
+            # 剥离 scheme/盘符前缀后的目录
+            # 路径同时含 / 与 \ 计一入同账
+            # （形态一计、多次切换不叠加，
+            # 同绝对/UNC/scheme 形态账口
+            # 径）；纯斜杠与纯反斜杠合法不
+            # 变，scheme 权威双分隔符已剥
+            # 离不入判（http:\/h/a.step 只计
+            # 协议一），权威后混合照计
+            # （http://h/a\b.step 协议一与
+            # 混合一共二），UNC/盘符/变量
+            # 路径混合与既有各账逐项叠加
+            # （//server/share\a.step 共三）。
+            # 只入披露账、非 finding。
+            if "/" in dir_path and "\\" in dir_path:
+                unknown += 1
             unknown += max(
                 0, path.count(":")
                 - (1 if colon_accounted
