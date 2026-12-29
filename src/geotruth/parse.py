@@ -90,6 +90,9 @@ def _sniff_encoding(path: Path) -> str:
 _HOOK_KEYS = ("malformed_record_duplicate_keys",
               "malformed_record_nonfinite_constants")
 
+# UTF-16 二次救援整表缓冲的文件大小上限（Round TK）。
+_RESCUE_MAX_BYTES = 64 * 1024 * 1024
+
 
 def _iter_records_encoding(path: Path, encoding: str,
                            stats: dict[str, int] | None
@@ -173,6 +176,12 @@ def iter_records(path: str | Path,
     # 不变；二次尝试零记录时恢复原畸形计数披露，不静默。
     with path.open("rb") as handle:
         suspicious = b"\x00" in handle.read(8192)
+    # 救援缓冲上限（Round TK，TJ 交叉残留）：含 NUL 的可疑
+    # 文件此前整表 list() 缓冲，超大文件内存无界。超过上限
+    # 不走二次尝试、按原编码流式（畸形行计数披露不变）；
+    # 正常源文件远小于上限，救援口径不变。
+    if suspicious and path.stat().st_size > _RESCUE_MAX_BYTES:
+        suspicious = False
     if not suspicious:
         yield from _iter_records_encoding(path, encoding, stats)
         return
