@@ -7196,6 +7196,75 @@ def test_tz_pour_margin_arc_circle_and_element_holes():
                 for f in findings] == [
             ("FOREIGN_NET_SHORT", "WARN", 35.0)], findings
 
+
+def test_ua_annulus_circle_distance_and_margin():
+    # Round UA：环形圆元素（hole_radius）POUR
+    # margin 归因复核。圆-圆距离此前忽略
+    # hole_radius：异网小圆整体落环形焊盘钻孔内
+    # （距铜环内边 15 mil）按实心圆盘判 -35 假报
+    # FOREIGN_NET_SHORT，与线段/多边形对铜环口径
+    # 分裂。现三分离形态（外部分离/落入对方孔
+    # 内/反之）取最大值；margin 外环口径与 pour
+    # 洞环落元素洞内维持 HARD 一并 pin。
+    annulus = Circle("GND", (0.0, 0.0), 30.0, 1,
+                     "pad1", "PAD", (1,), hole_radius=20.0)
+    inner = Circle("VCC", (0.0, 0.0), 5.0, 1,
+                   "via1", "VIA", (1,))
+    assert check3_mod._distance(annulus, inner) == 15.0
+    assert scan_elements([annulus, inner], 6.0, 6.0) == []
+    inner_annulus = Circle("VCC", (0.0, 0.0), 10.0, 1,
+                           "pad2", "PAD", (1,),
+                           hole_radius=4.0)
+    assert check3_mod._distance(
+        annulus, inner_annulus) == 10.0
+    # 压铜环带/外部近距仍判接触与间距。
+    band = Circle("VCC", (25.0, 0.0), 5.0, 1,
+                  "via2", "VIA", (1,))
+    assert check3_mod._distance(annulus, band) <= 0.0
+    outside = Circle("VCC", (40.0, 0.0), 5.0, 1,
+                     "via3", "VIA", (1,))
+    assert check3_mod._distance(annulus, outside) == 5.0
+    findings = scan_elements([annulus, outside], 6.0, 6.0)
+    assert [(f.kind, f.level) for f in findings] == [
+        ("SPACING_VIOLATION", "HARD")], findings
+    # margin：环形元素整体落 POUR 内按外环余量；
+    # pour 洞环落元素洞内铜区实际重叠，margin
+    # None 维持 HARD 不降级。
+    pour = Polygon(
+        "GND", ((-100, -100), (100, -100), (100, 100),
+                (-100, 100)), 1, "pour1", "POUR", (1,))
+    assert check3_mod._pour_containment_margin(
+        annulus, pour) == 70.0
+    pour_hole = Polygon(
+        "GND", pour.points, 1, "pour2", "POUR", (1,),
+        holes=(((-18, -18), (18, -18), (18, 18),
+                (-18, 18)),))
+    assert check3_mod._pour_containment_margin(
+        annulus, pour_hole) is None
+    assert check3_mod._distance(annulus, pour_hole) < 0.0
+    # TZ 交叉残留：弧边 margin 用例。POUR 外框为
+    # 弧采样圆（半径 100），异网圆落内近弧边：
+    # margin 按采样弦边距计、与真圆余量差在弦高
+    # 内；余量达标 WARN、不足 HARD。
+    import math
+    arc_ring = tuple(
+        (100.0 * math.cos(2 * math.pi * i / 720),
+         100.0 * math.sin(2 * math.pi * i / 720))
+        for i in range(720))
+    arc_pour = Polygon("GND", arc_ring, 1, "p3",
+                       "POUR", (1,))
+    for center, level, margin in (
+            ((80.0, 0.0), "WARN", 15.0),
+            ((92.0, 0.0), "HARD", 3.0)):
+        via = Circle("VCC", center, 5.0, 1, "v9",
+                     "VIA", (1,))
+        findings = scan_elements(
+            [arc_pour, via], 6.0, 6.0)
+        assert [(f.kind, f.level) for f in findings] == [
+            ("FOREIGN_NET_SHORT", level)], findings
+        got = findings[0].detail["containment_margin"]
+        assert abs(got - margin) < 0.01, (got, margin)
+
 if __name__ == "__main__":
     test_clean_fixture_has_no_foreign_net_short()
     test_clean_fixture_models_expected_elements()
@@ -7269,4 +7338,5 @@ if __name__ == "__main__":
     test_tx_intersecting_ring_finding_attribution()
     test_ty_pour_margin_multiring_attribution()
     test_tz_pour_margin_arc_circle_and_element_holes()
-    print("72 check3 tests passed")
+    test_ua_annulus_circle_distance_and_margin()
+    print("73 check3 tests passed")
