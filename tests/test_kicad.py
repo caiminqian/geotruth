@@ -11789,7 +11789,11 @@ def test_wq_footprint_unknown_subnodes():
         '(autoplace_cost90 1) '
         '(autoplace_cost180 2) '
         '(model "m.step") (attr smd) '
-        '(property "Reference" "R1") '
+        # XB：property 补 at/layer/effects
+        # 全形态保零计数（必备性披露）。
+        '(property "Reference" "R1" (at 0 1) '
+        '(layer "F.SilkS") '
+        '(effects (font (size 1 1)))) '
         '(fp_text user "U" (at 0 0) '
         '(layer "F.SilkS")) '
         '(pad "1" smd rect (at 0 0) (size 1 1) '
@@ -11985,7 +11989,8 @@ def test_wr_footprint_descr_tags_model():
     # property 容器内部：未知附属一、at
     # 畸形坐标一、layer 数值一、重复
     # hide 一 + 内部畸形一、show_name
-    # 畸形一，共六入 footprint_unknown；
+    # 畸形一，XB 缺 effects 必备一，共七
+    # 入 footprint_unknown；
     # 额外裸标量只入 property 冲突账一
     # 不双计。未知节点整体只计一（内部
     # 嵌套不展开）；reference/value 直挂
@@ -12002,7 +12007,9 @@ def test_wr_footprint_descr_tags_model():
         '(layers "F.Cu") (net 1 "GND"))))')
     board, _scan = _vw_parse(text)
     assert len(board.pads) == 1
-    assert board.footprint_unknown_count == 9
+    # 七 + 未知节点一 + reference/value
+    # 各一 = 十（XB 更新）。
+    assert board.footprint_unknown_count == 10
     assert board.footprint_property_conflict_count \
         == 1
 
@@ -13748,6 +13755,166 @@ def test_xa_wz_residual_arc_fp_poly_pins():
     assert board.board_edge_unknown_count == 3
     assert len(board.board_edge_segments) == 3
 
+
+def test_xb_property_necessity_pad_property_slots():
+    # Round XB：footprint property 内部
+    # at/layer/effects 必备性 + pad
+    # property 值槽完整性披露。合成证明
+    # 改前真洞：裸 property 与全形态同
+    # 零计数，pad property bogus/空/多
+    # 余/重复/列表槽整段静默。现缺失逐
+    # 个计 footprint_unknown，pad 枚举
+    # 槽逐项计 pad_unknown，绑定不变。
+    # 全形态 property + 合法 pad 枚举零
+    # 计数、scan 不虚构键。
+    text = _VW_HEAD + (
+        '(footprint "R" (layer "F.Cu") (at 0 0) '
+        '(property "Reference" "R1" (at 0 1) '
+        '(layer "F.SilkS") '
+        '(effects (font (size 1 1)))) '
+        '(pad "1" smd rect (at 0 0) (size 1 1) '
+        '(layers "F.Cu") (net 1 "GND") '
+        '(property pad_prop_bga))))')
+    board, scan = _vw_parse(text)
+    assert len(board.pads) == 1
+    assert board.footprint_unknown_count == 0
+    assert board.pad_unknown_count == 0
+    assert "footprint_unknown_count" not in scan
+    assert "pad_unknown_count" not in scan
+    # 裸 property 缺三节点计三；只有 at
+    # 缺二；空 effects 在场只计内部空一
+    # 不叠加必备性；重复 at 计一。
+    for frag, want in (
+            ('(property "Reference" "R1")', 3),
+            ('(property "Reference" "R1" '
+             '(at 0 0))', 2),
+            ('(property "Reference" "R1" '
+             '(at 0 0) (layer "F.SilkS") '
+             '(effects))', 1),
+            ('(property "Reference" "R1" '
+             '(at 0 0) (at 1 1) '
+             '(layer "F.SilkS") '
+             '(effects (font (size 1 1))))', 1)):
+        board, _scan = _vw_parse(_VW_HEAD + (
+            '(footprint "R" (layer "F.Cu") '
+            f'(at 0 0) {frag}))'))
+        assert board.footprint_unknown_count \
+            == want, frag
+    # 名/值缺失只计冲突账一不叠加必备
+    # 性；列表移位同口径。
+    board, _scan = _vw_parse(_VW_HEAD + (
+        '(footprint "R" (layer "F.Cu") (at 0 0) '
+        '(property "Reference")))'))
+    assert board.footprint_unknown_count == 0
+    assert board.footprint_property_conflict_count == 1
+    # pad property：未知 token/空/多余/
+    # 重复/列表槽逐项计，
+    # 焊盘照绑；none 合法零计数。
+    text = _VW_HEAD + (
+        '(footprint "R" (layer "F.Cu") (at 0 0) '
+        '(pad "1" smd rect (at 0 0) (size 1 1) '
+        '(layers "F.Cu") (net 1 "GND") '
+        '(property bogus_token) (property) '
+        '(property pad_prop_bga extra) '
+        '(property (at 0 0)))'
+        '(pad "2" smd rect (at 2 0) (size 1 1) '
+        '(layers "F.Cu") (net 1 "GND") '
+        '(property none))))')
+    board, scan = _vw_parse(text)
+    assert len(board.pads) == 2
+    # 未知一 + 重复三（第 2/3/4 个
+    # property 各计重复一）+ 空一 + 多
+    # 余一 + 列表一 = 七。
+    assert board.pad_unknown_count == 7
+    assert scan["pad_unknown_count"] == 7
+
+
+def test_xb_dimension_override_value_slots():
+    # Round XB：板框 dimension
+    # override_value 值槽完整性披露。合
+    # 成证明改前真洞：节点在场却空/纯空
+    # 白与合法覆盖同零计数静默。现空值
+    # 计一入 board_edge_unknown，
+    # prefix/suffix 空串合法不变，纯数
+    # 值文本 "10" 合法覆盖不收紧，缺槽/
+    # 列表/多余/重复既有口径不变。
+    def dim(fmt):
+        return _VW_HEAD + (
+            '(dimension (type aligned) '
+            '(layer "Edge.Cuts") (uuid "d-xb") '
+            '(pts (xy 0 0) (xy 10 0)) (height 5) '
+            f'(format {fmt}) '
+            '(style (thickness 0.1)) '
+            '(gr_text "10" (at 5 5) '
+            '(layer "Edge.Cuts") '
+            '(effects (font (size 1 1))))))')
+
+    # 合法覆盖 + 空 prefix/suffix 零计
+    # 数、scan 不虚构键；纯数值文本合法。
+    for fmt in ('(units 2) (prefix "") '
+                '(suffix "") '
+                '(override_value "10mm")',
+                '(units 2) (override_value "10")'):
+        board, scan = _vw_parse(dim(fmt))
+        assert board.board_edge_dimension_count == 1
+        assert board.board_edge_unknown_count == 0
+        assert "board_edge_unknown_count" not in scan
+    # 空/纯空白 override 各计一；缺槽一、
+    # 列表一、多余一、重复一既有口径。
+    for fmt, want in (
+            ('(units 2) (override_value "")', 1),
+            ('(units 2) (override_value "  ")', 1),
+            ('(units 2) (override_value)', 1),
+            ('(units 2) (override_value (x))', 1),
+            ('(units 2) (override_value "a" "b")', 1),
+            ('(units 2) (override_value "a") '
+             '(override_value "b")', 1),
+            ('(units 2) (override_value "") '
+             '(override_value "")', 3)):
+        board, _scan = _vw_parse(dim(fmt))
+        assert board.board_edge_unknown_count \
+            == want, fmt
+    # 非 Edge.Cuts dimension 空 override
+    # 不计数。
+    board, _scan = _vw_parse(
+        dim('(units 2) (override_value "")')
+        .replace('"Edge.Cuts") (uuid',
+                 '"F.SilkS") (uuid', 1))
+    assert board.board_edge_dimension_count == 0
+    assert board.board_edge_unknown_count == 0
+    # XA 残留：多 pts 节点超需求组合逐
+    # 节点分账。aligned 三点+四点：超需
+    # 求一+一、WD 超三一、重复 pts 一，
+    # 共四；center 二点+三点（无 height
+    # 错挂混入）：超需求一+二、重复一，
+    # 共四；center 合法单点双节点只计
+    # 重复一，超需求不虚构。
+    def dim_pts(dtype, pts, extra=""):
+        return _vw_parse(_VW_HEAD + (
+            f'(dimension (type {dtype}) '
+            '(layer "Edge.Cuts") (uuid "u-xb") '
+            f'{pts} {extra} '
+            '(format (units 2)) '
+            '(style (thickness 0.1)) '
+            '(gr_text "1" (at 5 0) '
+            '(layer "Edge.Cuts") '
+            '(effects (font (size 1 1))))))'))[0]
+
+    assert dim_pts(
+        "aligned",
+        '(pts (xy 0 0) (xy 10 0) (xy 5 5)) '
+        '(pts (xy 0 0) (xy 10 0) (xy 5 5) '
+        '(xy 6 6))', "(height 5)") \
+        .board_edge_unknown_count == 4
+    assert dim_pts(
+        "center",
+        '(pts (xy 0 0) (xy 10 0)) '
+        '(pts (xy 0 0) (xy 10 0) (xy 5 5))') \
+        .board_edge_unknown_count == 4
+    assert dim_pts(
+        "center",
+        '(pts (xy 0 0)) (pts (xy 1 1))') \
+        .board_edge_unknown_count == 1
 
 
 if __name__ == "__main__":
