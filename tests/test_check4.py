@@ -11813,8 +11813,10 @@ def test_ua_add_redefinition_bounds_cache_scope():
     xs = sorted({p[0] for p in
                  layer.aperture_geometry_bbox_points})
     assert xs == [-1.0, 1.0, 45.0, 55.0, 95.0, 105.0], xs
-    # 未定义宏先 flash 降级，%AM 定义后同光圈
-    # flash 展开（单行与多行 AM 两形态）。
+    # 未定义宏先 flash，%AM 定义后同光圈 flash
+    # 展开（单行与多行 AM 两形态）；首 flash 角
+    # 点现按首定义回填（Round UN，此前整段缺失
+    # 只剩第二 flash 角点，期望随口径更新）。
     for macro in ("%AMM1*1,1,2,0,0,0*%\n",
                   "%AMM1*\n1,1,2,0,0,0*%\n"):
         layer = parse_gerber(
@@ -11822,7 +11824,9 @@ def test_ua_add_redefinition_bounds_cache_scope():
             + macro + "X10000000Y0D03*\n", "top.gtl")
         assert layer.aperture_geometry_bbox_points == (
             (9.0, -1.0), (9.0, 1.0), (11.0, -1.0),
-            (11.0, 1.0)), layer.aperture_geometry_bbox_points
+            (11.0, 1.0), (-1.0, -1.0), (-1.0, 1.0),
+            (1.0, -1.0), (1.0, 1.0)), \
+            layer.aperture_geometry_bbox_points
     # 宏重定义不回溯已快照光圈（TN 口径不变）。
     layer = parse_gerber(
         base + "%AMM1*1,1,2,0,0,0*%\n%ADD11M1*%\n"
@@ -12813,6 +12817,113 @@ def test_um_sr_new_definition_persistence_temporal_boundary():
         "top.gtl")
     assert _aperture_size_mm(layer, 11) == ((2.0, 2.0), "")
     assert _aperture_size_mm(layer, 12) == ((8.0, 8.0), "")
+
+
+def test_un_ab_template_macro_forward_snapshot_sr_expansion_timing():
+    # Round UN：Gerber %AB 模板内宏前向首定义
+    # 快照与 %SR 实例展开时序组合复核。模板内
+    # 前向/首定义/重定义/SR 内外时序全口径正
+    # 确 pin；真洞在主层：前向宏 flash 在宏定
+    # 义前入 SR 展开时几何角点整段缺失（bbox
+    # xmin 0 对真 -1）、宏首定义后尺寸判定按
+    # 快照而 bbox 系统性偏小零披露。现待回填
+    # 登记 + 首定义记宏体 + 解析末回填基础与
+    # 实例角点。UM 交叉残留：畸形 %AM 不注册、
+    # 不失效 bounds 缓存/快照，首个合法定义为
+    # 首定义；register_macro 待补集合索引化后
+    # 重定义改形状摘等待者口径不变。
+    from geotruth.check4 import _top_layer_summary
+    base = "%FSLAX46Y46*%\n%MOMM*%\nG04 Pad Start*\n"
+    sr = "%SRX2Y1I20000000J0*%\n"
+    # 模板内组合：前向后首定义 2、重定义 8，
+    # SR 内/外 flash 与主层 SR flash D10 皆按
+    # 首定义快照判宽 22（pitch 20 + 2）。
+    for body in (
+            "%ABD10*%\n%ADD11M1*%\n"
+            "%AMM1*1,1,2,0,0,0*%\n%AMM1*1,1,8,0,0,0*%\n"
+            + sr + "D11*\nX0Y0D03*\n%SR*%\n%AB*%\n"
+            "D10*\nX0Y0D03*\n",
+            "%ABD10*%\n%ADD11M1*%\n" + sr
+            + "D11*\nX0Y0D03*\n%SR*%\n"
+            "%AMM1*1,1,2,0,0,0*%\n%AMM1*1,1,8,0,0,0*%\n"
+            "%AB*%\nD10*\nX0Y0D03*\n",
+            "%ABD10*%\n%ADD11M1*%\n"
+            "%AMM1*1,1,2,0,0,0*%\nD11*\nX0Y0D03*\n%AB*%\n"
+            "%AMM1*1,1,8,0,0,0*%\n" + sr
+            + "D10*\nX0Y0D03*\n%SR*%\n"):
+        layer = parse_gerber(base + body, "top.gtl")
+        assert _top_layer_summary(layer)["bbox_mm"] == [
+            -1.0, -1.0, 21.0, 1.0], body
+    layer = parse_gerber(
+        base + "%ABD10*%\n%ADD11M1*%\n"
+        "%AMM1*1,1,2,0,0,0*%\nD11*\nX0Y0D03*\n%AB*%\n"
+        "%AMM1*1,1,8,0,0,0*%\n" + sr
+        + "D10*\nX0Y0D03*\n%SR*%\n", "top.gtl")
+    assert _aperture_size_mm(layer, 10) == ((2.0, 2.0), "")
+    # 主层真洞修复：前向 flash 入 SR、宏后首
+    # 定义 2 再重定义 8，基础与实例角点按首
+    # 定义回填（bbox -1..21），其后 flash 同
+    # 快照；宏在 SR 内定义、SR 后定义同回填。
+    for body in (
+            "%ADD11M1*%\n" + sr + "D11*\nX0Y0D03*\n%SR*%\n"
+            "%AMM1*1,1,2,0,0,0*%\n%AMM1*1,1,8,0,0,0*%\n"
+            "D11*\nX50000000Y0D03*\n",
+            "%ADD11M1*%\n" + sr + "D11*\nX0Y0D03*\n"
+            "%AMM1*1,1,2,0,0,0*%\n%SR*%\n"
+            "%AMM1*1,1,8,0,0,0*%\n"
+            "D11*\nX50000000Y0D03*\n",
+            "%ADD11M1*%\nD11*\nX0Y0D03*\n"
+            "%AMM1*1,1,2,0,0,0*%\n"
+            "D11*\nX50000000Y0D03*\n"):
+        layer = parse_gerber(base + body, "top.gtl")
+        assert _aperture_size_mm(layer, 11) == (
+            (2.0, 2.0), ""), body
+        assert _top_layer_summary(layer)["bbox_mm"] == [
+            -1.0, -1.0, 51.0, 1.0], body
+    # 宏始终未定义：不猜几何，尺寸 unknown
+    # 降级口径不变，bbox 只剩中心点。
+    layer = parse_gerber(
+        base + "%ADD11M1*%\n" + sr
+        + "D11*\nX0Y0D03*\n%SR*%\n", "top.gtl")
+    assert _aperture_size_mm(layer, 11) == (
+        None, "unknown_aperture_shape")
+    assert _top_layer_summary(layer)["bbox_mm"] == [
+        0.0, 0.0, 20.0, 0.0]
+    # 畸形 %AM 缓存失效口径（UM 交叉残留）：
+    # 未闭合 %AM 不注册、不失效已缓存 bounds
+    # 与快照，首个合法定义为首定义。
+    for body in (
+            "%AMM1*1,1,2,0,0,0*%\n%ADD11M1*%\n"
+            "D11*\nX0Y0D03*\n%AMM1*1,1,8,0,0,0\n"
+            "D11*\nX20000000Y0D03*\n",
+            "%ADD11M1*%\nD11*\nX0Y0D03*\n"
+            "%AMM1*1,1,8,0,0,0\n"
+            "%AMM1*1,1,2,0,0,0*%\n"
+            "D11*\nX20000000Y0D03*\n",
+            "%AMM1*1,1,8,0,0,0\n"
+            "%AMM1*1,1,2,0,0,0*%\n%ADD11M1*%\n"
+            "D11*\nX0Y0D03*\n"
+            "D11*\nX20000000Y0D03*\n"):
+        layer = parse_gerber(base + body, "top.gtl")
+        assert _aperture_size_mm(layer, 11) == (
+            (2.0, 2.0), ""), body
+        assert _top_layer_summary(layer)["bbox_mm"] == [
+            -1.0, -1.0, 21.0, 1.0], body
+        assert layer.unclosed_macro_block_count == 1
+    # 索引化口径：前向等待者重定义改标准形状
+    # 后宏定义不回填快照；改另一前向宏后按新
+    # 形状首定义补快照。
+    layer = parse_gerber(
+        base + "%ADD11M1*%\n%ADD11C,3*%\n"
+        "%AMM1*1,1,8,0,0,0*%\nD11*\nX0Y0D03*\n",
+        "top.gtl")
+    assert _aperture_size_mm(layer, 11) == ((3.0, 3.0), "")
+    layer = parse_gerber(
+        base + "%ADD11M1*%\n%ADD11M2*%\n"
+        "%AMM1*1,1,8,0,0,0*%\n%AMM2*1,1,2,0,0,0*%\n"
+        "D11*\nX0Y0D03*\n", "top.gtl")
+    assert _aperture_size_mm(layer, 11) == ((2.0, 2.0), "")
+
 
 
 if __name__ == "__main__":
