@@ -341,12 +341,21 @@ def _pour_containment_margin(element, pour) -> float | None:
                     for ring in (pour.points, *holes)
                     for vertex in ring):
                 return None
+            # 元素洞环边同入段距（Round TZ）：异网
+            # 多边形带洞（环形焊盘）时此前只算外环
+            # 边到铜边距离——pour 洞环落元素洞内且
+            # 与元素洞边仅 2 mil 时 margin 误报
+            # 42 mil 假降 WARN，anti-pad 实际挖不
+            # 出。铜皮边界含洞环，段距取全部环。
+            element_holes = getattr(element, "holes", ()) or ()
             return min(
                 _segment_segment_distance(a, b, c, d)
                 for ring in (pour.points, *holes)
+                for element_ring in (
+                        element.points, *element_holes)
                 for a, b in zip(
-                    element.points,
-                    element.points[1:] + element.points[:1])
+                    element_ring,
+                    element_ring[1:] + element_ring[:1])
                 for c, d in zip(ring, ring[1:] + ring[:1]))
     return None
 
@@ -3808,9 +3817,7 @@ def scan_elements(elements: Sequence,
         if existing is None:
             record_pair_index[key] = len(deduped_findings)
             deduped_findings.append(finding)
-        elif _strength(finding) > _strength(
-                deduped_findings[existing]):
-            deduped_findings[existing] = finding
+            continue
         # 多环 margin 归因（Round TY）：同一 POUR
         # 记录相交多环并集铜下，异网元素完整包
         # 住于一环且余量达 keepout（WARN 假定
@@ -3821,24 +3828,32 @@ def scan_elements(elements: Sequence,
         # 记录 SHORT 对中 pour-clearance-assumed
         # WARN 优先于 HARD；异记录各报不变，
         # SPACING 不参与此优先（TX 口径不变）。
-        if existing is not None:
-            kept = deduped_findings[existing]
-            for candidate, other in (
-                    (finding, kept), (kept, finding)):
-                if (candidate.kind == "FOREIGN_NET_SHORT"
-                        and getattr(candidate, "level", "")
-                        == "WARN"
-                        and (candidate.detail or {}).get("tag")
-                        == "pour-clearance-assumed"
-                        and other.kind == "FOREIGN_NET_SHORT"
-                        and getattr(other, "level", "")
-                        == "HARD"
-                        and (candidate.detail or {}).get(
-                            "pour_id")
-                        == (other.detail or {}).get(
-                            "pour_id")):
-                    deduped_findings[existing] = candidate
-                    break
+        # 仲裁须在强度比较前（Round TZ，TY 交叉
+        # 残留）：此前先按强度替换、后仲裁，WARN
+        # 先到 HARD 后到时 WARN 已被覆盖、仲裁无
+        # 从恢复，逆序假报 HARD。
+        kept = deduped_findings[existing]
+        arbitrated = None
+        for candidate, other in (
+                (finding, kept), (kept, finding)):
+            if (candidate.kind == "FOREIGN_NET_SHORT"
+                    and getattr(candidate, "level", "")
+                    == "WARN"
+                    and (candidate.detail or {}).get("tag")
+                    == "pour-clearance-assumed"
+                    and other.kind == "FOREIGN_NET_SHORT"
+                    and getattr(other, "level", "")
+                    == "HARD"
+                    and (candidate.detail or {}).get(
+                        "pour_id")
+                    == (other.detail or {}).get(
+                        "pour_id")):
+                arbitrated = candidate
+                break
+        if arbitrated is not None:
+            deduped_findings[existing] = arbitrated
+        elif _strength(finding) > _strength(kept):
+            deduped_findings[existing] = finding
     findings = deduped_findings
     if attach_dispositions and findings:
         annotate_dispositions(findings, elements)
