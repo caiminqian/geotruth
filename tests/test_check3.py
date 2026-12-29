@@ -6601,6 +6601,41 @@ def test_tl_layer_before_dochead():
         ["FOREIGN_NET_SHORT"]
 
 
+def test_tm_spacing_band_same_net_arc_and_threshold_sweep():
+    # Round TM：同网大小写/空白变体不假报 SHORT；阈值边缘
+    # 6.0 不报、5.999 报；inf/nan/负/bool 阈值统一 ValueError；
+    # 大半径弧采样弦高自适应，弧帽区真接触不漏、假接触不报。
+    def seg(net, y=0.0, pid=None):
+        return Segment(net, (0.0, y), (100.0, y), 1,
+                       pid or "s" + net, "LINE", (), 0.0)
+
+    assert scan_elements([seg("GND"), seg("gnd")]) == []
+    assert scan_elements([seg("GND"), seg(" GND")]) == []
+    assert _kinds(scan_elements([seg("A"), seg("B", 5.999)])) == \
+        ["SPACING_VIOLATION"]
+    assert scan_elements([seg("A"), seg("B", 6.0)]) == []
+    for bad in (float("inf"), float("nan"), -1.0, True, "6"):
+        for kwargs in ({"min_spacing": bad}, {"pour_clearance": bad}):
+            try:
+                scan_elements([seg("A"), seg("B")], **kwargs)
+            except ValueError:
+                pass
+            else:
+                raise AssertionError(f"should reject {kwargs}")
+    # r=10000 mil、扫角 10°：固定 5° 步长弦高约 9.5 mil。
+    pts = check3_mod._arc_samples((0.0, 0.0), (1743.115, 0.0), -10.0)
+    assert len(pts) > 10, len(pts)
+    pour = Polygon("GND", tuple(
+        [(0.0, 0.0)] + pts + [(1743.115, -500.0), (0.0, -500.0)]),
+        1, "pour-tm", "POUR", ())
+    # x=436 处真弧 y≈28.6、内侧在弧下：y=28 真接触须报 SHORT
+    # （改前零 finding），y=24 同理（改前只报间距 4.697）。
+    for y in (24.0, 28.0):
+        hits = scan_elements([pour, Segment(
+            "VCC", (430.0, y), (442.0, y), 1, "l-tm", "LINE", (), 0.0)])
+        assert _kinds(hits) == ["FOREIGN_NET_SHORT"], (y, hits)
+
+
 if __name__ == "__main__":
     test_clean_fixture_has_no_foreign_net_short()
     test_clean_fixture_models_expected_elements()
@@ -6665,4 +6700,5 @@ if __name__ == "__main__":
     test_ti_degenerate_geometry_sweep()
     test_tk_layer_table_order_and_stackup_sweep()
     test_tl_layer_before_dochead()
-    print("63 check3 tests passed")
+    test_tm_spacing_band_same_net_arc_and_threshold_sweep()
+    print("64 check3 tests passed")
