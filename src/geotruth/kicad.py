@@ -34,7 +34,11 @@ KiCad 的原生渲染语义会再加一次足迹原点，得到 63.81 mm（板�
   （Edge.Cuts 板框段除外，Round VS/VT 绑定供
   铜边距判定；Edge.Cuts 上文字标注计
   board_edge_text_count 披露、板框未闭合端点
-  计 board_edge_open_endpoint_count，Round VU）。
+  计 board_edge_open_endpoint_count，Round VU；
+  Edge.Cuts dimension 标注计
+  board_edge_dimension_count、板框真交叉计
+  board_edge_self_intersection_count，Round
+  VV）。
 - ``arc``（Round TQ）：圆弧走线三点采样折线进判定；
   ``dimension`` 等非铜标注不进判定。
 - 规则面（Round TR/TS）：netclass ``clearance`` /
@@ -840,6 +844,21 @@ class KicadBoard:
     # custom 锚点尺寸非铜外廓不判。零声明
     # 合法同 min_clearance。
     setup_min_annular_width: float | None = None
+    # setup 阻焊声明（Round VV，mil）：(setup
+    # (pad_to_mask_clearance ..)
+    # (solder_mask_min_width ..)) 此前不在 VU
+    # 十规则名单整段静默——真实 fixture 声明
+    # pad_to_mask_clearance 0 亦无从归因，畸
+    # 形/重复声明零信号。现同口径绑定解析披
+    # 露（pad_to_mask_clearance 负值合法：
+    # 阻焊开窗小于焊盘；零合法；solder_mask_
+    # min_width 非负零合法），畸形/重复/多余
+    # token 逐项计 board_setup_unknown_count
+    # 首合法胜。阻焊开窗几何未建模，只解析披
+    # 露不判定（同 allow_* 绑定口径），scan
+    # 非零动态披露、零声明不虚构键。
+    setup_pad_to_mask_clearance: float | None = None
+    setup_solder_mask_min_width: float | None = None
     board_setup_unknown_count: int = 0
     # Edge.Cuts 板框段（Round VS，mm）：顶层
     # gr_line/gr_rect/gr_arc/gr_circle/gr_poly
@@ -864,6 +883,20 @@ class KicadBoard:
     # 段表、不参与闭合判定）。
     board_edge_open_endpoint_count: int = 0
     board_edge_text_count: int = 0
+    # dimension 标注与板框自交披露（Round
+    # VV）：Edge.Cuts 上 dimension 尺寸标注
+    # 此前整段静默（嵌套 gr_text 亦不计数），
+    # 与板框段混写时完整性无从归因，逐条计
+    # board_edge_dimension_count（非
+    # Edge.Cuts 标注不计数，不入段表）。板框
+    # 段真交叉（bowtie 自交环/双环相交）端
+    # 点度数全偶、未闭合计数为零，此前与完
+    # 好闭合环不可区分；现逐对计真交叉点
+    # board_edge_self_intersection_count（交
+    # 点在两段内部才计，端点相接/共线重叠
+    # 不计不猜），只披露不报 finding。
+    board_edge_dimension_count: int = 0
+    board_edge_self_intersection_count: int = 0
     # attr 安装类型与 pad type 不一致计数（Round
     # VR）：声明 smd 含 thru_hole 电镀焊盘、或
     # 声明 through_hole 只有 smd/connect 焊盘无
@@ -2342,6 +2375,7 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
     board_edge_segments: list[tuple[Point, Point]] = []
     board_edge_unknown_count = 0
     board_edge_text_count = 0
+    board_edge_dimension_count = 0
 
     def _edge_sampled_segments(samples):
         # 采样重合段不计数（Round VU，VT 交叉
@@ -2491,8 +2525,8 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
                         net_name, 0) + 1
             nets[nid] = net_name
         elif child[0] == "setup":
-            # board setup 全局规则（Round VR/VS/VT/VU）：
-            # 只认十项 min_* 声明，其余 setup 子节点
+            # board setup 全局规则（Round VR/VS/VT/VU/VV）：
+            # 只认十二项声明，其余 setup 子节点
             # （stackup/pcbplotparams 等合法形态）
             # 不计数不猜。规则首合法胜，重复/缺值/
             # 多余 token/畸形值逐项计 board_setup_
@@ -2519,21 +2553,32 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
                         "min_copper_edge_clearance",
                         "min_hole_to_hole",
                         "min_hole_clearance",
-                        "min_annular_width"):
+                        "min_annular_width",
+                        "pad_to_mask_clearance",
+                        "solder_mask_min_width"):
                     continue
                 if len(item) != 2:
                     board_setup_unknown_count += max(
                         1, len(item) - 2) if len(item) > 2 \
                         else 1
                     continue
-                value = _size_mm(item[1])
+                # pad_to_mask_clearance 负值合法
+                # （Round VV）：阻焊开窗可小于焊
+                # 盘，走带符号解析；其余尺寸类非
+                # 负口径不变。
+                value = _signed_mm(item[1]) \
+                    if rule_name == \
+                    "pad_to_mask_clearance" \
+                    else _size_mm(item[1])
                 if value is None or (
                         value == 0 and rule_name not in (
                             "min_clearance",
                             "min_copper_edge_clearance",
                             "min_hole_to_hole",
                             "min_hole_clearance",
-                            "min_annular_width")):
+                            "min_annular_width",
+                            "pad_to_mask_clearance",
+                            "solder_mask_min_width")):
                     board_setup_unknown_count += 1
                     continue
                 if rule_name in setup_rules:
@@ -3211,6 +3256,19 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
                     == "Edge.Cuts"
                     for item in _children(child, "layer")):
                 board_edge_text_count += 1
+        elif child[0] == "dimension" and len(child) >= 2:
+            # Edge.Cuts dimension 标注（Round
+            # VV）：尺寸标注非板框几何此前整段
+            # 静默（嵌套 gr_text 亦不计数），与
+            # 板框段混写时完整性无从归因。逐条
+            # 计 board_edge_dimension_count 披
+            # 露，不入段表；非 Edge.Cuts 标注不
+            # 计数（同 gr_text 口径）。
+            if any(
+                    len(item) > 1 and str(item[1])
+                    == "Edge.Cuts"
+                    for item in _children(child, "layer")):
+                board_edge_dimension_count += 1
         elif child[0] == "zone" and len(child) >= 2:
             # zone（Round TP）：此前整段跳过，填充铜皮与
             # keepout 限制对判定完全不可见（异网焊盘落
@@ -5142,20 +5200,91 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
     board_edge_segments = _edge_kept
 
     # 板框未闭合端点（Round VU）：段表端点
-    # 度数奇偶计数（坐标 0.1μm 舍入归并，
-    # 弧采样首尾浮点差不误计）。闭合环/多
-    # 环挖孔全偶度为零；缺边矩形两悬空端
-    # 计二、单段槽孔计二，只披露不猜意图。
-    _edge_degree: dict[tuple[float, float], int] = {}
-    for _first, _second in board_edge_segments:
-        for _point in (_first, _second):
-            _key = (round(_point.x, 4),
-                    round(_point.y, 4))
-            _edge_degree[_key] = \
-                _edge_degree.get(_key, 0) + 1
+    # 度数奇偶计数。闭合环/多环挖孔全偶度
+    # 为零；缺边矩形两悬空端计二、单段槽孔
+    # 计二，只披露不猜意图。端点归并改容差
+    # 聚类（Round VV，VU 交叉残留）：此前坐
+    # 标 0.1μm 舍入归并，角点落在舍入边界
+    # 两侧（相距 20nm）被拆成两悬空端误计
+    # 未闭合。现 0.1μm 容差内端点并查集合
+    # 并（网格桶预筛），弧采样首尾浮点差同
+    # 口径不误计；超容差真悬空照计。
+    _edge_points = [
+        _point for _seg in board_edge_segments
+        for _point in _seg]
+    _edge_parent = list(range(len(_edge_points)))
+
+    def _edge_find(_idx):
+        while _edge_parent[_idx] != _idx:
+            _edge_parent[_idx] = \
+                _edge_parent[_edge_parent[_idx]]
+            _idx = _edge_parent[_idx]
+        return _idx
+
+    _edge_tol = 1e-4
+    _edge_buckets: dict[
+        tuple[int, int], list[int]] = {}
+    for _idx, _point in enumerate(_edge_points):
+        _cell = (math.floor(_point.x / _edge_tol),
+                 math.floor(_point.y / _edge_tol))
+        for _dx in (-1, 0, 1):
+            for _dy in (-1, 0, 1):
+                for _other in _edge_buckets.get(
+                        (_cell[0] + _dx,
+                         _cell[1] + _dy), ()):
+                    _q = _edge_points[_other]
+                    if abs(_q.x - _point.x) <= _edge_tol \
+                            and abs(_q.y - _point.y) \
+                            <= _edge_tol:
+                        _ra = _edge_find(_idx)
+                        _rb = _edge_find(_other)
+                        if _ra != _rb:
+                            _edge_parent[_ra] = _rb
+        _edge_buckets.setdefault(_cell, []).append(_idx)
+    _edge_degree: dict[int, int] = {}
+    for _idx in range(len(_edge_points)):
+        _root = _edge_find(_idx)
+        _edge_degree[_root] = \
+            _edge_degree.get(_root, 0) + 1
     board_edge_open_endpoint_count = sum(
         1 for _degree in _edge_degree.values()
         if _degree % 2)
+
+    # 板框自交计数（Round VV）：bowtie 自交
+    # 环/双环相交端点度数全偶、未闭合计数
+    # 为零，与完好闭合环不可区分。逐对计真
+    # 交叉（交点在两段内部，方向符号严格反
+    # 号；端点相接是闭合环常态、共线重叠另
+    # 属重复段，均不计不猜）。按 x 包围盒排
+    # 序预筛（圆板框采样段多，防 O(n^2) 全
+    # 对比较，同 VS 铜边距预筛口径）。
+    def _orient(_a, _b, _c):
+        return ((_b.x - _a.x) * (_c.y - _a.y)
+                - (_b.y - _a.y) * (_c.x - _a.x))
+
+    _edge_sorted = sorted(
+        board_edge_segments,
+        key=lambda _seg: min(_seg[0].x, _seg[1].x))
+    board_edge_self_intersection_count = 0
+    for _i, (_a, _b) in enumerate(_edge_sorted):
+        _max_x = max(_a.x, _b.x)
+        _min_y = min(_a.y, _b.y)
+        _max_y = max(_a.y, _b.y)
+        for _c, _d in _edge_sorted[_i + 1:]:
+            if min(_c.x, _d.x) > _max_x:
+                break
+            if min(_c.y, _d.y) > _max_y or \
+                    max(_c.y, _d.y) < _min_y:
+                continue
+            _o1 = _orient(_a, _b, _c)
+            _o2 = _orient(_a, _b, _d)
+            _o3 = _orient(_c, _d, _a)
+            _o4 = _orient(_c, _d, _b)
+            if ((_o1 > 0) != (_o2 > 0)
+                    and _o1 and _o2
+                    and (_o3 > 0) != (_o4 > 0)
+                    and _o3 and _o4):
+                board_edge_self_intersection_count += 1
 
     return KicadBoard(
         pads=tuple(pads),
@@ -5226,6 +5355,10 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
             "min_hole_clearance"),
         setup_min_annular_width=setup_rules.get(
             "min_annular_width"),
+        setup_pad_to_mask_clearance=setup_rules.get(
+            "pad_to_mask_clearance"),
+        setup_solder_mask_min_width=setup_rules.get(
+            "solder_mask_min_width"),
         board_setup_unknown_count=(
             board_setup_unknown_count),
         board_edge_segments=tuple(board_edge_segments),
@@ -5242,6 +5375,10 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
         board_edge_open_endpoint_count=(
             board_edge_open_endpoint_count),
         board_edge_text_count=board_edge_text_count,
+        board_edge_dimension_count=(
+            board_edge_dimension_count),
+        board_edge_self_intersection_count=(
+            board_edge_self_intersection_count),
         footprint_mount_type_mismatch_count=(
             footprint_mount_type_mismatch_count),
         footprint_unknown_pad_type_count=(
@@ -6577,11 +6714,21 @@ def check_board(
     # （padstack 逐层取最小短边保守口径）。
     # NPTH 无铜环、smd 无环、custom 锚点尺寸
     # 非铜外廓不判；钻孔未声明不猜。等值不报。
+    # padstack 短边只取铜层（Round VV，VU 交
+    # 叉残留）：F.Mask 等非铜/未识别层尺寸此
+    # 前参与取小、铜环合格亦假 HARD；现只认
+    # 焊盘铜层名与 "*.Cu" 通配（同元素展开口
+    # 径），非铜层不参与。connect 焊盘同 smd
+    # 排除（金手指无电镀环，带 drill 亦不判，
+    # 口径明示）。via drill 缺失/零同焊盘侧
+    # 守卫跳过不猜（drill=0 非真孔，环宽按
+    # 外径/2 判定是假 HARD）。
     annular_width = board.setup_min_annular_width or 0.0
     if annular_width > 0:
         annular_items = []
         for via in board.vias:
-            if via.drill_mm is not None:
+            if via.drill_mm is not None \
+                    and via.drill_mm > 0:
                 annular_items.append((
                     "VIA", f"via:{via.net_number}",
                     via.net, via.center,
@@ -6590,11 +6737,15 @@ def check_board(
             if not pad.drill or pad.drill <= 0 \
                     or pad.shape == "custom" \
                     or pad.pad_type in (
-                        "np_thru_hole", "smd"):
+                        "np_thru_hole", "smd",
+                        "connect"):
                 continue
             short_side = min(pad.size)
             for _layer, _shape, _size in \
                     pad.padstack_layers:
+                if _layer != "*.Cu" and _layer \
+                        not in pad.copper_layer_names:
+                    continue
                 short_side = min(short_side, min(_size))
             annular_items.append((
                 "PAD",
@@ -6663,9 +6814,16 @@ ZONE_DISCLOSURE_KEYS = (
     "custom_primitive_unknown_count",
     "netclass_unknown_count",
     "board_setup_unknown_count",
+    # setup 阻焊声明值（Round VV，mil）：非零
+    # 声明动态披露，零/未声明不虚构键（同计
+    # 数非零口径）。
+    "setup_pad_to_mask_clearance",
+    "setup_solder_mask_min_width",
     "board_edge_unknown_count",
     "board_edge_open_endpoint_count",
     "board_edge_text_count",
+    "board_edge_dimension_count",
+    "board_edge_self_intersection_count",
     "footprint_mount_type_mismatch_count",
     "footprint_unknown_pad_type_count",
 )
