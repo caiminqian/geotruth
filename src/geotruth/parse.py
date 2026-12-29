@@ -24,6 +24,11 @@ class Record:
         # type 只认字符串（Round TF）：list/dict 型 type 曾让
         # inventory 以 unhashable key 崩溃；非字符串按无类型
         # 处理，与未知记录类型同口径跳过语义层。
+        # head 非 dict 守卫（Round TG，TF 交叉残留）：Record
+        # 可被直接构造绕过 iter_records 的 dict 校验，
+        # head=list/str 时 .get 裸崩；按无类型处理。
+        if not isinstance(self.head, dict):
+            return ""
         value = self.head.get("type", "")
         return value if isinstance(value, str) else ""
 
