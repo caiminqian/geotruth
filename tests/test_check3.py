@@ -10858,6 +10858,99 @@ def test_vr_annulus_custom_anchor_oval_gr_poly_fill_none_gap():
     assert len(board.to_check3_elements()) == 9
 
 
+def test_vs_annulus_custom_anchor_oval_gr_arc_fill_none_gap():
+    # Round VS：check3 anchor oval 与 gr_arc
+    # fill none 环带舌形 gap。合成复核几何
+    # sound pin 锁定：半圆弧环带外缘/内腔舌
+    # 尖 gap 0.5（采样误差 ≤0.02mil）、端帽
+    # 精确 0.5、缺失半圆无幻影铜、胶囊顶边
+    # 主导、零宽 none 只剩胶囊、fill solid
+    # 扇区内腔负 gap、描边吞腔负 gap、旋转
+    # 90° 弧随转。文件解析 anchor oval +
+    # gr_arc fill none 零 unknown。
+    from geotruth import kicad, cli
+    mil = kicad.MIL_PER_MM
+
+    def elements(size=(30.0, 10.0), width=4.0,
+                 fill=False, angle=0.0):
+        pts = tuple(
+            kicad.Point(x / mil, y / mil)
+            for x, y in ((15.0, 0.0), (0.0, 15.0),
+                         (-15.0, 0.0)))
+        prim = kicad.CustomPrimitive(
+            "gr_arc", pts, width / mil, fill=fill)
+        pad = kicad.Pad(
+            "1", "custom", kicad.Point(0.0, 0.0),
+            (size[0] / mil, size[1] / mil),
+            net="GND", copper_layer_ids=(0,),
+            custom_anchor="oval",
+            custom_primitives=(prim,),
+            pad_angle=angle)
+        return kicad.KicadBoard(
+            pads=(pad,)).to_check3_elements()
+
+    def min_gap(els, center):
+        return min(
+            check3_mod._distance(
+                el, check3_mod.Circle(
+                    "VCC", center, 2.0, 0,
+                    "tongue", "VIA", (0,)))
+            for el in els)
+
+    els = elements()
+    # 环带外半径 17/内半径 13：顶舌外缘与
+    # 内腔舌 gap 0.5 采样口径；端帽中心
+    # (15,0) 半径 2 与胶囊尖同点，+x 舌尖
+    # 精确 0.5；缺失下半圆舌只对胶囊底边
+    # gap 12.5，无幻影铜。
+    gap = min_gap(els, (0.0, 19.5))
+    assert 0.48 <= gap <= 0.52, gap
+    gap = min_gap(els, (0.0, 10.5))
+    assert 0.48 <= gap <= 0.52, gap
+    assert abs(min_gap(els, (19.5, 0.0)) - 0.5) < 1e-9
+    assert abs(min_gap(els, (0.0, -19.5)) - 12.5) < 1e-9
+    # 旋转 90°：胶囊长轴转竖顶尖 y=15，顶
+    # 舌精确 0.5；弧转至 -x 半圆，左舌对环
+    # 带外缘 0.5 采样口径，+x 缺失半圆舌只
+    # 对胶囊侧边 x=5 gap 12.5。
+    els = elements(angle=90.0)
+    assert abs(min_gap(els, (0.0, 19.5)) - 0.5) < 1e-9
+    gap = min_gap(els, (-19.5, 0.0))
+    assert 0.48 <= gap <= 0.52, gap
+    assert abs(min_gap(els, (19.5, 0.0)) - 12.5) < 1e-9
+    # 零宽 none 只剩胶囊；fill solid 扇区内
+    # 腔实心负 gap；描边宽 40 吞腔负 gap。
+    assert len(elements(width=0.0)) == 1
+    assert min_gap(elements(fill=True), (0.0, 10.5)) < 0
+    assert min_gap(elements(width=40.0), (0.0, 10.5)) < 0
+    # 竖 oval 长轴舌尖对环带外缘采样口径。
+    gap = min_gap(elements(size=(10.0, 30.0)),
+                  (0.0, 19.5))
+    assert 0.48 <= gap <= 0.52, gap
+    # 文件解析：anchor oval + gr_arc fill
+    # none 零 unknown，锚点+弧段多元素。
+    text = (
+        '(kicad_pcb (version 20240108) '
+        '(layers (0 "F.Cu" signal)) (net 0 "") '
+        '(net 1 "GND") (footprint "X" '
+        '(layer "F.Cu") (at 0 0) (pad "1" smd '
+        'custom (at 0 0) (size 2 1) '
+        '(layers "F.Cu") (net 1 "GND") '
+        '(options (anchor oval)) '
+        '(primitives (gr_arc (start 1 0) '
+        '(mid 0 1) (end -1 0) '
+        '(stroke (width 0.1)) '
+        '(fill none))))))')
+    with tempfile.TemporaryDirectory() as tmp:
+        path = Path(tmp) / "probe.kicad_pcb"
+        path.write_text(text, encoding="utf-8")
+        board = kicad.parse_kicad_pcb(str(path))
+        scan = cli.scan(str(path))
+    assert board.pads[0].custom_anchor == "oval"
+    assert board.custom_primitive_unknown_count == 0
+    assert "custom_primitive_unknown_count" not in scan
+    assert len(board.to_check3_elements()) > 2
+
 
 if __name__ == "__main__":
     test_clean_fixture_has_no_foreign_net_short()
@@ -10977,4 +11070,5 @@ if __name__ == "__main__":
     test_vq_annulus_custom_anchor_oval_gr_rect_fill_none_gap()
     test_vp_stroke_color_length_guard()
     test_vr_annulus_custom_anchor_oval_gr_poly_fill_none_gap()
-    print("117 check3 tests passed")
+    test_vs_annulus_custom_anchor_oval_gr_arc_fill_none_gap()
+    print("118 check3 tests passed")
