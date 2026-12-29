@@ -3548,17 +3548,23 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
                     unknown += 1
             unknown += max(0, len(vals) - 1)
         # format/style 内部必备槽（WU 起
-        # 逐轮扩至 XJ 七槽全必备，注释去
-        # 重）：此前只核在场槽值，format
-        # 无 units、style 缺任一槽与 KiCad
-        # 写出全形态同零计数静默。现非空
-        # 节点缺必备槽逐个计一入同账（空
-        # 节点已计一不叠加、畸形在场不叠
-        # 加缺失、重复节点逐个判）；旧版/
-        # 第三方缺槽只计披露 unknown、非
-        # finding（同 WM 版本口径）。
+        # 逐轮扩至 XJ style 七槽、XK
+        # format prefix/suffix/units/
+        # suppress_zeroes 四槽必备，注释
+        # 去重）：此前只核在场槽值，
+        # format 缺 prefix/suffix/
+        # suppress_zeroes、style 缺任一槽
+        # 与 KiCad 写出全形态同零计数静
+        # 默。现非空节点缺必备槽逐个计一
+        # 入同账（空节点已计一不叠加、畸
+        # 形在场不叠加缺失、重复节点逐个
+        # 判；override_value 可选不虚
+        # 构）；旧版/第三方缺槽只计披露
+        # unknown、非 finding（同 WM 版
+        # 本口径）。
         required_inner = {
-            "format": ("units",),
+            "format": ("prefix", "suffix",
+                       "units", "suppress_zeroes"),
             "style": ("thickness",
                       "arrow_direction",
                       "text_position_mode",
@@ -5542,8 +5548,21 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
             path = vals[0].strip()
             base = re.split(r"[/\\]", path)[-1]
             stem, dot, ext = base.rpartition(".")
+            # 扩展名白名单口径（XK，XJ 交叉
+            # 残留）：KiCad footprint model
+            # 写出 step/stp/iges/igs/wrl，
+            # vrml/x3d 为 VRML 家族同认；
+            # idf/emn（板级 IDF 交换）、
+            # glb/3ds/brep 非 KiCad 写出模
+            # 型格式，收窄计披露一。叠加/
+            # 全路径扫描：扩展名、每个变量、
+            # 目录形态逐项独立计不合并，变
+            # 量扫描走全路径（双坏变量计
+            # 二）；${FOO}.step 变量作主干
+            # 非空合法。
             if not dot or not stem or ext.lower() \
                     not in ("step", "stp", "wrl",
+                            "vrml", "x3d",
                             "iges", "igs"):
                 unknown += 1
             index = 0
@@ -5566,6 +5585,34 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
                             var):
                     unknown += 1
                 index += match.end()
+            # model 路径目录形态（Round XK）：
+            # 此前只核扩展名/变量形态，
+            # /home/user/a.step、C:/models/
+            # a.step 绝对路径、../a.step 上跳
+            # 段、dir//a.step 空段与变量相对
+            # 合法形态同零计数静默，模型路径
+            # 不可移植/目录声明偏差无从归
+            # 因。现逐项计一入同账：绝对路径
+            # （首 / 或 \ 或盘符 X: 前缀）计
+            # 一、每个 .. 段计一、每个内部空
+            # 段计一（根部空段不与绝对双
+            # 计、尾空段已由基名扩展名账
+            # 计）；./a.step 点段与 dir\a.step
+            # 反斜杠相对合法不收紧。只入披
+            # 露账、非 finding。
+            if path[:1] in ("/", "\\") or re.match(
+                    r"[A-Za-z]:", path):
+                unknown += 1
+            segments = re.split(r"[/\\]", path)
+            seen_nonempty = False
+            for pos, segment in enumerate(segments):
+                if segment == "..":
+                    unknown += 1
+                elif segment == "" and seen_nonempty \
+                        and pos < len(segments) - 1:
+                    unknown += 1
+                if segment:
+                    seen_nonempty = True
         seen = {}
         for item in vals[1:]:
             if not isinstance(item, list) \
