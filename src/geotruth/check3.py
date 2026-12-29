@@ -2269,6 +2269,39 @@ def _pad_polygon(center: Point, width: float, height: float,
                   center[1] + x * sinr + y * cosr) for x, y in local)
 
 
+def _ellipse_polygon(center: Point, width: float, height: float,
+                     angle_deg: float) -> tuple[Point, ...]:
+    """椭圆 PAD 外轮廓采样多边形（Round TQ）。
+
+    此前 ELLIPSE/ROUND 宽≠高时 ``_pad_element`` 整条返回
+    None，椭圆（oval）焊盘铜皮对判定完全不可见、异网
+    接触漏报。采样步数按长半轴弦高上限自适应（同 ARC
+    口径 0.02 mil、封顶 8192），旋转口径同 RECT。
+    """
+    half_w, half_h = width / 2.0, height / 2.0
+    if half_w <= 0 or half_h <= 0:
+        return (center,)
+    radius = max(half_w, half_h)
+    steps = 72
+    if radius > _ARC_MAX_SAGITTA_MIL:
+        seg_rad = 2.0 * math.acos(
+            max(-1.0, 1.0 - _ARC_MAX_SAGITTA_MIL / radius))
+        if seg_rad > 0.0:
+            steps = max(steps, int(math.ceil(
+                2.0 * math.pi / seg_rad)))
+    steps = min(steps, _ARC_MAX_STEPS)
+    steps += (-steps) % 4  # 四象限轴端点必采样
+    rad = math.radians(angle_deg)
+    cosr, sinr = math.cos(rad), math.sin(rad)
+    points = []
+    for i in range(steps):
+        t = 2.0 * math.pi * i / steps
+        x, y = half_w * math.cos(t), half_h * math.sin(t)
+        points.append((center[0] + x * cosr - y * sinr,
+                       center[1] + x * sinr + y * cosr))
+    return tuple(points)
+
+
 def _pad_is_copper_free(pad: _PadDef) -> bool:
     """PAD 的钻孔是否已经吞掉全部铜面（几何上没有铜可以短路）。
 
@@ -2283,6 +2316,13 @@ def _pad_is_copper_free(pad: _PadDef) -> bool:
     if shape in ("ELLIPSE", "ROUND") and abs(pad.width - pad.height) <= EPS:
         return (pad.hole_min_diameter is not None
                 and pad.hole_min_diameter >= pad.width - _TOUCH_EPS)
+    if shape in ("ELLIPSE", "ROUND"):
+        # 非圆椭圆（Round TQ）：孔两方向都达到外形才无铜，
+        # 与 RECT 同口径；只吞一向时椭圆铜环仍在。
+        return (pad.hole_width is not None
+                and pad.hole_height is not None
+                and pad.hole_width >= pad.width - _TOUCH_EPS
+                and pad.hole_height >= pad.height - _TOUCH_EPS)
     if shape == "RECT":
         return (pad.hole_width is not None
                 and pad.hole_height is not None
@@ -2417,6 +2457,18 @@ def _parse_polyline(raw: object,
             arc_end = (_polyline_token(raw[i + 2], stats),
                        _polyline_token(raw[i + 3], stats))
             arc_points = _arc_samples(points[-1], arc_end, arc_angle)
+            # 整圆 ARC（Round TQ）：转角为 360° 整数倍时
+            # 起终点重合、半径无从由弦长恢复（弦长为零），
+            # 此前整段弧静默丢失、整圆浇铜外框不可见且
+            # 零披露。不猜半径，计数披露动态键；弦长
+            # 非零的整倍转角与几何不一致同计、按弦落地。
+            if arc_angle and abs(
+                    arc_angle / 360.0
+                    - round(arc_angle / 360.0)) <= 1e-9 \
+                    and stats is not None:
+                stats["unsupported_full_circle_arc_inputs"] = \
+                    stats.get(
+                        "unsupported_full_circle_arc_inputs", 0) + 1
             if arc_points:
                 points.extend(arc_points)
             else:
@@ -2507,6 +2559,16 @@ def _pad_element(net: str, pad: _PadDef, comp: _Component,
                        if pad.hole_min_diameter else 0.0)
         return Circle(net, center, pad.width / 2.0, pad.layer,
                       pad_id, "PAD", layers, hole_radius=hole_radius)
+    if shape in ("ELLIPSE", "ROUND"):
+        # 非圆椭圆（Round TQ）：此前整条丢弃铜皮不可见。
+        # 采样多边形进判定；钻孔不挖洞同 RECT 口径
+        # （孔吞全铜已由 _pad_is_copper_free 先行排除）。
+        poly = _ellipse_polygon(center, pad.width, pad.height,
+                                comp.angle + pad.angle)
+        if len(poly) >= 3:
+            return Polygon(net, poly, pad.layer,
+                           pad_id, "PAD", layers)
+        return None
     if shape == "RECT":
         poly = _pad_polygon(center, pad.width, pad.height,
                             comp.angle + pad.angle)
