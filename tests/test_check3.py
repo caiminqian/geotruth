@@ -8191,6 +8191,53 @@ def test_up_annulus_ellipse_outer_element_tongue_gap_sampling():
     assert margins[0] is None and margins[6] is None
 
 
+def test_uq_annulus_roundrect_sampled_element_tongue_gap_sampling():
+    # Round UQ：环形圆与圆角矩形采样元素舌形
+    # gap 取样边界复核。真洞：KiCad roundrect
+    # 角弧此前每角固定 5 点（22.5° 步），弦切
+    # 内缩 radius*(1-cos11.25°)——半径 25mil
+    # 时约 0.48mil，舌形 gap 对密集采样偏大
+    # 同量级（合成坐实 17.44 对真 16.96），间
+    # 距阈值附近可假绿。现角弧步数按弦高
+    # ≤0.02mil 自适应（同椭圆/ARC 口径），gap
+    # 与密集采样差 ≤0.02mil 量级；舌形旋转全
+    # 角度 gap 恒负半环宽，小半径维持 20 点。
+    from geotruth import kicad
+
+    def element(cx_mil, ratio, rot=0.0):
+        pad = kicad.Pad(
+            "1", "roundrect",
+            kicad.Point(cx_mil / kicad.MIL_PER_MM, 0.0),
+            (90.0 / kicad.MIL_PER_MM,
+             50.0 / kicad.MIL_PER_MM),
+            net="GND", copper_layer_ids=(0,),
+            roundrect_ratio=ratio,
+            footprint_angle=float(rot))
+        return kicad.KicadBoard(
+            pads=(pad,)).to_check3_elements()[0]
+
+    def gap(el):
+        return check3_mod._polygon_circle_annulus_gap(
+            el.points, (0.0, 0.0), 30.0, 20.0)
+
+    for rot in range(0, 180, 15):
+        assert gap(element(25, 0.25, rot)) == -5.0, rot
+    # 半径 25mil 角弧加密：84 点（每角 20 步），
+    # 舌尖 gap 与密集采样真值 16.96 差 <0.03，
+    # 不再偏大 0.48。
+    el = element(84.7, 0.5, 45.0)
+    assert len(el.points) == 84
+    assert abs(gap(el) - 16.961346571743206) < 0.03
+    # 小半径弦高本就达标，维持每角 4 步 20 点。
+    pad = kicad.Pad(
+        "1", "roundrect", kicad.Point(0.0, 0.0),
+        (0.2, 0.1), net="GND", copper_layer_ids=(0,),
+        roundrect_ratio=0.25)
+    small = kicad.KicadBoard(
+        pads=(pad,)).to_check3_elements()[0]
+    assert len(small.points) == 20
+
+
 
 if __name__ == "__main__":
     test_clean_fixture_has_no_foreign_net_short()
@@ -8281,4 +8328,5 @@ if __name__ == "__main__":
     test_un_annulus_ellipse_hole_pour_tongue_margin_sampling()
     test_uo_annulus_ellipse_hole_element_tongue_gap_sampling()
     test_up_annulus_ellipse_outer_element_tongue_gap_sampling()
-    print("88 check3 tests passed")
+    test_uq_annulus_roundrect_sampled_element_tongue_gap_sampling()
+    print("89 check3 tests passed")
