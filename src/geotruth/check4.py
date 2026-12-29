@@ -10852,6 +10852,15 @@ def check_production(
     # 标文件是排除声明与生产包不一致，报
     # *_DEVICE_EXCLUDED。dnp 出现在 BOM/坐标文
     # 件可合法（BOM 标注 DNP），只披露不报。
+    # 四键并存语义（Round VR，VQ 交叉残留）：
+    # bom_missing_excluded /
+    # pickplace_missing_excluded /
+    # dnp_in_bom / dnp_in_pickplace 四键互不
+    # 排斥、各自独立入账——同一位号可同时入
+    # 多键（如 dnp 件不在 BOM 入
+    # bom_missing_excluded、又在坐标文件入
+    # dnp_in_pickplace），键集不是器件的单一
+    # 状态分类，消费方不得按互斥口径去重。
     excluded_designators: dict[str, list[str]] = {}
 
     if bom_info is not None:
