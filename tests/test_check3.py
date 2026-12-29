@@ -8360,6 +8360,123 @@ def test_us_cli_kicad_routing_and_trapezoid_custom_tongue_gap():
     assert arc_count(1.0) == 17
 
 
+def test_ut_cli_scan_report_kicad_routing_and_custom_caps_gap():
+    # Round UT：cli report/scan 对 .kicad_pcb 此前
+    # 静默零元素（report findings=0 报未见异常、
+    # scan inventory/placements 空）。现同 check3
+    # 走 kicad 直解；check1/check2 对 KiCad 输入
+    # 以 malformed_record_lines 披露不静默，pin。
+    import tempfile
+    from geotruth import cli, kicad
+    accident = (Path(__file__).parent / "fixtures" / "kicad"
+                / "sht40-bare-accident.kicad_pcb")
+    scanned = cli.scan(str(accident))
+    assert scanned["units"] == "mm"
+    assert scanned["inventory"]["footprints"] == 3
+    assert scanned["inventory"]["pads"] == 10
+    assert [p["part_id"] for p in scanned["placements"]] == [
+        "U1", "C1", "J1"]
+    assert "malformed_record_lines" not in scanned
+    with tempfile.TemporaryDirectory() as tmp:
+        out = str(Path(tmp) / "r.html")
+        summary = cli.report(str(accident), out)
+        assert summary["findings"] == 2
+        assert summary["hard"] == 2
+        assert "FOREIGN_NET_SHORT" in Path(out).read_text(
+            encoding="utf-8")
+    assert cli.check1(str(accident))[
+        "malformed_record_lines"] == 92
+    demo = Path(__file__).parent / "fixtures" / "demo"
+    assert cli.check2(str(demo / "P1.esch2"),
+                      str(accident))["coverage"][
+        "malformed_record_lines"] == 92
+    # custom gr_line 圆端帽 / gr_poly 圆拐角：平头
+    # 矩形舌尖 gap 偏大半宽量级，现端点/顶点补
+    # 半宽圆盘。线段 x 38..60mil 宽 10mil 指向环
+    # 带外半径 30mil：矩形 gap 8、圆帽 gap 3。
+    mil = kicad.MIL_PER_MM
+
+    def elements(prim):
+        pad = kicad.Pad(
+            "1", "custom", kicad.Point(0.0, 0.0),
+            (0.01, 0.01), net="GND", copper_layer_ids=(0,),
+            custom_primitives=(prim,))
+        return kicad.KicadBoard(
+            pads=(pad,)).to_check3_elements()
+
+    line = kicad.CustomPrimitive(
+        "gr_line",
+        (kicad.Point(38.0 / mil, 0.0),
+         kicad.Point(60.0 / mil, 0.0)),
+        10.0 / mil)
+    els = elements(line)
+    assert len(els) == 4  # 锚点 + 矩形 + 两端圆帽
+    gaps = [check3_mod._polygon_circle_annulus_gap(
+        el.points, (0.0, 0.0), 30.0, 20.0)
+        for el in els if hasattr(el, "points")]
+    assert min(gaps) == 8.0, gaps
+    circles = [el for el in els if hasattr(el, "radius")]
+    assert min(check3_mod._circle_circle_annulus_gap(
+        el.center, el.radius, 0.0, (0.0, 0.0), 30.0, 20.0)
+        for el in circles) == 3.0
+    # gr_poly 顶点圆盘：三角形舌尖 (38,0) 描边宽
+    # 10mil，顶点圆盘 gap 同为 3。
+    poly = kicad.CustomPrimitive(
+        "gr_poly",
+        (kicad.Point(38.0 / mil, 0.0),
+         kicad.Point(60.0 / mil, 10.0 / mil),
+         kicad.Point(60.0 / mil, -10.0 / mil)),
+        10.0 / mil)
+    els = elements(poly)
+    circles = [el for el in els if hasattr(el, "radius")]
+    assert len(circles) == 3
+    assert min(check3_mod._circle_circle_annulus_gap(
+        el.center, el.radius, 0.0, (0.0, 0.0), 30.0, 20.0)
+        for el in circles) == 3.0
+    # 零宽 gr_line/gr_poly 不补圆盘，口径不变。
+    flat = kicad.CustomPrimitive(
+        "gr_line",
+        (kicad.Point(38.0 / mil, 0.0),
+         kicad.Point(60.0 / mil, 0.0)), 0.0)
+    assert len(elements(flat)) == 1
+    # 畸形 .kicad_pcb 优雅报错（US 交叉残留）：
+    # 括号不平衡/非 KiCad 记录 rc=1、stderr 一行、
+    # 无 traceback，命令面 scan/check3/report/check4
+    # 同口径。
+    import contextlib
+    import io
+    with tempfile.TemporaryDirectory() as tmp:
+        bad = Path(tmp) / "bad.kicad_pcb"
+        for text in ('(kicad_pcb (version 1) (zone (net 1)',
+                     'not sexpr at all {{{'):
+            bad.write_text(text, encoding="utf-8")
+            for argv in (["scan", str(bad)],
+                         ["check3", str(bad)],
+                         ["report", str(bad), "-o",
+                          str(Path(tmp) / "o.html")],
+                         ["check4", str(Path(__file__).parent
+                                         / "fixtures"
+                                         / "production"),
+                          str(bad)]):
+                err = io.StringIO()
+                with contextlib.redirect_stderr(err):
+                    rc = cli.main(argv)
+                assert rc == 1, (argv, rc)
+                assert "Traceback" not in err.getvalue()
+                assert err.getvalue().strip()
+    # summarize_board 合并显式枚举（US 交叉残留）：
+    # 披露键集合与 summarize 输出动态键一致，基础
+    # 计数键不在枚举内。
+    board = kicad.parse_kicad_pcb(accident)
+    summary = kicad.summarize_board(board)
+    assert set(summary) - {"pads", "traces", "vias",
+                           "nets", "copper_layers"} <= \
+        set(kicad.ZONE_DISCLOSURE_KEYS)
+    assert not ({"pads", "traces", "vias", "nets",
+                 "copper_layers"}
+                & set(kicad.ZONE_DISCLOSURE_KEYS))
+
+
 if __name__ == "__main__":
     test_clean_fixture_has_no_foreign_net_short()
     test_clean_fixture_models_expected_elements()
@@ -8452,4 +8569,5 @@ if __name__ == "__main__":
     test_uq_annulus_roundrect_sampled_element_tongue_gap_sampling()
     test_ur_annulus_oval_sampled_element_tongue_gap_sampling()
     test_us_cli_kicad_routing_and_trapezoid_custom_tongue_gap()
-    print("91 check3 tests passed")
+    test_ut_cli_scan_report_kicad_routing_and_custom_caps_gap()
+    print("92 check3 tests passed")
