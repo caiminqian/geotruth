@@ -4304,8 +4304,30 @@ def parse_gerber(text: str, path: str,
                                 for region in base_regions
                                 for ring in region.rings)
                             + len(base_geometry_points)
-                            + len(base_flash_operations)
-                            + len(base_draw_operations)
+                            # %AB 模板内操作按 bounds 角点计
+                            # （Round UQ）：模板 bounds 每
+                            # flash 实例物化 4 角点、每
+                            # draw 实例物化路径点 x4 角点
+                            # （弧含采样点），此前每操作
+                            # 只计 1——模板内 32 flash x
+                            # 256 实例物化 32768 角点、32
+                            # 弧 draw 物化逾百万角点绕过
+                            # 8192 上限，与主层已定义宏
+                            # flash 逐角点计数分裂。现同
+                            # 口径按物化角点计，超限整块
+                            # 降级披露、模板 bounds 降级
+                            # unknown 不猜几何。
+                            + 4 * len(base_flash_operations)
+                            + sum(
+                                4 * (2 + (
+                                    len(_arc_bbox_sample_points(
+                                        op[0], op[1], op[5],
+                                        clockwise=bool(op[6]),
+                                        single_quadrant=bool(
+                                            op[7])))
+                                    if op[4] and op[5] is not None
+                                    else 0))
+                                for op in base_draw_operations)
                             # 待回填前向宏 flash 按角点计
                             # （Round UP）：首定义后每实例
                             # 回填 4 个 bbox 角点，此前只
