@@ -7429,6 +7429,13 @@ def test_vo_footprint_empty_ki_locked_arbitration():
     assert detail["ki_fp_filters"] == "R_0603*"
     assert detail["schematic_footprint"] is None
     assert detail["pcb_footprint"] is None
+    # 双声明消息并列提及过滤器（VP，VO 交叉
+    # 残留）：此前只提锁定。
+    message = next(f["message"]
+                   for f in result["findings"]
+                   if f["kind"] == "FOOTPRINT_MISSING")
+    assert "ki_locked" in message
+    assert "ki_fp_filters" in message
     # 锁定 + 原理图空 + PCB 越界：空缺与过滤
     # 器冲突分开报。
     result = run(locked,
@@ -7454,6 +7461,25 @@ def test_vo_footprint_empty_ki_locked_arbitration():
     detail = next(f["detail"] for f in result["findings"]
                   if f["kind"] == "FOOTPRINT_MISSING")
     assert "ki_locked" not in detail
+    # 仅过滤器 + PCB 已落封装形态口径明示
+    # （VP，VO 交叉残留）：不报 MISSING（同
+    # 报只锁定分支），过滤器以 PCB 封装为目
+    # 标——命中零封装 finding，越界只报
+    # FILTER_MISMATCH。
+    result = run('(property "ki_fp_filters" '
+                 '"R_0603*") ',
+                 '(property "Reference" "R1")',
+                 "Resistor_SMD:R_0603")
+    assert not [f for f in result["findings"]
+                if f["kind"].startswith("FOOTPRINT")], \
+        result
+    result = run('(property "ki_fp_filters" '
+                 '"R_0603*") ',
+                 '(property "Reference" "R1")',
+                 "Package_QFP:LQFP-48")
+    kinds = [f["kind"] for f in result["findings"]]
+    assert "FOOTPRINT_MISSING" not in kinds
+    assert "FOOTPRINT_FILTER_MISMATCH" in kinds
     # 无锁定无过滤器双空：普通未指派不报；
     # 锁定且封装命中过滤器：零封装 finding。
     result = run("", '(property "Reference" "R1")', "")
@@ -7483,6 +7509,137 @@ def test_vo_footprint_empty_ki_locked_arbitration():
         assert ("FOOTPRINT_FILTER_MISMATCH" in [
             f["kind"] for f in result["findings"]]) \
             is expect, (filters, result)
+
+
+def test_vp_symbol_flags_arbitration_disclosure():
+    # Round VP：KiCad 符号 in_bom/on_board/
+    # exclude_from_sim/dnp 标志仲裁披露。合成
+    # 证明改前：标志整段忽略——lib on_board
+    # no + ki_locked + 封装双空误报
+    # FOOTPRINT_MISSING，in_bom/exclude_from_
+    # sim/dnp 无出口，(in_bom maybe) 畸形零
+    # 信号。现实例/lib 回退仲裁、非默认值摘
+    # 要+scan 动态披露、on_board no 封装三项
+    # 不报、畸形逐项计
+    # kicad_sch_malformed_symbol_flags 三路
+    # 同账；默认形态零键。
+    def run(lib_flags, inst_flags, inst_extra="",
+            pcb_fp=""):
+        lib = ('(lib_symbols (symbol "Device:R" '
+               + lib_flags +
+               '(property "Reference" "R") '
+               '(property "Value" "10k") '
+               '(property "Footprint" "") '
+               '(property "ki_locked" "") '
+               '(symbol "R_1_1" '
+               '(pin passive line (at 0 0 0) '
+               '(length 1) (name "~") '
+               '(number "1")) '
+               '(pin passive line (at 0 5 0) '
+               '(length 1) (name "~") '
+               '(number "2"))))) ')
+        sch = (f'(kicad_sch (version 20230121) {lib}'
+               '(symbol (lib_id "Device:R") '
+               f'(at 100 100 0) (unit 1) {inst_flags} '
+               '(property "Reference" "R1") '
+               + inst_extra + '))')
+        pcb = ('(kicad_pcb (version 20240108) '
+               '(layers (0 "F.Cu" signal)) '
+               '(net 0 "") (net 1 "GND") '
+               '(net 2 "VCC") '
+               f'(footprint "{pcb_fp}" '
+               '(layer "F.Cu") (at 100 100) '
+               '(property "Reference" "R1") '
+               '(property "Value" "10k") '
+               '(pad "1" smd rect (at -1 0) '
+               '(size 0.5 0.5) (layers "F.Cu") '
+               '(net 2 "VCC")) '
+               '(pad "2" smd rect (at 1 0) '
+               '(size 0.5 0.5) (layers "F.Cu") '
+               '(net 1 "GND"))))')
+        with tempfile.TemporaryDirectory() as tmp:
+            sp = Path(tmp) / "a.kicad_sch"
+            pp = Path(tmp) / "b.kicad_pcb"
+            sp.write_text(sch, encoding="utf-8")
+            pp.write_text(pcb, encoding="utf-8")
+            return (check_pin_mapping(str(sp), str(pp)),
+                    cli.scan(str(sp)),
+                    cli.check1(str(sp)))
+
+    # lib on_board/in_bom no + 实例 exclude/dnp
+    # yes + 畸形 in_bom maybe：封装空缺不报，
+    # 四标志摘要+scan 披露，畸形三路同计 1，
+    # 畸形实例值不绑定回退 lib no。
+    result, scan, check1 = run(
+        '(in_bom no) (on_board no) ',
+        '(exclude_from_sim yes) (dnp yes) '
+        '(in_bom maybe)')
+    assert "FOOTPRINT_MISSING" not in [
+        f["kind"] for f in result["findings"]], result
+    comp = result["components"][0]
+    assert comp["in_bom"] is False
+    assert comp["on_board"] is False
+    assert comp["exclude_from_sim"] is True
+    assert comp["dnp"] is True
+    placement = scan["placements"][0]
+    assert placement["in_bom"] is False
+    assert placement["on_board"] is False
+    assert placement["exclude_from_sim"] is True
+    assert placement["dnp"] is True
+    assert result["coverage"][
+        "kicad_sch_malformed_symbol_flags"] == 1
+    assert scan[
+        "kicad_sch_malformed_symbol_flags"] == 1
+    assert check1[
+        "kicad_sch_malformed_symbol_flags"] == 1
+    # 实例 on_board yes 覆盖 lib no：封装空缺
+    # 照报，摘要无 on_board 键。
+    result, scan, _c1 = run(
+        '(on_board no) ', '(on_board yes)')
+    assert "FOOTPRINT_MISSING" in [
+        f["kind"] for f in result["findings"]]
+    assert "on_board" not in result["components"][0]
+    assert "on_board" not in scan["placements"][0]
+    # on_board no + 封装不一致/过滤器越界：
+    # 三项全不报。
+    result, _s, _c1 = run(
+        '', '(on_board no)',
+        '(property "Footprint" '
+        '"Resistor_SMD:R_0805") '
+        '(property "ki_fp_filters" "R_0603*")',
+        "Package_QFP:LQFP-48")
+    assert not [f for f in result["findings"]
+                if f["kind"].startswith("FOOTPRINT")], \
+        result
+    # 重复冲突首合法胜+计数、额外 token 计数、
+    # 大小写异写绑定+计数、缺值计数。
+    result, scan, _c1 = run(
+        '', '(dnp yes) (dnp no) (in_bom yes extra) '
+        '(exclude_from_sim YES) (on_board)')
+    comp = result["components"][0]
+    assert comp["dnp"] is True
+    assert comp["exclude_from_sim"] is True
+    assert "in_bom" not in comp
+    assert "on_board" not in comp
+    assert result["coverage"][
+        "kicad_sch_malformed_symbol_flags"] == 4
+    assert scan[
+        "kicad_sch_malformed_symbol_flags"] == 4
+    # 默认形态：零标志键、零计数键。
+    result, scan, check1 = run(
+        '(in_bom yes) (on_board yes) '
+        '(exclude_from_sim no) (dnp no) ', '')
+    comp = result["components"][0]
+    for key in ("in_bom", "on_board",
+                "exclude_from_sim", "dnp"):
+        assert key not in comp
+        assert key not in scan["placements"][0]
+    assert "kicad_sch_malformed_symbol_flags" \
+        not in result["coverage"]
+    assert "kicad_sch_malformed_symbol_flags" \
+        not in scan
+    assert "kicad_sch_malformed_symbol_flags" \
+        not in check1
 
 
 if __name__ == "__main__":
@@ -7554,4 +7711,5 @@ if __name__ == "__main__":
     test_vn_ki_fp_filters_locked_description_arbitration()
     test_vn_vm_residual_pin_unknown_empty_lib_id_arbitration()
     test_vo_footprint_empty_ki_locked_arbitration()
-    print("68 check2 tests passed")
+    test_vp_symbol_flags_arbitration_disclosure()
+    print("69 check2 tests passed")
