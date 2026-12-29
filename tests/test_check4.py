@@ -10816,6 +10816,45 @@ def test_tm_source_designator_casefold_conflict_not_guessed():
     assert _designator_casefold_conflicts({"AB1", "CD2"}) == 0
 
 
+def test_tn_macro_aperture_primitive_expansion():
+    # Round TN：宏光圈此前一律 unknown_aperture_shape 降级，
+    # 宏定义矩形焊盘尺寸错配不可检。现展开图元包围盒：
+    # 变量代入/赋值/表达式、90 度倍数旋转、多图元并集；
+    # 未定义宏、曝光关闭、非 90 度倍数旋转、后定义不回溯
+    # 仍降级。单行与多行宏定义同口径。
+    base = "%FSLAX46Y46*%\n%MOMM*%\n"
+
+    def size(text):
+        layer = parse_gerber(base + text, "top.gtl")
+        return _aperture_size_mm(layer, 10)
+
+    assert size("%AMRECT*21,1,2.0,1.0,0,0,0*%\n"
+                "%ADD10RECT*%\n") == ((2.0, 1.0), "")
+    assert size("%AMRECT*21,1,$1,$2,0,0,$3*%\n"
+                "%ADD10RECT,2.0X1.0X90*%\n") == ((1.0, 2.0), "")
+    assert size("%AMRECT*$3=$1x2*21,1,$3,$2+0.5,0,0,0*%\n"
+                "%ADD10RECT,1.0X0.5*%\n") == ((2.0, 1.0), "")
+    assert size("%AMCIRC*1,1,1.5,0,0,0*%\n"
+                "%ADD10CIRC*%\n") == ((1.5, 1.5), "")
+    assert size("%AMDUAL*21,1,1.0,1.0,-1,0,0*"
+                "21,1,1.0,1.0,1,0,0*%\n"
+                "%ADD10DUAL*%\n") == ((3.0, 1.0), "")
+    assert size("%AMOUT*4,1,4,-1,-0.5,1,-0.5,1,0.5,-1,0.5,"
+                "-1,-0.5,0*%\n%ADD10OUT*%\n") == ((2.0, 1.0), "")
+    assert size("%AMRECT*\n21,1,2.0,1.0,0,0,0*%\n"
+                "%ADD10RECT*%\n") == ((2.0, 1.0), "")
+    for downgraded in (
+            "%ADD10NOPE,2.0X1.0*%\n",
+            "%AMRECT*21,1,2.0,1.0,0,0,45*%\n%ADD10RECT*%\n",
+            "%AMRECT*21,1,2.0,1.0,0,0,0*1,0,0.5,0,0,0*%\n"
+            "%ADD10RECT*%\n",
+            "%ADD10RECT*%\n%AMRECT*21,1,2.0,1.0,0,0,0*%\n",
+            "%AMRECT*21,1,$9,1.0,0,0,0*%\n%ADD10RECT,2.0*%\n",
+            "%AMRECT*5,1,6,0,0,2.0,0*%\n%ADD10RECT*%\n"):
+        assert size(downgraded) == (
+            None, "unknown_aperture_shape"), downgraded
+
+
 if __name__ == "__main__":
     _tests = [
         fn for name, fn in sorted(globals().items())
