@@ -3725,5 +3725,82 @@ def test_uo_zone_priority_keepout_fill_combination_arbitration():
     assert findings[0].detail["min_thickness_mm_a"] == 0.25
     assert "min_thickness_mm_b" not in findings[0].detail
 
+
+def test_up_zone_priority_hatch_island_combination_arbitration():
+    # Round UP：KiCad zone priority 降级与 hatch/
+    # island_removal 声明组合仲裁复核。真洞：
+    # hatch/island/smoothing 此前只验形态计数、
+    # 不入 Zone，priority 降级 detail 披露
+    # connect/thermal/min_thickness 却漏 fill 侧
+    # 声明，裁决后孤岛去留/轮廓平滑无从归因。
+    # 现合法首声明入表逐侧披露，畸形只计数不
+    # 入表，未声明侧不虚构键，判定不变。
+    head = ('(kicad_pcb (version 20240108) '
+            '(layers (0 "F.Cu" signal) (2 "B.Cu" signal)) '
+            '(net 0 "") (net 1 "GND") (net 2 "VCC") ')
+
+    def check(text):
+        handle = _tracked_named_temporary_file(
+            "w", suffix=".kicad_pcb", delete=False)
+        handle.write(head + text)
+        handle.close()
+        try:
+            board = kicad.parse_kicad_pcb(handle.name)
+        finally:
+            _cleanup_temp_file(handle.name)
+        assert handle.name not in _TEMP_PATHS
+        return kicad.check_board(board), board
+
+    def zone(net, name, pri, x0, x1, extra=""):
+        return (f'(zone (net {net}) (net_name "{name}") '
+                f'(layer "F.Cu") (priority {pri}) {extra}'
+                f'(polygon (pts (xy {x0} 0) (xy {x1} 0) '
+                f'(xy {x1} 10) (xy {x0} 10))))')
+
+    fill_a = ('(hatch full 0.5) '
+              '(fill yes (island_removal_mode 1) '
+              '(island_area_min 2.5) (smoothing fillet) '
+              '(radius 0.1)) ')
+    fill_b = ('(hatch edge 0.25) '
+              '(fill yes (island_removal_mode 2) '
+              '(island_area_min 1.5) (smoothing chamfer) '
+              '(radius 0.2)) ')
+    findings, board = check(
+        zone(1, "GND", 1, 0, 10, fill_a)
+        + zone(2, "VCC", 2, 5, 15, fill_b) + ")")
+    assert [(f.kind, f.level) for f in findings] == [
+        ("FOREIGN_NET_SHORT", "WARN")], findings
+    detail = findings[0].detail
+    assert detail["hatch_style_a"] == "full"
+    assert detail["hatch_pitch_mm_a"] == 0.5
+    assert detail["island_removal_mode_a"] == 1
+    assert detail["island_area_min_mm2_a"] == 2.5
+    assert detail["smoothing_a"] == "fillet"
+    assert detail["smoothing_radius_mm_a"] == 0.1
+    assert detail["hatch_style_b"] == "edge"
+    assert detail["hatch_pitch_mm_b"] == 0.25
+    assert detail["island_removal_mode_b"] == 2
+    assert detail["island_area_min_mm2_b"] == 1.5
+    assert detail["smoothing_b"] == "chamfer"
+    assert detail["smoothing_radius_mm_b"] == 0.2
+    assert board.zones[0].island_removal_mode == 1
+    # 未声明侧不虚构键；畸形声明只计数不入表。
+    findings, board = check(
+        zone(1, "GND", 1, 0, 10,
+             '(hatch bogus -1) '
+             '(fill yes (island_removal_mode 9) '
+             '(smoothing bogus)) ')
+        + zone(2, "VCC", 2, 5, 15) + ")")
+    assert [(f.kind, f.level) for f in findings] == [
+        ("FOREIGN_NET_SHORT", "WARN")], findings
+    detail = findings[0].detail
+    for key in ("hatch_style_a", "hatch_pitch_mm_a",
+                "island_removal_mode_a", "smoothing_a",
+                "hatch_style_b", "island_removal_mode_b"):
+        assert key not in detail, key
+    summary = kicad.summarize_board(board)
+    assert summary["zone_unknown_hatch_count"] == 2
+    assert summary["zone_unknown_fill_count"] == 2
+
 if __name__ == "__main__":
     _run_all()
