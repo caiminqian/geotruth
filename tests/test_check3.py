@@ -7362,10 +7362,13 @@ def test_uc_annulus_pour_tongue_hole_margin():
     findings = scan_elements([annulus, pour], 6.0, 6.0)
     assert [(f.kind, f.level) for f in findings] == [
         ("FOREIGN_NET_SHORT", "HARD")], findings
-    # 洞环穿铜环（半宽 25）：负 margin、HARD。
+    # 洞环穿铜环（半宽 25）：HARD。环带全落方
+    # 洞内（仅轴向切点），UI 多点取样口径下
+    # margin None（此前单取样点落洞边判负值，
+    # 等级不变）。
     pour = pour_with_hole(25.0)
     assert check3_mod._pour_containment_margin(
-        annulus, pour) < 0.0
+        annulus, pour) is None
     findings = scan_elements([annulus, pour], 6.0, 6.0)
     assert [(f.kind, f.level) for f in findings] == [
         ("FOREIGN_NET_SHORT", "HARD")], findings
@@ -7637,6 +7640,66 @@ def test_uh_annulus_concave_element_tongue_margin():
                + (_math.hypot(15.0, 14.0) - 20.0)) < 1e-9
 
 
+def test_ui_annulus_concave_hole_tongue_margin():
+    # Round UI：环形圆与凹多边形 POUR 洞环舌形
+    # margin 归因复核。真洞：包住判定只取环带
+    # 单取样点 (+mid,0)，同一几何旋转后 margin
+    # 在负值/None 间跳变——小洞环恰盖住取样点
+    # 或洞环舌形自右侧伸入时整环大部在铜内仍
+    # 判未包住。现环带 72 点取样过半在铜区才
+    # 判包住；舌形自外伸入环带大部在铜外仍
+    # None 维持 HARD（UG 口径不变）。
+    annulus = Circle("VCC", (0.0, 0.0), 30.0, 1,
+                     "pad1", "PAD", (1,), hole_radius=20.0)
+    big = ((-100., -100.), (100., -100.),
+           (100., 100.), (-100., 100.))
+
+    def pour(holes=()):
+        return Polygon("GND", big, 1, "pour1",
+                       "POUR", (1,), holes=holes)
+
+    # 小洞环盖住 +x 取样点：margin 负半环宽，
+    # 与洞环转到顶部同口径。
+    for hole in (((23., -2.), (27., -2.),
+                  (27., 2.), (23., 2.)),
+                 ((-2., 23.), (2., 23.),
+                  (2., 27.), (-2., 27.))):
+        assert check3_mod._pour_containment_margin(
+            annulus, pour(holes=(hole,))) == -5.0
+    # 凹洞环舌形自右侧伸入钻孔至 x=16：环带大
+    # 部在铜内，margin 负半环宽维持 HARD。
+    tongue_hole = ((16., -2.), (60., -2.), (60., -40.),
+                   (90., -40.), (90., 40.), (60., 40.),
+                   (60., 2.), (16., 2.))
+    findings = scan_elements(
+        [annulus, pour(holes=(tongue_hole,))], 6.0, 6.0)
+    assert [(f.kind, f.level) for f in findings] == [
+        ("FOREIGN_NET_SHORT", "HARD")], findings
+    assert findings[0].detail[
+        "containment_margin"] == -5.0
+    # 铜舌自外伸入（UG 形态）：环带大部在铜外，
+    # margin None 口径不变。
+    outer_tongue = Polygon(
+        "GND", ((-100., -100.), (-40., -100.),
+                (-40., -5.), (10., -5.), (10., 5.),
+                (-40., 5.), (-40., 100.),
+                (-100., 100.)), 1, "pour1", "POUR", (1,))
+    assert check3_mod._pour_containment_margin(
+        annulus, outer_tongue) is None
+    # UH 交叉残留：环带取样点落边界多点复核——
+    # 方洞半宽 25 时轴向取样点落洞边、其余全在
+    # 洞内，margin None；外框半宽 25 时取样点
+    # 全在铜区（含边界），margin 负半环宽。
+    square_hole = ((-25., -25.), (25., -25.),
+                   (25., 25.), (-25., 25.))
+    assert check3_mod._pour_containment_margin(
+        annulus, pour(holes=(square_hole,))) is None
+    square_pour = Polygon(
+        "GND", square_hole, 1, "pour1", "POUR", (1,))
+    assert check3_mod._pour_containment_margin(
+        annulus, square_pour) == -5.0
+
+
 if __name__ == "__main__":
     test_clean_fixture_has_no_foreign_net_short()
     test_clean_fixture_models_expected_elements()
@@ -7718,4 +7781,5 @@ if __name__ == "__main__":
     test_uf_annulus_polygon_tongue_envelope_margin()
     test_ug_annulus_concave_pour_tongue_margin()
     test_uh_annulus_concave_element_tongue_margin()
-    print("80 check3 tests passed")
+    test_ui_annulus_concave_hole_tongue_margin()
+    print("81 check3 tests passed")
