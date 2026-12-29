@@ -13005,7 +13005,7 @@ def test_uo_forward_macro_draw_region_sr_expansion_timing():
     assert layer.step_repeat_expansion_downgraded_block_count == 1
     layer = parse_gerber(
         base + "%ADD11C,1*%\n%SRX2Y1I20000000J0*%\n"
-        + region.replace("D11", "D11") + "%SR*%\n",
+        + region + "%SR*%\n",
         "top.gtl")
     assert len(layer.regions) == 2
     assert layer.step_repeat_expansion_downgraded_block_count == 0
@@ -13028,6 +13028,97 @@ def test_uo_forward_macro_draw_region_sr_expansion_timing():
         assert _top_layer_summary(layer)["bbox_mm"] == [
             0.0, 0.0, 20.0, 0.0], body
         assert layer.expanded_aperture_flash_count == 0
+
+
+def test_up_sr_expansion_mixed_object_count_boundary():
+    # Round UP：Gerber %SR 展开上限与 draw/flash/
+    # region 混合对象计数边界复核。真洞：前向宏
+    # 待回填 flash 此前每 flash 只计 1 个对象，
+    # 16 flash x 256 实例首定义后回填 16384 角
+    # 点绕过 8192 上限，与已定义宏 flash 逐角点
+    # 计数分裂。现待回填按 4 角点计，两时序同
+    # 边界；region 环点与 pending 混合计数同界。
+    base = "%FSLAX46Y46*%\n%MOMM*%\nG04 Pad Start*\n"
+    sr = "%SRX256Y1I20000000J0*%\n"
+
+    def flashes(n):
+        return "".join(
+            f"X{i * 1000000}Y0D03*\n" for i in range(n))
+
+    # 8 pending x 4 角点 x 256 = 8192 恰界展开，
+    # 16 pending 超限降级、只剩基础角点。
+    layer = parse_gerber(
+        base + "%ADD11M1*%\n" + sr + "D11*\n"
+        + flashes(8) + "%SR*%\n"
+        "%AMM1*1,1,2,0,0,0*%\n", "top.gtl")
+    assert layer.step_repeat_expansion_downgraded_block_count == 0
+    assert len(layer.aperture_geometry_bbox_points) == 8192
+    layer = parse_gerber(
+        base + "%ADD11M1*%\n" + sr + "D11*\n"
+        + flashes(16) + "%SR*%\n"
+        "%AMM1*1,1,2,0,0,0*%\n", "top.gtl")
+    assert layer.step_repeat_expansion_downgraded_block_count == 1
+    assert len(layer.aperture_geometry_bbox_points) == 64
+    # 已定义宏同边界：8 展开、16 降级。
+    for n, down, geom in ((8, 0, 8192), (16, 1, 64)):
+        layer = parse_gerber(
+            base + "%AMM1*1,1,2,0,0,0*%\n%ADD11M1*%\n"
+            + sr + "D11*\n" + flashes(n) + "%SR*%\n",
+            "top.gtl")
+        assert layer.step_repeat_expansion_downgraded_block_count == down
+        assert len(layer.aperture_geometry_bbox_points) == geom
+    # 混合计数：4 pending(16 角点) + 16 环点
+    # region = 32 x 256 = 8192 恰界展开；5
+    # pending 超限整块降级、基础 region 保留。
+    ring = [(0, 0), (2, 0), (4, 0), (6, 0), (8, 0),
+            (10, 0), (10, 2), (10, 4), (10, 6),
+            (10, 8), (10, 10), (8, 10), (6, 10),
+            (4, 10), (2, 10), (0, 10)]
+    region = ("G36*\nX0Y0D02*\n" + "".join(
+        f"X{x * 1000000}Y{y * 1000000}D01*\n"
+        for x, y in ring[1:]) + "G37*\n")
+    for n, down, regions in ((4, 0, 256), (5, 1, 1)):
+        layer = parse_gerber(
+            base + "%ADD11M1*%\n" + sr + "D11*\n"
+            + "".join(
+                f"X{i * 1000000}Y20000000D03*\n"
+                for i in range(n))
+            + region + "%SR*%\n"
+            "%AMM1*1,1,2,0,0,0*%\n", "top.gtl")
+        assert layer.step_repeat_expansion_downgraded_block_count == down
+        assert len(layer.regions) == regions
+    # draw/via 对象计数边界不变：32 段/点 x 256
+    # 恰界展开、33 超限降级。
+    draws = "".join(
+        f"X{i * 1000000}Y0D02*\n"
+        f"X{i * 1000000 + 500000}Y0D01*\n"
+        for i in range(33))
+    layer = parse_gerber(
+        "%FSLAX46Y46*%\n%MOMM*%\n%ADD11C,1*%\n"
+        "G04 Track Start*\n" + sr + "D11*\n"
+        + draws + "%SR*%\n", "top.gtl")
+    assert layer.step_repeat_expansion_downgraded_block_count == 1
+    assert layer.step_repeat_expanded_track_segment_count == 0
+    # 多环 region 累计恰界（UO 交叉残留）：两环
+    # 16+16 点累计 32 x 256 = 8192 恰界展开，
+    # 16+17 超限降级、基础 region 保留。
+    def ring(n, x0):
+        pts = [(x0 + i, (i % 2) * 2) for i in range(n)]
+        return (f"X{pts[0][0] * 1000000}"
+                f"Y{pts[0][1] * 1000000}D02*\n"
+                + "".join(
+                    f"X{x * 1000000}Y{y * 1000000}D01*\n"
+                    for x, y in pts[1:]))
+
+    for second, down, regions in ((16, 0, 256), (17, 1, 1)):
+        layer = parse_gerber(
+            base + "%ADD11C,1*%\n" + sr + "D11*\nG36*\n"
+            + ring(16, 0) + ring(second, 100)
+            + "G37*\n%SR*%\n", "top.gtl")
+        assert layer.step_repeat_expansion_downgraded_block_count == down
+        assert len(layer.regions) == regions
+        assert [len(r) for r in layer.regions[0].rings] == [
+            16, second]
 
 
 
