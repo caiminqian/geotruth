@@ -641,6 +641,23 @@ def test_ra_layer_head_id_strict_finite_and_counted():
         result, _ = build_report(path)
     assert result.get(layer_key) == 3, result.keys()
 
+
+def test_tg_render_html_malformed_inputs():
+    """Round TG：畸形 result/findings 不裸崩，注入仍转义。"""
+    from geotruth.report_html import render_html
+    for bad in ("abc", None, 42, {"findings": "abc"},
+                {"findings": ["x", 42, None]},
+                {"findings": [{"level": "HARD", "kind": "X",
+                                "message": "m", "detail": "junk"}]},
+                {"element_counts": "junk", "findings": []}):
+        html = render_html(bad)
+        assert html.startswith("<!DOCTYPE html>"), bad
+    html = render_html({"findings": [{
+        "level": '"><svg onload=alert(1)>', "kind": "X",
+        "message": "<script>alert(1)</script>"}]})
+    assert "<script>alert(1)</script>" not in html
+    assert "<svg onload" not in html
+
 if __name__ == "__main__":
     import traceback
 
