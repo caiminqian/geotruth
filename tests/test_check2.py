@@ -6024,6 +6024,49 @@ def test_rp_coordinate_bound_entry_clamp():
         assert f(bad) is None, bad
 
 
+def test_th_reference_loading_malformed_sweep():
+    """Round TH：pin_refs 加载面畸形（BOM/重复键/非有限常量/深嵌套）。"""
+    load = check2_mod._load_references
+    with tempfile.TemporaryDirectory() as td:
+        path = Path(td) / "refs.json"
+
+        def run(data):
+            if isinstance(data, bytes):
+                path.write_bytes(data)
+            else:
+                path.write_text(data, encoding="utf-8")
+            stats = {"reference_rows_rejected": 0,
+                     "reference_pins_dropped": 0}
+            return load(path, stats), stats
+
+        refs, _ = run(b'\xef\xbb\xbf{"parts": []}')
+        assert refs == []
+        refs, _ = run('{"parts": []}'.encode("utf-16"))
+        assert refs == []
+        refs, stats = run(
+            '{"parts": [{"model":"A","pins":{"1":"X","1":"Y"}}]}')
+        assert refs[0].pins == {"1": "Y"}
+        assert stats["reference_duplicate_keys"] == 1, stats
+        refs, stats = run(
+            '{"parts": [{"model":"A","pins":{"1":"X"}}], "parts": []}')
+        assert refs == [] and stats["reference_duplicate_keys"] == 1
+        for bad in ('{not json',
+                    '{"parts": [{"model":"A","pins":{"1":NaN}}]}',
+                    '{"parts": [{"model":Infinity,"pins":{"1":"X"}}]}',
+                    '{"parts": ' + "[" * 100000 + "]" * 100000 + "}",
+                    '{"parts": [{"model":"A","pins":{"1":1'
+                    + "0" * 5000 + "}}]}"):
+            try:
+                run(bad)
+            except ValueError:
+                pass
+            else:
+                raise AssertionError(f"malformed refs must raise: {bad[:40]}")
+        # 直传 references 列表的非有限浮点不 str() 成 nan/inf 入账。
+        assert check2_mod._as_text(float("nan")) is None
+        assert check2_mod._as_text(float("inf")) is None
+
+
 if __name__ == "__main__":
     test_baseline_is_handoff_clean()
     test_duplicate_designator_is_reported_not_silently_skipped()
@@ -6076,4 +6119,5 @@ if __name__ == "__main__":
     test_malformed_check2_pcb_pad_component_coordinate_counted()
     test_rm_check2_float_sites_overflow_and_overlong_strings()
     test_rp_coordinate_bound_entry_clamp()
-    print("51 check2 tests passed")
+    test_th_reference_loading_malformed_sweep()
+    print("52 check2 tests passed")
