@@ -304,6 +304,50 @@ def _pour_containment_margin(element, pour) -> float | None:
             for ring in (pour.points, *holes))
 
     if isinstance(element, Circle):
+        hole_radius = getattr(element, "hole_radius", 0.0) or 0.0
+        if 0 < hole_radius < element.radius:
+            # 环形圆 margin（Round UC）：此前按圆心到
+            # 铜边距减外半径——pour 洞环落钻孔内时
+            # 圆心在洞内 margin 恒 None、舌形铜边伸
+            # 入孔内同样假 HARD，anti-pad 实际只需
+            # 铜环到铜边净距够 keepout。现逐铜边段
+            # 按段到圆心距离区间计净距：段全在孔内
+            # 取内边距、全在外取外边距、穿铜环取负
+            # 值（量级同 UB 口径只判符号）；铜环整
+            # 体在铜区内（净距为正时铜环连通、取样
+            # 点代表）才有 margin。
+            center = element.center
+            mid = (hole_radius + element.radius) / 2.0
+            clearance = None
+            for ring in (pour.points, *holes):
+                for a, b in zip(ring, ring[1:] + ring[:1]):
+                    dmin = _point_segment_closest(
+                        center, a, b)[1]
+                    dmax = max(_dist(a, center),
+                               _dist(b, center))
+                    if dmax < hole_radius:
+                        value = hole_radius - dmax
+                    elif dmin > element.radius:
+                        value = dmin - element.radius
+                    else:
+                        lo = max(dmin, hole_radius)
+                        hi = min(dmax, element.radius)
+                        nearest_mid = min(max(mid, lo), hi)
+                        value = -min(
+                            nearest_mid - hole_radius,
+                            element.radius - nearest_mid)
+                    clearance = value if clearance is None \
+                        else min(clearance, value)
+            sample = (center[0] + mid, center[1])
+            if _point_in_polygon_region(
+                    sample, pour.points, holes) or (
+                    clearance is not None and clearance <= 0
+                    and _point_in_polygon_region(
+                        center, pour.points, holes)):
+                return clearance
+            return None
+        if hole_radius >= element.radius and hole_radius > 0:
+            return None
         if not _point_in_polygon_region(
                 element.center, pour.points, holes):
             return None
