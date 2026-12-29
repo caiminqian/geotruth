@@ -6818,6 +6818,129 @@ def test_tu_poly_fill_duplicate_ring_parity():
                 if e.kind == "POUR"]) == 1, elements
 
 
+
+def test_tv_arc_poly_ring_parity_and_key():
+    # Round TV：弧线 POLY/POUR/FILL path 多环奇偶
+    # 复核。弧外环+弧洞环分类（洞内异网只报间距、
+    # 弧帽铜区异网报接触）；重复弧环（反向/分段弧
+    # 表示）去重奇偶不变；大弧采样环签名与包含判
+    # 定不再 O(n²)（Booth 最小旋转+边 y 扫掠，与
+    # 枚举/逐点语义等价，随机等价探针已验）。
+    def doc(kind, rings, via_xy):
+        return [
+            _join({"type": "DOCHEAD", "ticket": 1},
+                  {"docType": "PCB", "uuid": "u"}),
+            _join({"type": "LAYER", "ticket": 2,
+                   "id": '["LAYER",1]'}, {"layerType": "TOP"}),
+            _join({"type": kind, "ticket": 3, "id": "p1"},
+                  {"netName": "GND", "layerId": 1,
+                   "path": rings}),
+            _join({"type": "VIA", "ticket": 4, "id": "v1"},
+                  {"netName": "VCC", "layerId": 1,
+                   "centerX": via_xy[0], "centerY": via_xy[1],
+                   "viaDiameter": 10, "holeDiameter": 4})]
+
+    from geotruth.check3 import (_parse_polygon_rings,
+                                 _polygon_key,
+                                 _ring_contains_all,
+                                 load_elements, scan_elements)
+    # 半圆弧外环（弧帽在 y<0）+ 方洞环。
+    outer_arc = [0, 0, "ARC", 180, 200, 0, "L", 0, 0]
+    hole = [90, -60, "L", 110, -60, "L", 110, -40,
+            "L", 90, -40]
+    for kind in ("POUR", "POLY", "FILL"):
+        elements = load_elements(_write_tmp(
+            doc(kind, [outer_arc, hole], (100, -50))))
+        polys = [e for e in elements if e.kind == kind]
+        assert len(polys) == 1 and len(polys[0].holes) == 1, \
+            (kind, elements)
+        findings = scan_elements(elements, 6.0, 6.0)
+        assert [(f.kind, f.level) for f in findings] == [
+            ("SPACING_VIOLATION", "HARD")], (kind, findings)
+        # via 落弧帽铜区（洞外）：接触报 SHORT。
+        elements = load_elements(_write_tmp(
+            doc(kind, [outer_arc, hole], (100, -90))))
+        findings = scan_elements(elements, 6.0, 6.0)
+        # 接触必报（POUR 降级与否随 margin 既有
+        # 口径，本 pin 只钉弧帽铜区被看见）。
+        assert "FOREIGN_NET_SHORT" in [
+            f.kind for f in findings], (kind, findings)
+        # 重复弧外环（反向弧表示）：去重、铜不消失。
+        reversed_arc = [200, 0, "ARC", -180, 0, 0,
+                        "L", 200, 0]
+        elements = load_elements(_write_tmp(doc(
+            kind, [outer_arc, reversed_arc], (100, -50))))
+        polys = [e for e in elements if e.kind == kind]
+        assert len(polys) == 1, (kind, elements)
+        findings = scan_elements(elements, 6.0, 6.0)
+        assert "FOREIGN_NET_SHORT" in [
+            f.kind for f in findings], (kind, findings)
+    # 分段弧表示与整弧签名一致（采样确定性）。
+    rings = _parse_polygon_rings([
+        [0, 0, "ARC", 180, 100, 0, "L", 0, 0],
+        [0, 0, "ARC", 90, 50, -50, "ARC", 90, 100, 0,
+         "L", 0, 0]])
+    assert _polygon_key(tuple(rings[0])) == \
+        _polygon_key(tuple(rings[1]))
+    # 大弧洞环包含判定语义与逐点一致（性能口径
+    # 见 _ring_contains_all 注释）。
+    big = _parse_polygon_rings([
+        [0, 0, "ARC", 180, 200000, 0, "L", 0, 0],
+        [50000, -1000, "ARC", 180, 150000, -1000,
+         "L", 50000, -1000]])
+    assert _ring_contains_all(big[1], big[0]) is True
+    assert _ring_contains_all(big[0], big[1]) is False
+    # TU 交叉残留一：四层嵌套（外环/洞/岛/岛洞）
+    # 洞环只挂最近偶深度祖先——岛洞挂岛环不双挂
+    # 外环，岛洞内异网只报间距、岛铜异网只报一
+    # 条 HARD（此前双挂假 SHORT+重复 HARD）。
+    def sq(x0, y0, x1, y1):
+        return [x0, y0, "L", x1, y0, "L", x1, y1, "L", x0, y1]
+
+    four = [sq(0, 0, 200, 200), sq(40, 40, 160, 160),
+            sq(70, 70, 130, 130), sq(90, 90, 110, 110)]
+    elements = load_elements(_write_tmp(
+        doc("POUR", four, (100, 100))))
+    polys = [e for e in elements if e.kind == "POUR"]
+    assert [(len(e.points), len(e.holes))
+            for e in polys] == [(4, 1), (4, 1)], polys
+    findings = scan_elements(elements, 6.0, 6.0)
+    assert [(f.kind, f.level) for f in findings] == [
+        ("SPACING_VIOLATION", "HARD")], findings
+    elements = load_elements(_write_tmp(
+        doc("POUR", four, (80, 100))))
+    findings = scan_elements(elements, 6.0, 6.0)
+    assert [(f.kind, f.level) for f in findings] == [
+        ("FOREIGN_NET_SHORT", "HARD")], findings
+    # TU 交叉残留二：finding 去重键带层标识——同
+    # primitive_id 的 POUR 复用在两铜层，异网 via
+    # 两层各报一条（此前去重吞成一条）。
+    lines = [
+        _join({"type": "DOCHEAD", "ticket": 1},
+              {"docType": "PCB", "uuid": "u"}),
+        _join({"type": "LAYER", "ticket": 2,
+               "id": '["LAYER",1]'}, {"layerType": "TOP"}),
+        _join({"type": "LAYER", "ticket": 3,
+               "id": '["LAYER",2]'}, {"layerType": "BOTTOM"}),
+        _join({"type": "POUR", "ticket": 4, "id": "p1"},
+              {"netName": "GND", "layerId": 1,
+               "path": [sq(0, 0, 200, 200)]}),
+        _join({"type": "POUR", "ticket": 5, "id": "p1"},
+              {"netName": "GND", "layerId": 2,
+               "path": [sq(0, 0, 200, 200)]}),
+        _join({"type": "VIA", "ticket": 6, "id": "v1"},
+              {"netName": "VCC", "layerId": 1,
+               "centerX": 100, "centerY": 100,
+               "viaDiameter": 10, "holeDiameter": 4})]
+    elements = load_elements(_write_tmp(lines))
+    findings = scan_elements(elements, 6.0, 6.0)
+    assert [(f.kind, f.level) for f in findings] == [
+        ("FOREIGN_NET_SHORT", "WARN"),
+        ("FOREIGN_NET_SHORT", "WARN")], findings
+    assert sorted(
+        f.detail["layer_a"] for f in findings) == [1, 2]
+
+
 if __name__ == "__main__":
     test_clean_fixture_has_no_foreign_net_short()
     test_clean_fixture_models_expected_elements()
@@ -6886,4 +7009,5 @@ if __name__ == "__main__":
     test_tq_ellipse_pad_and_full_circle_arc()
     test_tt_pour_hole_and_island_rings()
     test_tu_poly_fill_duplicate_ring_parity()
-    print("67 check3 tests passed")
+    test_tv_arc_poly_ring_parity_and_key()
+    print("68 check3 tests passed")
