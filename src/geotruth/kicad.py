@@ -248,6 +248,14 @@ class Pad:
     at: Point
     size: tuple[float, float]
     drill: float | None = None
+    # oval 长圆孔（Round VZ）：(drill oval w h
+    # [(offset x y)]) 此前 _size_mm("oval")
+    # 为 None 整孔静默消失——孔距/孔铜距/环宽
+    # 判定全假绿。现 (w, h) mm 绑定入模（与
+    # 圆孔 drill 互斥），offset 为焊盘本地坐标
+    # 孔心偏移（圆孔同认），入孔表/环宽判定。
+    drill_oval: tuple[float, float] | None = None
+    drill_offset: Point | None = None
     net: str | None = None
     net_number: int | None = None
     layer_names: tuple[str, ...] = ()
@@ -890,8 +898,9 @@ class KicadBoard:
     # 铜边距口径）小于声明报
     # HOLE_CLEARANCE_VIOLATION。同网铜（孔自
     # 身焊盘环）不判。零声明合法同
-    # min_clearance。oval drill 未建模不入孔
-    # 表（既有口径，不猜等效圆）。
+    # min_clearance。oval drill 胶囊入孔表
+    # （Round VZ，长轴段+短边半径精确距离，
+    # 不猜等效圆）。
     setup_min_hole_to_hole: float | None = None
     setup_min_hole_clearance: float | None = None
     # setup 环宽规则（Round VU，mil）：
@@ -1009,9 +1018,12 @@ class KicadBoard:
     pad_roundrect_ratio_unknown_count: int = 0
     # clearance 声明计数（Round VY）：footprint
     # 级默认绑定成功声明数（含零）与畸形/重
-    # 复/多余 token 逐项计数；pad 级为有效值
-    # 在场焊盘数（逐焊盘声明或继承 footprint
-    # 默认）与逐焊盘畸形/重复逐项计数，入披
+    # 复/多余 token 逐项计数；pad_clearance_
+    # count 为有效值在场焊盘数——含继承
+    # footprint 默认的焊盘（Round VZ，VY 交
+    # 叉残留再明示：非逐焊盘声明数，声明数
+    # 看 footprint/pad unknown 与 scan 有效值
+    # 表），与逐焊盘畸形/重复逐项计数，入披
     # 露白名单动态入 summary/scan。
     footprint_clearance_count: int = 0
     footprint_clearance_unknown_count: int = 0
@@ -1033,9 +1045,20 @@ class KicadBoard:
     # 焊盘宽或 |dy| 超高时四边形自交亦静默。
     # 现逐项计 pad_rect_delta_unknown_count，
     # 首合法胜；超范围数值照常绑定产铜（铜
-    # 包络不猜消失）并计数披露，无合法声明
-    # 回退矩形。
+    # 包络不猜消失），拆独立计数键
+    # pad_rect_delta_out_of_range_count 披露
+    # （Round VZ，VY 交叉残留：与畸形 unknown
+    # 分账，绑定成功不算 unknown），无合法
+    # 声明回退矩形。
     pad_rect_delta_unknown_count: int = 0
+    pad_rect_delta_out_of_range_count: int = 0
+    # pad drill 声明计数（Round VZ）：oval 长
+    # 圆孔绑定成功焊盘数，与 drill 畸形/重复/
+    # 多余 token/未知形态逐项计数，入披露白
+    # 名单动态入 summary/scan。圆孔 drill 此
+    # 前畸形/重复/offset 全静默同账。
+    pad_oval_drill_count: int = 0
+    pad_drill_unknown_count: int = 0
     # attr 安装类型与 pad type 不一致计数（Round
     # VR）：声明 smd 含 thru_hole 电镀焊盘、或
     # 声明 through_hole 只有 smd/connect 焊盘无
@@ -2547,6 +2570,9 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
     pad_clearance_unknown_count = 0
     board_edge_non_none_fill_count = 0
     pad_rect_delta_unknown_count = 0
+    pad_rect_delta_out_of_range_count = 0
+    pad_oval_drill_count = 0
+    pad_drill_unknown_count = 0
 
     def _edge_stroke_width(item):
         # Edge.Cuts 图元 stroke width 解析
@@ -2585,11 +2611,15 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
 
     def _edge_fill(item):
         # Edge.Cuts 图元 fill 解析（Round VY）：
-        # (fill none|solid) 首合法胜；畸形（缺
-        # 值/多余 token/未知值）与重复逐项计
-        # unknown 返回 (合法 fill 值或 None,
-        # unknown 数)。无 fill 声明为
-        # (None, 0) 不虚构（缺省口径不猜）。
+        # 首合法胜；畸形（缺值/多余 token/未知
+        # 值）与重复逐项计 unknown 返回 (合法
+        # fill 值或 None, unknown 数)。无 fill
+        # 声明为 (None, 0) 不虚构（缺省口径不
+        # 猜）。合法值集扩 hatch/outline/
+        # background（Round VZ，VY 交叉残留）：
+        # KiCad 图形 fill 合法形态此前按未知值
+        # 计 unknown 且不入 non-none 披露，现
+        # 与 solid 同入 non-none 计数。
         fill_value = None
         unknown = 0
         for fill_child in _children(item, "fill"):
@@ -2598,11 +2628,78 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
                 continue
             if len(fill_child) != 2 or str(
                     fill_child[1]) not in (
-                    "none", "solid"):
+                    "none", "solid", "hatch",
+                    "outline", "background"):
                 unknown += 1
                 continue
             fill_value = str(fill_child[1])
         return fill_value, unknown
+
+    def _edge_unknown_subnodes(item, kind):
+        # Edge.Cuts 图元未知子节点披露（Round
+        # VZ）：合法附属节点（几何点/pts/layer/
+        # stroke/width/fill/uuid）之外的子节点、
+        # 裸标量 token、重复几何点/pts/uuid、
+        # stroke 内未知子节点、layer 多余 token
+        # 此前整段静默——板框声明与实际绑定段
+        # 表的偏差无从归因。现逐项计数（入
+        # board_edge_unknown_count 同账），段表
+        # 绑定口径不变（几何点首声明胜、重复
+        # 只计数）。layer/stroke width/fill 的
+        # 重复与畸形已在各自解析计数，此处不
+        # 重复叠加；stroke 内合法附属仅
+        # width/type/color。
+        geometry = {
+            "gr_line": ("start", "end"),
+            "fp_line": ("start", "end"),
+            "gr_rect": ("start", "end"),
+            "fp_rect": ("start", "end"),
+            "gr_arc": ("start", "mid", "end"),
+            "fp_arc": ("start", "mid", "end"),
+            "gr_circle": ("center", "end"),
+            "fp_circle": ("center", "end"),
+            "gr_poly": ("pts",),
+            "fp_poly": ("pts",),
+            "gr_curve": ("pts",),
+            "fp_curve": ("pts",),
+        }.get(kind, ())
+        allowed = set(geometry) | {
+            "layer", "stroke", "width", "fill",
+            "uuid"}
+        unknown = 0
+        seen = {}
+        for sub in item[1:]:
+            if not isinstance(sub, list) or not sub:
+                unknown += 1
+                continue
+            name = str(sub[0])
+            if name not in allowed:
+                unknown += 1
+                continue
+            if name in geometry or name == "uuid":
+                seen[name] = seen.get(name, 0) + 1
+                if seen[name] > 1:
+                    unknown += 1
+            elif name == "layer":
+                unknown += max(0, len(sub) - 2)
+            elif name == "stroke":
+                stroke_seen = {}
+                for inner in sub[1:]:
+                    if not isinstance(inner, list) \
+                            or not inner:
+                        unknown += 1
+                        continue
+                    inner_name = str(inner[0])
+                    if inner_name not in (
+                            "width", "type", "color"):
+                        unknown += 1
+                    elif inner_name in ("type", "color"):
+                        stroke_seen[inner_name] = \
+                            stroke_seen.get(
+                                inner_name, 0) + 1
+                        if stroke_seen[inner_name] > 1:
+                            unknown += 1
+        return unknown
     # 内联网名空白形态逐处计数（Round VJ）：
     # body 解析期 _net_name/zone net_name 汇入，
     # 板构造前合并入 netclass unknown 同账。
@@ -3353,6 +3450,10 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
             board_edge_unknown_count += _fill_bad
             if _fill_v is not None and _fill_v != "none":
                 board_edge_non_none_fill_count += 1
+            # 未知子节点披露（Round VZ），同账。
+            board_edge_unknown_count += \
+                _edge_unknown_subnodes(
+                    child, str(child[0]))
             kind = str(child[0])
             if kind == "gr_curve":
                 board_edge_unknown_count += 1
@@ -4534,6 +4635,11 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
                 if _fill_v is not None \
                         and _fill_v != "none":
                     board_edge_non_none_fill_count += 1
+                # 未知子节点披露（Round VZ），
+                # 同顶层 gr_* 口径。
+                board_edge_unknown_count += \
+                    _edge_unknown_subnodes(
+                        item, str(item[0]))
                 kind = str(item[0])
                 if kind == "fp_curve":
                     board_edge_unknown_count += 1
@@ -4950,10 +5056,71 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
                 if width is None or height is None:
                     malformed_footprint_pad_count += 1
                     continue
-                drill_child = _first_child(pad_child, "drill")
-                drill = _size_mm(drill_child[1]) \
-                    if drill_child is not None and len(drill_child) > 1 \
-                    else None
+                # pad drill 仲裁（Round VZ）：oval
+                # 长圆孔 (drill oval w h) 此前
+                # _size_mm("oval") 为 None 整孔静
+                # 默消失，孔距/孔铜距/环宽判定全
+                # 假绿；圆孔 (drill d [(offset x
+                # y)]) 的 offset/重复/畸形/多余
+                # token 亦全静默。现首合法胜（畸
+                # 形首声明不阻断后续合法），畸形/
+                # 重复/未知形态逐项计
+                # pad_drill_unknown_count；oval
+                # (w, h) 与 offset 绑定入 Pad 入
+                # 判定，零尺寸不绑（非真孔同圆孔
+                # drill=0 守卫口径）。
+                drill = None
+                drill_oval = None
+                drill_offset = None
+                for drill_child in _children(
+                        pad_child, "drill"):
+                    if drill is not None \
+                            or drill_oval is not None:
+                        pad_drill_unknown_count += 1
+                        continue
+                    tokens = drill_child[1:]
+                    offset = None
+                    offset_nodes = [
+                        token for token in tokens
+                        if isinstance(token, list)]
+                    scalars = [
+                        token for token in tokens
+                        if not isinstance(token, list)]
+                    bad = 0
+                    for node in offset_nodes:
+                        if not node or str(node[0]) \
+                                != "offset" \
+                                or offset is not None:
+                            bad += 1
+                            continue
+                        offset = _coord(node) \
+                            if len(node) == 3 else None
+                        if offset is None:
+                            bad += 1
+                    if scalars and str(scalars[0]) \
+                            == "oval":
+                        dims = [_size_mm(token)
+                                for token in scalars[1:]]
+                        if len(scalars) != 3 or any(
+                                dim is None or dim <= 0
+                                for dim in dims):
+                            bad += 1
+                        elif not bad:
+                            drill_oval = (dims[0], dims[1])
+                            drill_offset = offset
+                    elif len(scalars) == 1:
+                        parsed_drill = _size_mm(scalars[0])
+                        if parsed_drill is None \
+                                or parsed_drill <= 0:
+                            bad += 1
+                        elif not bad:
+                            drill = parsed_drill
+                            drill_offset = offset
+                    else:
+                        bad += 1
+                    pad_drill_unknown_count += bad
+                if drill_oval is not None:
+                    pad_oval_drill_count += 1
                 # 逐焊盘 clearance 覆盖仲裁
                 # （Round VY）：此前只取首声明、
                 # 畸形首声明阻断后续合法、重复/
@@ -5033,8 +5200,11 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
                 # pad_rect_delta_unknown_count 首
                 # 合法胜（畸形首声明不阻断后续
                 # 合法）；超范围数值照常绑定产铜
-                # 并计数披露（铜包络不猜消失），
-                # 无合法声明回退矩形。
+                # （铜包络不猜消失），拆独立键
+                # pad_rect_delta_out_of_range_
+                # count 披露不计 unknown（Round
+                # VZ，VY 交叉残留），无合法声明
+                # 回退矩形。
                 rect_delta = None
                 for delta_child in _children(
                         pad_child, "rect_delta"):
@@ -5051,7 +5221,8 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
                         continue
                     rect_delta = (dx, dy)
                     if abs(dx) > width or abs(dy) > height:
-                        pad_rect_delta_unknown_count += 1
+                        pad_rect_delta_out_of_range_count \
+                            += 1
                 custom_anchor = "rect"
                 # 未知 anchor 形态计数（Round UY）：
                 # 重复 options/anchor、anchor 缺值/
@@ -5587,6 +5758,8 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
                     at=pos,
                     size=(width, height),
                     drill=drill,
+                    drill_oval=drill_oval,
+                    drill_offset=drill_offset,
                     net=net,
                     net_number=nid,
                     layer_names=layer_names,
@@ -5939,6 +6112,11 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
             board_edge_non_none_fill_count),
         pad_rect_delta_unknown_count=(
             pad_rect_delta_unknown_count),
+        pad_rect_delta_out_of_range_count=(
+            pad_rect_delta_out_of_range_count),
+        pad_oval_drill_count=pad_oval_drill_count,
+        pad_drill_unknown_count=(
+            pad_drill_unknown_count),
         footprint_mount_type_mismatch_count=(
             footprint_mount_type_mismatch_count),
         footprint_unknown_pad_type_count=(
@@ -7142,42 +7320,92 @@ def check_board(
     # （Round VT）：孔边距/孔铜距声明此前整段
     # 静默假绿，现报 HOLE_TO_HOLE_VIOLATION /
     # HOLE_CLEARANCE_VIOLATION。孔表取 pad/via
-    # 钻孔（oval drill 未建模不入表）；孔铜距
-    # 只判异网铜，POUR 外框不判、FILL 照判
-    # （同铜边距口径），同图元组去重。
+    # 钻孔；oval 长圆孔胶囊入表（Round VZ：
+    # 长轴段端点±(|w-h|/2) 沿焊盘本地长轴、
+    # 半径短边/2，offset 孔心偏移与镜像/旋
+    # 转变换同 pad transform 口径，段段距离
+    # 精确不猜等效圆）；孔铜距只判异网铜，
+    # POUR 外框不判、FILL 照判（同铜边距口
+    # 径），同图元组去重。孔表项：(中心x,
+    # 中心y, 半径, 网, id, 段端a, 段端b, 伸
+    # 展半径) mil，圆孔段端同中心。
     hole_to_hole = board.setup_min_hole_to_hole or 0.0
     hole_clearance = \
         board.setup_min_hole_clearance or 0.0
     if hole_to_hole > 0 or hole_clearance > 0:
+        from .check3 import _segment_segment_distance
         holes = []
         for pad in board.pads:
-            if pad.drill and pad.drill > 0:
-                holes.append((
-                    pad.at.x * MIL_PER_MM,
-                    pad.at.y * MIL_PER_MM,
-                    pad.drill * MIL_PER_MM / 2.0,
-                    pad.net or "",
-                    f"pad:{pad.footprint or ''}:{pad.id}"))
+            if pad.drill_oval is not None:
+                oval_w, oval_h = pad.drill_oval
+                radius = min(oval_w, oval_h) \
+                    * MIL_PER_MM / 2.0
+                half_axis = abs(oval_w - oval_h) / 2.0
+                axis = (half_axis, 0.0) \
+                    if oval_w >= oval_h else \
+                    (0.0, half_axis)
+            elif pad.drill and pad.drill > 0:
+                radius = pad.drill * MIL_PER_MM / 2.0
+                axis = (0.0, 0.0)
+            else:
+                continue
+            offset = pad.drill_offset or Point(0.0, 0.0)
+
+            def _hole_point(local, pad=pad,
+                            offset=offset):
+                x = offset.x + local[0]
+                y = offset.y + local[1]
+                if pad.footprint_mirrored:
+                    y = -y
+                angle = pad.pad_angle \
+                    + pad.footprint_angle
+                if abs(angle) > 1e-12:
+                    rad = math.radians(angle)
+                    cos_r, sin_r = math.cos(rad), \
+                        math.sin(rad)
+                    x, y = (x * cos_r - y * sin_r,
+                            x * sin_r + y * cos_r)
+                return (pad.at.x * MIL_PER_MM
+                        + x * MIL_PER_MM,
+                        pad.at.y * MIL_PER_MM
+                        + y * MIL_PER_MM)
+
+            center = _hole_point((0.0, 0.0))
+            end_a = _hole_point(
+                (-axis[0], -axis[1]))
+            end_b = _hole_point(axis)
+            extent = math.hypot(
+                end_b[0] - center[0],
+                end_b[1] - center[1]) + radius
+            holes.append((
+                center[0], center[1], radius,
+                pad.net or "",
+                f"pad:{pad.footprint or ''}:{pad.id}",
+                end_a, end_b, extent))
         for via in board.vias:
             if via.drill_mm and via.drill_mm > 0:
-                holes.append((
+                center = (
                     via.center.x * MIL_PER_MM,
-                    via.center.y * MIL_PER_MM,
-                    via.drill_mm * MIL_PER_MM / 2.0,
+                    via.center.y * MIL_PER_MM)
+                radius = via.drill_mm \
+                    * MIL_PER_MM / 2.0
+                holes.append((
+                    center[0], center[1], radius,
                     via.net or "",
-                    f"via:{via.net_number}"))
+                    f"via:{via.net_number}",
+                    center, center, radius))
         if hole_to_hole > 0 and len(holes) > 1:
             ordered = sorted(holes, key=lambda h: h[0])
-            max_radius = max(h[2] for h in ordered)
+            max_extent = max(h[7] for h in ordered)
             for i, first in enumerate(ordered):
                 for second in ordered[i + 1:]:
                     if second[0] - first[0] >= \
-                            first[2] + max_radius \
+                            first[7] + max_extent \
                             + hole_to_hole:
                         break
-                    gap = math.hypot(
-                        second[0] - first[0],
-                        second[1] - first[1]) \
+                    gap = _segment_segment_distance(
+                        first[5], first[6],
+                        second[5], second[6]) \
                         - first[2] - second[2]
                     if gap >= hole_to_hole - 1e-6:
                         continue
@@ -7203,15 +7431,24 @@ def check_board(
                         }))
         if hole_clearance > 0 and holes:
             from .check3 import Circle as Check3Circle
+            from .check3 import Segment as Check3Segment
             seen_hole = set()
             element_boxes = [_element_bbox(element)
                              for element in elements]
-            for hx, hy, hr, hnet, hid in holes:
-                hole_circle = Check3Circle(
-                    hnet, (hx, hy), hr, 0, hid, "HOLE",
-                    (0,))
-                hole_box = (hx - hr, hy - hr,
-                            hx + hr, hy + hr)
+            for hx, hy, hr, hnet, hid, end_a, end_b, \
+                    extent in holes:
+                # oval 胶囊以宽 2r 的 Segment 入
+                # _distance（Round VZ）：段铜包络
+                # 即胶囊精确距离；圆孔同旧 Circle。
+                hole_circle = Check3Segment(
+                    hnet, end_a, end_b, 0, hid,
+                    "HOLE", (0,), width=2.0 * hr) \
+                    if end_a != end_b else \
+                    Check3Circle(
+                        hnet, (hx, hy), hr, 0, hid,
+                        "HOLE", (0,))
+                hole_box = (hx - extent, hy - extent,
+                            hx + extent, hy + extent)
                 for element, element_box in zip(
                         elements, element_boxes):
                     # element.net 归一空串再比同网
@@ -7283,6 +7520,13 @@ def check_board(
     # 口径明示）。via drill 缺失/零同焊盘侧
     # 守卫跳过不猜（drill=0 非真孔，环宽按
     # 外径/2 判定是假 HARD）。
+    # oval/offset 环宽逐轴（Round VZ）：环宽=
+    # min((w-dw)/2-|ox|, (h-dh)/2-|oy|)（圆孔
+    # dw=dh=drill，padstack 铜层逐层同式取
+    # 小）；此前 oval 整孔消失、offset 静默，
+    # 小环全假绿。detail diameter/drill 圆孔
+    # 同旧口径（短边/钻孔），oval 另带
+    # drill_oval 双维披露。
     annular_width = board.setup_min_annular_width or 0.0
     if annular_width > 0:
         annular_items = []
@@ -7292,32 +7536,66 @@ def check_board(
                 annular_items.append((
                     "VIA", f"via:{via.net_number}",
                     via.net, via.center,
-                    via.diameter_mm, via.drill_mm))
+                    (via.diameter_mm
+                     - via.drill_mm) / 2.0,
+                    via.diameter_mm, via.drill_mm,
+                    None))
         for pad in board.pads:
-            if not pad.drill or pad.drill <= 0 \
-                    or pad.shape == "custom" \
+            if pad.shape == "custom" \
                     or pad.pad_type in (
                         "np_thru_hole", "smd",
                         "connect"):
                 continue
-            short_side = min(pad.size)
+            if pad.drill_oval is not None:
+                drill_w, drill_h = pad.drill_oval
+            elif pad.drill and pad.drill > 0:
+                drill_w = drill_h = pad.drill
+            else:
+                continue
+            offset = pad.drill_offset or Point(0.0, 0.0)
+            sizes = [pad.size]
             for _layer, _shape, _size in \
                     pad.padstack_layers:
                 if _layer != "*.Cu" and _layer \
                         not in pad.copper_layer_names:
                     continue
-                short_side = min(short_side, min(_size))
+                sizes.append(_size)
+            ring_mm = min(
+                min((size_w - drill_w) / 2.0
+                    - abs(offset.x),
+                    (size_h - drill_h) / 2.0
+                    - abs(offset.y))
+                for size_w, size_h in sizes)
             annular_items.append((
                 "PAD",
                 f"pad:{pad.footprint or ''}:{pad.id}",
-                pad.net or "", pad.at,
-                short_side, pad.drill))
-        for kind, pid, net, at, outer, drill in \
-                annular_items:
-            ring_mil = (outer - drill) / 2.0 \
-                * MIL_PER_MM
+                pad.net or "", pad.at, ring_mm,
+                min(pad.size), max(drill_w, drill_h),
+                pad.drill_oval))
+        for kind, pid, net, at, ring_mm, outer, \
+                drill, drill_oval in annular_items:
+            ring_mil = ring_mm * MIL_PER_MM
             if ring_mil >= annular_width - 1e-6:
                 continue
+            detail = {
+                "kind_a": kind,
+                "primitive_id_a": pid,
+                "net_a": net,
+                "annular_width": round(ring_mil, 3),
+                "diameter": round(
+                    outer * MIL_PER_MM, 3),
+                "drill": round(
+                    drill * MIL_PER_MM, 3),
+                "threshold": annular_width,
+                "board_min_annular_width":
+                    annular_width,
+            }
+            if drill_oval is not None:
+                detail["drill_oval"] = [
+                    round(drill_oval[0]
+                          * MIL_PER_MM, 3),
+                    round(drill_oval[1]
+                          * MIL_PER_MM, 3)]
             findings.append(PourFinding(
                 "ANNULAR_WIDTH_VIOLATION",
                 f"{kind} {pid!r}（{net!r}）环宽 "
@@ -7327,19 +7605,7 @@ def check_board(
                 x=at.x * MIL_PER_MM,
                 y=at.y * MIL_PER_MM,
                 level="HARD",
-                detail={
-                    "kind_a": kind,
-                    "primitive_id_a": pid,
-                    "net_a": net,
-                    "annular_width": round(ring_mil, 3),
-                    "diameter": round(
-                        outer * MIL_PER_MM, 3),
-                    "drill": round(
-                        drill * MIL_PER_MM, 3),
-                    "threshold": annular_width,
-                    "board_min_annular_width":
-                        annular_width,
-                }))
+                detail=detail))
     return findings
 
 
@@ -7402,6 +7668,9 @@ ZONE_DISCLOSURE_KEYS = (
     "pad_clearance_unknown_count",
     "board_edge_non_none_fill_count",
     "pad_rect_delta_unknown_count",
+    "pad_rect_delta_out_of_range_count",
+    "pad_oval_drill_count",
+    "pad_drill_unknown_count",
     "footprint_mount_type_mismatch_count",
     "footprint_unknown_pad_type_count",
 )
