@@ -1586,6 +1586,53 @@ def test_tn_hierarchy_port_and_package_variant_sweep():
                   "placement_label_conflicts": 1}, st
 
 
+def test_tp_cross_page_global_net_propagation():
+    # Round TP：全局网跨页按名连接（异页分量不报同名
+    # 异岛），几何只在同页内判（跨页同坐标不误连、
+    # 异页异名同坐标不误报异名同岛）。
+    def flag(fid, x, y, name):
+        return [({"type": "COMPONENT", "id": fid},
+                 {"partId": "flag", "x": x, "y": y}),
+                ({"type": "ATTR", "id": fid + "a"},
+                 {"parentId": fid, "key": "Global Net Name",
+                  "value": name})]
+
+    def wire(wid, x1, y1, x2, y2):
+        return ({"type": "LINE", "id": wid},
+                {"lineGroup": wid, "startX": x1, "startY": y1,
+                 "endX": x2, "endY": y2})
+
+    def doc(uuid):
+        return ({"type": "DOCHEAD", "id": "d" + uuid},
+                {"uuid": uuid})
+
+    recs = ([doc("p1")] + flag("f1", 0, 0, "GND")
+            + [wire("w1", 0, 0, 100, 0)]
+            + [doc("p2")] + flag("f2", 0, 500, "GND")
+            + [wire("w2", 0, 500, 100, 500)])
+    assert check_connectivity(_write_records(recs)) == []
+    # 同页同名异岛口径不变。
+    recs = ([doc("p1")] + flag("f1", 0, 0, "GND")
+            + flag("f2", 0, 500, "GND")
+            + [wire("w1", 0, 0, 100, 0),
+               wire("w2", 0, 500, 100, 500)])
+    assert _kinds(check_connectivity(_write_records(recs))) == [
+        "SAME_NET_DISCONNECTED_ISLANDS"]
+    # 跨页同坐标导线不构成附着。
+    recs = ([doc("p1")] + flag("f1", 0, 0, "VCC")
+            + [doc("p2")] + flag("f2", 0, 500, "GND")
+            + [wire("w2", -50, 0, 50, 0),
+               wire("w3", 0, 500, 100, 500)])
+    assert _kinds(check_connectivity(_write_records(recs))) == [
+        "NET_FLAG_UNATTACHED", "FLOATING_WIRE"]
+    # 异页异名同坐标不报异名同岛。
+    recs = ([doc("p1")] + flag("f1", 0, 0, "VCC")
+            + [wire("w1", 0, 0, 100, 0)]
+            + [doc("p2")] + flag("f2", 50, 0, "GND")
+            + [wire("w2", 0, 0, 100, 0)])
+    assert check_connectivity(_write_records(recs)) == []
+
+
 if __name__ == "__main__":
     test_good_fixture_zero_findings()
     test_missing_vcc_stub_flag_unattached()
@@ -1621,4 +1668,5 @@ if __name__ == "__main__":
     test_tl_net_label_sweep()
     test_tl_rotation_normalize_edge()
     test_tn_hierarchy_port_and_package_variant_sweep()
-    print("34 check1 tests passed")
+    test_tp_cross_page_global_net_propagation()
+    print("35 check1 tests passed")
