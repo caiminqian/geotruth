@@ -794,25 +794,25 @@ def test_pad_position_net_layer_and_drill():
     assert u1.drill is None
     # reference='U1' 为 Round UT 新增位号字段，
     # 旧等值 pin 随口径更新。
-    assert u1 == kicad.Pad(id='1', shape='rect', at=kicad.Point(x=5.5, y=5.5), size=(0.4, 0.5), drill=None, net='SDA', net_number=3, layer_names=('F.Cu', 'F.Paste', 'F.Mask'), copper_layer_ids=(0,), copper_layer_names=('F.Cu',), footprint='SHT40-DFN-4', footprint_at=kicad.Point(x=6.0, y=6.0), footprint_angle=0.0, pad_angle=0.0, reference='U1', footprint_index=0)
+    assert u1 == kicad.Pad(id='1', shape='rect', at=kicad.Point(x=5.5, y=5.5), size=(0.4, 0.5), drill=None, net='SDA', net_number=3, layer_names=('F.Cu', 'F.Paste', 'F.Mask'), copper_layer_ids=(0,), copper_layer_names=('F.Cu',), footprint='SHT40-DFN-4', footprint_at=kicad.Point(x=6.0, y=6.0), footprint_angle=0.0, pad_angle=0.0, reference='U1', footprint_index=0, pad_type='smd')
 
     j1 = _pad(accident, "J1-4P-TH-2.54", "1")
     assert _point_close(j1.at, kicad.Point(30.0, 6.0))
     assert j1.net == "3V3" and _close(j1.drill, 1.0)
     # Thru-hole pad is an annular copper on all copper layers.
     assert j1.copper_layer_ids == (0, 31)
-    assert j1 == kicad.Pad(id='1', shape='circle', at=kicad.Point(x=30.0, y=6.0), size=(1.8, 1.8), drill=1.0, net='3V3', net_number=2, layer_names=('*.Cu', '*.Mask'), copper_layer_ids=(0, 31), copper_layer_names=('F.Cu', 'B.Cu'), footprint='J1-4P-TH-2.54', footprint_at=kicad.Point(x=33.81, y=6.0), footprint_angle=0.0, pad_angle=0.0, reference='J1', footprint_index=2)
+    assert j1 == kicad.Pad(id='1', shape='circle', at=kicad.Point(x=30.0, y=6.0), size=(1.8, 1.8), drill=1.0, net='3V3', net_number=2, layer_names=('*.Cu', '*.Mask'), copper_layer_ids=(0, 31), copper_layer_names=('F.Cu', 'B.Cu'), footprint='J1-4P-TH-2.54', footprint_at=kicad.Point(x=33.81, y=6.0), footprint_angle=0.0, pad_angle=0.0, reference='J1', footprint_index=2, pad_type='thru_hole')
 
     fixed = kicad.parse_kicad_pcb(FIXED)
     module = _pad(fixed, "SHT40-MOD-4P-2.54", "1")
     assert _point_close(module.at, kicad.Point(29.0, 4.19))
     assert module.net == "3V3" and _close(module.drill, 1.0)
     assert module.copper_layer_ids == (0, 31)
-    assert module == kicad.Pad(id='1', shape='circle', at=kicad.Point(x=29.0, y=4.19), size=(1.8, 1.8), drill=1.0, net='3V3', net_number=2, layer_names=('*.Cu', '*.Mask'), copper_layer_ids=(0, 31), copper_layer_names=('F.Cu', 'B.Cu'), footprint='SHT40-MOD-4P-2.54', footprint_at=kicad.Point(x=0.0, y=0.0), footprint_angle=0.0, pad_angle=0.0, reference='U1', footprint_index=0)
+    assert module == kicad.Pad(id='1', shape='circle', at=kicad.Point(x=29.0, y=4.19), size=(1.8, 1.8), drill=1.0, net='3V3', net_number=2, layer_names=('*.Cu', '*.Mask'), copper_layer_ids=(0, 31), copper_layer_names=('F.Cu', 'B.Cu'), footprint='SHT40-MOD-4P-2.54', footprint_at=kicad.Point(x=0.0, y=0.0), footprint_angle=0.0, pad_angle=0.0, reference='U1', footprint_index=0, pad_type='thru_hole')
     j1 = _pad(fixed, "J1-4P-TH-2.54", "1")
     assert _point_close(j1.at, kicad.Point(44.0, 8.0))
     assert j1.net == "GND"
-    assert j1 == kicad.Pad(id='1', shape='circle', at=kicad.Point(x=44.0, y=8.0), size=(1.8, 1.8), drill=1.0, net='GND', net_number=1, layer_names=('*.Cu', '*.Mask'), copper_layer_ids=(0, 31), copper_layer_names=('F.Cu', 'B.Cu'), footprint='J1-4P-TH-2.54', footprint_at=kicad.Point(x=0.0, y=0.0), footprint_angle=0.0, pad_angle=0.0, reference='J1', footprint_index=1)
+    assert j1 == kicad.Pad(id='1', shape='circle', at=kicad.Point(x=44.0, y=8.0), size=(1.8, 1.8), drill=1.0, net='GND', net_number=1, layer_names=('*.Cu', '*.Mask'), copper_layer_ids=(0, 31), copper_layer_names=('F.Cu', 'B.Cu'), footprint='J1-4P-TH-2.54', footprint_at=kicad.Point(x=0.0, y=0.0), footprint_angle=0.0, pad_angle=0.0, reference='J1', footprint_index=1, pad_type='thru_hole')
 
 
 def test_trace_geometry_width_and_net():
@@ -6632,6 +6632,154 @@ def test_vq_zone_priority_microvia_inline_blank():
     assert board.netclass_unknown_by_net == {"GND": 3}
     assert board.via_unknown_type_count == 1
     assert board.vias[0].via_type == ""
+
+
+def test_vr_mount_type_setup_rules_and_vq_residuals():
+    # Round VR：footprint attr smd/through_hole
+    # 与 pad type 一致性对账 + board setup 全局
+    # 规则判定 + VQ 交叉残留五项。合成证明改
+    # 前：声明 smd 全通孔焊盘/声明 through_hole
+    # 全贴片焊盘/双 token/bogus pad type 全零信
+    # 号；setup 四规则整段忽略，7.9mil 间距/
+    # 0.1mm 线宽/0.4-0.2mm via 全假绿。
+    from geotruth import cli
+
+    def parse(text):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "b.kicad_pcb"
+            path.write_text(text, encoding="utf-8")
+            return kicad.parse_kicad_pcb(path), \
+                cli.scan(str(path))
+
+    head = (
+        "(kicad_pcb (version 20240108) "
+        '(layers (0 "F.Cu" signal) (31 "B.Cu" signal)) '
+        '(net 0 "") (net 1 "GND") (net 2 "VCC") ')
+    text = head + (
+        '(footprint "A" (layer "F.Cu") (at 0 0) '
+        '(attr smd) (pad "1" thru_hole circle '
+        '(at 0 0) (size 1.6 1.6) (drill 0.8) '
+        '(layers "*.Cu") (net 1 "GND"))) '
+        '(footprint "B" (layer "F.Cu") (at 0 0) '
+        '(attr through_hole) (pad "1" smd rect '
+        '(at 10 0) (size 1 1) (layers "F.Cu") '
+        '(net 2 "VCC"))) '
+        '(footprint "C" (layer "F.Cu") (at 0 0) '
+        '(attr smd through_hole) (pad "1" smd rect '
+        '(at 20 0) (size 1 1) (layers "F.Cu") '
+        '(net 1 "GND"))) '
+        '(footprint "D" (layer "F.Cu") (at 0 0) '
+        '(attr smd) (pad "1" bogus rect (at 30 0) '
+        '(size 1 1) (layers "F.Cu") (net 1 "GND")) '
+        '(pad "2" np_thru_hole circle (at 33 0) '
+        '(size 2 2) (drill 1) (layers "*.Cu"))) '
+        '(footprint "E" (layer "F.Cu") (at 0 0) '
+        '(attr through_hole) (pad "1" thru_hole '
+        'circle (at 40 0) (size 1.6 1.6) '
+        '(drill 0.8) (layers "*.Cu") (net 1 "GND")) '
+        '(pad "2" smd rect (at 44 0) (size 1 1) '
+        '(layers "F.Cu") (net 1 "GND"))))')
+    board, scan = parse(text)
+    # A/B 双向不一致各计一；C 双 token 冲突计
+    # unknown_attr 且 mount_type 不猜；D bogus
+    # pad type 计一、NPTH 定位孔不触发 smd 不
+    # 一致；E 混合焊盘声明 through_hole 不计。
+    assert board.footprint_mount_type_mismatch_count == 2
+    assert board.footprint_unknown_attr_count == 1
+    assert board.footprint_unknown_pad_type_count == 1
+    assert [fp.mount_type for fp in board.footprints] == [
+        "smd", "through_hole", None, "smd",
+        "through_hole"]
+    assert board.pads[0].pad_type == "thru_hole"
+    summary = kicad.summarize_board(board)
+    assert summary["footprint_mount_type_mismatch_count"] == 2
+    assert scan["placements"][0]["mount_type"] == "smd"
+    assert "mount_type" not in scan["placements"][2]
+
+    # setup 四规则判定：间隙 0.3mm 抬对阈值、
+    # 线宽 0.25/via 0.6-0.3 入 required 取大，
+    # detail 逐项披露 board_min_*；micro via
+    # 不受 min_via 约束。
+    text = head + (
+        "(setup (min_clearance 0.3) "
+        "(min_track_width 0.25) "
+        "(min_via_diameter 0.6) (min_via_drill 0.3) "
+        "(pad_to_mask_clearance 0)) "
+        "(segment (start 0 0) (end 5 0) (width 0.1) "
+        '(layer "F.Cu") (net 1)) '
+        "(via (at 0 5) (size 0.4) (drill 0.2) "
+        '(layers "F.Cu" "B.Cu") (net 1)) '
+        "(via micro (at 3 5) (size 0.4) (drill 0.2) "
+        '(layers "F.Cu" "B.Cu") (net 1)) '
+        '(footprint "A" (layer "F.Cu") (at 0 0) '
+        '(attr smd) (pad "1" smd rect (at 0 10) '
+        '(size 1 1) (layers "F.Cu") (net 1 "GND")) '
+        '(pad "2" smd rect (at 1.2 10) (size 1 1) '
+        '(layers "F.Cu") (net 2 "VCC"))))')
+    board, _scan = parse(text)
+    assert board.board_setup_unknown_count == 0
+    findings = kicad.check_board(board)
+    kinds = [f.kind for f in findings]
+    assert kinds.count("SPACING_VIOLATION") == 1, kinds
+    assert kinds.count("TRACK_WIDTH_VIOLATION") == 1
+    assert kinds.count("VIA_DIAMETER_VIOLATION") == 1
+    assert kinds.count("VIA_DRILL_VIOLATION") == 1
+    for finding in findings:
+        detail = finding.detail or {}
+        if finding.kind == "SPACING_VIOLATION":
+            assert abs(detail["board_min_clearance"]
+                       - 0.3 * kicad.MIL_PER_MM) < 1e-9
+            assert abs(detail["threshold"]
+                       - 0.3 * kicad.MIL_PER_MM) < 1e-9
+        if finding.kind == "TRACK_WIDTH_VIOLATION":
+            assert abs(detail["board_min_track_width"]
+                       - 0.25 * kicad.MIL_PER_MM) < 1e-9
+        if finding.kind.startswith("VIA_"):
+            assert detail["board_min_via_diameter"] > 0
+            assert detail["board_min_via_drill"] > 0
+    # setup 畸形：重复规则/尺寸零值/dia<drill/
+    # 重复 setup 节点逐项计数，首合法胜；
+    # min_clearance 零合法绑定不计。
+    text = head + (
+        "(setup (min_clearance 0) "
+        "(min_track_width 0) (min_track_width 0.2) "
+        "(min_track_width 0.3) "
+        "(min_via_diameter 0.2) (min_via_drill 0.3)) "
+        "(setup (min_clearance 0.5)))")
+    board, _scan = parse(text)
+    # 零线宽 1 + 重复线宽 1 + dia<drill 1 +
+    # 重复 setup 1 + 重复 min_clearance 1。
+    assert board.board_setup_unknown_count == 5, \
+        board.board_setup_unknown_count
+    assert board.setup_min_clearance == 0.0
+    assert abs(board.setup_min_track_width
+               - 0.2 * kicad.MIL_PER_MM) < 1e-9
+
+    # VQ 残留：别名同值重复不计、异值计冲突；
+    # 重复 attr 节点去叠加；via 多合法 token
+    # 首胜后续逐个计 unknown。
+    text = head + (
+        '(net_class "P" "d" (microvia_dia 0.3) '
+        "(uvia_dia 0.3) (microvia_drill 0.15) "
+        "(uvia_drill 0.2) (add_net \"GND\")) "
+        '(footprint "A" (layer "F.Cu") (at 0 0) '
+        "(attr smd dnp) (attr smd dnp bogus) "
+        '(pad "1" smd rect (at 0 0) (size 1 1) '
+        '(layers "F.Cu") (net 1 "GND"))) '
+        "(via micro blind micro (at 5 5) "
+        "(size 0.4) (drill 0.2) "
+        '(layers "F.Cu" "B.Cu") (net 1)))')
+    board, _scan = parse(text)
+    # uvia_dia 同值豁免、uvia_drill 异值计一。
+    assert board.netclass_unknown_by_net == {"GND": 1}, \
+        board.netclass_unknown_by_net
+    # 重复 attr 节点 1 + 其内未知 bogus 1，
+    # 已见 smd/dnp 不再叠加计数。
+    assert board.footprint_unknown_attr_count == 2
+    assert board.footprints[0].dnp is True
+    assert board.vias[0].via_type == "micro"
+    assert board.via_unknown_type_count == 2
+
 
 
 if __name__ == "__main__":
