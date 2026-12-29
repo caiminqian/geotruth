@@ -1084,6 +1084,18 @@ class KicadBoard:
     # 坐标照绑，重复节点计一且内部逐项照
     # 核，缺节点计一原点 (0,0) 不猜。
     footprint_at_unknown_count: int = 0
+    # pad at 声明畸形计数（Round WF）：
+    # (at x y [angle]) 此前只取首节点——重复
+    # 节点静默丢弃，畸形首节点阻断后续合法
+    # 致整焊盘铜消失（malformed pad 只计一、
+    # 位置声明偏差不可归因），畸形角度静默
+    # 回 0，多余 token/缺节点/缺分量零信号。
+    # 现首合法坐标胜逐项计数入披露白名单；
+    # 畸形坐标不绑定不阻断后续合法，畸形角
+    # 度计一角度回 0 坐标照绑，重复节点计
+    # 一且内部逐项照核，缺节点计一且无合法
+    # 坐标时整焊盘仍按 malformed 丢弃不猜。
+    pad_at_unknown_count: int = 0
     # 板框段 fill 非 none 计数（Round VY）：
     # Edge.Cuts 图元 (fill solid) 时切割轮廓
     # 与填充面口径含糊（KiCad 板框应为
@@ -2628,6 +2640,7 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
     pad_layers_unknown_count = 0
     footprint_layer_unknown_count = 0
     footprint_at_unknown_count = 0
+    pad_at_unknown_count = 0
     board_edge_non_none_fill_count = 0
     pad_rect_delta_unknown_count = 0
     pad_rect_delta_out_of_range_count = 0
@@ -2981,6 +2994,60 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
             unknown += max(0, len(vals) - 1)
         return unknown
 
+    def _edge_render_cache_unknown(item):
+        # render_cache 内部深核（Round WF）：
+        # dimension 嵌套 gr_text（及顶层 gr_text/
+        # fp_text）的 (render_cache "text" angle
+        # (polygon (pts (xy x y) ...)) ...) 此前
+        # 只核子节点名，文本/角度槽与 polygon/
+        # pts/xy 畸形整段静默，标注字形缓存声
+        # 明偏差无从归因。现逐项计
+        # board_edge_unknown_count 同账：文本槽
+        # 只认单标量 token（数值形文本合法，空
+        # 串合法），角度只认有限带符号数，其余
+        # 只认 polygon 节点；polygon 内只认 pts
+        # （缺 pts 计一，重复 pts 计一且内部照
+        # 核），pts 空计一、点只认 (xy x y) 有
+        # 限坐标逐个计。无 polygon 不计（空格
+        # 等无字形文本合法形态），条数/段表不
+        # 变。
+        vals = item[1:]
+        unknown = 0
+        if not vals or isinstance(vals[0], list):
+            unknown += 1
+        if len(vals) < 2 or _signed_mm(vals[1]) is None:
+            unknown += 1
+        for polygon in vals[2:]:
+            if not isinstance(polygon, list) \
+                    or not polygon \
+                    or str(polygon[0]) != "polygon":
+                unknown += 1
+                continue
+            pts_nodes = 0
+            for inner in polygon[1:]:
+                if not isinstance(inner, list) \
+                        or not inner \
+                        or str(inner[0]) != "pts":
+                    unknown += 1
+                    continue
+                pts_nodes += 1
+                if pts_nodes > 1:
+                    unknown += 1
+                if len(inner) <= 1:
+                    unknown += 1
+                for point in inner[1:]:
+                    if not isinstance(point, list) \
+                            or len(point) != 3 \
+                            or str(point[0]) != "xy" \
+                            or _signed_mm(point[1]) \
+                            is None \
+                            or _signed_mm(point[2]) \
+                            is None:
+                        unknown += 1
+            if not pts_nodes:
+                unknown += 1
+        return unknown
+
     def _edge_annotation_unknown_subnodes(item, kind):
         # Edge.Cuts 标注未知子节点披露（Round
         # WA）：gr_text/fp_text/dimension 在板框
@@ -3035,12 +3102,13 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
             if seen[name] > 1:
                 unknown += 1
                 # 重复节点内部照核（Round WE 扩
-                # uuid/at/gr_text）：此前重复
-                # uuid/at/嵌套 gr_text 只计重复
-                # 一、内部畸形整段跳过。
+                # uuid/at/gr_text，WF 扩
+                # render_cache）：此前重复
+                # uuid/at/嵌套 gr_text/render_cache
+                # 只计重复一、内部畸形整段跳过。
                 if name not in (
                         "layer", "uuid", "at",
-                        "gr_text") and not (
+                        "gr_text", "render_cache") and not (
                         kind == "dimension" and name in (
                             "type", "pts", "height",
                             "orientation",
@@ -3096,6 +3164,13 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
                         vals[2]) is None:
                     unknown += 1
                 unknown += max(0, len(vals) - 3)
+            elif name == "render_cache":
+                # render_cache 内部深核（Round
+                # WF）：文本/角度槽与 polygon/pts/
+                # xy 畸形逐项计，重复计一且内部
+                # 照核。
+                unknown += _edge_render_cache_unknown(
+                    sub)
             elif name == "effects":
                 # effects 内部深核（Round WB）：
                 # font/justify/hide 内部畸形逐项
@@ -5903,8 +5978,48 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
                     # Older footprints may omit (layers); plated TH pads are
                     # copper on every layer by definition.
                     layer_ids = all_copper_ids
-                at_child = _first_child(pad_child, "at")
-                pos = _coord(at_child)
+                # pad at 声明仲裁（Round WF）：此前
+                # 只取首个 (at ...) 节点——重复节
+                # 点静默丢弃，畸形首节点阻断后续
+                # 合法致整焊盘铜消失，畸形角度静
+                # 默回 0，多余 token/缺节点/缺分
+                # 量零信号。现按文档序首合法坐标
+                # 胜，逐项计 pad_at_unknown_count：
+                # 坐标分量缺失/畸形/超界逐槽计且
+                # 不绑定不阻断后续合法，角度畸形
+                # 计一回 0 坐标照绑，多余 token
+                # 逐个计，重复节点计一且内部逐项
+                # 照核，缺节点计一；无合法坐标时
+                # 整焊盘仍按 malformed 丢弃不猜
+                # 位置（同 VK 口径）。
+                pos = None
+                pad_angle = 0.0
+                at_nodes = _children(pad_child, "at")
+                if not at_nodes:
+                    pad_at_unknown_count += 1
+                for at_node in at_nodes:
+                    if pos is not None:
+                        pad_at_unknown_count += 1
+                    vals = at_node[1:]
+                    coords = [
+                        _signed_mm(vals[i])
+                        if i < len(vals) else None
+                        for i in (0, 1)]
+                    bad = sum(1 for c in coords
+                              if c is None)
+                    pad_at_unknown_count += bad
+                    node_angle = 0.0
+                    if len(vals) > 2:
+                        parsed_angle = _signed_mm(vals[2])
+                        if parsed_angle is None:
+                            pad_at_unknown_count += 1
+                        else:
+                            node_angle = parsed_angle
+                    pad_at_unknown_count += max(
+                        0, len(vals) - 3)
+                    if not bad and pos is None:
+                        pos = Point(coords[0], coords[1])
+                        pad_angle = node_angle
                 if pos is None:
                     # 畸形焊盘丢弃计数（Round VK）：
                     # at/size 畸形整焊盘含 custom
@@ -6029,8 +6144,6 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
                     if nid is not None else None
                 if not layer_ids:
                     continue
-                pad_angle = _angle_deg(at_child[3]) \
-                    if at_child is not None and len(at_child) > 3 else 0.0
                 # roundrect_rratio 仲裁（Round
                 # VX）：超 [0, 0.5]/畸形/多余
                 # token 此前整焊盘铜静默消失或静
@@ -6980,6 +7093,7 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
             footprint_layer_unknown_count),
         footprint_at_unknown_count=(
             footprint_at_unknown_count),
+        pad_at_unknown_count=pad_at_unknown_count,
         board_edge_non_none_fill_count=(
             board_edge_non_none_fill_count),
         pad_rect_delta_unknown_count=(
@@ -8587,6 +8701,7 @@ ZONE_DISCLOSURE_KEYS = (
     "pad_layers_unknown_count",
     "footprint_layer_unknown_count",
     "footprint_at_unknown_count",
+    "pad_at_unknown_count",
     "board_edge_non_none_fill_count",
     "pad_rect_delta_unknown_count",
     "pad_rect_delta_out_of_range_count",
