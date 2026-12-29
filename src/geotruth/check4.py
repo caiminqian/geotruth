@@ -209,7 +209,10 @@ _ARC_BBOX_STEP_RAD = math.radians(5.0)
 # 计 step_repeat_expansion_downgraded_blocks。clear 图元不复制、
 # 不计入上限（Round NR，只披露未展开数）。region 按环点数
 # 计（Round UO）：此前整 region 只计 1 个对象，2 万点环 x
-# 256 实例展开 512 万环点绕过 8192 上限。
+# 256 实例展开 512 万环点绕过 8192 上限。前向宏待回填
+# flash 按回填角点数计（Round UP）：此前每 flash 只计 1，
+# 16 flash x 256 实例回填 16384 角点绕过上限，与已定义
+# 宏 flash 的 4 角点计数分裂。
 _STEP_REPEAT_EXPANSION_MAX_INSTANCES = 256
 _STEP_REPEAT_EXPANSION_MAX_ENDPOINTS = 8192
 
@@ -4303,7 +4306,17 @@ def parse_gerber(text: str, path: str,
                             + len(base_geometry_points)
                             + len(base_flash_operations)
                             + len(base_draw_operations)
-                            + len(base_pending_macro_flashes)
+                            # 待回填前向宏 flash 按角点计
+                            # （Round UP）：首定义后每实例
+                            # 回填 4 个 bbox 角点，此前只
+                            # 计 1 个 pending 对象，16 flash
+                            # x 256 实例回填 16384 角点绕
+                            # 过 8192 上限；已定义宏 flash
+                            # 的角点本就逐点计入
+                            # base_geometry_points，两时序
+                            # 同口径。
+                            + 4 * len(
+                                base_pending_macro_flashes)
                         )
                         via_len_before_expansion = len(via_points)
                         if base_objects and (
