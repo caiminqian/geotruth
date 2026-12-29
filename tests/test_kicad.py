@@ -7390,5 +7390,216 @@ def test_vu_setup_annular_width_edge_integrity():
             kinds
 
 
+def test_vv_setup_mask_dimension_edge_self_intersection():
+    # Round VV：setup pad_to_mask_clearance/
+    # solder_mask_min_width 声明解析披露 +
+    # dimension Edge.Cuts 标注与板框多环自交
+    # 完整性披露。合成证明改前：两阻焊声明
+    # 不在 VU 名单整段静默（畸形重复亦零计
+    # 数）；dimension 标注静默；bowtie 自交
+    # 环/双环相交端点全偶、未闭合为零，与完
+    # 好闭合环不可区分。
+    from geotruth import cli
+
+    def parse(text):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "b.kicad_pcb"
+            path.write_text(text, encoding="utf-8")
+            return kicad.parse_kicad_pcb(path), \
+                cli.scan(str(path))
+
+    head = (
+        "(kicad_pcb (version 20240108) "
+        '(layers (0 "F.Cu" signal) (31 "B.Cu" signal) '
+        '(44 "Edge.Cuts" user) (37 "F.SilkS" user)) '
+        '(net 0 "") (net 1 "GND") (net 2 "VCC") ')
+    # 阻焊声明绑定披露：正值入 scan（mil），
+    # 畸形重复计一首合法胜。
+    text = head + (
+        "(setup (pad_to_mask_clearance 0.05) "
+        "(solder_mask_min_width 0.1) "
+        "(pad_to_mask_clearance bogus)))")
+    board, scan = parse(text)
+    assert abs(board.setup_pad_to_mask_clearance
+               - 0.05 * kicad.MIL_PER_MM) < 1e-9
+    assert abs(board.setup_solder_mask_min_width
+               - 0.1 * kicad.MIL_PER_MM) < 1e-9
+    assert board.board_setup_unknown_count == 1
+    assert abs(scan["setup_pad_to_mask_clearance"]
+               - 0.05 * kicad.MIL_PER_MM) < 1e-9
+    assert abs(scan["setup_solder_mask_min_width"]
+               - 0.1 * kicad.MIL_PER_MM) < 1e-9
+    # 负值合法绑定（开窗小于焊盘）入 scan；
+    # 零声明合法绑定不虚构键；负的 min_width
+    # 畸形计数不绑定、后续合法照常。
+    text = head + (
+        "(setup (pad_to_mask_clearance -0.05) "
+        "(solder_mask_min_width -0.1) "
+        "(solder_mask_min_width 0.25)))")
+    board, scan = parse(text)
+    assert abs(board.setup_pad_to_mask_clearance
+               + 0.05 * kicad.MIL_PER_MM) < 1e-9
+    assert scan["setup_pad_to_mask_clearance"] < 0
+    assert board.board_setup_unknown_count == 1
+    assert abs(board.setup_solder_mask_min_width
+               - 0.25 * kicad.MIL_PER_MM) < 1e-9
+    text = head + (
+        "(setup (pad_to_mask_clearance 0) "
+        "(solder_mask_min_width 0)))")
+    board, scan = parse(text)
+    assert board.setup_pad_to_mask_clearance == 0.0
+    assert board.setup_solder_mask_min_width == 0.0
+    assert board.board_setup_unknown_count == 0
+    assert "setup_pad_to_mask_clearance" not in scan
+    assert "setup_solder_mask_min_width" not in scan
+    # 多余 token 整项不绑定计一（同 VS 口径）。
+    text = head + (
+        "(setup (pad_to_mask_clearance 0.05 extra)))")
+    board, _scan = parse(text)
+    assert board.setup_pad_to_mask_clearance is None
+    assert board.board_setup_unknown_count == 1
+
+    # dimension Edge.Cuts 逐条计数入 scan，
+    # 非 Edge.Cuts 不计数，嵌套 gr_text 不重
+    # 复计 text；bowtie 自交一处、未闭合零。
+    text = head + (
+        '(dimension (type aligned) '
+        '(layer "Edge.Cuts") '
+        '(gr_text "20.00" (at 10 -2) '
+        '(layer "Edge.Cuts")) '
+        '(format (prefix "") (units 2)) '
+        '(style (thickness 0.1))) '
+        '(dimension (type aligned) '
+        '(layer "F.SilkS") '
+        '(gr_text "5" (at 1 1) '
+        '(layer "F.SilkS"))) '
+        '(gr_line (start 0 0) (end 20 20) '
+        '(layer "Edge.Cuts")) '
+        '(gr_line (start 20 20) (end 20 0) '
+        '(layer "Edge.Cuts")) '
+        '(gr_line (start 20 0) (end 0 20) '
+        '(layer "Edge.Cuts")) '
+        '(gr_line (start 0 20) (end 0 0) '
+        '(layer "Edge.Cuts")))')
+    board, scan = parse(text)
+    assert board.board_edge_dimension_count == 1
+    assert board.board_edge_text_count == 0
+    assert board.board_edge_open_endpoint_count == 0
+    assert board.board_edge_self_intersection_count == 1
+    assert scan["board_edge_dimension_count"] == 1
+    assert scan["board_edge_self_intersection_count"] == 1
+    # 双环相交两处；嵌套挖孔环零；闭合矩形
+    # +圆板框零且 scan 无键。
+    text = head + (
+        '(gr_rect (start 0 0) (end 20 20) '
+        '(layer "Edge.Cuts")) '
+        '(gr_rect (start 10 10) (end 30 30) '
+        '(layer "Edge.Cuts")))')
+    board, _scan = parse(text)
+    assert board.board_edge_self_intersection_count == 2
+    assert board.board_edge_open_endpoint_count == 0
+    text = head + (
+        '(gr_rect (start 0 0) (end 40 40) '
+        '(layer "Edge.Cuts")) '
+        '(gr_rect (start 10 10) (end 20 20) '
+        '(layer "Edge.Cuts")))')
+    board, _scan = parse(text)
+    assert board.board_edge_self_intersection_count == 0
+    text = head + (
+        '(gr_rect (start 0 0) (end 20 20) '
+        '(layer "Edge.Cuts")) '
+        '(gr_circle (center 50 50) (end 60 50) '
+        '(layer "Edge.Cuts")))')
+    board, scan = parse(text)
+    assert board.board_edge_self_intersection_count == 0
+    assert board.board_edge_dimension_count == 0
+    assert "board_edge_self_intersection_count" \
+        not in scan
+    assert "board_edge_dimension_count" not in scan
+    # T 接端点相接/共线重叠不计真交叉。
+    text = head + (
+        '(gr_rect (start 0 0) (end 20 20) '
+        '(layer "Edge.Cuts")) '
+        '(gr_line (start 10 0) (end 10 20) '
+        '(layer "Edge.Cuts")) '
+        '(gr_line (start 0 0) (end 20 0) '
+        '(layer "Edge.Cuts")))')
+    board, _scan = parse(text)
+    assert board.board_edge_self_intersection_count == 0
+
+    # VU 交叉残留：padstack 环宽短边只取铜
+    # 层。F.Mask 小尺寸不参与（铜环 0.4mm
+    # 合格不假 HARD，未识别层计数照常），
+    # F.Cu 小尺寸真违规照报，通配同口径。
+    def annular(board):
+        return [f for f in kicad.check_board(board)
+                if f.kind
+                == "ANNULAR_WIDTH_VIOLATION"]
+
+    for layer_name, expected in (
+            ("F.Mask", 0), ("F.Cu", 1),
+            ("*.Cu", 1), ("Bogus.Cu", 0)):
+        text = head + (
+            "(setup (min_annular_width 0.15)) "
+            '(footprint "R" (layer "F.Cu") (at 20 10) '
+            '(pad "1" thru_hole circle (at 20 10) '
+            "(size 1.6 1.6) (drill 0.8) "
+            '(layers "*.Cu" "F.Mask") (net 1 "GND") '
+            f'(padstack (layer "{layer_name}" '
+            "(shape circle) (size 0.9 0.9))))))")
+        board, _scan = parse(text)
+        assert len(annular(board)) == expected, \
+            layer_name
+    # connect 焊盘同 smd 排除环宽（带 drill
+    # 亦不判）；via drill=0/缺失跳过不猜，
+    # 真钻孔小环照报。
+    text = head + (
+        "(setup (min_annular_width 0.15)) "
+        '(footprint "J" (layer "F.Cu") (at 20 10) '
+        '(pad "1" connect rect (at 20 10) '
+        "(size 0.9 0.9) (drill 0.8) "
+        '(layers "F.Cu") (net 1 "GND"))))')
+    board, _scan = parse(text)
+    assert not annular(board)
+    for drill in ("(drill 0) ", ""):
+        text = head + (
+            "(setup (min_annular_width 0.15)) "
+            f"(via (at 10 10) (size 0.2) {drill}"
+            '(layers "F.Cu" "B.Cu") (net 1)))')
+        board, _scan = parse(text)
+        assert not annular(board), drill
+    text = head + (
+        "(setup (min_annular_width 0.15)) "
+        "(via (at 10 10) (size 0.6) (drill 0.5) "
+        '(layers "F.Cu" "B.Cu") (net 1)))')
+    board, _scan = parse(text)
+    assert len(annular(board)) == 1
+    # 端点容差聚类：角点跨 0.1μm 舍入边界
+    # （相距 20nm）归并闭合零悬空；超容差
+    # 真缺口照计二。
+    text = head + (
+        "(gr_line (start 0 0) (end 20.000049 0) "
+        '(layer "Edge.Cuts")) '
+        "(gr_line (start 20.000051 0) (end 20 20) "
+        '(layer "Edge.Cuts")) '
+        "(gr_line (start 20 20) (end 0 20) "
+        '(layer "Edge.Cuts")) '
+        "(gr_line (start 0 20) (end 0 0) "
+        '(layer "Edge.Cuts")))')
+    board, _scan = parse(text)
+    assert board.board_edge_open_endpoint_count == 0
+    text = head + (
+        "(gr_line (start 0 0) (end 19.99 0) "
+        '(layer "Edge.Cuts")) '
+        "(gr_line (start 20 0) (end 20 20) "
+        '(layer "Edge.Cuts")) '
+        "(gr_line (start 20 20) (end 0 20) "
+        '(layer "Edge.Cuts")) '
+        "(gr_line (start 0 20) (end 0 0) "
+        '(layer "Edge.Cuts")))')
+    board, _scan = parse(text)
+    assert board.board_edge_open_endpoint_count == 2
+
+
 if __name__ == "__main__":
     _run_all()
