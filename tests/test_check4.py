@@ -11022,6 +11022,17 @@ def test_tq_slot_route_segment_and_to_residuals():
     layer = parse_gerber(base + "%ADD10R,2X2X0.5X*%\n", "top.gtl")
     assert "extra_aperture_parameters" not in \
         layer.unreconciled_counts, layer.unreconciled_counts
+    # TP 残留：P 光圈合法参数上限 4（孔径不误披露），
+    # 第 5 参才计 extra；莫尔 6 参无十字线按外径。
+    layer = parse_gerber(base + "%ADD10P,2X6X0X0.5*%\n", "top.gtl")
+    assert "extra_aperture_parameters" not in \
+        layer.unreconciled_counts, layer.unreconciled_counts
+    layer = parse_gerber(
+        base + "%ADD10P,2X6X0X0.5X9*%\n", "top.gtl")
+    assert layer.unreconciled_counts[
+        "extra_aperture_parameters"] == 1
+    assert _macro_aperture_bounds_mm(
+        "6,0,0,2,0.2,0.2,3", "", 1.0) == (-1.0, -1.0, 1.0, 1.0)
 
 
 if __name__ == "__main__":
