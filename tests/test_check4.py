@@ -23,7 +23,7 @@ from geotruth.check4 import (
     GerberLayer, _float, _is_copper_source_layer, _map_copper_layer,
     _parse_length_mm, _parse_source_pour_ring, _parse_source_arc_pour_probe,
     _is_number, _decode_axis, _pad_center, _pad_size, _pad_hole_size,
-    _parse_step_repeat_params, parse_gerber, _layer_id,
+    _parse_step_repeat_params, parse_gerber, _layer_id, parse_bom,
     _parse_drill_text, _aperture_size_mm, parse_pick_and_place,
     _gerber_multi_ring_arc_region_metrics,
     _component_position, _line_endpoint,
@@ -10561,6 +10561,54 @@ M02*
     assert layers["mm"].units == "mm"
     assert layers["inch"].units == "inch"
 
+
+
+def test_tg_csv_malformed_sweep_and_cli_oserror():
+    """Round TG：BOM/PnP CSV 畸形横扫 + CLI 缺文件 rc。"""
+    def write(name, data):
+        path = Path(tempfile.mkdtemp()) / name
+        path.write_bytes(data if isinstance(data, bytes)
+                         else data.encode())
+        return path
+
+    # 分号分隔 / 小写表头 / UTF-16 无 BOM：此前静默当无 BOM。
+    for data in ("Designator;Quantity\nR1;1\n",
+                 "designator,quantity\nR1,1\n",
+                 "Designator,Quantity\nR1,1\n".encode("utf-16-le")):
+        info = parse_bom(write("BOM.csv", data))
+        assert info["designators"] == ["R1"], info
+    # 重复表头首列为准；重复位号/数量垃圾/数量不一致计数披露。
+    info = parse_bom(write("BOM.csv", "Designator,Designator\nR1,R2\n"))
+    assert info["designators"] == ["R1"], info
+    info = parse_bom(write(
+        "BOM.csv", 'Designator,Quantity\n"R1,R2",5\nR1,abc\n'))
+    assert info["duplicate_designator_count"] == 1, info
+    assert info["quantity_mismatch_rows"] == 1, info
+    assert info["malformed_quantity_rows"] == 1, info
+    # 超大字段 csv.Error 转 ValueError，不裸崩。
+    try:
+        parse_bom(write("BOM.csv",
+                        "Designator,Quantity\n" + "R" * 200000 + ",1\n"))
+    except ValueError:
+        pass
+    else:
+        raise AssertionError("huge field must raise ValueError")
+    # 长度整段锚定：垃圾前缀/千分位/符号空格/多点拒绝。
+    for bad in ("abc5", "1,000.5", "- 5", "1.2.3", "--5", "5mmjunk"):
+        assert _parse_length_mm(bad) is None, bad
+    assert _parse_length_mm("1,5") == 1.5
+    assert _parse_length_mm("1inch") == 25.4
+    assert _parse_length_mm("10 mil") == 0.254
+    # PnP 重复位号首行为准+计数；有位号无坐标计数披露。
+    info = parse_pick_and_place(write(
+        "PickAndPlace.csv",
+        "Designator,Mid X,Mid Y\nR1,1,2\nR1,9,9\nR2,,2\n"))
+    assert info["positions_mm"] == {"R1": [1.0, 2.0]}, info
+    assert info["duplicate_designator_count"] == 1, info
+    assert info["malformed_position_rows"] == 1, info
+    # CLI 缺文件 rc=1 不裸抛。
+    assert cli.main(["scan", "/nonexistent-tg"]) == 1
+    assert cli.main(["check1", "/nonexistent-tg"]) == 1
 
 if __name__ == "__main__":
     _tests = [
