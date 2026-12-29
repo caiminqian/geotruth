@@ -1633,6 +1633,60 @@ def test_tp_cross_page_global_net_propagation():
     assert check_connectivity(_write_records(recs)) == []
 
 
+def test_tr_hierarchy_sheet_port_group_attachment():
+    # Round TR：带位号层次符号引脚在导线、原点不在
+    # 此前假报 NET_FLAG_UNATTACHED+NEAR_MISS；多引脚
+    # 纯端口一脚附着另一脚未附着同样假报。现成组判
+    # 附着；全未附着仍报一条；纯标号只穿原点口径
+    # 不变（TN）。
+    def rec(kind, rid, body):
+        return ({"type": kind, "id": rid}, body)
+
+    def comp(cid, part, x, attrs):
+        out = [rec("COMPONENT", cid,
+                   {"partId": part, "x": x, "y": 0})]
+        for i, (key, value) in enumerate(attrs):
+            out.append(rec("ATTR", f"{cid}a{i}",
+                           {"parentId": cid, "key": key,
+                            "value": value}))
+        return out
+
+    def wire(wid, x1, x2):
+        return rec("LINE", wid, {"lineGroup": wid,
+                                 "startX": x1, "startY": 0,
+                                 "endX": x2, "endY": 0})
+
+    base = [rec("DOCHEAD", "p1", {"uuid": "p1"}),
+            rec("PIN", "pin1", {"partId": "SHEET", "x": 10, "y": 0}),
+            rec("PIN", "pin2", {"partId": "R", "x": 0, "y": 0})]
+    lines = (base
+             + comp("s1", "SHEET", 0,
+                    [("Designator", "S1"),
+                     ("Global Net Name", "SIG")])
+             + comp("c1", "R", 200, [("Designator", "R1")])
+             + [wire("w1", 10, 200)])
+    assert check_connectivity(_write_records(lines)) == []
+    # 全未附着仍报一条。
+    lines = (base
+             + comp("s1", "SHEET", 0,
+                    [("Designator", "S1"),
+                     ("Global Net Name", "SIG")])
+             + comp("c1", "R", 200, [("Designator", "R1")])
+             + [wire("w1", 300, 400)])
+    kinds = _kinds(check_connectivity(_write_records(lines)))
+    assert kinds.count("NET_FLAG_UNATTACHED") == 1, kinds
+    # 多引脚纯端口一脚附着不假报。
+    lines = [rec("DOCHEAD", "p1", {"uuid": "p1"}),
+             rec("PIN", "pin1", {"partId": "PORT", "x": 0, "y": 0}),
+             rec("PIN", "pin2",
+                 {"partId": "PORT", "x": 0, "y": 100}),
+             rec("PIN", "pin3", {"partId": "R", "x": 0, "y": 0})]
+    lines += comp("f1", "PORT", 0, [("Global Net Name", "SIG")])
+    lines += comp("c1", "R", 200, [("Designator", "R1")])
+    lines += [wire("w1", 0, 200)]
+    assert check_connectivity(_write_records(lines)) == []
+
+
 if __name__ == "__main__":
     test_good_fixture_zero_findings()
     test_missing_vcc_stub_flag_unattached()
@@ -1669,4 +1723,5 @@ if __name__ == "__main__":
     test_tl_rotation_normalize_edge()
     test_tn_hierarchy_port_and_package_variant_sweep()
     test_tp_cross_page_global_net_propagation()
-    print("35 check1 tests passed")
+    test_tr_hierarchy_sheet_port_group_attachment()
+    print("36 check1 tests passed")
