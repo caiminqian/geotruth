@@ -6682,6 +6682,63 @@ def test_tq_ellipse_pad_and_full_circle_arc():
     assert points is not None and stats == {}, (points, stats)
 
 
+def test_tt_pour_hole_and_island_rings():
+    # Round TT：POUR 多环 path 此前只取首环，洞环
+    # 丢弃致落洞内异网假报、并列岛铜漏报。现按
+    # 包含深度分类外环/洞环/岛；bowtie 奇偶口径
+    # 不变（TI pin 仍在）。
+    def ring(x0, y0, x1, y1):
+        return [x0, y0, "L", x1, y0, "L", x1, y1, "L", x0, y1]
+
+    def doc(rings, via_xy):
+        return [
+            _join({"type": "DOCHEAD", "ticket": 1},
+                  {"docType": "PCB", "uuid": "u"}),
+            _join({"type": "LAYER", "ticket": 2,
+                   "id": '["LAYER",1]'}, {"layerType": "TOP"}),
+            _join({"type": "POUR", "ticket": 3, "id": "p1"},
+                  {"netName": "GND", "layerId": 1,
+                   "path": rings}),
+            _join({"type": "VIA", "ticket": 4, "id": "v1"},
+                  {"netName": "VCC", "layerId": 1,
+                   "centerX": via_xy[0], "centerY": via_xy[1],
+                   "viaDiameter": 10, "holeDiameter": 4})]
+
+    outer = ring(0, 0, 100, 100)
+    hole = ring(40, 40, 60, 60)
+    island = ring(200, 0, 260, 60)
+    from geotruth.check3 import load_elements, scan_elements
+    # via 落洞心：到洞边 10 - 半径 5 = 间距 5，
+    # 是 SPACING 不是 SHORT。
+    elements = load_elements(_write_tmp(doc([outer, hole],
+                                            (50, 50))))
+    pours = [e for e in elements if e.kind == "POUR"]
+    assert len(pours) == 1 and len(pours[0].holes) == 1
+    findings = scan_elements(elements, 6.0, 6.0)
+    assert [(f.kind, f.level) for f in findings] == [
+        ("SPACING_VIOLATION", "HARD")], findings
+    # via 压洞边铜：真接触 HARD。
+    elements = load_elements(_write_tmp(doc([outer, hole],
+                                            (50, 34))))
+    findings = scan_elements(elements, 6.0, 6.0)
+    assert [(f.kind, f.level) for f in findings] == [
+        ("FOREIGN_NET_SHORT", "HARD")], findings
+    # 并列岛环成第二元素，岛上 via 被看见。
+    elements = load_elements(_write_tmp(doc([outer, island],
+                                            (230, 30))))
+    assert len([e for e in elements
+                if e.kind == "POUR"]) == 2
+    findings = scan_elements(elements, 6.0, 6.0)
+    assert [(f.kind, f.level) for f in findings] == [
+        ("FOREIGN_NET_SHORT", "WARN")], findings
+    # 洞外铜内 via 口径不变。
+    elements = load_elements(_write_tmp(doc([outer, hole],
+                                            (20, 50))))
+    findings = scan_elements(elements, 6.0, 6.0)
+    assert [(f.kind, f.level) for f in findings] == [
+        ("FOREIGN_NET_SHORT", "WARN")], findings
+
+
 if __name__ == "__main__":
     test_clean_fixture_has_no_foreign_net_short()
     test_clean_fixture_models_expected_elements()
@@ -6748,4 +6805,5 @@ if __name__ == "__main__":
     test_tl_layer_before_dochead()
     test_tm_spacing_band_same_net_arc_and_threshold_sweep()
     test_tq_ellipse_pad_and_full_circle_arc()
-    print("65 check3 tests passed")
+    test_tt_pour_hole_and_island_rings()
+    print("66 check3 tests passed")
