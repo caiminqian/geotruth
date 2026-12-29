@@ -2465,7 +2465,9 @@ def test_ud_zone_polygon_unknown_and_ub_residuals():
         (zone("", "(polygon (pts (xy 0 0) (xy 10 0) "
                   "(xy 10 10) (xy 0 10)) "
                   "(pts (xy 1 1) (xy 2 1) (xy 2 2)))"),
-         1, 0, 0),
+         # UE 修：UD 两元组少 hatch 值、基线即
+         # unpack 崩，补 0 后 UD pin 真跑通。
+         1, 0, 0, 0),
         (zone("(filled_polygon (layer \"F.Cu\") "
               "(pts (xy 0 0) (xy 5 0)))"), 1, 0, 0, 0),
         (zone("(filled_polygon "
@@ -2476,7 +2478,7 @@ def test_ud_zone_polygon_unknown_and_ub_residuals():
               "(xy 0 5)))"), 1, 0, 0, 0),
         (zone("(connect_pads)"), 0, 0, 1, 0),
         (zone("(connect_pads (clearance 0.5))"),
-         0, 0, 1),
+         0, 0, 1, 0),
         (zone("(fill yes bogus)"), 0, 1, 0, 0),
         (zone("(connect_pads yes bogus)"), 0, 0, 1, 0),
         # UC 残留：hatch style/pitch 双畸形独立
@@ -2509,6 +2511,108 @@ def test_ud_zone_polygon_unknown_and_ub_residuals():
         assert summary.get(
             "zone_unknown_hatch_count", 0) \
             == hatch_count, (text, summary)
+
+
+def test_ue_zone_net_layer_unknown_disclosure():
+    # Round UE：KiCad zone 未知 net/layer 子节点
+    # 形态披露。重复 net/net_name/layer/layers
+    # （首胜）、net 与 net_name 名冲突、net id
+    # 不在网表/缺值/多余项、layer 与 layers 并
+    # 存（合并扩层）、层名重复、缺值/空/多余
+    # 项、无 net 无 layer 此前全静默。现逐项计
+    # zone_unknown_net_layer_count 入 summary，
+    # 判定口径不变；正常 (net id)+(net_name 同
+    # 名)、net 0 keepout、layers 多层不计数。
+    head = ('(kicad_pcb (version 1) '
+            '(layers (0 "F.Cu" signal) (31 "B.Cu" signal)) '
+            '(net 0 "") (net 1 "GND") (net 2 "VCC") ')
+    outline = ('(polygon (pts (xy 0 0) (xy 10 0) '
+               '(xy 10 10) (xy 0 10)))')
+
+    def board_of(zone):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "b.kicad_pcb"
+            path.write_text(head + zone + ")",
+                            encoding="utf-8")
+            return kicad.parse_kicad_pcb(path)
+
+    cases = (
+        # (zone 文本, 计数, net, layer_names)
+        (f'(zone (net 1) (net_name "GND") '
+         f'(layer "F.Cu") {outline})',
+         0, "GND", ("F.Cu",)),
+        (f'(zone (net 0) (net_name "") (layer "F.Cu") '
+         f'(keepout (tracks not_allowed)) {outline})',
+         0, None, ("F.Cu",)),
+        (f'(zone (net 1) (layers "F.Cu" "B.Cu") '
+         f'{outline})', 0, "GND", ("F.Cu", "B.Cu")),
+        (f'(zone (net 1) (net 2) (layer "F.Cu") '
+         f'{outline})', 1, "GND", ("F.Cu",)),
+        (f'(zone (net 1) (net_name "VCC") '
+         f'(layer "F.Cu") {outline})',
+         1, "GND", ("F.Cu",)),
+        (f'(zone (net 1) (net_name "GND") '
+         f'(net_name "VCC") (layer "F.Cu") {outline})',
+         1, "GND", ("F.Cu",)),
+        (f'(zone (net) (layer "F.Cu") {outline})',
+         1, None, ("F.Cu",)),
+        (f'(zone (net 99) (layer "F.Cu") {outline})',
+         1, None, ("F.Cu",)),
+        (f'(zone (net 1 "GND" extra) (layer "F.Cu") '
+         f'{outline})', 1, "GND", ("F.Cu",)),
+        (f'(zone (net 1 "VCC") (layer "F.Cu") '
+         f'{outline})', 1, "VCC", ("F.Cu",)),
+        (f'(zone (layer "F.Cu") {outline})',
+         1, None, ("F.Cu",)),
+        (f'(zone (net 1) (layer "F.Cu") '
+         f'(layers "B.Cu") {outline})',
+         1, "GND", ("F.Cu", "B.Cu")),
+        (f'(zone (net 1) (layer "F.Cu") '
+         f'(layer "B.Cu") {outline})',
+         1, "GND", ("F.Cu",)),
+        (f'(zone (net 1) (layers "F.Cu") '
+         f'(layers "B.Cu") {outline})',
+         1, "GND", ("F.Cu",)),
+        (f'(zone (net 1) (layers "F.Cu" "F.Cu") '
+         f'{outline})', 1, "GND", ("F.Cu", "F.Cu")),
+        (f'(zone (net 1) (layer) {outline})',
+         1, "GND", ()),
+        (f'(zone (net 1) (layers) {outline})',
+         1, "GND", ()),
+        (f'(zone (net 1) (layer "F.Cu" "B.Cu") '
+         f'{outline})', 1, "GND", ("F.Cu",)),
+        (f'(zone (net 1) {outline})', 1, "GND", ()),
+    )
+    for text, count, net, layer_names in cases:
+        board = board_of(text)
+        summary = kicad.summarize_board(board)
+        assert summary.get(
+            "zone_unknown_net_layer_count", 0) == count, \
+            (text, summary)
+        assert board.zones[0].net == net, text
+        assert board.zones[0].layer_names == layer_names, \
+            text
+    # UD 交叉残留：pts 内 arc 合法形态采样入环
+    # （此前当畸形点丢弃、弧外凸铜区不可见且误
+    # 计 unknown）；畸形 arc 仍逐项计数。
+    arc_zone = (
+        '(zone (net 1) (net_name "GND") (layer "F.Cu") '
+        '(fill yes) (polygon (pts (xy 0 0) (xy 10 0) '
+        '(arc (start 10 0) (mid 15 5) (end 10 10)) '
+        '(xy 0 10))) (filled_polygon (layer "F.Cu") '
+        '(pts (xy 0 0) (xy 10 0) '
+        '(arc (start 10 0) (mid 15 5) (end 10 10)) '
+        '(xy 0 10))))')
+    board = board_of(arc_zone)
+    summary = kicad.summarize_board(board)
+    assert "zone_unknown_polygon_count" not in summary, \
+        summary
+    assert max(point.x for point in
+               board.zones[0].outline) > 14.9
+    bad_board = board_of(arc_zone.replace(
+        "(mid 15 5)", "(mid x y)"))
+    assert kicad.summarize_board(bad_board).get(
+        "zone_unknown_polygon_count") == 2
 
 
 if __name__ == "__main__":
