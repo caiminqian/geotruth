@@ -111,6 +111,49 @@ def _add_malformed_transform_keys(result: dict,
 
 def scan(path: str) -> dict:
     p = Path(path)
+    if p.suffix.lower() == ".kicad_pcb":
+        # KiCad 路由（Round UT）：scan 此前落入记录
+        # 解析，inventory 空、placements 空（只带
+        # malformed_record_lines），与 check3 同类
+        # 静默零元素。现走 kicad 直解：inventory
+        # 为板级计数、placements 为 footprint 放置
+        # （part_id 为位号、缺失回退封装名，坐标
+        # mm 明示 units），zone 披露计数非零动态
+        # 入结果，零计数不虚构键。
+        from .kicad import ZONE_DISCLOSURE_KEYS, \
+            parse_kicad_pcb, summarize_board
+        board = parse_kicad_pcb(p)
+        summary = summarize_board(board)
+        result = {
+            "file": str(p),
+            "units": "mm",
+            "inventory": {
+                "footprints": len(board.footprints),
+                "pads": summary["pads"],
+                "traces": summary["traces"],
+                "vias": summary["vias"],
+                "zones": len(board.zones),
+                "nets": summary["nets"],
+                "copper_layers": summary["copper_layers"],
+            },
+            "placements": [
+                {
+                    "part_id": fp.reference or fp.name,
+                    "footprint": fp.name,
+                    "reference": fp.reference,
+                    "x": fp.at.x,
+                    "y": fp.at.y,
+                    "rotation": fp.angle,
+                    "mirror": fp.mirrored,
+                    "layer": fp.layer,
+                }
+                for fp in board.footprints
+            ],
+        }
+        for key in ZONE_DISCLOSURE_KEYS:
+            if key in summary:
+                result[key] = summary[key]
+        return result
     stats = {"malformed_rotation_inputs": 0, "malformed_mirror_inputs": 0,
              "malformed_placement_part_id_inputs": 0,
              "malformed_placement_coordinate_inputs": 0}
@@ -190,8 +233,8 @@ def check3(path: str, min_spacing: float = DEFAULT_MIN_SPACING,
         # check3 判定，输出 schema 不变；zone 披露
         # 计数非零时动态入结果（同 summarize_board
         # 口径），零计数不虚构键。
-        from .kicad import check_board, parse_kicad_pcb, \
-            summarize_board
+        from .kicad import ZONE_DISCLOSURE_KEYS, \
+            check_board, parse_kicad_pcb, summarize_board
         board = parse_kicad_pcb(p)
         elements = board.to_check3_elements()
         findings = check_board(board, min_spacing, pour_clearance)
@@ -210,10 +253,10 @@ def check3(path: str, min_spacing: float = DEFAULT_MIN_SPACING,
             "findings": [f.to_dict() for f in findings],
         }
         disclose_foreign_lt4_clusters(result, findings)
-        for key, value in summarize_board(board).items():
-            if key not in ("pads", "traces", "vias", "nets",
-                           "copper_layers"):
-                result[key] = value
+        board_summary = summarize_board(board)
+        for key in ZONE_DISCLOSURE_KEYS:
+            if key in board_summary:
+                result[key] = board_summary[key]
         return result
     elements = load_elements(p)
     # stats 只传 check_spacing 一处：本函数对同一文件加载两次，
@@ -414,7 +457,11 @@ def main(argv: list[str] | None = None) -> int:
     # 只有 report 捕获且误标"写入失败"。
     try:
         return _main(argv)
-    except OSError as exc:
+    except (OSError, ValueError, RecursionError) as exc:
+        # 畸形 .kicad_pcb（括号不平衡/非 KiCad 记录/
+        # 非 UTF-8/深嵌套）此前 ValueError 裸抛
+        # traceback（Round UT，US 交叉残留）；与文件
+        # 缺失同口径 rc=1 + stderr 一行，不裸崩。
         print(f"geotruth: {exc}", file=sys.stderr)
         return 1
 
