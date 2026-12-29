@@ -3921,5 +3921,116 @@ def test_uq_zone_priority_filled_thickness_attr_combination_arbitration():
         assert ("smoothing_radius_mm_a" in detail) == (
             radius is not None), extra
 
+def test_ur_zone_priority_name_locked_meta_combination_arbitration():
+    # Round UR：KiCad zone priority 降级与
+    # name/locked/meta 声明组合仲裁复核。真洞
+    # 在披露：name/locked/uuid 此前只验形态计
+    # 数、不入 Zone，priority 降级 detail 漏
+    # 披露，裁决对象标识/锁定状态/追踪键无从
+    # 归因。现合法首声明入表逐侧披露，畸形只
+    # 计数不入表，未声明侧不虚构键，判定不变。
+    head = ('(kicad_pcb (version 20240108) '
+            '(layers (0 "F.Cu" signal) (2 "B.Cu" signal)) '
+            '(net 0 "") (net 1 "GND") (net 2 "VCC") ')
+
+    def check(text):
+        handle = _tracked_named_temporary_file(
+            "w", suffix=".kicad_pcb", delete=False)
+        handle.write(head + text)
+        handle.close()
+        try:
+            board = kicad.parse_kicad_pcb(handle.name)
+        finally:
+            _cleanup_temp_file(handle.name)
+        assert handle.name not in _TEMP_PATHS
+        return kicad.check_board(board), board
+
+    def zone(net, name, pri, x0, x1, extra=""):
+        return (f'(zone (net {net}) (net_name "{name}") '
+                f'(layer "F.Cu") (priority {pri}) {extra}'
+                f'(polygon (pts (xy {x0} 0) (xy {x1} 0) '
+                f'(xy {x1} 10) (xy {x0} 10))))')
+
+    findings, board = check(
+        zone(1, "GND", 1, 0, 10,
+             '(name "GND pour") (locked yes) '
+             '(uuid "abc-123") ')
+        + zone(2, "VCC", 2, 5, 15,
+               '(name "VCC pour") (locked no) '
+               '(uuid "def-456") ')
+        + ")")
+    assert [(f.kind, f.level) for f in findings] == [
+        ("FOREIGN_NET_SHORT", "WARN")], findings
+    detail = findings[0].detail
+    assert detail["zone_name_a"] == "GND pour"
+    assert detail["zone_locked_a"] is True
+    assert detail["zone_uuid_a"] == "abc-123"
+    assert detail["zone_name_b"] == "VCC pour"
+    assert detail["zone_locked_b"] is False
+    assert detail["zone_uuid_b"] == "def-456"
+    assert board.zones[0].name == "GND pour"
+    assert board.zones[1].locked is False
+    # 裸 (locked) 为 True；首声明胜，重复合法
+    # 声明不覆盖首值。
+    findings, board = check(
+        zone(1, "GND", 1, 0, 10,
+             '(name "first") (name "second") '
+             '(locked) (locked no) '
+             '(uuid "first-id") (uuid "second-id") ')
+        + zone(2, "VCC", 2, 5, 15) + ")")
+    detail = findings[0].detail
+    assert detail["zone_name_a"] == "first"
+    assert detail["zone_locked_a"] is True
+    assert detail["zone_uuid_a"] == "first-id"
+    for key in ("zone_name_b", "zone_locked_b",
+                "zone_uuid_b"):
+        assert key not in detail, key
+    # 畸形首声明只计数不入表、后续重复不补位，
+    # 未声明侧不虚构键，判定不变。
+    findings, board = check(
+        zone(1, "GND", 1, 0, 10,
+             '(name) (name "late") '
+             '(locked bogus) (locked yes) '
+             '(uuid "") (uuid "late-id") ')
+        + zone(2, "VCC", 2, 5, 15) + ")")
+    assert [(f.kind, f.level) for f in findings] == [
+        ("FOREIGN_NET_SHORT", "WARN")], findings
+    detail = findings[0].detail
+    for key in ("zone_name_a", "zone_locked_a",
+                "zone_uuid_a", "zone_name_b",
+                "zone_locked_b", "zone_uuid_b"):
+        assert key not in detail, key
+    assert board.zones[0].name is None
+    assert board.zones[0].locked is None
+    assert board.zones[0].uuid is None
+    summary = kicad.summarize_board(board)
+    # 畸形 3 项 + 重复 3 项，计数口径不变。
+    assert summary["zone_unknown_meta_count"] == 6
+    # UQ 交叉残留：filled_areas_thickness/
+    # teardrop 多余项整声明不入表（与 hatch 同
+    # 口径，计数逐项不变）；首声明畸形后续合
+    # 法不补位（首胜含畸形口径明示）。
+    for extra in (
+            '(filled_areas_thickness yes extra) ',
+            '(attr (teardrop (type pth) extra)) ',
+            '(attr (teardrop (type pth)) extra) ',
+            '(attr (teardrop (type pth extra))) ',
+            '(filled_areas_thickness bogus) '
+            '(filled_areas_thickness yes) ',
+            '(attr (teardrop (type bogus))) '
+            '(attr (teardrop (type pth))) '):
+        findings, board = check(
+            zone(1, "GND", 1, 0, 10, extra)
+            + zone(2, "VCC", 2, 5, 15) + ")")
+        assert board.zones[0].filled_areas_thickness \
+            is None, extra
+        assert board.zones[0].teardrop_type is None, \
+            extra
+        detail = findings[0].detail
+        assert "filled_areas_thickness_a" not in detail
+        assert "teardrop_type_a" not in detail
+        summary = kicad.summarize_board(board)
+        assert summary["zone_unknown_attr_count"] >= 1
+
 if __name__ == "__main__":
     _run_all()
