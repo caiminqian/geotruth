@@ -6513,6 +6513,62 @@ def test_to_hierarchy_multi_document_scope_isolation():
                      "symbol_model_conflicts": 1}, stats
 
 
+def test_tp_net_propagation_chain_port_and_casefold():
+    # Round TP：网络沿导线连通分量传播（链式导线、
+    # 偏移端口引脚点、大小写变体同分量），异名冲突
+    # 分量不猜、$ 自动名不参与冲突。
+    def rec(kind, rid, body):
+        return _join({"type": kind, "id": rid}, body)
+
+    def comp(cid, part, x, attrs):
+        out = [rec("COMPONENT", cid,
+                   {"partId": part, "x": x, "y": 0})]
+        for i, (key, value) in enumerate(attrs):
+            out.append(rec("ATTR", f"{cid}a{i}",
+                           {"parentId": cid, "key": key,
+                            "value": value}))
+        return out
+
+    def pin_net(lines):
+        components = _load_schematic(_write_tmp(lines, ".esch2"))
+        return [p.net for c in components if c.designator
+                for p in c.pins]
+
+    base = [rec("DOCHEAD", "page1", {"uuid": "page1"}),
+            rec("PIN", "pin1", {"partId": "R", "x": 0, "y": 0})]
+    device = comp("c1", "R", 200, [("Designator", "R1")])
+    # 链式导线：标号在第一段、引脚在相连的第二段。
+    lines = (base + device
+             + comp("f1", "flag", 0,
+                    [("Global Net Name", "GND")])
+             + [rec("LINE", "w1", {"startX": 0, "startY": 0,
+                                   "endX": 100, "endY": 0}),
+                rec("LINE", "w2", {"startX": 100, "startY": 0,
+                                   "endX": 200, "endY": 0})])
+    assert pin_net(lines) == ["GND"]
+    # 偏移端口：导线穿引脚模板点（10,0）不穿原点。
+    lines = (base + [rec("PIN", "pin2",
+                         {"partId": "FLAG", "x": 10, "y": 0})]
+             + device
+             + comp("f1", "FLAG", 0,
+                    [("Global Net Name", "GND")])
+             + [rec("LINE", "w1", {"startX": 10, "startY": 0,
+                                   "endX": 200, "endY": 0})])
+    assert pin_net(lines) == ["GND"]
+    # 大小写变体同分量归一；异名冲突不猜；$ 不冲突。
+    for extra, expected in (("gnd", "GND"), ("VCC", None),
+                            ("$1N1", "GND")):
+        lines = (base + device
+                 + comp("f1", "flag", 0,
+                        [("Global Net Name", "GND")])
+                 + comp("f2", "flag", 100,
+                        [("Global Net Name", extra)])
+                 + [rec("LINE", "w1",
+                        {"startX": 0, "startY": 0,
+                         "endX": 200, "endY": 0})])
+        assert pin_net(lines) == [expected], extra
+
+
 if __name__ == "__main__":
     test_baseline_is_handoff_clean()
     test_duplicate_designator_is_reported_not_silently_skipped()
@@ -6571,4 +6627,5 @@ if __name__ == "__main__":
     test_tl_casefold_reference_conflict_disclosed()
     test_tm_symmetric_multiset_collapse_case_and_role_conflict()
     test_to_hierarchy_multi_document_scope_isolation()
-    print("57 check2 tests passed")
+    test_tp_net_propagation_chain_port_and_casefold()
+    print("58 check2 tests passed")
