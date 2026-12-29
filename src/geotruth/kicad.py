@@ -431,6 +431,15 @@ class KicadBoard:
     # （hatch 只影响编辑器显示、island/smoothing
     # 不改 filled 实际铜判定）。
     zone_unknown_hatch_count: int = 0
+    # zone 未知 outline/polygon 形态计数（Round
+    # UD）：未知 zone 子节点（如 outline 误拼
+    # polygon）、重复 polygon/pts、polygon 多余
+    # 子节点、畸形 xy 点、polygon/filled 环点数
+    # <3、filled 缺 layer 此前全静默——外框整区
+    # 消失或形状被悄悄改写，判定无从归因。现逐
+    # 项计数披露，判定口径不变（首 polygon 胜、
+    # 畸形点丢弃、filled 层回退 zone 首层）。
+    zone_unknown_polygon_count: int = 0
     version: str = ""
     generator: str = ""
 
@@ -1392,6 +1401,7 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
     zone_unknown_fill_count = 0
     zone_unknown_connect_pads_count = 0
     zone_unknown_hatch_count = 0
+    zone_unknown_polygon_count = 0
     for child in root[1:]:
         if not child:
             continue
@@ -1591,16 +1601,44 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
             # keepout 限制对判定完全不可见（异网焊盘落
             # 进 GND 填充区零 finding）。
             def pts_of(node):
+                # 畸形点/重复 pts/pts 内非 xy 项逐项
+                # 计数（Round UD）：此前静默丢弃，外框
+                # 形状被悄悄改写。返回 (点集, 畸形数)。
                 points = []
-                pts_child = _first_child(node, "pts") \
-                    if node is not None else None
-                if pts_child is not None:
-                    for xy in _children(pts_child, "xy"):
+                bad = 0
+                if node is None:
+                    return (), 0
+                pts_children = _children(node, "pts")
+                bad += max(0, len(pts_children) - 1)
+                if pts_children:
+                    for xy in pts_children[0][1:]:
                         point = _coord(["xy", xy[1], xy[2]]) \
-                            if len(xy) > 2 else None
-                        if point is not None:
+                            if isinstance(xy, list) \
+                            and len(xy) > 2 \
+                            and str(xy[0]) == "xy" else None
+                        if point is None:
+                            bad += 1
+                        else:
                             points.append(point)
-                return tuple(points)
+                return tuple(points), bad
+
+            # 未知 zone 子节点计数（Round UD）：如
+            # outline 误拼 polygon 时外框整区消失
+            # 此前零信号。已知集含 KiCad 规范子节点
+            # 与直挂 thermal 规则；裸标量子节点同计。
+            known_zone_children = {
+                "net", "net_name", "layer", "layers",
+                "uuid", "name", "locked", "hatch",
+                "priority", "connect_pads",
+                "min_thickness", "filled_areas_thickness",
+                "keepout", "fill", "polygon",
+                "filled_polygon", "clearance",
+                "thermal_gap", "thermal_bridge_width",
+                "attr"}
+            zone_unknown_polygon_count += sum(
+                1 for item in child[1:]
+                if not isinstance(item, list) or not item
+                or str(item[0]) not in known_zone_children)
 
             net_child = _first_child(child, "net")
             nid = _net_id(net_child)
@@ -1671,6 +1709,11 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
                     if isinstance(item, list) and item
                     and str(item[0])
                     not in known_fill_children)
+                # 额外裸标量计数（Round UD，UB 交叉
+                # 残留）：(fill yes bogus) 此前静默。
+                zone_unknown_fill_count += sum(
+                    1 for item in fill_child[2:]
+                    if not isinstance(item, list))
                 # fill 子项取值校验（Round UC）：此前
                 # 只认名字——smoothing 未知值、island_
                 # removal_mode 非 0/1/2、island_area_
@@ -1685,6 +1728,10 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
                             smoothing[1]) not in (
                             "none", "chamfer", "fillet")):
                     zone_unknown_fill_count += 1
+                # island_removal_mode 合法集 0/1/2
+                # （Round UD，UC 交叉残留）：UC 报告
+                # 合法形态只列 0/2 与实现不一致，现统
+                # 一为 0/1/2 全合法不计数。
                 island_mode = _first_child(
                     fill_child, "island_removal_mode")
                 if island_mode is not None and (
@@ -1706,12 +1753,17 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
                 0, len(hatch_children) - 1)
             if hatch_children:
                 hatch = hatch_children[0]
+                # style/pitch 独立逐项计数（Round UD，
+                # UC 交叉残留）：此前 elif 使双畸形只
+                # 计一项；pitch 后多余项同逐项计。
                 if len(hatch) <= 1 or str(hatch[1]) not in (
                         "none", "edge", "full"):
                     zone_unknown_hatch_count += 1
-                elif len(hatch) > 2 and _size_mm(
+                if len(hatch) > 2 and _size_mm(
                         hatch[2]) is None:
                     zone_unknown_hatch_count += 1
+                zone_unknown_hatch_count += max(
+                    0, len(hatch) - 3)
             connect_child = _first_child(
                 child, "connect_pads")
             connect_clearance = None
@@ -1728,6 +1780,17 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
                         connect_child[1]) not in (
                         "yes", "no", "thru_hole_only"):
                     zone_unknown_connect_pads_count += 1
+                # 缺模式/额外裸标量计数（Round UD，
+                # UB 交叉残留）：(connect_pads) 与
+                # (connect_pads (clearance ..)) 模式
+                # token 必填、缺失此前静默；
+                # (connect_pads yes bogus) 同理。
+                if len(connect_child) <= 1 or isinstance(
+                        connect_child[1], list):
+                    zone_unknown_connect_pads_count += 1
+                zone_unknown_connect_pads_count += sum(
+                    1 for item in connect_child[2:]
+                    if not isinstance(item, list))
                 known_connect_children = {
                     "clearance", "thermal_gap",
                     "thermal_bridge_width", "min_thickness"}
@@ -1796,8 +1859,22 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
             filled = []
             for filled_child in _children(child, "filled_polygon"):
                 filled_layer = _first_child(filled_child, "layer")
-                ring = pts_of(filled_child)
-                if len(ring) >= 3:
+                ring, bad_points = pts_of(filled_child)
+                # filled 未知形态计数（Round UD）：畸
+                # 形点、环 <3 点整岛丢弃、缺 layer 回
+                # 退 zone 首层、layer/pts 外多余子节
+                # 点此前全静默。
+                zone_unknown_polygon_count += bad_points
+                zone_unknown_polygon_count += sum(
+                    1 for item in filled_child[1:]
+                    if not isinstance(item, list) or not item
+                    or str(item[0]) not in ("layer", "pts"))
+                if filled_layer is None \
+                        or len(filled_layer) <= 1:
+                    zone_unknown_polygon_count += 1
+                if len(ring) < 3:
+                    zone_unknown_polygon_count += 1
+                else:
                     filled.append((
                         str(filled_layer[1])
                         if filled_layer is not None
@@ -1825,10 +1902,28 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
                     # （Round TV，TU 交叉残留）。
                     priority = 0
                     malformed_zone_priority_count += 1
+            # polygon 未知形态计数（Round UD）：重
+            # 复 polygon 首胜、pts 外多余子节点、畸
+            # 形点、环 <3 点此前全静默，外框整区消
+            # 失或形状改写无信号。
+            polygon_children = _children(child, "polygon")
+            zone_unknown_polygon_count += max(
+                0, len(polygon_children) - 1)
+            outline_points, outline_bad = pts_of(
+                polygon_children[0] if polygon_children
+                else None)
+            zone_unknown_polygon_count += outline_bad
+            if polygon_children:
+                zone_unknown_polygon_count += sum(
+                    1 for item in polygon_children[0][1:]
+                    if not isinstance(item, list) or not item
+                    or str(item[0]) != "pts")
+                if len(outline_points) < 3:
+                    zone_unknown_polygon_count += 1
             zones.append(Zone(
                 net=net, net_number=nid,
                 layer_names=tuple(layer_names),
-                outline=pts_of(_first_child(child, "polygon")),
+                outline=outline_points,
                 filled=tuple(filled), keepout=keepout, fill=fill,
                 connect_pads_clearance_mm=connect_clearance,
                 thermal_gap_mm=thermal_gap,
@@ -2063,6 +2158,7 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
         zone_unknown_connect_pads_count=(
             zone_unknown_connect_pads_count),
         zone_unknown_hatch_count=zone_unknown_hatch_count,
+        zone_unknown_polygon_count=zone_unknown_polygon_count,
         version=version,
         generator=generator,
     )
@@ -2487,7 +2583,8 @@ def summarize_board(board: KicadBoard) -> dict[str, int]:
             "zone_unknown_layer_count",
             "zone_unknown_fill_count",
             "zone_unknown_connect_pads_count",
-            "zone_unknown_hatch_count"):
+            "zone_unknown_hatch_count",
+            "zone_unknown_polygon_count"):
         value = getattr(board, key, 0)
         if value:
             summary[key] = value
