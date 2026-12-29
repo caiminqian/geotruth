@@ -3802,5 +3802,124 @@ def test_up_zone_priority_hatch_island_combination_arbitration():
     assert summary["zone_unknown_hatch_count"] == 2
     assert summary["zone_unknown_fill_count"] == 2
 
+
+def test_uq_zone_priority_filled_thickness_attr_combination_arbitration():
+    # Round UQ：KiCad zone priority 降级与
+    # filled_areas_thickness/attr 声明组合仲裁
+    # 复核。真洞在披露：两声明此前只验形态计
+    # 数、不入 Zone，priority 降级 detail 漏
+    # 披露，裁决后填充厚度/泪滴适用对象无从
+    # 归因。现合法首声明入表逐侧披露，畸形只
+    # 计数不入表，未声明侧不虚构键，判定不变。
+    head = ('(kicad_pcb (version 20240108) '
+            '(layers (0 "F.Cu" signal) (2 "B.Cu" signal)) '
+            '(net 0 "") (net 1 "GND") (net 2 "VCC") ')
+
+    def check(text):
+        handle = _tracked_named_temporary_file(
+            "w", suffix=".kicad_pcb", delete=False)
+        handle.write(head + text)
+        handle.close()
+        try:
+            board = kicad.parse_kicad_pcb(handle.name)
+        finally:
+            _cleanup_temp_file(handle.name)
+        assert handle.name not in _TEMP_PATHS
+        return kicad.check_board(board), board
+
+    def zone(net, name, pri, x0, x1, extra=""):
+        return (f'(zone (net {net}) (net_name "{name}") '
+                f'(layer "F.Cu") (priority {pri}) {extra}'
+                f'(polygon (pts (xy {x0} 0) (xy {x1} 0) '
+                f'(xy {x1} 10) (xy {x0} 10))))')
+
+    findings, board = check(
+        zone(1, "GND", 1, 0, 10,
+             '(filled_areas_thickness yes) '
+             '(attr (teardrop (type pth))) ')
+        + zone(2, "VCC", 2, 5, 15,
+               '(filled_areas_thickness no) '
+               '(attr (teardrop (type via))) ')
+        + ")")
+    assert [(f.kind, f.level) for f in findings] == [
+        ("FOREIGN_NET_SHORT", "WARN")], findings
+    detail = findings[0].detail
+    assert detail["filled_areas_thickness_a"] is True
+    assert detail["teardrop_type_a"] == "pth"
+    assert detail["filled_areas_thickness_b"] is False
+    assert detail["teardrop_type_b"] == "via"
+    assert board.zones[0].filled_areas_thickness is True
+    assert board.zones[1].teardrop_type == "via"
+    # 首声明胜：重复合法声明不覆盖首值（重复
+    # 本身计数口径不变）。
+    findings, board = check(
+        zone(1, "GND", 1, 0, 10,
+             '(filled_areas_thickness yes) '
+             '(filled_areas_thickness no) '
+             '(attr (teardrop (type pth))) '
+             '(attr (teardrop (type via))) ')
+        + zone(2, "VCC", 2, 5, 15) + ")")
+    detail = findings[0].detail
+    assert detail["filled_areas_thickness_a"] is True
+    assert detail["teardrop_type_a"] == "pth"
+    assert "filled_areas_thickness_b" not in detail
+    assert "teardrop_type_b" not in detail
+    # 畸形声明只计数不入表、未声明侧不虚构键。
+    findings, board = check(
+        zone(1, "GND", 1, 0, 10,
+             '(filled_areas_thickness bogus) '
+             '(attr (teardrop (type bogus))) ')
+        + zone(2, "VCC", 2, 5, 15) + ")")
+    assert [(f.kind, f.level) for f in findings] == [
+        ("FOREIGN_NET_SHORT", "WARN")], findings
+    detail = findings[0].detail
+    for key in ("filled_areas_thickness_a",
+                "teardrop_type_a",
+                "filled_areas_thickness_b",
+                "teardrop_type_b"):
+        assert key not in detail, key
+    assert board.zones[0].filled_areas_thickness is None
+    assert board.zones[0].teardrop_type is None
+    summary = kicad.summarize_board(board)
+    assert summary["zone_unknown_attr_count"] == 2
+    # UP 交叉残留部分畸形组合：hatch 任一字段
+    # 畸形/多余项整声明不入表（计数逐项不变），
+    # 无 pitch 合法整声明照常入表；radius 仅
+    # smoothing 合法非 none 时披露，none/未声
+    # 明/畸形 smoothing 时不入表。
+    for extra, style, pitch, smooth, radius in (
+            ('(hatch full -1) ', None, None, None, None),
+            ('(hatch bogus 0.5) ', None, None, None, None),
+            ('(hatch full 0.5 extra) ',
+             None, None, None, None),
+            ('(hatch full) ', "full", None, None, None),
+            ('(hatch full 0.5) ',
+             "full", 0.5, None, None),
+            ('(fill yes (smoothing none) (radius 0.1)) ',
+             None, None, "none", None),
+            ('(fill yes (radius 0.1)) ',
+             None, None, None, None),
+            ('(fill yes (smoothing bogus) (radius 0.1)) ',
+             None, None, None, None),
+            ('(fill yes (smoothing fillet) (radius 0.1)) ',
+             None, None, "fillet", 0.1),
+            ('(fill yes (smoothing chamfer) (radius -1)) ',
+             None, None, "chamfer", None)):
+        findings, board = check(
+            zone(1, "GND", 1, 0, 10, extra)
+            + zone(2, "VCC", 2, 5, 15) + ")")
+        zone0 = board.zones[0]
+        assert zone0.hatch_style == style, extra
+        assert zone0.hatch_pitch_mm == pitch, extra
+        assert zone0.smoothing == smooth, extra
+        assert zone0.smoothing_radius_mm == radius, extra
+        detail = findings[0].detail
+        assert ("hatch_style_a" in detail) == (
+            style is not None), extra
+        assert ("hatch_pitch_mm_a" in detail) == (
+            pitch is not None), extra
+        assert ("smoothing_radius_mm_a" in detail) == (
+            radius is not None), extra
+
 if __name__ == "__main__":
     _run_all()
