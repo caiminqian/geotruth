@@ -8689,9 +8689,10 @@ def test_wa_board_edge_annotation_unknown_subnodes():
     # gr_text 重复 at/layer + bogus + 裸标量 +
     # effects 内 bogus 共 5；dimension 重复
     # type/pts + 嵌套 bogus + format 内 bogus
-    # + 裸标量共 5；fp_text bogus + 裸标量 2。
-    assert board.board_edge_unknown_count == 12
-    assert scan["board_edge_unknown_count"] == 12
+    # + 裸标量共 5，缺 style 另计一（WM）；
+    # fp_text bogus + 裸标量 2。
+    assert board.board_edge_unknown_count == 13
+    assert scan["board_edge_unknown_count"] == 13
     # gr_text 文本缺失计一；非 Edge.Cuts 标注
     # 未知子节点不计数、条数不计。
     text = _VW_HEAD + (
@@ -8875,7 +8876,9 @@ def test_wb_board_edge_effects_internal():
         '(gr_text "10" (at 5 2) '
         '(layer "Edge.Cuts") '
         '(effects (font (size 1 1) (bold)) '
-        '(justify right bottom)))) '
+        '(justify right bottom))) '
+        '(format (units 2)) '
+        '(style (thickness 0.1))) '
         '(footprint "R" (layer "F.Cu") (at 0 0) '
         '(fp_text user "EDGE" (at 0 0) '
         '(layer "Edge.Cuts") '
@@ -9009,9 +9012,10 @@ def test_wb_wa_cross_residuals():
     assert board.board_edge_dimension_count == 4
     # 非 Edge.Cuts 嵌套零 + 无 layer bogus 一
     # + 空 layer 与 bogus 二 + Edge.Cuts
-    # bogus 一。
-    assert board.board_edge_unknown_count == 4
-    assert scan["board_edge_unknown_count"] == 4
+    # bogus 一；四 dimension 各缺 format/
+    # style 二另计八（WM）。
+    assert board.board_edge_unknown_count == 12
+    assert scan["board_edge_unknown_count"] == 12
     # diameter_oval 跨层包络：本体 2.0x1.0、
     # F.Cu padstack 1.8x1.2、B.Cu 2.2x0.9，
     # 逐轴最小 1.8/0.9 来自不同层，不对应任
@@ -9243,6 +9247,8 @@ def test_wc_wb_cross_residuals():
             '(dimension (type aligned) '
             '(layer "Edge.Cuts") '
             '(pts (xy 0 0) (xy 10 0)) '
+            '(format (units 2)) '
+            '(style (thickness 0.1)) '
             + gr_text + '))')
 
     text = dim(
@@ -9352,6 +9358,8 @@ def test_wd_board_edge_dimension_value_slots():
     def dim(inner, layer="Edge.Cuts"):
         return _VW_HEAD + (
             f'(dimension {inner} '
+            '(format (units 2)) '
+            '(style (thickness 0.1)) '
             f'(layer "{layer}")))')
 
     # 合法全形态零计数（height 带符号、
@@ -9467,6 +9475,8 @@ def test_we_board_edge_dimension_uuid_nested_at():
     def dim(inner, layer="Edge.Cuts"):
         return _VW_HEAD + (
             f'(dimension {inner} '
+            '(format (units 2)) '
+            '(style (thickness 0.1)) '
             f'(layer "{layer}")))')
 
     # 合法 uuid+嵌套 at 带角度零计数。
@@ -9617,6 +9627,8 @@ def test_wf_board_edge_dimension_render_cache():
     def dim(inner, layer="Edge.Cuts"):
         return _VW_HEAD + (
             f'(dimension (type aligned) {inner} '
+            '(format (units 2)) '
+            '(style (thickness 0.1)) '
             f'(layer "{layer}")))')
 
     def nested(cache):
@@ -10074,12 +10086,12 @@ def test_wi_cross_residuals():
             '(dimension (type aligned) (layer '
             + layer + ') ' + body + '))')
     # int_slots 分开：串槽按未知计一，合法
-    # 槽零计数。
+    # 槽零计数（缺另一节点另计一，WM）。
     board, _scan = _vw_parse(dim(
         '(format (text_position_mode 1))'))
-    assert board.board_edge_unknown_count == 1
+    assert board.board_edge_unknown_count == 2
     board, _scan = _vw_parse(dim('(style (units 1))'))
-    assert board.board_edge_unknown_count == 1
+    assert board.board_edge_unknown_count == 2
     board, _scan = _vw_parse(dim(
         '(format (units 1) (precision 2)) '
         '(style (text_position_mode 1) '
@@ -10087,19 +10099,20 @@ def test_wi_cross_residuals():
     assert board.board_edge_dimension_count == 1
     assert board.board_edge_unknown_count == 0
     # 重复 format/style/effects 计一且内部畸
-    # 形照核（重复一 + 内部一）。
-    for text in (
-            dim('(format (units 1)) '
-                '(format (units bogus))'),
-            dim('(style (thickness 0.1)) '
-                '(style (thickness bogus))'),
-            _VW_HEAD + (
+    # 形照核（重复一 + 内部一；dimension 两
+    # 案各缺另一节点另计一，WM）。
+    for text, expected in (
+            (dim('(format (units 1)) '
+                 '(format (units bogus))'), 3),
+            (dim('(style (thickness 0.1)) '
+                 '(style (thickness bogus))'), 3),
+            (_VW_HEAD + (
                 '(gr_text "T" (at 0 0) '
                 '(layer "Edge.Cuts") '
                 '(effects (font (size 1 1))) '
-                '(effects (font (size 0 1)))))')):
+                '(effects (font (size 0 1)))))'), 2)):
         board, _scan = _vw_parse(text)
-        assert board.board_edge_unknown_count == 2
+        assert board.board_edge_unknown_count == expected
     # text_box 等标注 layer 全 token 判定：
     # 多余 token 里的 Edge.Cuts 照计条数，
     # 多余 token 本身计 unknown 一。
@@ -10123,7 +10136,8 @@ def test_wi_cross_residuals():
     board, _scan = _vw_parse(dim(
         '', layer='"F.SilkS" "Edge.Cuts"'))
     assert board.board_edge_dimension_count == 1
-    assert board.board_edge_unknown_count == 1
+    # layer 多余一 + 缺 format/style 二（WM）。
+    assert board.board_edge_unknown_count == 3
     # _strict_net_id 先 int 精确解析：超
     # 2^53 整数形态精确绑定（未知 id 计
     # 一），浮点形态超界/下划线形态不猜整
@@ -10518,7 +10532,9 @@ def test_wk_board_edge_dimension_hide_value():
     def dim(body, layer="Edge.Cuts"):
         return _VW_HEAD + (
             '(dimension (type aligned) '
-            '(layer "' + layer + '") ' + body
+            '(layer "' + layer + '") '
+            '(format (units 2)) '
+            '(style (thickness 0.1)) ' + body
             + '))')
     for text in (dim('(hide yes)'), dim('(hide)'),
                  dim('(hide no)')):
@@ -10810,8 +10826,9 @@ def test_wl_via_at_size_arbitration():
     assert board.trace_width_unknown_count == 1
     # dimension：pts 畸形点一 + 合法点不足
     # 一 + leader_length 列表一 + height
-    # 列表一 + height 非专属一。
-    assert board.board_edge_unknown_count == 5
+    # 列表一 + height 非专属一 + 缺
+    # format/style 二（WM）。
+    assert board.board_edge_unknown_count == 7
 
 
 def test_wl_board_edge_dimension_type_slots():
@@ -10825,6 +10842,8 @@ def test_wl_board_edge_dimension_type_slots():
     def dim(inner, layer="Edge.Cuts"):
         return _VW_HEAD + (
             f'(dimension {inner} '
+            '(format (units 2)) '
+            '(style (thickness 0.1)) '
             f'(layer "{layer}")))')
 
     # 合法三形态零计数：radial 带
@@ -10903,6 +10922,237 @@ def test_wl_board_edge_dimension_type_slots():
         '(type radial)', layer="F.SilkS"))
     assert board.board_edge_dimension_count == 0
     assert board.board_edge_unknown_count == 0
+
+
+def test_wm_trace_point_arbitration():
+    # Round WM：segment/arc start/end/mid 声
+    # 明仲裁。合成证明改前只取首节点：重复
+    # 静默、畸形首节点阻断后续合法整条走线
+    # 消失、多余 token/缺节点零信号。现首合
+    # 法胜逐项计 trace_point_unknown_count。
+    # 合法 segment/arc 零计数、scan 不虚构键。
+    text = _VW_HEAD + (
+        '(segment (start 0 0) (end 10 0) '
+        '(width 0.2) (layer "F.Cu") '
+        '(net 1 "GND")) '
+        '(arc (start 0 5) (mid 5 10) (end 10 5) '
+        '(width 0.2) (layer "F.Cu") '
+        '(net 2 "VCC")))')
+    board, scan = _vw_parse(text)
+    assert board.trace_point_unknown_count == 0
+    assert "trace_point_unknown_count" not in scan
+    assert len(board.traces) > 1
+    # 畸形首 start/mid 不阻断后续合法；重复
+    # 计一首合法胜；多余 token 逐个计；缺
+    # end/mid 节点计一整条丢弃；缺分量逐槽
+    # 计；超界不绑定后续合法照绑。
+    text = _VW_HEAD + (
+        '(segment (start bogus 0) (start 0 0) '
+        '(end 10 0) (width 0.2) (layer "F.Cu") '
+        '(net 1 "GND")) '
+        '(segment (start 0 2) (start 9 9) '
+        '(end 10 2 extra (bogus 1)) '
+        '(width 0.2) (layer "F.Cu") '
+        '(net 1 "GND")) '
+        '(arc (start 0 5) (mid bogus 10) '
+        '(mid 5 10) (end 10 5) (width 0.2) '
+        '(layer "F.Cu") (net 2 "VCC")) '
+        '(segment (start 0 20) (width 0.2) '
+        '(layer "F.Cu") (net 1 "GND")) '
+        '(arc (start 0 25) (end 10 25) '
+        '(width 0.2) (layer "F.Cu") '
+        '(net 1 "GND")) '
+        '(segment (start 0) (start 1e999 30) '
+        '(start 0 30) (end 10 30) (width 0.2) '
+        '(layer "F.Cu") (net 1 "GND")))')
+    board, scan = _vw_parse(text)
+    seg_starts = [(t.start.x, t.start.y)
+                  for t in board.traces
+                  if t.identifier.startswith("segment")]
+    assert seg_starts == [(0.0, 0.0), (0.0, 2.0),
+                          (0.0, 30.0)]
+    # 畸形 start 一 + 重复 start 一 + end 多
+    # 余二 + 畸形 mid 一 + 缺 end 一 + 缺
+    # mid 一 + start 缺分量一 + 超界一。
+    assert board.trace_point_unknown_count == 9
+    assert scan["trace_point_unknown_count"] == 9
+    # pad at/size 双畸形双计（WM 追加，书生
+    # -A1.5 席残留）：at 无合法坐标时 size
+    # 畸形照计，两账各一、malformed 逐焊盘
+    # 计一；at 畸形 size 合法、at 合法 size
+    # 畸形对照各计一账。
+    text = _VW_HEAD + (
+        '(footprint "R" (layer "F.Cu") (at 0 0) '
+        '(pad "1" smd rect (at bogus 0) '
+        '(size bogus 1) (layers "F.Cu") '
+        '(net 1 "GND")) '
+        '(pad "2" smd rect (at bogus 0) '
+        '(size 1 1) (layers "F.Cu") '
+        '(net 1 "GND")) '
+        '(pad "3" smd rect (at 5 5) '
+        '(size bogus 1) (layers "F.Cu") '
+        '(net 1 "GND"))))')
+    board, scan = _vw_parse(text)
+    assert board.pads == ()
+    assert board.pad_at_unknown_count == 2
+    assert board.pad_size_unknown_count == 2
+    assert board.malformed_footprint_pad_count == 3
+    assert scan["pad_at_unknown_count"] == 2
+    assert scan["pad_size_unknown_count"] == 2
+    # B4 net 仲裁前移：at/size 丢弃焊盘 net
+    # 畸形照计；B6 无铜丢弃专用计数；B7 缺
+    # at 原点捏造分离计数；B1 角度负/≥360
+    # 照绑不归一、超界计一回 0；重复 at 叠
+    # 加（重复一+畸形分量一+多余一）。
+    text = _VW_HEAD + (
+        '(footprint "R" (layer "F.Cu") (at 0 0) '
+        '(pad "1" smd rect (at bogus 0) '
+        '(size 1 1) (layers "F.Cu") '
+        '(net bogus "GND")) '
+        '(pad "2" smd rect (at 5 5) (size 1 1) '
+        '(layers "F.Mask") (net 1 "GND")) '
+        '(pad "3" smd rect (at 9 9) (size 1 1) '
+        '(net 1 "GND")))'
+        '(footprint "R" (layer "F.Cu") '
+        '(pad "1" smd rect (at 5 5) (size 1 1) '
+        '(layers "F.Cu") (net 1 "GND")))'
+        '(footprint "R" (layer "F.Cu") '
+        '(at 0 0 -90))'
+        '(footprint "R" (layer "F.Cu") '
+        '(at 0 0 450))'
+        '(footprint "R" (layer "F.Cu") '
+        '(at 0 0 1e999))'
+        '(footprint "R" (layer "F.Cu") '
+        '(at 0 0) (at bogus 0 extra)))')
+    board, scan = _vw_parse(text)
+    assert board.pad_net_unknown_count == 1
+    assert board.pad_no_copper_count == 2
+    assert scan["pad_no_copper_count"] == 2
+    assert board.footprint_at_missing_count == 1
+    assert scan["footprint_at_missing_count"] == 1
+    assert [f.angle for f in board.footprints] == [
+        0.0, 0.0, -90.0, 450.0, 0.0, 0.0]
+    # 超界角度一 + 重复 at 叠加三。
+    assert board.footprint_at_unknown_count == 5
+    # 32 位前导零边界（WL 残留）：32 位含前
+    # 导零精确照绑 net 1，33 位超限不绑计
+    # 畸形（位数上限按字符数不按数值）。
+    text = _VW_HEAD + (
+        '(via (at 0 0) (size 0.8) (drill 0.4) '
+        '(layers "F.Cu" "B.Cu") '
+        '(net ' + "0" * 31 + '1 "GND")) '
+        '(via (at 5 5) (size 0.8) (drill 0.4) '
+        '(layers "F.Cu" "B.Cu") '
+        '(net ' + "0" * 32 + '1 "GND")))')
+    board, _scan = _vw_parse(text)
+    assert [(v.net, v.net_number)
+            for v in board.vias] == [("GND", 1)]
+    assert board.via_net_unknown_count == 1
+    # B10 net=None 下游判定 pin：未连接焊盘
+    # 铜不入 check3 元素，与异网走线重叠不
+    # 报 finding（无网归属口径）。
+    text = _VW_HEAD + (
+        '(footprint "R" (layer "F.Cu") (at 0 0) '
+        '(pad "1" smd rect (at 0 0) (size 2 2) '
+        '(layers "F.Cu")))'
+        '(segment (start -5 0) (end 5 0) '
+        '(width 0.2) (layer "F.Cu") '
+        '(net 2 "VCC")))')
+    board, _scan = _vw_parse(text)
+    assert board.pads[0].net is None
+    assert [type(el).__name__
+            for el in board.to_check3_elements()] == [
+        "Segment"]
+
+
+def test_wm_board_edge_dimension_format_style_necessity():
+    # Round WM：板框 dimension format/style
+    # 节点必备性披露。合成证明改前节点整体
+    # 缺失整段静默 unknown 为零。现缺 format
+    # 计一、缺 style 计一，空节点已计一不叠
+    # 加，非 Edge.Cuts 不计数。
+    def dim(inner, layer="Edge.Cuts"):
+        return _VW_HEAD + (
+            '(dimension (type aligned) '
+            f'(layer "{layer}") '
+            '(pts (xy 0 0) (xy 10 0)) '
+            + inner + '))')
+
+    board, scan = _vw_parse(dim(
+        '(format (units 2)) '
+        '(style (thickness 0.1))'))
+    assert board.board_edge_dimension_count == 1
+    assert board.board_edge_unknown_count == 0
+    assert "board_edge_unknown_count" not in scan
+    board, _scan = _vw_parse(dim('(format (units 2))'))
+    assert board.board_edge_unknown_count == 1
+    board, _scan = _vw_parse(
+        dim('(style (thickness 0.1))'))
+    assert board.board_edge_unknown_count == 1
+    board, scan = _vw_parse(dim(''))
+    assert board.board_edge_unknown_count == 2
+    assert scan["board_edge_unknown_count"] == 2
+    # 空 format/style 各计一不叠加必备性；
+    # 重复 format 内部照核、缺 style 另计。
+    board, _scan = _vw_parse(dim('(format) (style)'))
+    assert board.board_edge_unknown_count == 2
+    board, _scan = _vw_parse(dim(
+        '(format (units 2)) (format (units bogus))'))
+    assert board.board_edge_unknown_count == 3
+    # 非 Edge.Cuts dimension 缺节点不计数。
+    board, _scan = _vw_parse(dim('', layer="F.SilkS"))
+    assert board.board_edge_dimension_count == 0
+    assert board.board_edge_unknown_count == 0
+    # WL 残留空槽双计叠加 pin：leader 空
+    # height 值槽空一 + 非专属存在一叠加；
+    # radial 空 leader_length 只计值槽空一
+    # （节点存在不计缺失）。valid_pts==0
+    # 分账：畸形点逐个计、点不足不另计。
+    board, _scan = _vw_parse(_VW_HEAD + (
+        '(dimension (type leader) '
+        '(layer "Edge.Cuts") '
+        '(pts (xy 0 0) (xy 10 0)) (height) '
+        '(format (units 2)) '
+        '(style (thickness 0.1))))'))
+    assert board.board_edge_unknown_count == 2
+    board, _scan = _vw_parse(_VW_HEAD + (
+        '(dimension (type radial) '
+        '(layer "Edge.Cuts") '
+        '(pts (xy 0 0) (xy 10 0)) '
+        '(leader_length) '
+        '(format (units 2)) '
+        '(style (thickness 0.1))))'))
+    assert board.board_edge_unknown_count == 1
+    board, _scan = _vw_parse(_VW_HEAD + (
+        '(dimension (type leader) '
+        '(layer "Edge.Cuts") '
+        '(pts (bogus 1) stray) '
+        '(format (units 2)) '
+        '(style (thickness 0.1))))'))
+    assert board.board_edge_unknown_count == 2
+    # B11 gr_text_box 真实语法：首裸标量文本
+    # + margins 四边距合法零计数；(text ..)
+    # 子节点形态非 KiCad 语法计未知+文本缺
+    # 失二；margins 畸形逐槽计。
+    board, _scan = _vw_parse(_VW_HEAD + (
+        '(gr_text_box "T" (start 0 0) '
+        '(end 10 5) (margins 0.5 0.5 0.5 0.5) '
+        '(layer "Edge.Cuts"))'
+        '(footprint "R" (layer "F.Cu") (at 0 0) '
+        '(fp_text_box "T" (start 0 0) '
+        '(end 10 5) (margins 0 0 0 0) '
+        '(layer "Edge.Cuts"))))'))
+    assert board.board_edge_text_count == 2
+    assert board.board_edge_unknown_count == 0
+    board, _scan = _vw_parse(_VW_HEAD + (
+        '(gr_text_box (text "T") (start 0 0) '
+        '(end 10 5) (layer "Edge.Cuts"))'
+        '(gr_text_box "T" (start 0 0) '
+        '(end 10 5) (margins -1 bogus 0) '
+        '(layer "Edge.Cuts")))'))
+    # text 子节点未知一 + 文本缺失一 +
+    # margins 负/畸形/缺槽三。
+    assert board.board_edge_unknown_count == 5
 
 
 if __name__ == "__main__":
