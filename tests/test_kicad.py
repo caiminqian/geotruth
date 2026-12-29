@@ -3117,5 +3117,112 @@ def test_uj_zone_fill_thermal_connect_clearance_conflicts():
     assert board.zones[0].min_thickness_mm is None
 
 
+def test_uk_netclass_zone_connect_clearance_combination():
+    # Round UK：KiCad netclass clearance 与 zone
+    # connect clearance 组合冲突披露复核。真
+    # 洞：POUR 内异网焊盘余量重判只看 connect
+    # 声明（无声明只看全局假设），两网 netclass
+    # 间隙更大时余量不足仍降 WARN 假绿——
+    # connect 0.05mm + netclass 0.2mm、余量
+    # 3.9mil 此前 WARN。现要求取 connect（仅
+    # PAD）/全局假设与两网 netclass 对阈值之
+    # 大，netclass 占优时 detail 披露两声明值；
+    # LINE 不受 connect 约束但受 netclass 约束。
+    head = ('(kicad_pcb (version 20240108) '
+            '(layers (0 "F.Cu" signal) (2 "B.Cu" signal)) '
+            '(net 0 "") (net 1 "GND") (net 2 "VCC") ')
+
+    def check(text):
+        with tempfile.NamedTemporaryFile(
+                "w", suffix=".kicad_pcb",
+                delete=False) as handle:
+            handle.write(text)
+            path = handle.name
+        return kicad.check_kicad_pcb(path)
+
+    # 余量 0.1mm=3.937mil，connect 0.05mm。
+    zone = ('(footprint "R" (layer "F.Cu") (at 0 0) '
+            '(pad "1" smd rect (at 0.6 0.6) (size 1 1) '
+            '(layers "F.Cu") (net 2 "VCC")))'
+            '(zone (net 1) (net_name "GND") '
+            '(layer "F.Cu") '
+            '(connect_pads (clearance 0.05)) '
+            '(polygon (pts (xy 0 0) (xy 1.2 0) '
+            '(xy 1.2 1.2) (xy 0 1.2)))))')
+    findings = check(head + zone)
+    assert [(f.kind, f.level) for f in findings] == [
+        ("FOREIGN_NET_SHORT", "WARN")], findings
+    for who in ("GND", "VCC"):
+        cls = (f'(net_class "C" "" (clearance 0.2) '
+               f'(add_net "{who}")) ')
+        findings = check(head + cls + zone)
+        assert [(f.kind, f.level) for f in findings] == [
+            ("FOREIGN_NET_SHORT", "HARD")], (who, findings)
+        detail = findings[0].detail
+        assert abs(detail["pour_clearance"]
+                   - 0.2 * 39.37007874015748) < 1e-6
+        assert abs(detail["netclass_clearance"]
+                   - 0.2 * 39.37007874015748) < 1e-6
+        assert abs(detail["connect_pads_clearance"]
+                   - 0.05 * 39.37007874015748) < 1e-6
+    # netclass 0.08mm 占优于 connect 但余量达
+    # 标：仍 WARN，要求按 netclass 披露。
+    cls = ('(net_class "C" "" (clearance 0.08) '
+           '(add_net "GND")) ')
+    findings = check(head + cls + zone)
+    assert [(f.kind, f.level) for f in findings] == [
+        ("FOREIGN_NET_SHORT", "WARN")], findings
+    assert abs(findings[0].detail["pour_clearance"]
+               - 0.08 * 39.37007874015748) < 1e-6
+    # 无 connect 声明：netclass 0.5mm 大于余量
+    # 15.7mil 恢复 HARD；无 netclass 维持 WARN。
+    zone2 = zone.replace(
+        "(connect_pads (clearance 0.05)) ", "").replace(
+            "(at 0.6 0.6)", "(at 0.9 0.9)").replace(
+                "(xy 1.2 0) (xy 1.2 1.2) (xy 0 1.2)",
+                "(xy 1.8 0) (xy 1.8 1.8) (xy 0 1.8)")
+    findings = check(head + zone2)
+    assert [(f.kind, f.level) for f in findings] == [
+        ("FOREIGN_NET_SHORT", "WARN")], findings
+    cls = ('(net_class "C" "" (clearance 0.5) '
+           '(add_net "GND")) ')
+    findings = check(head + cls + zone2)
+    assert [(f.kind, f.level) for f in findings] == [
+        ("FOREIGN_NET_SHORT", "HARD")], findings
+    assert "connect_pads_clearance" not in \
+        findings[0].detail
+    # LINE 内落 POUR：connect 小间隙不降级口径
+    # 不变，netclass 大间隙余量不足恢复 HARD。
+    line = ('(segment (start 0.55 0.6) (end 0.65 0.6) '
+            '(width 0.02) (layer "F.Cu") (net 2))'
+            '(zone (net 1) (net_name "GND") '
+            '(layer "F.Cu") '
+            '(connect_pads (clearance 0.05)) '
+            '(polygon (pts (xy 0 0) (xy 1.2 0) '
+            '(xy 1.2 1.2) (xy 0 1.2)))))')
+    findings = check(head + line)
+    assert [(f.kind, f.level) for f in findings] == [
+        ("FOREIGN_NET_SHORT", "WARN")], findings
+    cls = ('(net_class "C" "" (clearance 1.0) '
+           '(add_net "GND")) ')
+    findings = check(head + cls + line)
+    assert [(f.kind, f.level) for f in findings] == [
+        ("FOREIGN_NET_SHORT", "HARD")], findings
+
+
+    # UJ 交叉残留：clearance 两关系并存计数口
+    # 径——netclass 与 connect 声明值不同是两
+    # 关系取大生效，不计 zone_rule_conflict，
+    # 冲突披露只在 finding detail 两声明值。
+    handle = tempfile.NamedTemporaryFile(
+        "w", suffix=".kicad_pcb", delete=False)
+    handle.write(
+        head + '(net_class "C" "" (clearance 0.2) '
+        '(add_net "GND")) ' + zone)
+    handle.close()
+    board = kicad.parse_kicad_pcb(handle.name)
+    assert "zone_rule_conflict_count" not in \
+        kicad.summarize_board(board)
+
 if __name__ == "__main__":
     _run_all()
