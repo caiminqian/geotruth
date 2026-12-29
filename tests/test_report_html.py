@@ -718,6 +718,24 @@ def test_tk_cli_report_output_path_guards():
         assert not (tmp / "sub" / "r.html.tmp").exists()
 
 
+
+def test_tl_cli_report_tmp_symlink_not_followed():
+    # Round TL（TK 交叉残留）：固定 "<out>.tmp" 可被预置
+    # 符号链接劫持写穿目标；现 mkstemp 唯一临时名。
+    with _tempdir() as tmp:
+        src = tmp / "board.epcb2"
+        shutil.copyfile(DEMO, src)
+        victim = tmp / "victim.txt"
+        victim.write_text("ORIGINAL", encoding="utf-8")
+        out = tmp / "r.html"
+        (tmp / "r.html.tmp").symlink_to(victim)
+        with _stdout():
+            rc = cli.main(["report", str(src), "-o", str(out)])
+        assert rc == 0, rc
+        assert victim.read_text(encoding="utf-8") == "ORIGINAL"
+        assert out.read_text(encoding="utf-8").startswith("<!DOCTYPE html>")
+
+
 if __name__ == "__main__":
     import traceback
 
