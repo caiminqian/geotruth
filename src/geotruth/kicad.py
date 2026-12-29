@@ -3141,6 +3141,13 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
                     # 字符串 token，缺值/空/纯数
                     # 值计一，多余逐个计，重复计
                     # 一且内部照核。段表不变。
+                    # 重复路径明示（XQ，XP 交叉
+                    # 残留）：重复 uuid 不走跳过
+                    # 分支，首/重复节点逐个进本
+                    # 分支深核，重复账（seen>1
+                    # 计一）与值槽账逐项叠加不
+                    # 合并；任一 uuid 在场即 seen
+                    # 在位，必备性缺失不叠加。
                     vals = sub[1:]
                     if not vals or not isinstance(
                             vals[0], str) \
@@ -4114,8 +4121,20 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
             # 缺失、重复计一且内部照核）；
             # 旧版/第三方缺 uuid 只计披露
             # unknown、非 finding。
+            # render_cache 必备性（Round
+            # XQ）：WF 只核在场 render_cache
+            # 内部，text_box 缺 render_cache
+            # 此前整段静默——标注字形缓存声
+            # 明缺失无从归因（KiCad 写出形
+            # 态恒含 render_cache，同 XN/XO
+            # uuid 口径）。现缺失计一入同账
+            # （空/畸形在场只计内部畸形不叠
+            # 加缺失、重复计一且内部照核）；
+            # 旧版/第三方缺 render_cache 只
+            # 计披露 unknown、非 finding。
             for required in ("start", "end",
-                             "effects", "uuid"):
+                             "effects", "uuid",
+                             "render_cache"):
                 if not seen.get(required):
                     unknown += 1
         if kind in ("gr_text", "fp_text"):
@@ -4144,8 +4163,15 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
             # 三方缺 uuid 只计披露 unknown、
             # 非 finding。text_box uuid 必备
             # 性 Round XO 已扩（见 WS 段）。
+            # render_cache 必备性（Round
+            # XQ）：gr_text/fp_text（dimension
+            # 嵌套 gr_text 递归同口径）缺
+            # render_cache 此前整段静默，同
+            # text_box 段 XQ 口径计一入同账；
+            # 旧版/第三方缺失只计披露
+            # unknown、非 finding。
             for required in ("at", "effects",
-                             "uuid"):
+                             "uuid", "render_cache"):
                 if not seen.get(required):
                     unknown += 1
         if kind == "dimension":
@@ -5757,14 +5783,26 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
                             prev.isascii()
                             and prev.isalnum()
                             and not (
-                                prev in "0123456789#*"
+                                char == "\ufe0f"
+                                and prev in "0123456789#*"
                                 and index + 1
                                 < len(path)
                                 and path[index + 1]
                                 == "\u20e3"))):
                     # 键帽序列（数字/#/*+VS16+
                     # U+20E3）为合法 emoji 形态
-                    # 豁免 VS-after-ASCII 账。
+                    # 豁免 VS-after-ASCII 账；豁
+                    # 免收窄只认 VS16（XQ，XP 交
+                    # 叉残留）：VS15/IVS 等其它
+                    # VS 夹在键帽基字与 U+20E3
+                    # 间非键帽形态、照计一。Mc
+                    # 基字口径明示（XQ）：间距组
+                    # 合记号（Mc，如天城文元音
+                    # 符号）同 Mn/Me 须基字——段
+                    # 首/分隔符/点/空白后孤儿计
+                    # 一，有基字（含记号叠记号只
+                    # 首字无基字计一）合法零计，
+                    # 不因 Mc 有间距字形而豁免。
                     unknown += 1
             base = re.split(r"[/\\]", path)[-1]
             stem, dot, ext = base.rpartition(".")
@@ -5885,6 +5923,49 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
                     unknown += 1
                 if segment:
                     seen_nonempty = True
+            # model 路径 Windows 保留设备名/
+            # 尾随点形态（Round XQ）：此前
+            # CON.step/NUL.wrl/COM1.step 等
+            # 保留设备名主干（任意扩展名、
+            # 大小写不敏感，含目录段
+            # dir/CON/a.step）与 dir./a.step
+            # 段尾随点与合法相对路径同零计
+            # 数静默——Win32 打开时保留名绑
+            # 设备、段尾随点被剥离，模型文
+            # 件声明在 Windows 上不可复现、
+            # 偏差无从归因。现逐段计一入同
+            # 账：段主干（首点前、剥尾随点/
+            # 空格后）大写在 CON/PRN/AUX/
+            # NUL/COM1-9/LPT1-9 集内计一
+            # （上标数字 COM¹/LPT² 等 Win32
+            # 同认保留、归一后判；COM10/
+            # console 等近名合法不收紧；
+            # CONIN$/CONOUT$ 含裸 $ 已由变
+            # 量账计一、不另设保留账双计）；
+            # 段以点结尾且非 ./.. 点段计一
+            # （尾段 a.step. 与扩展名账逐项
+            # 叠加共二，dir./a.step 只计尾
+            # 随点一）。与既有各账逐项叠加
+            # 不合并。只入披露账、非
+            # finding。
+            _reserved = (
+                {"CON", "PRN", "AUX", "NUL"}
+                | {f"COM{i}" for i in range(1, 10)}
+                | {f"LPT{i}" for i in range(1, 10)})
+            _superscript = {"\u00b9": "1",
+                            "\u00b2": "2",
+                            "\u00b3": "3"}
+            for segment in segments:
+                stem = segment.split(".")[0] \
+                    .rstrip(" .")
+                if stem[-1:] in _superscript:
+                    stem = stem[:-1] \
+                        + _superscript[stem[-1]]
+                if stem.upper() in _reserved:
+                    unknown += 1
+                if segment.endswith(".") \
+                        and segment not in (".", ".."):
+                    unknown += 1
         seen = {}
         for item in vals[1:]:
             if not isinstance(item, list) \
