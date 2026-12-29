@@ -1893,8 +1893,12 @@ def test_ux_cli_scan_kicad_sch_routing():
             encoding="utf-8")
         clean = cli.scan(str(path))
     assert clean["inventory"]["symbols"] == 1
+    # VM：无 lib_symbols 注册的 lib_id 回退计数
+    # 披露（此前静默），其余披露键不虚构。
+    assert clean["kicad_sch_unregistered_lib_ids"] == 1
     assert not [k for k in clean if k.startswith(
-        "kicad_sch_")], clean
+        "kicad_sch_")
+        and k != "kicad_sch_unregistered_lib_ids"], clean
     # 畸形根节点不静默零元素。
     with tempfile.TemporaryDirectory() as tmp:
         path = Path(tmp) / "bad.kicad_sch"
