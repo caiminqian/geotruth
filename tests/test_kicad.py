@@ -6781,6 +6781,240 @@ def test_vr_mount_type_setup_rules_and_vq_residuals():
     assert board.via_unknown_type_count == 2
 
 
+def test_vs_setup_microvia_edge_clearance_allow_flags():
+    # Round VS：setup min_microvia_*/
+    # min_copper_edge_clearance 全局规则判定 +
+    # footprint attr allow_* 声明绑定披露。合
+    # 成证明改前：三规则不在 VR 名单整段静
+    # 默，声明 0.5/0.25mm microvia 下
+    # 0.3/0.1mm 微孔、声明 0.5mm 铜边距下焊
+    # 盘压 Edge.Cuts 板边全假绿；allow_* 只
+    # 认 token 不绑定，scan 不可见。
+    from geotruth import cli
+
+    def parse(text):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "b.kicad_pcb"
+            path.write_text(text, encoding="utf-8")
+            return kicad.parse_kicad_pcb(path), \
+                cli.scan(str(path))
+
+    head = (
+        "(kicad_pcb (version 20240108) "
+        '(layers (0 "F.Cu" signal) (31 "B.Cu" signal) '
+        '(44 "Edge.Cuts" user) (37 "F.SilkS" user)) '
+        '(net 0 "") (net 1 "GND") (net 2 "VCC") ')
+    text = head + (
+        "(setup (min_microvia_diameter 0.5) "
+        "(min_microvia_drill 0.25) "
+        "(min_copper_edge_clearance 0.5)) "
+        "(gr_rect (start 0 0) (end 20 20) "
+        '(stroke (width 0.1)) (fill none) '
+        '(layer "Edge.Cuts")) '
+        "(gr_line (start 0 25) (end 5 25) "
+        '(stroke (width 0.1)) (layer "F.SilkS")) '
+        "(via micro (at 10 10) (size 0.3) "
+        '(drill 0.1) (layers "F.Cu" "B.Cu") (net 1)) '
+        "(via (at 15 10) (size 0.3) (drill 0.1) "
+        '(layers "F.Cu" "B.Cu") (net 1)) '
+        '(footprint "R_0603" (layer "F.Cu") '
+        "(at 0.3 10) (attr smd "
+        "allow_soldermask_bridges "
+        "allow_missing_courtyard) "
+        '(fp_text reference "R1" (at 0 0) '
+        '(layer "F.SilkS")) '
+        '(pad "1" smd rect (at 0.3 10) (size 0.8 0.8) '
+        '(layers "F.Cu") (net 1 "GND"))) '
+        '(footprint "R_0603" (layer "F.Cu") '
+        "(at 5 5) (attr smd) "
+        '(fp_text reference "R2" (at 0 0) '
+        '(layer "F.SilkS")) '
+        '(pad "1" smd rect (at 5 5) (size 0.8 0.8) '
+        '(layers "F.Cu") (net 2 "VCC"))))')
+    board, scan = parse(text)
+    assert abs(board.setup_min_microvia_diameter
+               - 0.5 * kicad.MIL_PER_MM) < 1e-9
+    assert abs(board.setup_min_copper_edge_clearance
+               - 0.5 * kicad.MIL_PER_MM) < 1e-9
+    assert len(board.board_edge_segments) == 4
+    assert board.board_edge_unknown_count == 0
+    assert board.board_setup_unknown_count == 0
+    # allow_* 绑定 + scan 动态披露；未声明
+    # R2 不虚构键。
+    assert board.footprints[0].allow_soldermask_bridges
+    assert board.footprints[0].allow_missing_courtyard
+    assert scan["placements"][0][
+        "allow_soldermask_bridges"] is True
+    assert scan["placements"][0][
+        "allow_missing_courtyard"] is True
+    assert "allow_soldermask_bridges" not in \
+        scan["placements"][1]
+    findings = kicad.check_board(board)
+    kinds = [f.kind for f in findings]
+    # micro via 外径/钻孔各一；同尺寸通孔不
+    # 受 microvia setup 约束；压板边焊盘一。
+    assert kinds.count("VIA_DIAMETER_VIOLATION") == 1, kinds
+    assert kinds.count("VIA_DRILL_VIOLATION") == 1
+    assert kinds.count(
+        "COPPER_EDGE_CLEARANCE_VIOLATION") == 1
+    for finding in findings:
+        detail = finding.detail or {}
+        if finding.kind.startswith("VIA_"):
+            assert detail["via_type"] == "micro"
+            assert detail[
+                "board_min_microvia_diameter"] > 0
+            assert detail[
+                "board_min_microvia_drill"] > 0
+            assert "board_min_via_diameter" not in detail
+        if finding.kind == \
+                "COPPER_EDGE_CLEARANCE_VIOLATION":
+            assert detail["kind_a"] == "PAD"
+            assert abs(detail["threshold"]
+                       - 0.5 * kicad.MIL_PER_MM) < 1e-9
+            assert detail[
+                "board_min_copper_edge_clearance"] > 0
+
+    # 边距满足不报：焊盘距板边 0.6mm > 声明
+    # 0.5mm；gr_arc/gr_circle/gr_poly 板框段
+    # 绑定；gr_curve/畸形 gr_line 计 unknown。
+    text = head + (
+        "(setup (min_copper_edge_clearance 0.5)) "
+        "(gr_line (start 0 0) (end 20 0) "
+        '(layer "Edge.Cuts")) '
+        "(gr_arc (start 20 0) (mid 22 10) "
+        '(end 20 20) (layer "Edge.Cuts")) '
+        "(gr_poly (pts (xy 20 20) (xy 0 20) "
+        '(xy 0 0)) (layer "Edge.Cuts")) '
+        "(gr_curve (pts (xy 0 0) (xy 1 1) "
+        '(xy 2 2) (xy 3 3)) (layer "Edge.Cuts")) '
+        "(gr_line (start bogus 0) (end 1 1) "
+        '(layer "Edge.Cuts")) '
+        '(footprint "R_0603" (layer "F.Cu") '
+        "(at 1.0 10) (attr smd) "
+        '(pad "1" smd rect (at 1.0 10) (size 0.8 0.8) '
+        '(layers "F.Cu") (net 1 "GND"))))')
+    board, scan = parse(text)
+    assert len(board.board_edge_segments) > 5
+    # gr_curve 1 + 畸形 start 1。
+    assert board.board_edge_unknown_count == 2
+    assert scan["board_edge_unknown_count"] == 2
+    assert not [f for f in kicad.check_board(board)
+                if f.kind ==
+                "COPPER_EDGE_CLEARANCE_VIOLATION"]
+
+    # setup 畸形：microvia 尺寸零值/dia<drill
+    # 逐项计数首合法胜；铜边距零合法绑定；
+    # 声明边距无板框计 board_edge unknown。
+    text = head + (
+        "(setup (min_microvia_diameter 0) "
+        "(min_microvia_diameter 0.2) "
+        "(min_microvia_drill 0.3) "
+        "(min_copper_edge_clearance 0) "
+        "(min_copper_edge_clearance 0.5)))")
+    board, _scan = parse(text)
+    # 零直径 1 + dia<drill 1 + 重复边距 1。
+    assert board.board_setup_unknown_count == 3, \
+        board.board_setup_unknown_count
+    assert abs(board.setup_min_microvia_diameter
+               - 0.2 * kicad.MIL_PER_MM) < 1e-9
+    assert board.setup_min_copper_edge_clearance == 0.0
+    text = head + (
+        "(setup (min_copper_edge_clearance 0.5)))")
+    board, scan = parse(text)
+    assert board.board_edge_unknown_count == 1
+    assert scan["board_edge_unknown_count"] == 1
+
+    # VR 交叉残留一：setup 声明在场即披露
+    # board_min_clearance——setup 小于全局
+    # min_spacing 时间距 detail 此前缺席，
+    # POUR setup ≤ base 时同缺；现两处统一
+    # >0 口径，判定不变。
+    pads = (
+        '(footprint "R" (layer "F.Cu") (at 0 0) '
+        '(pad "1" smd rect (at 0 0) (size 1 1) '
+        '(layers "F.Cu") (net 1 "GND")) '
+        '(pad "2" smd rect (at 1.05 0) (size 1 1) '
+        '(layers "F.Cu") (net 2 "VCC"))))')
+    board, _scan = parse(head +
+        "(setup (min_clearance 0.1)) " + pads)
+    findings = kicad.check_board(board)
+    assert [f.kind for f in findings] == [
+        "SPACING_VIOLATION"], findings
+    assert abs(findings[0].detail["board_min_clearance"]
+               - 0.1 * kicad.MIL_PER_MM) < 1e-9
+    assert findings[0].detail["threshold"] == 6.0
+    zone = (
+        '(footprint "R" (layer "F.Cu") (at 0 0) '
+        '(pad "1" smd rect (at 0.9 0.9) (size 1 1) '
+        '(layers "F.Cu") (net 2 "VCC")))'
+        '(zone (net 1) (net_name "GND") '
+        '(layer "F.Cu") '
+        '(polygon (pts (xy 0 0) (xy 1.8 0) '
+        '(xy 1.8 1.8) (xy 0 1.8)))))')
+    board, _scan = parse(head +
+        "(setup (min_clearance 0.1)) " + zone)
+    findings = kicad.check_board(board)
+    assert len(findings) == 1, findings
+    assert abs(findings[0].detail["board_min_clearance"]
+               - 0.1 * kicad.MIL_PER_MM) < 1e-9
+    # VR 交叉残留二：POUR required_label 相等
+    # 优先级明示 pad > diff > setup > netclass
+    # > connect > 全局——setup 与 netclass 同
+    # 为 0.5mm 标签归 setup，detail 两声明逐
+    # 项披露；setup 等于 base（pour_clearance
+    # 同值）不入标签、仍披露 board_min。
+    cls = ('(net_class "C" "" (clearance 0.5) '
+           '(add_net "GND") (add_net "VCC")) ')
+    board, _scan = parse(head +
+        "(setup (min_clearance 0.5)) " + cls + zone)
+    findings = kicad.check_board(board)
+    assert len(findings) == 1, findings
+    assert "board setup min_clearance 间隙" in \
+        findings[0].message
+    assert abs(findings[0].detail["netclass_clearance"]
+               - 0.5 * kicad.MIL_PER_MM) < 1e-9
+    assert abs(findings[0].detail["board_min_clearance"]
+               - 0.5 * kicad.MIL_PER_MM) < 1e-9
+    board, _scan = parse(head +
+        "(setup (min_clearance 0.5)) " + zone)
+    findings = kicad.check_board(
+        board, pour_clearance=0.5 * kicad.MIL_PER_MM)
+    assert len(findings) == 1, findings
+    assert "board setup min_clearance" not in \
+        findings[0].message
+    assert abs(findings[0].detail["board_min_clearance"]
+               - 0.5 * kicad.MIL_PER_MM) < 1e-9
+    # VR 交叉残留三：双 attr 节点双 mount
+    # token 计数——重复节点一 + 冲突一共二，
+    # 单节点双 token 只计冲突一，mount_type
+    # 皆 None。
+    text = head + (
+        '(footprint "A" (layer "F.Cu") (at 0 0) '
+        "(attr smd) (attr through_hole) "
+        '(pad "1" smd rect (at 0 0) (size 1 1) '
+        '(layers "F.Cu") (net 1 "GND"))) '
+        '(footprint "B" (layer "F.Cu") (at 0 0) '
+        "(attr smd through_hole) "
+        '(pad "1" smd rect (at 5 0) (size 1 1) '
+        '(layers "F.Cu") (net 1 "GND"))))')
+    board, _scan = parse(text)
+    assert board.footprint_unknown_attr_count == 3
+    assert [fp.mount_type for fp in board.footprints] == [
+        None, None]
+    # VR 交叉残留四：setup 多余 token 整项不
+    # 绑定（合法值亦不取），后续合法同名照
+    # 常绑定；缺值同口径。
+    text = head + (
+        "(setup (min_track_width 0.2 extra) "
+        "(min_track_width 0.25) "
+        "(min_clearance) (min_clearance 0.3)))")
+    board, _scan = parse(text)
+    assert board.board_setup_unknown_count == 2
+    assert abs(board.setup_min_track_width
+               - 0.25 * kicad.MIL_PER_MM) < 1e-9
+    assert abs(board.setup_min_clearance
+               - 0.3 * kicad.MIL_PER_MM) < 1e-9
+
 
 if __name__ == "__main__":
     _run_all()
