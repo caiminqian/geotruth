@@ -7525,6 +7525,55 @@ def test_uf_annulus_polygon_tongue_envelope_margin():
         rect(-20.0, 20.0, 20.0), pour) is None
 
 
+def test_ug_annulus_concave_pour_tongue_margin():
+    # Round UG：环形圆与凹多边形 POUR 舌形铜
+    # margin 归因复核。真洞：铜舌伸入钻孔、环形
+    # 圆大部在 pour 外时此前返负 margin（圆心落
+    # 舌形铜内兜底），与未完整包住返 None 口径不
+    # 一致。现取样点在铜外返 None 维持 HARD；凹
+    # 口内角包住环形圆按内角边距计 margin、洞环
+    # 舌形尖端落孔内按尖端距内边计。
+    import math as _math
+    annulus = Circle("VCC", (0.0, 0.0), 30.0, 1,
+                     "pad1", "PAD", (1,), hole_radius=20.0)
+
+    def pour(points, holes=()):
+        return Polygon("GND", points, 1, "pour1",
+                       "POUR", (1,), holes=holes)
+
+    # 铜舌自左侧伸入钻孔至 x=10，环形圆大部在
+    # pour 外：margin None、finding 维持 HARD。
+    tongue = pour(((-100., -100.), (-40., -100.),
+                   (-40., -5.), (10., -5.), (10., 5.),
+                   (-40., 5.), (-40., 100.),
+                   (-100., 100.)))
+    assert check3_mod._pour_containment_margin(
+        annulus, tongue) is None
+    findings = scan_elements([annulus, tongue], 6.0, 6.0)
+    assert [(f.kind, f.level) for f in findings] == [
+        ("FOREIGN_NET_SHORT", "HARD")], findings
+    assert findings[0].detail["containment_margin"] is None
+    # L 形凹口内角 (25,25) 包住环形圆：margin
+    # 为内角距外边 √1250−30≈5.355。
+    ell = pour(((-100., -100.), (100., -100.),
+                (100., 25.), (25., 25.), (25., 100.),
+                (-100., 100.)))
+    assert abs(check3_mod._pour_containment_margin(
+        annulus, ell)
+        - (_math.hypot(25.0, 25.0) - 30.0)) < 1e-9
+    # 洞环舌形尖端 x=16 落钻孔内：margin 为
+    # 20−√260≈3.875。
+    hole_tongue = pour(
+        ((-100., -100.), (100., -100.), (100., 100.),
+         (-100., 100.)),
+        holes=(((-10., -10.), (10., -10.), (10., -2.),
+                (16., -2.), (16., 2.), (10., 2.),
+                (10., 10.), (-10., 10.)),))
+    assert abs(check3_mod._pour_containment_margin(
+        annulus, hole_tongue)
+        - (20.0 - _math.hypot(16.0, 2.0))) < 1e-9
+
+
 if __name__ == "__main__":
     test_clean_fixture_has_no_foreign_net_short()
     test_clean_fixture_models_expected_elements()
@@ -7604,4 +7653,5 @@ if __name__ == "__main__":
     test_ud_annulus_line_tongue_envelope_margin()
     test_ue_annulus_arc_sampled_tongue_envelope_margin()
     test_uf_annulus_polygon_tongue_envelope_margin()
-    print("78 check3 tests passed")
+    test_ug_annulus_concave_pour_tongue_margin()
+    print("79 check3 tests passed")
