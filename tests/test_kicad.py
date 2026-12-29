@@ -7208,5 +7208,187 @@ def test_vt_setup_hole_rules_fp_edge():
         "COPPER_EDGE_CLEARANCE_VIOLATION") == 1, kinds
 
 
+def test_vu_setup_annular_width_edge_integrity():
+    # Round VU：setup min_annular_width 环宽
+    # 判定 + fp_text/gr_text Edge.Cuts 标注与
+    # 板框未闭合完整性披露。合成证明改前：
+    # 环宽规则不在 VT 名单整段静默，声明
+    # 0.15mm 下 via 环宽 0.05、焊盘环宽 0.1
+    # 全假绿；Edge.Cuts 文字与三边矩形板框
+    # 零信号。
+    from geotruth import cli
+
+    def parse(text):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "b.kicad_pcb"
+            path.write_text(text, encoding="utf-8")
+            return kicad.parse_kicad_pcb(path), \
+                cli.scan(str(path))
+
+    head = (
+        "(kicad_pcb (version 20240108) "
+        '(layers (0 "F.Cu" signal) (31 "B.Cu" signal) '
+        '(44 "Edge.Cuts" user) (37 "F.SilkS" user)) '
+        '(net 0 "") (net 1 "GND") (net 2 "VCC") ')
+    text = head + (
+        "(setup (min_annular_width 0.15)) "
+        "(via (at 10 10) (size 0.6) (drill 0.5) "
+        '(layers "F.Cu" "B.Cu") (net 1)) '
+        '(footprint "R" (layer "F.Cu") (at 20 10) '
+        "(attr through_hole) "
+        '(pad "1" thru_hole circle (at 20 10) '
+        "(size 1.0 1.0) (drill 0.8) "
+        '(layers "*.Cu") (net 1 "GND")) '
+        '(pad "2" np_thru_hole circle (at 24 10) '
+        "(size 1.0 1.0) (drill 0.9) "
+        '(layers "*.Cu"))))')
+    board, _scan = parse(text)
+    assert abs(board.setup_min_annular_width
+               - 0.15 * kicad.MIL_PER_MM) < 1e-9
+    assert board.board_setup_unknown_count == 0
+    findings = [f for f in kicad.check_board(board)
+                if f.kind == "ANNULAR_WIDTH_VIOLATION"]
+    # via 环宽 0.05、焊盘 0.1 各一；NPTH
+    # 无铜环不判。
+    assert len(findings) == 2, findings
+    rings = sorted(
+        f.detail["annular_width"] for f in findings)
+    assert abs(rings[0]
+               - 0.05 * kicad.MIL_PER_MM) < 0.01
+    assert abs(rings[1]
+               - 0.1 * kicad.MIL_PER_MM) < 0.01
+    assert all(
+        f.detail["board_min_annular_width"] > 0
+        for f in findings)
+
+    # 等值不报；零声明合法绑定不判；畸形/
+    # 重复/多余 token 逐项计数首合法胜。
+    text = head + (
+        "(setup (min_annular_width 0.1)) "
+        "(via (at 10 10) (size 0.7) (drill 0.5) "
+        '(layers "F.Cu" "B.Cu") (net 1)))')
+    board, _scan = parse(text)
+    assert not [f for f in kicad.check_board(board)
+                if f.kind == "ANNULAR_WIDTH_VIOLATION"]
+    text = head + (
+        "(setup (min_annular_width bogus) "
+        "(min_annular_width 0) "
+        "(min_annular_width 0.15) "
+        "(min_annular_width 0.2 extra)))")
+    board, _scan = parse(text)
+    # 畸形值 1 + 重复 1 + 多余 token 1。
+    assert board.board_setup_unknown_count == 3, \
+        board.board_setup_unknown_count
+    assert board.setup_min_annular_width == 0.0
+
+    # 板框完整性：三边矩形两悬空端点计二，
+    # gr_text/fp_text Edge.Cuts 各计一入
+    # scan 动态披露；闭合矩形/圆板框零计，
+    # 非 Edge.Cuts 文字不计数。
+    text = head + (
+        "(setup (min_copper_edge_clearance 0.5)) "
+        '(gr_line (start 0 0) (end 20 0) '
+        '(layer "Edge.Cuts")) '
+        '(gr_line (start 20 0) (end 20 20) '
+        '(layer "Edge.Cuts")) '
+        '(gr_line (start 20 20) (end 0 20) '
+        '(layer "Edge.Cuts")) '
+        '(gr_text "REV" (at 5 5) '
+        '(layer "Edge.Cuts")) '
+        '(gr_text "SILK" (at 5 6) '
+        '(layer "F.SilkS")) '
+        '(footprint "MH" (layer "F.Cu") (at 10 10) '
+        '(fp_text user "BOARD" (at 0 -12) '
+        '(layer "Edge.Cuts")) '
+        '(pad "1" smd rect (at 10 10) '
+        '(size 0.8 0.8) (layers "F.Cu") '
+        '(net 1 "GND"))))')
+    board, scan = parse(text)
+    assert board.board_edge_open_endpoint_count == 2
+    assert board.board_edge_text_count == 2
+    assert scan["board_edge_open_endpoint_count"] == 2
+    assert scan["board_edge_text_count"] == 2
+    text = head + (
+        '(gr_rect (start 0 0) (end 20 20) '
+        '(layer "Edge.Cuts")) '
+        '(gr_circle (center 50 50) (end 60 50) '
+        '(layer "Edge.Cuts")))')
+    board, scan = parse(text)
+    assert board.board_edge_open_endpoint_count == 0
+    assert board.board_edge_text_count == 0
+    assert "board_edge_open_endpoint_count" not in scan
+    assert "board_edge_text_count" not in scan
+    # 单段槽孔两端计二，只披露不猜意图。
+    text = head + (
+        '(gr_line (start 0 0) (end 10 0) '
+        '(layer "Edge.Cuts")))')
+    board, _scan = parse(text)
+    assert board.board_edge_open_endpoint_count == 2
+
+    # VT 交叉残留：零长段计数区分解析重合
+    # 点与采样重合段。gr_line 起终重合 +
+    # gr_poly 相邻 xy 重合各计一；poly arc
+    # 采样端点与相邻 xy 重合静默剔除不计。
+    text = head + (
+        '(gr_line (start 5 5) (end 5 5) '
+        '(layer "Edge.Cuts")) '
+        '(gr_poly (pts (xy 0 0) (xy 10 0) '
+        '(xy 10 0) (xy 10 10) (xy 0 10)) '
+        '(layer "Edge.Cuts")))')
+    board, _scan = parse(text)
+    assert board.board_edge_unknown_count == 2, \
+        board.board_edge_unknown_count
+    assert len(board.board_edge_segments) == 4
+    assert board.board_edge_open_endpoint_count == 0
+    text = head + (
+        '(gr_poly (pts (xy 0 0) '
+        '(arc (start 0 0) (mid 5 -5) (end 10 0)) '
+        '(xy 10 0) (xy 10 10) (xy 0 10)) '
+        '(layer "Edge.Cuts")))')
+    board, _scan = parse(text)
+    assert board.board_edge_unknown_count == 0, \
+        board.board_edge_unknown_count
+    assert len(board.board_edge_segments) > 4
+    # fp_rect 退化（x1==x2）与 fp_circle 零
+    # 半径各计 unknown 一、无段入表。
+    text = head + (
+        '(footprint "MH" (layer "F.Cu") (at 10 10) '
+        '(fp_rect (start -5 -5) (end -5 5) '
+        '(layer "Edge.Cuts")) '
+        '(fp_circle (center 0 0) (end 0 0) '
+        '(layer "Edge.Cuts"))))')
+    board, _scan = parse(text)
+    assert board.board_edge_unknown_count == 2, \
+        board.board_edge_unknown_count
+    assert len(board.board_edge_segments) == 0
+    # element.net 归一空串再比同网：未连接
+    # 孔对空网 zone 填充不报孔铜距，异网
+    # VCC 填充照报一。
+    zone = (
+        '(zone (net {nid}) (net_name "{name}") '
+        '(layer "F.Cu") '
+        '(polygon (pts (xy 10.6 9) (xy 12 9) '
+        '(xy 12 11) (xy 10.6 11))) '
+        '(filled_polygon (layer "F.Cu") '
+        '(pts (xy 10.6 9) (xy 12 9) '
+        '(xy 12 11) (xy 10.6 11))))')
+    for nid, name, expected in (
+            (0, "", 0), (2, "VCC", 1)):
+        text = head + (
+            "(setup (min_hole_clearance 0.5)) "
+            '(footprint "R" (layer "F.Cu") '
+            "(at 10 10) "
+            '(pad "1" thru_hole circle (at 10 10) '
+            "(size 1.6 1.6) (drill 0.8) "
+            '(layers "*.Cu"))) '
+            + zone.format(nid=nid, name=name) + ")")
+        board, _scan = parse(text)
+        kinds = [f.kind
+                 for f in kicad.check_board(board)]
+        assert kinds.count(
+            "HOLE_CLEARANCE_VIOLATION") == expected, \
+            kinds
+
+
 if __name__ == "__main__":
     _run_all()
