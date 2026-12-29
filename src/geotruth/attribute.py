@@ -204,6 +204,7 @@ def normalize_model_proposal(
     known_ids = {item.evidence_id for item in request.evidence}
     candidates: list[CauseNode] = []
     seen_cause_ids: set[str] = set()
+    seen_claims: set[tuple] = set()
     for index, raw in enumerate(raw_candidates):
         if not isinstance(raw, Mapping):
             raise AttributionModelError("model candidate must be a mapping")
@@ -250,12 +251,25 @@ def normalize_model_proposal(
         cause_id = (raw_cause_id or f"model-candidate-{index + 1}").strip()
         if not cause_id or len(cause_id) > 128:
             raise AttributionModelError("model candidate has no cause_id")
+        if cause_id == "finding-context":
+            # 与根节点 id 碰撞（Round TM）：此前原样接受，
+            # 下游按 id 引用时根/叶子歧义。保留名整份拒绝、
+            # 回退确定性树。
+            raise AttributionModelError(
+                "model candidate cause_id is reserved")
         if cause_id in seen_cause_ids:
             # 重复 cause_id 此前原样保留两条同 id 候选，
             # 下游按 id 引用时歧义（Round TJ）。
             raise AttributionModelError(
                 f"model candidate duplicates cause_id {cause_id!r}")
         seen_cause_ids.add(cause_id)
+        # 完全重复候选（claim+evidence+action 全同、仅 id
+        # 不同）此前双记（Round TM）：保留首条、顺序稳定，
+        # 不让同一解释在候选表里占两席。
+        claim_key = (claim.strip(), tuple(evidence_ids), action)
+        if claim_key in seen_claims:
+            continue
+        seen_claims.add(claim_key)
         candidates.append(CauseNode(
             cause_id=cause_id,
             claim=claim.strip(),
@@ -669,23 +683,41 @@ _ISLAND_ID = "ev-island"
 _POUR_ID = "ev-pour"
 
 
-def _json_safe(value: Any) -> Any:
-    """证据数据 JSON 安全化（Round TJ）。
+def _json_safe(value: Any, _depth: int = 0,
+               _seen: frozenset = frozenset()) -> Any:
+    """证据数据 JSON 安全化（Round TJ/TM）。
 
     非有限浮点（NaN/inf）此前原样进 Evidence.data，
     ``to_dict``/请求 payload 序列化出非法 JSON ``NaN``；
-    嵌套容器同理递归清洗，非有限数降级 ``None``（未知），
-    其余值原样保留。
+    嵌套容器同理递归清洗，非有限数降级 ``None``（未知）。
+    Round TM 补齐其余不可序列化形态：set/frozenset 此前
+    ``json.dumps`` 裸崩 TypeError、bytes 同崩、自引用容器
+    RecursionError——现 set 按 repr 排序成 list（顺序稳定）、
+    bytes 按 UTF-8 replace 解码、循环引用与超深嵌套降级
+    ``None``、非字符串键转字符串、其余未知类型降级
+    ``None``，证据表永远可序列化。
     """
-    if isinstance(value, float) and not math.isfinite(value):
+    if value is None or isinstance(value, (str, bool, int)):
+        return value
+    if isinstance(value, float):
+        return value if math.isfinite(value) else None
+    if isinstance(value, (bytes, bytearray)):
+        return bytes(value).decode("utf-8", "replace")
+    if _depth > 32 or id(value) in _seen:
         return None
+    seen = _seen | {id(value)}
     if isinstance(value, Mapping):
-        return {key: _json_safe(item) for key, item in value.items()}
+        return {str(key): _json_safe(item, _depth + 1, seen)
+                for key, item in value.items()}
+    if isinstance(value, (set, frozenset)):
+        return [_json_safe(item, _depth + 1, seen)
+                for item in sorted(value, key=repr)]
     if isinstance(value, list):
-        return [_json_safe(item) for item in value]
+        return [_json_safe(item, _depth + 1, seen) for item in value]
     if isinstance(value, tuple):
-        return tuple(_json_safe(item) for item in value)
-    return value
+        return tuple(_json_safe(item, _depth + 1, seen)
+                     for item in value)
+    return None
 
 
 def build_evidence(finding: object) -> tuple[Evidence, ...]:
