@@ -6618,8 +6618,12 @@ def test_sb_deprecated_ab_nested_am_single_and_drill_nonpositive():
     # 图元（SR/region/%LP 同吞，不进状态）；flash 引用
     # 块光圈点位入账、尺寸判 unknown 披露。嵌套 %AB
     # 改前首个闭合误闭外层、内层后几何泄漏幻影 via
-    # (5,6) 且内层光圈不入表；现深度计数、内外光圈
-    # 皆入表。嵌套缺闭合维持旧口径不整段吞真几何。
+    # (5,6) 且内层光圈不入表；现深度计数。内层
+    # 定义只属外层模板体、不入全局表（Round UK
+    # 口径更新：此前内外皆入表，模板内定义同号
+    # 覆盖外层既有定义泄漏）；嵌套缺闭合维持旧
+    # 口径不整段吞真几何（内层按顶层重处理入
+    # 表，未闭合计数披露）。
     for body in (
         "%ABD10*%\n%SRX2Y1I1.0J0*%\nX300000Y400000D03*\n"
         "%SR*%\n%AB*%\nX100000Y200000D03*\n",
@@ -6651,7 +6655,9 @@ def test_sb_deprecated_ab_nested_am_single_and_drill_nonpositive():
     ):
         layer = via(body)
         assert layer.via_points == ((1.0, 2.0),), body
-        assert sorted(layer.apertures) == [10, 11], body
+        assert sorted(layer.apertures) == (
+            [10, 11] if body.count("%AB*%") == 1
+            else [10]), body
 
     # 之三：单行 %AM 歧义。改前体内含 "%"（注释百分
     # 号）同行余段整吞 via 空、分行正常；现逐个扫描
@@ -7290,13 +7296,14 @@ def test_sh_drill_zero_definition_concat_and_comment_bounds():
         assert layer.unreconciled_counts == (
             {"unclosed_macro_blocks": count} if count else {}
         ), body
+    # 嵌套 ABD11 只属外层模板体、不入全局表
+    # （Round UK 口径更新，此前内外皆入表）。
     assert via(
         "%ABD10*%\n%ABD11*%\nG04 a*G04 %ABD12*% b*"
         "G04 c*\nX300000Y400000D03*\n%AB*%\n%AB*%\n"
         "X100000Y200000D03*\n"
     ).apertures == {
-        10: {"shape": "AB", "raw": ""},
-        11: {"shape": "AB", "raw": ""}}
+        10: {"shape": "AB", "raw": ""}}
 
 
 def test_si_drill_incremental_zero_and_comment_bounds():
@@ -7627,14 +7634,14 @@ def test_sk_drill_repeat_slot_tail_and_comment_chains():
         assert layer.unreconciled_counts == (
             {"unclosed_macro_blocks": count} if count else {}
         ), body
+    # 嵌套 ABD11 不入全局表（Round UK 口径）。
     assert via(
         "%ABD10*%\n%ABD11*%\n 0 note %AB*% fake*\n"
         "X300000Y400000D03*\n%AB*%\n"
         "X500000Y600000D03*\n%AB*%\n"
         "X100000Y200000D03*\n"
     ).apertures == {
-        10: {"shape": "AB", "raw": ""},
-        11: {"shape": "AB", "raw": ""}}
+        10: {"shape": "AB", "raw": ""}}
     assert via(
         "%AMFOO*\nG04 note*\n0 note*\n%ADD10C,1.0*%\n"
         "X100000Y200000D03*\n"
@@ -7797,8 +7804,7 @@ def test_sl_drill_g04_tool_repeat_and_comment_chain_rescue():
         "X500000Y600000D03*\n%AB*%\n"
         "X100000Y200000D03*\n"
     ).apertures == {
-        10: {"shape": "AB", "raw": ""},
-        11: {"shape": "AB", "raw": ""}}
+        10: {"shape": "AB", "raw": ""}}
 
 
 def test_sm_drill_g04_repeat_slot_and_comment_chain_sr_fs():
@@ -8120,8 +8126,7 @@ def test_sn_drill_multi_tool_g_interleave_and_comment_chain_mo_lp():
         "X500000Y600000D03*\n%AB*%\n"
         "X100000Y200000D03*\n"
     ).apertures == {
-        10: {"shape": "AB", "raw": ""},
-        11: {"shape": "AB", "raw": ""}}
+        10: {"shape": "AB", "raw": ""}}
 
 
 def test_so_drill_g_strip_am_pure_tail_and_ab_pure_zero():
@@ -8275,8 +8280,7 @@ def test_so_drill_g_strip_am_pure_tail_and_ab_pure_zero():
         "X500000Y600000D03*\n%AB*%\n"
         "X100000Y200000D03*\n"
     ).apertures == {
-        10: {"shape": "AB", "raw": ""},
-        11: {"shape": "AB", "raw": ""}}
+        10: {"shape": "AB", "raw": ""}}
 
 
 def test_sp_drill_segment_g_param_space_and_pure_chain_rescue():
@@ -12495,6 +12499,109 @@ def test_uj_sr_definition_scope_ab_bounds():
             "malformed_format_commands") == 1, text
         assert layer.decimal_places == 5
 
+
+def test_uk_sr_abd_definition_scope_ab_bounds():
+    # Round UK：%SR 内 %ABD 定义作用域与 %AB
+    # bounds 组合复核。真洞：%AB 模板内嵌套
+    # %ABD 此前照常全局注册——同号覆盖模板外
+    # 既有定义、闭块后 flash 按模板内几何判，
+    # 与模板内 %ADD/%AM 不泄漏口径分裂（含
+    # %AB 模板 %SR 内定义形态）。现嵌套定义只
+    # 属外层模板体（展开子解析注册），不入全
+    # 局表、不销毁既有；%SR 内顶层 %ABD 全局
+    # 注册、块内 flash 展开、闭块后引用口径不
+    # 变（同 %ADD/%AM，UJ）。
+    from geotruth.check4 import _top_layer_summary
+    base = "%FSLAX46Y46*%\n%MOMM*%\nG04 Pad Start*\n"
+    sr = "%SRX2Y1I20000000J0*%\n"
+    # %SR 内顶层 ABD：块内 flash 展开判宽 21，
+    # 闭块后引用照常判。
+    layer = parse_gerber(
+        base + sr + "%ABD10*%\n%ADD11C,1*%\nD11*\n"
+        "X0Y0D03*\n%AB*%\nD10*\nX0Y0D03*\n%SR*%\n"
+        "D10*\nX5000000Y0D03*\n", "top.gtl")
+    assert _aperture_size_mm(layer, 10) == ((1.0, 1.0), "")
+    assert _top_layer_summary(layer)["bbox_mm"] == [
+        -0.5, -0.5, 20.5, 0.5]
+    # %SR 内 ABD 同号覆盖外层定义（全局注册口
+    # 径，同 ADD）；body 含 %SR 判宽 21。
+    layer = parse_gerber(
+        base + "%ADD10C,1*%\n" + sr + "%ABD10*%\n"
+        "%ADD11C,9*%\nD11*\nX0Y0D03*\n%AB*%\n"
+        "D10*\nX0Y0D03*\n%SR*%\n", "top.gtl")
+    assert _aperture_size_mm(layer, 10) == ((9.0, 9.0), "")
+    layer = parse_gerber(
+        base + sr + "%ABD10*%\n%ADD11C,1*%\n" + sr
+        + "D11*\nX0Y0D03*\n%SR*%\n%AB*%\n%SR*%\n"
+        "D10*\nX0Y0D03*\n", "top.gtl")
+    assert _aperture_size_mm(layer, 10) == ((21.0, 1.0), "")
+    # 模板内嵌套 ABD 不泄漏：外层 D12=9 不被
+    # 模板内 D12 模板覆盖，模板内引用照常判。
+    layer = parse_gerber(
+        base + "%ADD12C,9*%\n%ABD10*%\n%ABD12*%\n"
+        "%ADD11C,1*%\nD11*\nX0Y0D03*\n%AB*%\n"
+        "D12*\nX0Y0D03*\n%AB*%\n"
+        "D12*\nX5000000Y0D03*\n", "top.gtl")
+    assert _aperture_size_mm(layer, 10) == ((1.0, 1.0), "")
+    assert _aperture_size_mm(layer, 12) == ((9.0, 9.0), "")
+    # %AB 模板 %SR 内 ABD：SR 内引用展开判宽
+    # 21、SR 后模板内引用判 1，内层编号不入
+    # 全局表；同号遮蔽外层 D12=9 不泄漏。
+    for body, want in (
+            ("%ABD12*%\n%ADD11C,1*%\nD11*\nX0Y0D03*\n"
+             "%AB*%\nD12*\nX0Y0D03*\n", (21.0, 1.0)),
+            ("%ABD12*%\n%ADD11C,1*%\nD11*\nX0Y0D03*\n"
+             "%AB*%\n%SR*%\nD12*\nX0Y0D03*\n",
+             (1.0, 1.0))):
+        text = base + "%ADD12C,9*%\n%ABD10*%\n" + sr + body
+        if "%SR*%" not in body:
+            text += "%SR*%\n"
+        text += "%AB*%\nD10*\nX0Y0D03*\n"
+        layer = parse_gerber(text, "top.gtl")
+        assert _aperture_size_mm(layer, 10) == (
+            want, ""), body
+        assert _aperture_size_mm(layer, 12) == (
+            (9.0, 9.0), ""), body
+    # %SR 内 %AB 模板内嵌套 ABD 同不泄漏，块
+    # 内 flash 展开、闭块后内层编号未定义。
+    layer = parse_gerber(
+        base + sr + "%ABD10*%\n%ABD12*%\n"
+        "%ADD11C,1*%\nD11*\nX0Y0D03*\n%AB*%\n"
+        "D12*\nX0Y0D03*\n%AB*%\nD10*\nX0Y0D03*\n"
+        "%SR*%\n", "top.gtl")
+    assert _aperture_size_mm(layer, 10) == ((1.0, 1.0), "")
+    assert 12 not in layer.apertures
+    assert _top_layer_summary(layer)["bbox_mm"] == [
+        -0.5, -0.5, 20.5, 0.5]
+
+
+    # UJ 交叉残留：尾随 %FS 拆行 G04 判定按末
+    # 段命令——坐标段前/后有注释段时尾随 %FS
+    # 不漏拆（无终止符计数、规范形态应用）；
+    # 注释内字样（G04 与 %FS 间无 * 分隔）不
+    # 拆不计数。注释链 %FS 计数口径：链后规
+    # 范 %FS 救援应用、无终止符计 malformed。
+    for tail, count, dec in (
+            ("X1000000Y0D03*G04 note*%FSLAX46Y46", 1, 5),
+            ("G04 a*0 b*X1000000Y0D03*%FSLAX46Y46",
+             1, 5),
+            ("X1000000Y0D03*G04 note*%FSLAX46Y46*%",
+             0, 6),
+            ("G04 note %FSLAX46Y46", 0, 5),
+            ("X1000000Y0D03*G04 note %FSLAX46Y46",
+             0, 5),
+            ("G04 note*%FSLAX46Y46*%\nX1000000Y0D03*",
+             0, 6),
+            ("G04 note*%FSLAX46Y46\nX1000000Y0D03*",
+             1, 5),
+            ("0 note*%FSLAX46Y46*%\nX1000000Y0D03*",
+             0, 6)):
+        layer = parse_gerber(
+            "%MOMM*%\n%ADD10C,1*%\nD10*\n" + tail,
+            "top.gtl")
+        assert layer.unreconciled_counts.get(
+            "malformed_format_commands", 0) == count, tail
+        assert layer.decimal_places == dec, tail
 
 if __name__ == "__main__":
     _tests = [
