@@ -9680,5 +9680,115 @@ def test_wf_board_edge_dimension_render_cache():
     assert board.board_edge_unknown_count == 0
 
 
+def test_wg_pad_size_arbitration():
+    # Round WG：pad size 声明仲裁。合成证明改
+    # 前只取首节点：重复静默、畸形首节点阻
+    # 断后续合法致整焊盘消失、多余/缺节点零
+    # 信号。现首合法双分量胜逐项计
+    # pad_size_unknown_count，无合法尺寸仍
+    # malformed 丢弃不猜。
+    # 合法（含零尺寸非负口径）零计数、scan
+    # 不虚构键。
+    text = _VW_HEAD + (
+        '(footprint "R" (layer "F.Cu") (at 0 0) '
+        '(pad "1" smd rect (at 10 10) '
+        '(size 1 2) (layers "F.Cu") '
+        '(net 1 "GND")) '
+        '(pad "2" smd rect (at 20 10) '
+        '(size 0 0) (layers "F.Cu") '
+        '(net 1 "GND"))))')
+    board, scan = _vw_parse(text)
+    assert [p.size for p in board.pads] == [
+        (1.0, 2.0), (0.0, 0.0)]
+    assert board.pad_size_unknown_count == 0
+    assert "pad_size_unknown_count" not in scan
+    # 重复计一首合法胜；畸形首节点不阻断后
+    # 续合法；多余 token 逐个计；缺分量/缺
+    # 节点/负值计一且整焊盘丢弃；空节点双
+    # 分量计二；超界+负值计二不绑定。
+    text = _VW_HEAD + (
+        '(footprint "R" (layer "F.Cu") (at 0 0) '
+        '(pad "1" smd rect (at 10 10) '
+        '(size 1 2) (size 3 4) '
+        '(layers "F.Cu") (net 1 "GND")) '
+        '(pad "2" smd rect (at 20 10) '
+        '(size bogus 2) (size 1 2) '
+        '(layers "F.Cu") (net 1 "GND")) '
+        '(pad "3" smd rect (at 30 10) '
+        '(size 1 2 extra (bogus 1)) '
+        '(layers "F.Cu") (net 1 "GND")) '
+        '(pad "4" smd rect (at 40 10) '
+        '(size 1) (layers "F.Cu") '
+        '(net 1 "GND")) '
+        '(pad "5" smd rect (at 50 10) '
+        '(layers "F.Cu") (net 1 "GND")) '
+        '(pad "6" smd rect (at 60 10) '
+        '(size -1 2) (layers "F.Cu") '
+        '(net 1 "GND")) '
+        '(pad "7" smd rect (at 70 10) '
+        '(size) (layers "F.Cu") '
+        '(net 1 "GND")) '
+        '(pad "8" smd rect (at 80 10) '
+        '(size 1e999 -2) (layers "F.Cu") '
+        '(net 1 "GND"))))')
+    board, scan = _vw_parse(text)
+    assert [p.size for p in board.pads] == [
+        (1.0, 2.0), (1.0, 2.0), (1.0, 2.0)]
+    # 重复一 + 畸形首一 + 多余二 + 缺分量一
+    # + 缺节点一 + 负值一 + 空二 + 超界二；
+    # 无合法尺寸五焊盘 malformed。
+    assert board.pad_size_unknown_count == 11
+    assert scan["pad_size_unknown_count"] == 11
+    assert board.malformed_footprint_pad_count == 5
+
+
+def test_wg_board_edge_gr_text_box():
+    # Round WG：板框 Edge.Cuts gr_text_box 标
+    # 注未知子节点与内部畸形披露。合成证明
+    # 改前整段静默（条数/未知均零）。现逐条
+    # 计 board_edge_text_count、未知逐项计
+    # board_edge_unknown_count 同账，段表不
+    # 变，非 Edge.Cuts 不计数。
+    def box(body, layer="Edge.Cuts"):
+        return _VW_HEAD + (
+            '(gr_text_box "hi" (start 0 0) '
+            '(end 10 5) (layer "' + layer + '") '
+            + body + "))")
+    # 合法形态零 unknown、条数一、scan 披露。
+    board, scan = _vw_parse(box(
+        '(uuid "u1") (effects (font '
+        '(size 1 1) (thickness 0.15)))'))
+    assert board.board_edge_text_count == 1
+    assert board.board_edge_unknown_count == 0
+    assert scan["board_edge_text_count"] == 1
+    assert "board_edge_unknown_count" not in scan
+    # 未知子节点+裸标量逐个计；角点畸形逐
+    # 槽计、重复角点计一内部照核；文本缺失
+    # 计一；effects 内部畸形同账。
+    board, _scan = _vw_parse(box('(bogus 1) extra'))
+    assert board.board_edge_text_count == 1
+    assert board.board_edge_unknown_count == 2
+    board, _scan = _vw_parse(_VW_HEAD + (
+        '(gr_text_box "hi" (start bogus) '
+        '(start 0 0 extra) (end 10) '
+        '(layer "Edge.Cuts")) )'))
+    # start 畸形双槽二 + 重复一 + 多余一 +
+    # end 缺分量一。
+    assert board.board_edge_unknown_count == 5
+    board, _scan = _vw_parse(_VW_HEAD + (
+        '(gr_text_box (start 0 0) (end 10 5) '
+        '(layer "Edge.Cuts")) )'))
+    assert board.board_edge_text_count == 1
+    assert board.board_edge_unknown_count == 1
+    board, _scan = _vw_parse(box(
+        '(effects (font (size 0 1)))'))
+    assert board.board_edge_unknown_count == 1
+    # 非 Edge.Cuts 文本框内部畸形不计数。
+    board, _scan = _vw_parse(box(
+        '(bogus 1)', layer="F.SilkS"))
+    assert board.board_edge_text_count == 0
+    assert board.board_edge_unknown_count == 0
+
+
 if __name__ == "__main__":
     _run_all()
