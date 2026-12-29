@@ -1391,9 +1391,17 @@ def _polygon_circle_annulus_gap(
     铜边段（外环+洞环）按段到圆心距离区间计
     净距，同 UC POUR margin 公式：段全在孔内
     取内边距、全在外取外边距、穿铜环取负穿深
-    （量级同 UB 口径只判符号）；铜环取样点落
-    元素铜区而边净距为正（整环被包住）返负
-    半环宽。实心圆退回圆盘口径不变。
+    （量级同 UB 口径只判符号）；铜环整环被包
+    住而边净距为正返负半环宽。实心圆退回圆
+    盘口径不变。
+    包住判定取样（Round UK）：此前只取环带单
+    取样点 (+mid,0)，与 POUR margin 的 72 点
+    过半口径（UI/UJ）分裂——凹舌/洞环恰盖住
+    取样点时归因依赖单点位置。现同口径环带
+    72 点取样、边界点计半、过半在铜区才判包
+    住；边净距为正时铜环连通、取样全同侧，
+    既有形态（整环包住/整块落孔/舌形穿环）
+    结果不变，旋转一致性 pin 锁定。
     """
     if hole_radius <= 0:
         return _polygon_circle_distance(
@@ -1418,10 +1426,24 @@ def _polygon_circle_annulus_gap(
                 radius - nearest_mid)
         clearance = value if clearance is None \
             else min(clearance, value)
-    if clearance is not None and clearance > 0 and \
-            _point_in_polygon_region(
-                (center[0] + mid, center[1]), poly, holes):
-        return -min(mid - hole_radius, radius - mid)
+    if clearance is not None and clearance > 0:
+        inside = 0.0
+        for step in range(72):
+            sample = (
+                center[0] + mid * math.cos(
+                    step * math.pi / 36.0),
+                center[1] + mid * math.sin(
+                    step * math.pi / 36.0))
+            if min(
+                    _point_polygon_boundary_distance(
+                        sample, ring)
+                    for ring in (poly, *holes)) <= _TOUCH_EPS:
+                inside += 0.5
+            elif _point_in_polygon_region(
+                    sample, poly, holes):
+                inside += 1.0
+        if inside > 36:
+            return -min(mid - hole_radius, radius - mid)
     return clearance if clearance is not None \
         else float("inf")
 
