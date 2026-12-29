@@ -8294,8 +8294,13 @@ def test_vy_trapezoid_rect_delta_unknown():
     # 超范围照常绑定产铜（底边外扩舌形保留）
     # 并计数；边界 |dx|=宽合法零计数；负值
     # 合法零计数；未声明零计数。
-    board, _scan = board_with("(rect_delta 3 0)")
-    assert board.pad_rect_delta_unknown_count == 1
+    board, scan = board_with("(rect_delta 3 0)")
+    # 超范围拆独立键（Round VZ，VY 交叉残
+    # 留）：绑定成功不计 unknown。
+    assert board.pad_rect_delta_unknown_count == 0
+    assert board.pad_rect_delta_out_of_range_count == 1
+    assert scan["pad_rect_delta_out_of_range_count"] == 1
+    assert "pad_rect_delta_unknown_count" not in scan
     assert board.pads[0].rect_delta == (3.0, 0.0)
     points = board.to_check3_elements()[0].points
     assert min(x for x, _y in points) \
@@ -8308,6 +8313,246 @@ def test_vy_trapezoid_rect_delta_unknown():
         assert board.pad_rect_delta_unknown_count == 0
         assert board.pads[0].rect_delta == expect
         assert "pad_rect_delta_unknown_count" not in scan
+
+
+def test_vz_pad_drill_oval_judgment():
+    # Round VZ：pad drill oval 长圆孔尺寸解析
+    # 判定披露。合成证明改前 (drill oval w h)
+    # 整孔静默消失（drill=None），孔距/孔铜
+    # 距/环宽判定全假绿，offset/重复/畸形亦
+    # 静默。现胶囊入孔表精确判定、环宽逐轴
+    # 判定，计数入披露键。
+    head = _VW_HEAD + (
+        "(setup (min_hole_to_hole 0.5) "
+        "(min_hole_clearance 0.5) "
+        "(min_annular_width 0.15)) ")
+    text = head + (
+        '(footprint "R" (layer "F.Cu") (at 0 0) '
+        '(pad "1" thru_hole oval (at 0 0) '
+        '(size 2.0 1.0) (drill oval 1.6 0.6) '
+        '(layers "*.Cu") (net 1 "GND")) '
+        '(pad "2" thru_hole circle (at 1.5 0) '
+        '(size 1.0 1.0) (drill 0.6) '
+        '(layers "*.Cu") (net 2 "VCC"))) '
+        '(footprint "R" (layer "F.Cu") (at 10 0) '
+        '(pad "1" thru_hole oval (at 10 0) '
+        '(size 2.0 1.0) (drill oval 1.9 0.9) '
+        '(layers "*.Cu") (net 1 "GND"))))')
+    board, scan = _vw_parse(text)
+    assert board.pads[0].drill_oval == (1.6, 0.6)
+    assert board.pads[0].drill is None
+    assert board.pad_oval_drill_count == 2
+    assert board.pad_drill_unknown_count == 0
+    assert scan["pad_oval_drill_count"] == 2
+    findings = kicad.check_board(board)
+    kinds = [f.kind for f in findings]
+    # oval 尖 x=0.8、圆孔边 1.2，孔边距 0.4mm。
+    assert kinds.count("HOLE_TO_HOLE_VIOLATION") == 1
+    hole = [f for f in findings
+            if f.kind == "HOLE_TO_HOLE_VIOLATION"][0]
+    assert abs(hole.detail["gap"]
+               - 0.4 * kicad.MIL_PER_MM) < 0.01
+    # 环宽逐轴：首 pad min(0.2, 0.2) 合格，
+    # 次 pad min(0.05, 0.05) 违规一，detail
+    # 带 drill_oval 双维。
+    annular = [f for f in findings
+               if f.kind == "ANNULAR_WIDTH_VIOLATION"]
+    assert len(annular) == 1, kinds
+    assert abs(annular[0].detail["annular_width"]
+               - 0.05 * kicad.MIL_PER_MM) < 0.01
+    assert annular[0].detail["drill_oval"] == [
+        round(1.9 * kicad.MIL_PER_MM, 3),
+        round(0.9 * kicad.MIL_PER_MM, 3)]
+    # 等值不报：oval 尖到圆孔边恰 0.5mm；
+    # 纵向 oval（h>w）长轴随 y；旋转 90°
+    # 长轴随转。异网铜距 oval 尖恰 0.5 不报。
+    text = head + (
+        '(footprint "R" (layer "F.Cu") (at 0 0) '
+        '(pad "1" thru_hole oval (at 0 0) '
+        '(size 2.0 1.0) (drill oval 1.6 0.6) '
+        '(layers "*.Cu") (net 1 "GND")) '
+        '(pad "2" thru_hole circle (at 1.6 0) '
+        '(size 1.0 1.0) (drill 0.6) '
+        '(layers "*.Cu") (net 1 "GND"))))')
+    board, _scan = _vw_parse(text)
+    assert not [f for f in kicad.check_board(board)
+                if f.kind == "HOLE_TO_HOLE_VIOLATION"]
+    # offset 孔心偏移入判定：圆孔 offset 0.3
+    # 后环宽 (1.0-0.6)/2-0.3=-0.1 违规；oval
+    # offset 同账。畸形/重复/多余 token 逐项
+    # 计数首合法胜，畸形首声明不阻断后续。
+    text = head + (
+        '(footprint "R" (layer "F.Cu") (at 0 0) '
+        '(pad "1" thru_hole circle (at 0 0) '
+        '(size 1.0 1.0) (drill 0.6 (offset 0.3 0)) '
+        '(layers "*.Cu") (net 1 "GND")) '
+        '(pad "2" thru_hole oval (at 5 0) '
+        '(size 2.0 1.0) (drill oval bogus 0.6) '
+        '(drill oval 1.6 0.6 (offset 0 0.1)) '
+        '(drill 0.5) '
+        '(layers "*.Cu") (net 1 "GND")) '
+        '(pad "3" thru_hole circle (at 10 0) '
+        '(size 1.0 1.0) (drill 0) (drill oval 0 0.6) '
+        '(drill 0.6 extra) (drill square 0.6) '
+        '(layers "*.Cu") (net 1 "GND"))))')
+    board, scan = _vw_parse(text)
+    assert board.pads[0].drill == 0.6
+    assert board.pads[0].drill_offset.x == 0.3
+    assert board.pads[1].drill_oval == (1.6, 0.6)
+    assert board.pads[1].drill_offset.y == 0.1
+    assert board.pads[2].drill is None
+    assert board.pads[2].drill_oval is None
+    # pad2 畸形首声明 1 + 重复 1；pad3 零/零
+    # 维/多余/未知形态 4。
+    assert board.pad_drill_unknown_count == 6
+    assert scan["pad_drill_unknown_count"] == 6
+    annular = [f for f in kicad.check_board(board)
+               if f.kind == "ANNULAR_WIDTH_VIOLATION"]
+    # pad1 offset 环宽 -0.1；pad2 逐轴
+    # min(0.2, 0.2-0.1)=0.1 均违规。
+    assert len(annular) == 2, [
+        f.message for f in annular]
+
+
+def test_vz_board_edge_unknown_subnodes():
+    # Round VZ：板框 Edge.Cuts 图元未知子节
+    # 点完整性披露。合成证明改前 (bogus 1)/
+    # 重复 start/裸标量整段静默、unknown 为
+    # 零，板框声明与绑定段表偏差无从归因。
+    # 现逐项计 board_edge_unknown_count，段
+    # 表绑定不变，合法附属零计数。
+    rect = (
+        '(gr_rect (start -5 -5) (end 20 5) '
+        '(stroke (width 0) (type solid)) '
+        '(fill none) (layer "Edge.Cuts") '
+        '(uuid "u1")) ')
+    board, scan = _vw_parse(_VW_HEAD + rect + ")")
+    assert board.board_edge_unknown_count == 0
+    assert len(board.board_edge_segments) == 4
+    assert "board_edge_unknown_count" not in scan
+    bad = (
+        '(gr_rect (start -5 -5) (end 20 5) '
+        '(layer "Edge.Cuts") (bogus 1) '
+        '(start -5 -5) stray '
+        '(stroke (width 0) (bogus x) (type solid) '
+        '(type dashed) loose) '
+        '(uuid "u1") (uuid "u2")) ')
+    board, scan = _vw_parse(_VW_HEAD + bad + ")")
+    # bogus 子节点/重复 start/裸标量/stroke
+    # 内 bogus/重复 type/stroke 内裸标量/重复
+    # uuid 共七，段表照常四段。
+    assert board.board_edge_unknown_count == 7
+    assert scan["board_edge_unknown_count"] == 7
+    assert len(board.board_edge_segments) == 4
+    # fp_* 同口径；非 Edge.Cuts 图形未知子节
+    # 点不计数；layer 多余 token 计数。
+    text = _VW_HEAD + (
+        '(footprint "R" (layer "F.Cu") (at 0 0) '
+        '(fp_line (start 0 0) (end 10 0) '
+        '(layer "Edge.Cuts") (bogus 1)) '
+        '(fp_line (start 0 1) (end 10 1) '
+        '(layer "F.SilkS") (bogus 1))) '
+        '(gr_line (start 0 2) (end 10 2) '
+        '(layer "Edge.Cuts" extra)))')
+    board, _scan = _vw_parse(text)
+    assert board.board_edge_unknown_count == 2
+    assert len(board.board_edge_segments) == 2
+    # gr_poly 重复 pts 计数首 pts 绑定；重复
+    # layer/fill/width 既有计数不叠加。
+    text = _VW_HEAD + (
+        '(gr_poly (pts (xy 0 0) (xy 10 0) '
+        '(xy 10 10)) (pts (xy 0 0) (xy 1 0) '
+        '(xy 1 1)) (layer "Edge.Cuts") '
+        '(layer "Edge.Cuts") (fill none) '
+        '(fill solid) (width 0) (width 0.1)))')
+    board, _scan = _vw_parse(text)
+    # 重复 pts 1 + 重复 layer 1 + 重复 fill 1
+    # + 重复 width 1，非 none fill 首合法
+    # none 不计、非零 stroke 首合法 0 不计。
+    assert board.board_edge_unknown_count == 4
+    assert board.board_edge_non_none_fill_count == 0
+    assert board.board_edge_nonzero_stroke_count == 0
+    assert len(board.board_edge_segments) == 3
+
+
+def test_vz_vy_cross_residuals():
+    # Round VZ（VY 交叉验证窄残留四项）：
+    # fill 合法值集扩 hatch/outline/background
+    # 入 non-none 披露；rect_delta 超范围拆
+    # 独立计数键（见 VY 测试更新断言）；
+    # pad_clearance_count 含继承口径 pin；
+    # footprint 负 clearance 专项断言。
+    # fill 三合法形态逐图元入 non-none、零
+    # unknown；未知值照计 unknown 不入。
+    for value in ("hatch", "outline", "background",
+                  "solid"):
+        text = _VW_HEAD + (
+            '(gr_rect (start 0 0) (end 10 10) '
+            f'(layer "Edge.Cuts") (fill {value})))')
+        board, scan = _vw_parse(text)
+        assert board.board_edge_non_none_fill_count \
+            == 1, value
+        assert board.board_edge_unknown_count == 0, \
+            value
+        assert scan[
+            "board_edge_non_none_fill_count"] == 1
+    text = _VW_HEAD + (
+        '(gr_rect (start 0 0) (end 10 10) '
+        '(layer "Edge.Cuts") (fill bogus)))')
+    board, _scan = _vw_parse(text)
+    assert board.board_edge_non_none_fill_count == 0
+    assert board.board_edge_unknown_count == 1
+    # pad_clearance_count 含继承：footprint
+    # 默认 0.3、两焊盘无逐焊盘声明，计数为
+    # 二（有效值在场）非声明数零；一焊盘零
+    # 声明覆盖仍计入。
+    text = _VW_HEAD + (
+        '(footprint "R" (layer "F.Cu") (at 0 0) '
+        '(clearance 0.3) '
+        '(pad "1" smd rect (at 0 0) (size 1 1) '
+        '(layers "F.Cu") (net 1 "GND")) '
+        '(pad "2" smd rect (at 5 0) (size 1 1) '
+        '(layers "F.Cu") (net 1 "GND") '
+        '(clearance 0))))')
+    board, scan = _vw_parse(text)
+    assert board.footprint_clearance_count == 1
+    assert board.pad_clearance_count == 2
+    assert scan["pad_clearance_count"] == 2
+    assert board.pads[0].clearance_mm == 0.3
+    assert board.pads[1].clearance_mm == 0.0
+    # footprint 负 clearance：畸形计 unknown
+    # 不绑定、焊盘不继承负值；后续合法默认
+    # 照常绑定（畸形首声明不阻断）。逐焊盘
+    # 负值同口径计 pad unknown 后继承默认。
+    text = _VW_HEAD + (
+        '(footprint "R" (layer "F.Cu") (at 0 0) '
+        '(clearance -0.1) (clearance 0.3) '
+        '(pad "1" smd rect (at 0 0) (size 1 1) '
+        '(layers "F.Cu") (net 1 "GND")) '
+        '(pad "2" smd rect (at 5 0) (size 1 1) '
+        '(layers "F.Cu") (net 1 "GND") '
+        '(clearance -0.2))))')
+    board, scan = _vw_parse(text)
+    assert board.footprint_clearance_unknown_count == 1
+    assert board.footprint_clearance_count == 1
+    assert board.pad_clearance_unknown_count == 1
+    assert board.pads[0].clearance_mm == 0.3
+    assert board.pads[1].clearance_mm == 0.3
+    assert scan["footprint_clearance_unknown_count"] \
+        == 1
+    # 只有负默认无合法：不绑定、计数零、焊
+    # 盘有效值缺失不虚构。
+    text = _VW_HEAD + (
+        '(footprint "R" (layer "F.Cu") (at 0 0) '
+        '(clearance -0.1) '
+        '(pad "1" smd rect (at 0 0) (size 1 1) '
+        '(layers "F.Cu") (net 1 "GND"))))')
+    board, scan = _vw_parse(text)
+    assert board.footprint_clearance_count == 0
+    assert board.footprint_clearance_unknown_count == 1
+    assert board.pad_clearance_count == 0
+    assert board.pads[0].clearance_mm is None
+    assert "pad_clearance_count" not in scan
 
 
 if __name__ == "__main__":
