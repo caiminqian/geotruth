@@ -2791,8 +2791,14 @@ def _deprecated_command_unapplied(line: str) -> bool:
 
 
 def parse_gerber(text: str, path: str,
-                 _macro_definitions: dict[str, str] | None = None
+                 _macro_definitions: dict[str, str] | None = None,
+                 _expand_step_repeat_operations: bool = False
                  ) -> GerberLayer:
+    # _expand_step_repeat_operations（Round TW）：%AB
+    # 模板体解析专用——SR 闭块时除端点/几何点/region
+    # 外，flash/draw 操作亦按实例平移复制，供模板
+    # bounds 展开多实例几何；主层解析不复制操作，
+    # 对账口径不变。
     units = "mm"
     decimals = 5
     apertures: dict[int, dict[str, object]] = {}
@@ -2855,6 +2861,13 @@ def parse_gerber(text: str, path: str,
     # 复制成幻影实例（可假绿匹配源 via/焊盘）。
     region_seq = 0
     current_region_id: int | None = None
+    # 被嵌套 G36 放弃的 region id 集合（Round TW，
+    # TV 交叉残留）：SR 块内 G36#1 被嵌套 G36#2
+    # 放弃、闭块时 #2 仍跨界时，跨界集合只含
+    # 开块/闭块两端 id，#1 的派生段/环点仍幻影
+    # 展开。SR 开块快照本集合，闭块时块内新增
+    # 放弃 id 一并入跨界过滤集。
+    abandoned_region_ids: set[int] = set()
     current_point_region_ids: list[int | None] = []
     via_point_region_ids: list[int | None] = []
     # SR 边界后首个 track 操作的续画监视（Round NQ）：边界重置
@@ -3759,6 +3772,11 @@ def parse_gerber(text: str, path: str,
                         interpolation_at_open,
                         single_quadrant_at_open,
                         region_id_at_open,
+                        decimals_at_open,
+                        units_at_open,
+                        flash_start,
+                        draw_start,
+                        abandoned_at_open,
                     ) = step_repeat_open.pop()
                     # 块内极性不泄漏（Round TR）：%SR 块
                     # 内 %LPC 未配 %LPD 时此前块后 dark
@@ -3780,6 +3798,16 @@ def parse_gerber(text: str, path: str,
                     # 块内可用不变。
                     interpolation = interpolation_at_open
                     single_quadrant = single_quadrant_at_open
+                    # 块内 FS/MO 不泄漏（Round TW）：%SR
+                    # 内 %FS 改小数位/%MO 改单位此前泄漏
+                    # 块后，块后坐标按块内格式解码（10
+                    # 倍/25.4 倍错位）零披露。FS/MO 是
+                    # 文件级 modal，与极性/光圈/插补同
+                    # pop 路径闭块恢复开块时值；块内定
+                    # 义光圈的单位快照（aperture_units）
+                    # 不受恢复影响。
+                    decimals = decimals_at_open
+                    units = units_at_open
                     if params is not None and not tainted:
                         repeats_x, repeats_y, step_i, step_j = params
                         instances = repeats_x * repeats_y
@@ -3804,6 +3832,13 @@ def parse_gerber(text: str, path: str,
                             )
                             if region_id is not None
                         }
+                        # 块内被放弃 region 同过滤（Round
+                        # TW，TV 交叉残留）：块内开启又
+                        # 被嵌套 G36 放弃者不在两端 id
+                        # 内，其派生对象此前幻影展开。
+                        crossing_region_ids |= (
+                            abandoned_region_ids
+                            - abandoned_at_open)
                         base_endpoints = GerberLayer._stroke_endpoints(
                             [
                                 stroke
@@ -3849,12 +3884,22 @@ def parse_gerber(text: str, path: str,
                         base_geometry_points = (
                             aperture_geometry_bbox_points[
                                 geometry_start:])
+                        base_flash_operations = (
+                            flash_operations[flash_start:]
+                            if _expand_step_repeat_operations
+                            else [])
+                        base_draw_operations = (
+                            draw_operations[draw_start:]
+                            if _expand_step_repeat_operations
+                            else [])
                         base_objects = (
                             len(base_endpoints)
                             + len(base_via_points)
                             + len(base_drawn)
                             + len(base_regions)
                             + len(base_geometry_points)
+                            + len(base_flash_operations)
+                            + len(base_draw_operations)
                         )
                         if base_objects and (
                             instances
@@ -4027,6 +4072,50 @@ def parse_gerber(text: str, path: str,
                                     step_repeat_expanded_region_count += len(
                                         expanded_regions
                                     )
+                                    # %AB 模板体操作展开（Round
+                                    # TW）：flash 中心/draw 段
+                                    # 按实例平移复制，模板
+                                    # bounds 由此含全部实例
+                                    # 几何（此前多实例整块降
+                                    # 级 unknown）。非有限整
+                                    # 操作不记录，同端点口径。
+                                    flash_operations.extend(
+                                        (
+                                            (point[0] + offset_x,
+                                             point[1] + offset_y),
+                                            op_code, clear,
+                                        )
+                                        for point, op_code, clear
+                                        in base_flash_operations
+                                        if math.isfinite(
+                                            point[0] + offset_x)
+                                        and math.isfinite(
+                                            point[1] + offset_y)
+                                    )
+                                    draw_operations.extend(
+                                        (
+                                            (start[0] + offset_x,
+                                             start[1] + offset_y),
+                                            (end[0] + offset_x,
+                                             end[1] + offset_y),
+                                            op_code, clear, arc,
+                                            center_offset, clockwise,
+                                            single_quadrant_op,
+                                        )
+                                        for (start, end, op_code,
+                                             clear, arc,
+                                             center_offset, clockwise,
+                                             single_quadrant_op)
+                                        in base_draw_operations
+                                        if math.isfinite(
+                                            start[0] + offset_x)
+                                        and math.isfinite(
+                                            start[1] + offset_y)
+                                        and math.isfinite(
+                                            end[0] + offset_x)
+                                        and math.isfinite(
+                                            end[1] + offset_y)
+                                    )
                             if instances > 1:
                                 # 未展开披露（Round NR）：跨边界
                                 # region 与 clear 图元在已展开块
@@ -4077,6 +4166,11 @@ def parse_gerber(text: str, path: str,
                             interpolation_at_open,
                             single_quadrant_at_open,
                             region_id_at_open,
+                            decimals_at_open,
+                            units_at_open,
+                            flash_start,
+                            draw_start,
+                            abandoned_at_open,
                         )
                         for (
                             params,
@@ -4093,6 +4187,11 @@ def parse_gerber(text: str, path: str,
                             interpolation_at_open,
                             single_quadrant_at_open,
                             region_id_at_open,
+                            decimals_at_open,
+                            units_at_open,
+                            flash_start,
+                            draw_start,
+                            abandoned_at_open,
                         ) in step_repeat_open
                     ]
                 step_repeat_open.append(
@@ -4112,6 +4211,11 @@ def parse_gerber(text: str, path: str,
                         single_quadrant,
                         current_region_id
                         if region_rings is not None else None,
+                        decimals,
+                        units,
+                        len(flash_operations),
+                        len(draw_operations),
+                        frozenset(abandoned_region_ids),
                     )
                 )
             elif _deprecated_command_unapplied(line):
@@ -4227,6 +4331,8 @@ def parse_gerber(text: str, path: str,
                 # 入列降级（与 EOF 未收尾同口径），
                 # 再开新 region。
                 malformed_region_command_count += 1
+                if current_region_id is not None:
+                    abandoned_region_ids.add(current_region_id)
                 if region_rings is not None:
                     regions.append(GerberRegion(
                         rings=tuple(
@@ -4236,7 +4342,12 @@ def parse_gerber(text: str, path: str,
                         arc=region_arc,
                         arc_edges=tuple(region_arc_edges),
                         unclosed=True))
-                    if dark_region_crossing_pending:
+                    if dark_region_crossing_pending \
+                            or step_repeat_open:
+                        # SR 块内被放弃的 dark region 环
+                        # 集不展开（Round TW）：unclosed
+                        # 环此前随块复制成幻影实例，与
+                        # 派生对象过滤同口径计未展开。
                         dark_region_crossing_indices.add(
                             len(regions) - 1)
                 if clear_region_rings is not None:
@@ -7166,9 +7277,11 @@ def _expanded_aperture_bounds_mm(
     """宏/%AB 光圈展开 bounds（Round TO，mm）。
 
     %AB 模板按定义时单位/小数位递归解析，flash/draw/
-    region 几何并集；模板内 clear、SR 多实例、未闭合、
-    弃用命令、弧 region、自引用/超深嵌套一律降级。
-    模板内引用块外已定义光圈时回退父层定义。
+    region 几何并集；模板内 SR 多实例按实例展开几何
+    （Round TW，此前整块降级），clear、SR 畸形/降级/
+    未展开、未闭合、弃用命令、弧 region、自引用/超
+    深嵌套仍降级。模板内引用块外已定义光圈时回退
+    父层定义。
     """
     if code is None or code in seen or len(seen) >= 8:
         return None
@@ -7199,7 +7312,8 @@ def _expanded_aperture_bounds_mm(
     parsed = parse_gerber(
         header + body, "aperture-block",
         _macro_definitions=aperture_block_macro_definitions.get(
-            code, {}))
+            code, {}),
+        _expand_step_repeat_operations=True)
     if (parsed.clear_primitive_count or parsed.clear_regions
             or parsed.unclosed_aperture_block_count
             or parsed.unclosed_macro_block_count
@@ -7207,8 +7321,7 @@ def _expanded_aperture_bounds_mm(
             or parsed.step_repeat_malformed_block_count
             or parsed.step_repeat_expansion_downgraded_block_count
             or parsed.step_repeat_unexpanded_region_count
-            or parsed.step_repeat_unexpanded_clear_primitive_count
-            or parsed.step_repeat_instance_count > 1):
+            or parsed.step_repeat_unexpanded_clear_primitive_count):
         return None
 
     def operation_bounds(op_code: int | None):
