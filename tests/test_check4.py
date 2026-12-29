@@ -11600,6 +11600,103 @@ def test_tx_ab_sr_region_crossing_and_boundary_draw():
           "%LPD*%\n%SR*%\n", "top.gtl")
     assert layer.step_repeat_unexpanded_clear_primitive_count == 1
 
+def test_ty_sr_boundary_pad_via_stroke_crossing():
+    # Round TY：%SR 边界 pad/via stroke 跨界展开。
+    # 跨界 draw 段 TX 已不展开，但 stroke 被边界
+    # flush 切分后块内部分端点/via 点此前仍展开
+    # 成幻影实例（假绿匹配源焊盘/过孔）。现跨入
+    # 子段下标过滤、块内子段跨出撤回已展开实例，
+    # 基础点照常入账、未展开缺口计
+    # step_repeat_unexpanded_draws；完整子段与
+    # D03 flash 照常展开，单实例基础集即全集。
+    sr = "%SRX2Y1I20000000J0*%\n"
+    for section in ("Pad", "Via"):
+        base = ("%FSLAX46Y46*%\n%MOMM*%\n%ADD11C,1*%\n"
+                f"G04 {section} Start*\nD11*\n")
+        # 跨入 + 跨出：无幻影实例，基础点齐全。
+        layer = parse_gerber(
+            base + "X0Y0D02*\n" + sr
+            + "X10000000Y0D01*\n%SR*%\n"
+              "X10000000Y10000000D01*\n", "top.gtl")
+        assert layer.step_repeat_expanded_endpoints == ()
+        assert layer.step_repeat_expanded_via_point_count == 0
+        assert layer.step_repeat_unexpanded_draw_count == 2
+        if section == "Pad":
+            assert layer.pad_endpoints == [
+                (0.0, 0.0), (10.0, 0.0), (10.0, 10.0)]
+        else:
+            assert layer.via_points == (
+                (0.0, 0.0), (10.0, 0.0), (10.0, 10.0))
+        # 块内 stroke 跨出：展开撤回。
+        layer = parse_gerber(
+            base + sr + "X0Y0D02*\nX10000000Y0D01*\n"
+            "%SR*%\nX10000000Y10000000D01*\n", "top.gtl")
+        assert layer.step_repeat_expanded_endpoints == ()
+        assert layer.step_repeat_expanded_via_point_count == 0
+        assert layer.step_repeat_unexpanded_draw_count == 1
+        # D02 在块内、D01 在块外：同撤回。
+        layer = parse_gerber(
+            base + sr + "X0Y0D02*\n%SR*%\n"
+            "X10000000Y0D01*\n", "top.gtl")
+        assert layer.step_repeat_expanded_endpoints == ()
+        assert layer.step_repeat_expanded_via_point_count == 0
+        # 完整块内 stroke 照常展开；闭块后 D02 新
+        # stroke 不撤回。
+        layer = parse_gerber(
+            base + sr + "X0Y0D02*\nX10000000Y0D01*\n"
+            "%SR*%\nX0Y10000000D02*\n"
+            "X10000000Y10000000D01*\n", "top.gtl")
+        assert layer.step_repeat_unexpanded_draw_count == 0
+        if section == "Pad":
+            assert layer.step_repeat_expanded_endpoints == (
+                (20.0, 0.0), (30.0, 0.0))
+        else:
+            assert layer.step_repeat_expanded_via_point_count == 2
+        # 单实例跨界：基础集即全集、不计数。
+        layer = parse_gerber(
+            base + "X0Y0D02*\n%SRX1Y1I0J0*%\n"
+            "X10000000Y0D01*\n%SR*%\n"
+            "X10000000Y10000000D01*\n", "top.gtl")
+        assert layer.step_repeat_unexpanded_draw_count == 0
+        if section == "Pad":
+            assert layer.pad_endpoints == [
+                (0.0, 0.0), (10.0, 0.0), (10.0, 10.0)]
+    # via 子段独立：跨入子段后完整子段照常展开；
+    # 两完整子段第二段跨出只撤第二段。
+    base = ("%FSLAX46Y46*%\n%MOMM*%\n%ADD11C,1*%\n"
+            "G04 Via Start*\nD11*\n")
+    layer = parse_gerber(
+        base + "X0Y0D02*\n" + sr + "X10000000Y0D01*\n"
+        "X0Y5000000D02*\nX10000000Y5000000D01*\n%SR*%\n",
+        "top.gtl")
+    assert layer.via_points == (
+        (0.0, 0.0), (10.0, 0.0), (0.0, 5.0), (10.0, 5.0),
+        (20.0, 5.0), (30.0, 5.0)), layer.via_points
+    layer = parse_gerber(
+        base + sr + "X0Y0D02*\nX5000000Y0D01*\n"
+        "X0Y5000000D02*\nX10000000Y5000000D01*\n%SR*%\n"
+        "X10000000Y10000000D01*\n", "top.gtl")
+    assert layer.via_points == (
+        (0.0, 0.0), (5.0, 0.0), (0.0, 5.0), (10.0, 5.0),
+        (20.0, 0.0), (25.0, 0.0), (10.0, 10.0)), \
+        layer.via_points
+    assert layer.step_repeat_expanded_via_point_count == 2
+    # 连续边界（闭块紧接开块）续画仍跨界判。
+    base = ("%FSLAX46Y46*%\n%MOMM*%\n%ADD11C,1*%\n"
+            "G04 Pad Start*\nD11*\n")
+    layer = parse_gerber(
+        base + sr + "X0Y0D02*\nX10000000Y0D01*\n%SR*%\n"
+        + sr + "X10000000Y10000000D01*\n%SR*%\n", "top.gtl")
+    assert layer.step_repeat_expanded_endpoints == ()
+    assert layer.pad_endpoints == [
+        (0.0, 0.0), (10.0, 0.0), (10.0, 10.0)]
+    # D03 flash 完整图元照常展开。
+    layer = parse_gerber(
+        base + sr + "X5000000Y5000000D03*\n%SR*%\n",
+        "top.gtl")
+    assert layer.step_repeat_expanded_endpoints == (
+        (25.0, 5.0),)
+
 if __name__ == "__main__":
     _tests = [
         fn for name, fn in sorted(globals().items())
