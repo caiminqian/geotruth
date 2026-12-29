@@ -11035,6 +11035,85 @@ def test_tq_slot_route_segment_and_to_residuals():
         "6,0,0,2,0.2,0.2,3", "", 1.0) == (-1.0, -1.0, 1.0, 1.0)
 
 
+def test_tr_sr_polarity_restore_and_malformed_lp():
+    # Round TR：%SR 块内 %LPC 未配 %LPD 此前极性
+    # 泄漏、块后 dark flash 全被当 clear 吞；畸形
+    # %LP 形态（空格/小写）此前静默忽略零披露。
+    base = ("%FSLAX46Y46*%\n%MOMM*%\n%ADD10C,1.0*%\n"
+            "G04 Pad Start*\n")
+    layer = parse_gerber(
+        base + "%SRX2Y1I10000000J0*%\n%LPC*%\nD10*\n"
+        "X0Y0D03*\n%SR*%\nX20000000Y0D03*\nM02*\n",
+        "top.gtl")
+    assert layer.pad_endpoints == [(20.0, 0.0)], \
+        layer.pad_endpoints
+    assert layer.unreconciled_counts[
+        "clear_primitives"] == 1, layer.unreconciled_counts
+    # 开块前 clear、块内 dark：闭块恢复 clear。
+    layer = parse_gerber(
+        base + "%LPC*%\n%SRX2Y1I10000000J0*%\n%LPD*%\n"
+        "D10*\nX0Y0D03*\n%SR*%\nX20000000Y0D03*\nM02*\n",
+        "top.gtl")
+    assert layer.pad_endpoints == [
+        (0.0, 0.0), (10.0, 0.0)], layer.pad_endpoints
+    for variant in ("%LP C*%", "%lpc*%", "%LPX*%"):
+        layer = parse_gerber(
+            base + "D10*\nX0Y0D03*\n" + variant
+            + "\nX10000000Y0D03*\nM02*\n", "top.gtl")
+        assert layer.unreconciled_counts == {
+            "malformed_polarity_commands": 1}, \
+            (variant, layer.unreconciled_counts)
+    # 规范形态不计数；SR 畸形参数披露口径不变。
+    layer = parse_gerber(
+        base + "%SRX0Y1I10000000J0*%\nD10*\nX0Y0D03*\n"
+        "%SR*%\nM02*\n", "top.gtl")
+    assert layer.unreconciled_counts[
+        "step_repeat_malformed_blocks"] == 1
+
+
+def test_tr_tq_residuals_arc_clear_bbox_extra_middle():
+    # Round TR（TQ 交叉残留）：G02/G03 route 弧段
+    # 采样对账（此前按弦：源孔落弧上双假、落弦上
+    # 假匹配）；clear flash 中心不进 bbox；extra
+    # 参数只剥尾部空段、中间空段计数。
+    from geotruth.check4 import _top_layer_summary
+    for replacement, clean in (
+            ("G00X2.58Y-7.199\nG02X7.58Y-7.199I2.5J0", True),
+            ("G00X2.58Y-4.699\nG02X7.58Y-4.699I2.5J0", False)):
+        pack = _pack_copy()
+        try:
+            for member in ("Drill_PTH_Through.DRL",
+                           "Drill_PTH_Through_Via.DRL"):
+                _rewrite_zip_member(
+                    pack, member,
+                    lambda text, r=replacement: text.replace(
+                        "X5.08Y-4.699", r))
+            result = check_production(pack, PCB)
+            kinds = {f["kind"] for f in result["findings"]}
+            if clean:
+                assert result["findings"] == [], \
+                    result["findings"]
+            else:
+                assert "DRILL_HOLE_MISSING" in kinds, kinds
+                assert "DRILL_HOLE_EXTRA" in kinds, kinds
+        finally:
+            shutil.rmtree(pack.parent, ignore_errors=True)
+    base = ("%FSLAX46Y46*%\n%MOMM*%\n%ADD10C,1.0*%\n"
+            "G04 Pad Start*\n")
+    layer = parse_gerber(
+        base + "D10*\nX0Y0D03*\n%LPC*%\n"
+        "X100000000Y0D03*\nM02*\n", "top.gtl")
+    assert _top_layer_summary(layer)["bbox_mm"] == [
+        0.0, 0.0, 0.0, 0.0], _top_layer_summary(layer)
+    layer = parse_gerber(base + "%ADD11R,2XX2X9*%\n", "top.gtl")
+    assert layer.unreconciled_counts[
+        "extra_aperture_parameters"] == 1, \
+        layer.unreconciled_counts
+    layer = parse_gerber(base + "%ADD11R,2X2X9X*%\n", "top.gtl")
+    assert "extra_aperture_parameters" not in \
+        layer.unreconciled_counts, layer.unreconciled_counts
+
+
 if __name__ == "__main__":
     _tests = [
         fn for name, fn in sorted(globals().items())
