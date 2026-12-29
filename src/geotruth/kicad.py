@@ -3554,13 +3554,27 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
         # thickness，旧版/第三方缺槽计披露
         # unknown 非 finding，同 WM 版本口
         # 径）。
+        # style arrow_direction/
+        # text_position_mode 必备性
+        # （Round XH）：WU 只把 thickness
+        # 列必备，style 缺箭头方向/文本位
+        # 置模式与 KiCad 写出全形态同零计
+        # 数静默，标注箭头/文本声明无从归
+        # 因。现非空 style 缺两槽逐个计一
+        # 入同账（空节点已计一不叠加、重
+        # 复节点逐个判、畸形在场不叠加缺
+        # 失）；arrow_length/extension 两
+        # 槽可选不虚构。只入披露账、非
+        # finding。
         required_inner = {
-            "format": "units",
-            "style": "thickness",
-        }.get(name)
-        if required_inner is not None and not seen.get(
-                required_inner):
-            unknown += 1
+            "format": ("units",),
+            "style": ("thickness",
+                      "arrow_direction",
+                      "text_position_mode"),
+        }.get(name, ())
+        for required in required_inner:
+            if not seen.get(required):
+                unknown += 1
         return unknown
 
     def _edge_render_cache_unknown(item):
@@ -5563,7 +5577,9 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
                             else None
                         if parsed is None or (
                                 name == "scale"
-                                and parsed <= 0):
+                                and parsed <= 0) or (
+                                name == "rotate"
+                                and abs(parsed) > 360):
                             # scale xyz 值域披露
                             # （Round XG）：此前
                             # offset/scale/rotate
@@ -5576,10 +5592,37 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
                             # 现 scale 分量只认正
                             # 数、零/负逐槽计一入
                             # 同账（重复 scale 内
-                            # 部照核）；offset/
+                            # 部照核）；负 scale 镜
+                            # 像口径明示（XG 交叉
+                            # 残留）：KiCad 模型缩
+                            # 放分量为正、镜像经
+                            # rotate/offset 表达，
+                            # 负分量非写出形态，
+                            # 计披露 unknown 非
+                            # finding。offset/
                             # rotate 零/负合法不
                             # 变。只入披露账、非
                             # finding。
+                            # rotate xyz 值域界
+                            # （Round XH）：此前
+                            # rotate 只认有限带符
+                            # 号三槽，(rotate
+                            # (xyz 720 0 0))/
+                            # (xyz 0 -720 0) 超一
+                            # 整圈分量与合法姿态
+                            # 同零计数静默，模型
+                            # 姿态声明未归一无从
+                            # 归因。现 rotate 分
+                            # 量只认 [-360,360]
+                            # 度、超界逐槽计一入
+                            # 同账（重复 rotate
+                            # 内部照核，360 整圈
+                            # 本身合法）；offset
+                            # 分量界沿 _signed_mm
+                            # 1e9 含界合法、超界
+                            # 计一（XH pin 锁
+                            # 定）。只入披露账、
+                            # 非 finding。
                             unknown += 1
                     unknown += max(
                         0, len(node) - 4)
