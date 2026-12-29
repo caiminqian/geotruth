@@ -4627,14 +4627,92 @@ def _parse_drill_text(text: str, source: str) -> list[DrillPoint]:
                                    r"G(90|91|93)(?!\d)",
                                    axis_seg.group(0),
                                    re.IGNORECASE)])
+                        # R 槽端点轴间段（Round SY）：此前
+                        # axis_seg 只认 G 码轴间段，端点
+                        # X3T2Y3/T2C1.1E 2Y3/ZZY3 的第二
+                        # 轴落尾段丢失、端点误继承基点轴
+                        # (3,10)，与裸槽同形态端点 (3,3)
+                        # 及 R 偏移轴间段不一致；畸形段
+                        # T2XYZY3 槽照常入账不清除。现首
+                        # 轴后段+第二轴延伸救援（不跨第二
+                        # G85），段记 axis_between 端点组
+                        # 同 SX 合并（合法 pending/定义入
+                        # 表/畸形清槽降级），无 T 垃圾段
+                        # 维持旧口径忽略。
+                        if slot_spec is not None and len(
+                                slot_tokens) == 1:
+                            ext = re.match(
+                                r"((?:(?![XY]\s*[+-]?"
+                                r"(?:\d|\.\d)"
+                                r"|G0*85(?!\d)).)+?)"
+                                r"([XY])\s*([+-]?(?:"
+                                r"\d+(?:\.\d*)?|\.\d+)"
+                                r"(?:[eE][+-]?\d+)?)",
+                                tail_group[sep.end()
+                                           + axis_seg.end():],
+                                re.IGNORECASE)
+                            if ext and ext.group(2).upper() \
+                                    not in slot_spec and not \
+                                    re.fullmatch(
+                                        r"\s*[eE][+-]?\s*",
+                                        ext.group(1)):
+                                slot_spec[ext.group(
+                                    2).upper()] = ext.group(3)
+                                axis_between.append(
+                                    (1, ext.group(1)))
+                                coord_end += ext.end()
+                                repeat_codes += [
+                                    int(code) for code in
+                                    re.findall(
+                                        r"G(90|91|93)(?!\d)",
+                                        ext.group(1),
+                                        re.IGNORECASE)]
                         segment_codes = (
                             coord_codes + repeat_codes)
+            # 无分隔前段同形态（Round SY）：repeat
+            # 槽组只认首轴单轴槽，端点轴间段+第二
+            # 轴落尾段同丢、端点误继承基点轴，现
+            # 尾段首段+第二轴同延伸救援（不跨第二
+            # G85，段记 axis_between 端点组）。
+            if repeat_match.group(3) \
+                    and slot_spec is not None and len(
+                        slot_tokens) == 1 \
+                    and repeat_match.group(4):
+                ext = re.match(
+                    r"((?:(?![XY]\s*[+-]?"
+                    r"(?:\d|\.\d)"
+                    r"|G0*85(?!\d)).)+?)"
+                    r"([XY])\s*([+-]?(?:"
+                    r"\d+(?:\.\d*)?|\.\d+)"
+                    r"(?:[eE][+-]?\d+)?)",
+                    repeat_match.group(4),
+                    re.IGNORECASE)
+                if ext and ext.group(2).upper() \
+                        not in slot_spec and not \
+                        re.fullmatch(
+                            r"\s*[eE][+-]?\s*",
+                            ext.group(1)):
+                    slot_spec[ext.group(
+                        2).upper()] = ext.group(3)
+                    axis_between.append(
+                        (1, ext.group(1)))
+                    coord_end = (
+                        repeat_match.start(4)
+                        + ext.end())
+                    repeat_codes += [
+                        int(code) for code in
+                        re.findall(
+                            r"G(90|91|93)(?!\d)",
+                            ext.group(1),
+                            re.IGNORECASE)]
+                    segment_codes = (
+                        coord_codes + repeat_codes)
             try:
                 repeat_count = int(repeat_match.group(1))
             except ValueError:
                 repeat_count = 0
             offset_tokens = list(axis_re.finditer(
-                repeat_match.group(2)))
+                    repeat_match.group(2)))
             offset_axes = [
                 t.group(1).upper() for t in offset_tokens]
             if 0 < repeat_count <= 10000 \
@@ -4867,6 +4945,10 @@ def _parse_drill_text(text: str, source: str) -> list[DrillPoint]:
                     axis_ok = False
                     if group_index > 0:
                         coord_specs = coord_specs[:1]
+                        # R 槽端点轴间畸形段清槽（Round
+                        # SY）：基点/重复照常同 R 偏移
+                        # 轴间畸形口径，端点不入账。
+                        slot_spec = None
                 elif group_index > 0:
                     axis_tool_post += seg_tool
                 else:
