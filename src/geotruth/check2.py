@@ -2250,16 +2250,25 @@ def _detect_errors(sym: _SchematicComponent, pcb: _PcbComponent,
         pad_net = _as_text(pads[number].net)
         if (pin_net and pad_net
                 and pin_net.casefold() != pad_net.casefold()):
+            # $ 前缀为 EDA 自动网名（$1N1 等）：同一未标号
+            # 网络在原理图/PCB 两侧自动编号可不同，名异不
+            # 证明接错（Round TK，TJ 交叉残留）。任一侧为
+            # 自动名时降级 info 并在 detail 披露，不静默
+            # 丢弃也不按 error 假报；两侧具名仍 error。
+            auto_net = pin_net.startswith("$") \
+                or pad_net.startswith("$")
             findings.append(Finding(
                 "PIN_PAD_NET_MISMATCH",
                 f"器件 {label}：引脚 {number} 原理图网络 {pin_net!r} "
                 f"与焊盘网络 {pad_net!r} 不一致",
+                severity="info" if auto_net else "error",
                 net=pad_net,
                 detail={
                     "designator": sym.designator,
                     "number": number,
                     "schematic_net": pin_net,
                     "pcb_net": pad_net,
+                    **({"auto_net_name": True} if auto_net else {}),
                 },
             ))
 
@@ -2458,6 +2467,19 @@ def check_pin_mapping(schematic_path: str | Path, pcb_path: str | Path,
     references_by_model = _reference_map(source_refs)
     reference_stats["duplicate_reference_models"] = (
         len(source_refs) - len(references_by_model))
+    # 参照查找 casefold 统一（Round TK，TJ 交叉残留）：
+    # 位号配对与型号比较已 casefold，参照表查找却精确匹配，
+    # 型号大小写变体（kt-0603r）查不到参照、MODEL_MISMATCH
+    # 与功能判定整组静默失效。精确命中优先，casefold 兜底。
+    references_by_model_fold = {
+        model.casefold(): reference
+        for model, reference in references_by_model.items()}
+
+    def _lookup_reference(model: str | None) -> _Reference | None:
+        if not model:
+            return None
+        return references_by_model.get(model) or \
+            references_by_model_fold.get(model.casefold())
 
     symbol_by_designator: dict[str, list[_SchematicComponent]] = {}
     pcb_by_designator: dict[str, list[_PcbComponent]] = {}
@@ -2513,8 +2535,8 @@ def check_pin_mapping(schematic_path: str | Path, pcb_path: str | Path,
         # 不可判，不报告。
         if (sym.model and pcb.model
                 and sym.model.casefold() != pcb.model.casefold()
-                and sym.model in references_by_model
-                and pcb.model in references_by_model):
+                and _lookup_reference(sym.model) is not None
+                and _lookup_reference(pcb.model) is not None):
             findings.append(Finding(
                 "MODEL_MISMATCH",
                 f"器件 {sym.designator}：原理图型号 {sym.model!r} "
@@ -2526,9 +2548,9 @@ def check_pin_mapping(schematic_path: str | Path, pcb_path: str | Path,
                 },
             ))
 
-        reference = references_by_model.get(sym.model or "")
+        reference = _lookup_reference(sym.model)
         if reference is None:
-            reference = references_by_model.get(pcb.model or "")
+            reference = _lookup_reference(pcb.model)
         if reference is None:
             no_reference_count += 1
             findings.append(Finding(
