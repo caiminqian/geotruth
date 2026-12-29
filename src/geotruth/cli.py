@@ -127,7 +127,8 @@ def _add_malformed_transform_keys(result: dict,
                 "kicad_sch_malformed_symbol_declarations",
                 "kicad_sch_empty_lib_symbols",
                 "kicad_sch_malformed_pin_alternates",
-                "kicad_sch_unregistered_lib_ids"):
+                "kicad_sch_unregistered_lib_ids",
+                "kicad_sch_malformed_symbol_flags"):
         if stats.get(key):
             result[key] = stats[key]
     return result
@@ -152,7 +153,8 @@ def _scan_kicad_sch(p: Path) -> dict:
     # 的 symbol 保留放置行、坐标 None 并计数
     # kicad_sch_malformed_symbol_positions，不
     # 猜坐标不静默消失。
-    from .check1 import _kicad_property_fallback, \
+    from .check1 import _kicad_flag_fallback, \
+        _kicad_property_fallback, _kicad_symbol_flags, \
         _kicad_symbol_properties, _load_kicad_sch
     from .kicad import _children, _first_child, \
         _parse_s_expressions, _tokenize_s_expression
@@ -176,6 +178,7 @@ def _scan_kicad_sch(p: Path) -> dict:
     # _load_kicad_sch 同账，此处 lambda 不重复
     # 计，只取首声明 lib 的 property 供回退。
     lib_properties = {}
+    lib_flags = {}
     for lib in _children(root, "lib_symbols"):
         for symbol in _children(lib, "symbol"):
             if len(symbol) >= 2 and isinstance(
@@ -183,6 +186,9 @@ def _scan_kicad_sch(p: Path) -> dict:
                     and symbol[1] not in lib_properties:
                 lib_properties[symbol[1]] = \
                     _kicad_symbol_properties(
+                        symbol, lambda _key: None)
+                lib_flags[symbol[1]] = \
+                    _kicad_symbol_flags(
                         symbol, lambda _key: None)
     placements = []
     for node in _children(root, "symbol"):
@@ -281,6 +287,23 @@ def _scan_kicad_sch(p: Path) -> dict:
             props, lib_props, "ki_description")
         if ki_description:
             placement["ki_description"] = ki_description
+        # 符号标志动态披露（Round VP）：实例/
+        # lib 回退后非默认值才入放置表，计数已
+        # 由 _load_kicad_sch 同账不重复计。
+        flags = _kicad_symbol_flags(
+            node, lambda _key: None)
+        lib_flag = lib_flags.get(lib_id)
+        if not _kicad_flag_fallback(
+                flags, lib_flag, "in_bom"):
+            placement["in_bom"] = False
+        if not _kicad_flag_fallback(
+                flags, lib_flag, "on_board"):
+            placement["on_board"] = False
+        if _kicad_flag_fallback(
+                flags, lib_flag, "exclude_from_sim"):
+            placement["exclude_from_sim"] = True
+        if _kicad_flag_fallback(flags, lib_flag, "dnp"):
+            placement["dnp"] = True
         placements.append(placement)
     lib_count = sum(
         len(_children(lib, "symbol"))
