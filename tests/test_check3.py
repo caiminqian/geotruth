@@ -7574,6 +7574,69 @@ def test_ug_annulus_concave_pour_tongue_margin():
         - (20.0 - _math.hypot(16.0, 2.0))) < 1e-9
 
 
+def test_uh_annulus_concave_element_tongue_margin():
+    # Round UH：环形圆与凹多边形元素舌形包络
+    # margin 归因复核。真洞：多边形-铜环距离此
+    # 前只有整块落钻孔内按内边计间隙，其余退回
+    # 圆盘判定——圆心落凹元素铜内恒返 -radius，
+    # 舌形自外伸入钻孔（必穿铜环）/凹口包环的
+    # clearance 量级与穿环深度无关。现逐铜边段
+    # 按距离区间计净距（同 UC margin 公式），
+    # 整环被包住返负半环宽；凹元素整落钻孔内、
+    # C 形凹口包环间隙口径不变。
+    import math as _math
+    annulus = Circle("VCC", (0.0, 0.0), 30.0, 1,
+                     "pad1", "PAD", (1,), hole_radius=20.0)
+
+    def elem(points, holes=()):
+        return Polygon("GND", points, 1, "poly1",
+                       "POLY", (1,), holes=holes)
+
+    # 舌形自左侧伸入钻孔至 x=16：穿铜环判负
+    # 半环宽 -5（此前 -30），finding 维持 HARD。
+    tongue = elem(((-100., -100.), (-40., -100.),
+                   (-40., -2.), (16., -2.), (16., 2.),
+                   (-40., 2.), (-40., 100.),
+                   (-100., 100.)))
+    assert check3_mod._distance(tongue, annulus) == -5.0
+    findings = scan_elements([annulus, tongue], 6.0, 6.0)
+    assert [(f.kind, f.level) for f in findings] == [
+        ("FOREIGN_NET_SHORT", "HARD")], findings
+    assert findings[0].detail["clearance"] == -5.0
+    # 凹 L 形元素整落钻孔内：间隙为最远顶点距
+    # 内边 20-hypot(15,2)，口径不变。
+    ell = elem(((0., 0.), (15., 0.), (15., 2.),
+                (2., 2.), (2., 15.), (0., 15.)))
+    assert abs(check3_mod._distance(ell, annulus)
+               - (20.0 - _math.hypot(15.0, 2.0))) < 1e-9
+    # C 形凹口包环：凹口边 x=-33/y=+-33 距外
+    # 边间隙 3。
+    cee = elem(((-100., -100.), (100., -100.),
+                (100., -33.), (-33., -33.),
+                (-33., 33.), (100., 33.),
+                (100., 100.), (-100., 100.)))
+    assert check3_mod._distance(cee, annulus) == 3.0
+    # 整环被元素包住：边净距为正但取样点在铜
+    # 区，返负半环宽不假绿。
+    cover = elem(((-100., -100.), (100., -100.),
+                  (100., 100.), (-100., 100.)))
+    assert check3_mod._distance(cover, annulus) == -5.0
+    # 带洞元素洞环包环：洞边距外边间隙 3，
+    # 口径不变。
+    donut = elem(((-100., -100.), (100., -100.),
+                  (100., 100.), (-100., 100.)),
+                 holes=(((-33., -33.), (33., -33.),
+                         (33., 33.), (-33., 33.)),))
+    assert check3_mod._distance(donut, annulus) == 3.0
+    # 舌尖刚压内边（岛形元素顶点距圆心
+    # hypot(15,14)）：负穿深量级归因（此前圆盘
+    # 口径 -25）。
+    island = elem(((5., -14.), (15., -14.),
+                   (15., 14.), (5., 14.)))
+    assert abs(check3_mod._distance(island, annulus)
+               + (_math.hypot(15.0, 14.0) - 20.0)) < 1e-9
+
+
 if __name__ == "__main__":
     test_clean_fixture_has_no_foreign_net_short()
     test_clean_fixture_models_expected_elements()
@@ -7654,4 +7717,5 @@ if __name__ == "__main__":
     test_ue_annulus_arc_sampled_tongue_envelope_margin()
     test_uf_annulus_polygon_tongue_envelope_margin()
     test_ug_annulus_concave_pour_tongue_margin()
-    print("79 check3 tests passed")
+    test_uh_annulus_concave_element_tongue_margin()
+    print("80 check3 tests passed")
