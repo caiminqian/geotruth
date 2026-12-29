@@ -535,13 +535,27 @@ class KicadBoard:
         for zone_index, zone in enumerate(self.zones):
             if zone.keepout or not zone.fill or not zone.net:
                 continue
+            # "*.Cu" 通配展开全部铜层（Round TQ，TP
+            # 交叉残留）：此前通配名查无层 id 整区丢弃。
+            def expand(names):
+                out = []
+                for name in names:
+                    if name == "*.Cu":
+                        out.extend(layer_id_by_name)
+                    else:
+                        out.append(name)
+                return out
+
             if zone.filled:
-                rings = zone.filled
+                rings = tuple(
+                    (name, ring)
+                    for layer_name, ring in zone.filled
+                    for name in expand([layer_name]))
                 kind = "FILL"
             elif len(zone.outline) >= 3:
                 rings = tuple(
                     (name, zone.outline)
-                    for name in zone.layer_names)
+                    for name in expand(zone.layer_names))
                 kind = "POUR"
             else:
                 continue
@@ -1240,6 +1254,7 @@ def check_board(
     }
     layer_id_by_name = {layer.name: layer.id
                         for layer in board.layers if layer.is_copper}
+    seen_keepout = set()
     for zone_index, zone in enumerate(board.zones):
         if not zone.keepout or len(zone.outline) < 3:
             continue
@@ -1251,7 +1266,12 @@ def check_board(
         points = tuple(
             (point.x * MIL_PER_MM, point.y * MIL_PER_MM)
             for point in zone.outline)
-        for layer_name in zone.layer_names:
+        # "*.Cu" 通配展开全部铜层（Round TQ）。
+        zone_layers = []
+        for name in zone.layer_names:
+            zone_layers.extend(layer_id_by_name
+                               if name == "*.Cu" else [name])
+        for layer_name in zone_layers:
             layer_id = layer_id_by_name.get(layer_name)
             if layer_id is None:
                 continue
@@ -1268,6 +1288,15 @@ def check_board(
                 if layer_id not in element_layers:
                     continue
                 if _distance(element, keepout_element) <= 1e-6:
+                    # keepout finding 去重（Round TQ，TP
+                    # 交叉残留）：通配多层/重复区同元素
+                    # 只报一条。
+                    dedup_key = (element.kind,
+                                 element.primitive_id,
+                                 tuple(sorted(zone.keepout)))
+                    if dedup_key in seen_keepout:
+                        continue
+                    seen_keepout.add(dedup_key)
                     anchor = _anchor(element)
                     findings.append(PourFinding(
                         "KEEPOUT_VIOLATION",
