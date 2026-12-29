@@ -103,7 +103,13 @@ def _add_malformed_transform_keys(result: dict,
                 "symbol_template_conflicts",
                 "symbol_model_conflicts",
                 "malformed_degenerate_polygon_inputs",
-                "intersecting_polygon_ring_inputs"):
+                "intersecting_polygon_ring_inputs",
+                "kicad_sch_bus_segments",
+                "kicad_sch_sheet_instances",
+                "kicad_sch_malformed_wire_points",
+                "kicad_sch_duplicate_properties",
+                "kicad_sch_power_without_net_name",
+                "kicad_sch_malformed_mirror_inputs"):
         if stats.get(key):
             result[key] = stats[key]
     return result
@@ -476,13 +482,14 @@ def _main(argv: list[str] | None = None) -> int:
         return 0
     if argv and argv[0] == "check1":
         if len(argv) != 2:
-            print("usage: geotruth check1 <file.esch2>", file=sys.stderr)
+            print("usage: geotruth check1 <file.esch2|file.kicad_sch>", file=sys.stderr)
             return 2
         print(json.dumps(check1(argv[1]), ensure_ascii=False, indent=2))
         return 0
     if argv and argv[0] == "check2":
         if len(argv) != 3:
-            print("usage: geotruth check2 <file.esch2> <file.epcb2|file.kicad_pcb>",
+            print("usage: geotruth check2 <file.esch2|file.kicad_sch> "
+                  "<file.epcb2|file.kicad_pcb>",
                   file=sys.stderr)
             return 2
         print(json.dumps(check2(argv[1], argv[2]), ensure_ascii=False, indent=2))
@@ -531,8 +538,9 @@ def _main(argv: list[str] | None = None) -> int:
         print(json.dumps(summary, ensure_ascii=False, indent=2))
         return 0
     print("usage: geotruth scan <file.esch2|file.epcb2>\n"
-          "       geotruth check1 <file.esch2>\n"
-          "       geotruth check2 <file.esch2> <file.epcb2>\n"
+          "       geotruth check1 <file.esch2|file.kicad_sch>\n"
+          "       geotruth check2 <file.esch2|file.kicad_sch> "
+          "<file.epcb2|file.kicad_pcb>\n"
           "       geotruth check3 <file.epcb2> [--min-spacing N] [--pour-clearance N]\n"
           "       geotruth check4 <production_dir> <file.epcb2> [--tolerance MM]\n"
           "       geotruth report <file.epcb2> -o out.html "
