@@ -652,6 +652,13 @@ class KicadBoard:
     # 残留）：层名非 "*.Cu" 且不在铜层表/焊盘层内
     # 者此前静默回退基础尺寸，现计数披露。
     padstack_unrecognized_layer_count: int = 0
+    # padstack 内部必备槽未知计数（Round WW）：
+    # layer 条目缺名/shape/size、值槽畸形、
+    # 重复/多余/未知子节点此前整段静默跳过，
+    # 逐层铜形声明与实际绑定偏差无信号。现
+    # 逐项计本账，绑定口径不变（首 padstack、
+    # 首 shape/size 胜）。
+    padstack_unknown_count: int = 0
     # zone 规则多处冲突声明计数（Round TU，TT 交
     # 叉残留）：thermal_gap/thermal_bridge_width/
     # min_thickness 在 fill/connect_pads/zone 直挂
@@ -2810,6 +2817,7 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
     net_microvia_dias: dict[str, float] = {}
     net_microvia_drills: dict[str, float] = {}
     padstack_unrecognized_layer_count = 0
+    padstack_unknown_count = 0
     zone_rule_conflict_count = 0
     malformed_zone_priority_count = 0
     keepout_unknown_restriction_count = 0
@@ -2954,23 +2962,28 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
             fill_value = str(fill_child[1])
         return fill_value, unknown
 
-    def _edge_arc_circle_necessity(item, kind):
-        # 板框 arc/circle stroke/fill 节点
-        # 必备性（Round WV）：KiCad gr_arc/
-        # gr_circle（fp_ 同）恒写 stroke
-        # （含 width）与 fill，此前两节点
-        # 整体缺失静默——描边宽按零、fill
-        # 按缺省猜，板框段表与声明偏差无
-        # 信号。现无 width 声明（stroke 内
-        # 与直挂皆无）计一、无 fill 节点计
-        # 一，入 board_edge_unknown 同账；
-        # 节点在场畸形已由 _edge_stroke_
-        # width/_edge_fill 计数不叠加，段
-        # 表绑定口径不变。gr_line/gr_rect/
-        # gr_poly 不在此列（fill 非必备或
-        # 另账口径，不虚构）。
+    def _edge_stroke_fill_necessity(item, kind):
+        # 板框图形 stroke/fill 节点必备性
+        # （Round WV arc/circle，WW 扩 rect/
+        # poly/line）：KiCad gr_arc/gr_circle/
+        # gr_rect/gr_poly（fp_ 同）恒写
+        # stroke（含 width）与 fill，gr_line
+        # 恒写 stroke（无 fill 槽），此前节
+        # 点整体缺失静默——描边宽按零、fill
+        # 按缺省猜，板框段表与声明偏差无信
+        # 号。现无 width 声明（stroke 内与
+        # 直挂皆无）计一、rect/poly/arc/
+        # circle 无 fill 节点计一，入
+        # board_edge_unknown 同账；节点在场
+        # 畸形已由 _edge_stroke_width/
+        # _edge_fill 计数不叠加，段表绑定口
+        # 径不变。gr_curve 几何不猜另账，
+        # 不虚构必备性。
         if kind not in ("gr_arc", "gr_circle",
-                        "fp_arc", "fp_circle"):
+                        "fp_arc", "fp_circle",
+                        "gr_rect", "gr_poly",
+                        "fp_rect", "fp_poly",
+                        "gr_line", "fp_line"):
             return 0
         unknown = 0
         width_nodes = [
@@ -2980,7 +2993,8 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
         if not width_nodes and not _children(
                 item, "width"):
             unknown += 1
-        if not _children(item, "fill"):
+        if kind not in ("gr_line", "fp_line") \
+                and not _children(item, "fill"):
             unknown += 1
         return unknown
 
@@ -5919,10 +5933,10 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
             board_edge_unknown_count += \
                 _edge_unknown_subnodes(
                     child, str(child[0]))
-            # arc/circle stroke/fill 必备性
-            # （Round WV），同账。
+            # 图形 stroke/fill 必备性
+            # （Round WV/WW），同账。
             board_edge_unknown_count += \
-                _edge_arc_circle_necessity(
+                _edge_stroke_fill_necessity(
                     child, str(child[0]))
             kind = str(child[0])
             if kind == "gr_curve":
@@ -7279,10 +7293,10 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
                 board_edge_unknown_count += \
                     _edge_unknown_subnodes(
                         item, str(item[0]))
-                # arc/circle stroke/fill 必备性
-                # （Round WV），同顶层口径。
+                # 图形 stroke/fill 必备性
+                # （Round WV/WW），同顶层口径。
                 board_edge_unknown_count += \
-                    _edge_arc_circle_necessity(
+                    _edge_stroke_fill_necessity(
                         item, str(item[0]))
                 kind = str(item[0])
                 if kind == "fp_curve":
@@ -8151,8 +8165,22 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
                     pad_child, "options")
                 for extra_options in options_children[1:]:
                     custom_primitive_unknown_count += 1
-                    custom_primitive_unknown_count += len(
-                        _children(extra_options, "anchor"))
+                    # 非首 options 内 anchor 值核查
+                    # （Round WW，WV 交叉残留）：此前
+                    # 只按节点个数计、畸形值与合法值
+                    # 同账无从区分。现逐 anchor 节点
+                    # 计一，值缺失/未知/多余 token
+                    # 另逐项计（同首 options 口径）。
+                    for _anchor in _children(
+                            extra_options, "anchor"):
+                        custom_primitive_unknown_count += 1
+                        if len(_anchor) < 2 or str(
+                                _anchor[1]) not in (
+                                "rect", "circle", "oval"):
+                            custom_primitive_unknown_count \
+                                += 1
+                        custom_primitive_unknown_count \
+                            += max(0, len(_anchor) - 2)
                     custom_primitive_unknown_count += len(
                         _children(
                             extra_options, "clearance"))
@@ -8251,7 +8279,12 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
                 # 点铜整段静默——声明的自定义铜
                 # 形缺失无信号。现 custom 缺节点
                 # 计一、空节点逐个计一，锚点铜
-                # 口径不变不猜图元。
+                # 口径不变不猜图元。非 custom 空
+                # primitives 口径（Round WW，WV
+                # 交叉残留明示）：空节点照计一
+                # （声明在场却无图元属偏差披露，
+                # 不因形状非 custom 豁免），非
+                # custom 缺节点不虚构必备性。
                 if shape == "custom" \
                         and not primitives_children:
                     custom_primitive_unknown_count += 1
@@ -8657,39 +8690,129 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
                                     kind, tuple(points), prim_width,
                                     fill=prim_fill))
                 padstack_layers = []
-                padstack_child = _first_child(
+                # padstack 内部必备槽完整性披露
+                # （Round WW）：此前 layer 条目缺
+                # 名/shape/size、值槽畸形、重复
+                # padstack/shape/size、未知子节
+                # 点/裸 token 全部静默跳过，逐层
+                # 铜形声明与实际绑定偏差无信号。
+                # 现逐 padstack 节点审计（重复节
+                # 点计一且内部照核，绑定仍只认首
+                # 节点）：无 layer 条目计一，未知
+                # 子节点/裸 token 逐个计；layer
+                # 名缺失/列表/空白计一不绑定，名
+                # 后裸 token 逐个计，未知子节点
+                # 逐个计，同名 layer 重复计一；
+                # shape 缺失计一、重复计一且内部
+                # 照核，只认单合法形状槽（缺值/
+                # 未知形状计一、多余逐个计）；
+                # size 缺失计一、重复计一且内部
+                # 照核，两槽须有限正数（缺槽/畸
+                # 形/非正逐槽计、多余逐个计）。
+                # 绑定口径不变：首 shape/size 胜，
+                # 畸形条目不入 padstack_layers。
+                _padstack_nodes = _children(
                     pad_child, "padstack")
-                if padstack_child is not None:
-                    for layer_entry in _children(
-                            padstack_child, "layer"):
-                        if len(layer_entry) < 2:
-                            continue
-                        shape_child = _first_child(
+                padstack_unknown_count += max(
+                    0, len(_padstack_nodes) - 1)
+                for _ps_index, padstack_child in \
+                        enumerate(_padstack_nodes):
+                    _layer_entries = _children(
+                        padstack_child, "layer")
+                    if not _layer_entries:
+                        padstack_unknown_count += 1
+                    for _sub in padstack_child[1:]:
+                        if not isinstance(_sub, list) \
+                                or not _sub or str(
+                                    _sub[0]) != "layer":
+                            padstack_unknown_count += 1
+                    _seen_layer_names = set()
+                    for layer_entry in _layer_entries:
+                        _entry_name = None
+                        if len(layer_entry) < 2 or \
+                                not isinstance(
+                                    layer_entry[1], str) \
+                                or not layer_entry[1].strip():
+                            padstack_unknown_count += 1
+                        else:
+                            _entry_name = layer_entry[1]
+                            if _entry_name in \
+                                    _seen_layer_names:
+                                padstack_unknown_count += 1
+                            _seen_layer_names.add(
+                                _entry_name)
+                        for _sub in layer_entry[2:]:
+                            if not isinstance(_sub, list):
+                                padstack_unknown_count += 1
+                            elif not _sub or str(
+                                    _sub[0]) not in (
+                                        "shape", "size"):
+                                padstack_unknown_count += 1
+                        _shape_nodes = _children(
                             layer_entry, "shape")
-                        psize_child = _first_child(
+                        if not _shape_nodes:
+                            padstack_unknown_count += 1
+                        padstack_unknown_count += max(
+                            0, len(_shape_nodes) - 1)
+                        _shape_value = None
+                        for _shape_child in _shape_nodes:
+                            _vals = _shape_child[1:]
+                            if not _vals or not isinstance(
+                                    _vals[0], str) or str(
+                                        _vals[0]).lower() \
+                                    not in (
+                                        "circle", "rect",
+                                        "oval", "trapezoid",
+                                        "roundrect",
+                                        "custom"):
+                                padstack_unknown_count += 1
+                            elif _shape_value is None:
+                                _shape_value = str(
+                                    _vals[0]).lower()
+                            padstack_unknown_count += max(
+                                0, len(_vals) - 1)
+                        _size_nodes = _children(
                             layer_entry, "size")
-                        if shape_child is None \
-                                or len(shape_child) < 2 \
-                                or psize_child is None \
-                                or len(psize_child) < 3:
-                            continue
-                        pw = _size_mm(psize_child[1])
-                        ph = _size_mm(psize_child[2])
-                        if pw is None or ph is None \
-                                or pw <= 0 or ph <= 0:
+                        if not _size_nodes:
+                            padstack_unknown_count += 1
+                        padstack_unknown_count += max(
+                            0, len(_size_nodes) - 1)
+                        _size_value = None
+                        for _psize_child in _size_nodes:
+                            _vals = _psize_child[1:]
+                            _parsed = []
+                            for _slot in range(2):
+                                _num = _size_mm(
+                                    _vals[_slot]) \
+                                    if _slot < len(
+                                        _vals) else None
+                                if _num is None \
+                                        or _num <= 0:
+                                    padstack_unknown_count \
+                                        += 1
+                                    _parsed.append(None)
+                                else:
+                                    _parsed.append(_num)
+                            padstack_unknown_count += max(
+                                0, len(_vals) - 2)
+                            if _size_value is None and \
+                                    all(v is not None
+                                        for v in _parsed):
+                                _size_value = tuple(_parsed)
+                        if _ps_index or _entry_name is None \
+                                or _shape_value is None \
+                                or _size_value is None:
                             continue
                         padstack_layers.append((
-                            str(layer_entry[1]),
-                            str(shape_child[1]).lower(),
-                            (pw, ph)))
+                            _entry_name, _shape_value,
+                            _size_value))
                         # 未识别列明层计数（Round TT）：
                         # "*.Cu" 通配在展开期处理；其余
                         # 层名不在焊盘铜层内者不生效、
                         # 计数披露，不静默回退。
-                        entry_name = str(layer_entry[1])
-                        if entry_name != "*.Cu":
+                        if _entry_name != "*.Cu":
                             entry_layer = name_to_layer.get(
-                                entry_name)
+                                _entry_name)
                             if entry_layer is None or \
                                     entry_layer.id not in layer_ids:
                                 padstack_unrecognized_layer_count += 1
@@ -9001,6 +9124,7 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
         net_microvia_drills=net_microvia_drills,
         padstack_unrecognized_layer_count=(
             padstack_unrecognized_layer_count),
+        padstack_unknown_count=padstack_unknown_count,
         zone_rule_conflict_count=zone_rule_conflict_count,
         malformed_zone_priority_count=(
             malformed_zone_priority_count),
@@ -10697,6 +10821,7 @@ ZONE_DISCLOSURE_KEYS = (
     "malformed_zone_priority_count",
     "zone_rule_conflict_count",
     "padstack_unrecognized_layer_count",
+    "padstack_unknown_count",
     "keepout_unknown_restriction_count",
     "zone_unknown_layer_count",
     "zone_unknown_fill_count",
