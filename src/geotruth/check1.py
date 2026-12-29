@@ -411,7 +411,11 @@ def _kicad_property_fallback(props, lib_props, name):
 # 绑定（大小写异写绑定但计数，同 property
 # 名口径），畸形逐项计
 # kicad_sch_malformed_symbol_flags，重复首
-# 合法胜；实例缺失回退 lib、再缺失取默认。
+# 合法胜（非法首值不阻断后续合法次值绑定，
+# VQ 交叉残留表述对齐）；同值重复不计、仅
+# 冲突重复计数（VQ，VP 交叉残留，同位号/
+# 型号冲突口径）；实例缺失回退 lib、再缺失
+# 取默认。
 # 披露只带非默认值（动态键，零案例不变）；
 # on_board no 时 check2 封装三项对账不报
 # （不上板无封装依据），引脚/焊盘对账照常
@@ -439,7 +443,13 @@ def _kicad_symbol_flags(node, bump):
             for _extra in flag[2:]:
                 bump("kicad_sch_malformed_symbol_flags")
             if name in flags:
-                bump("kicad_sch_malformed_symbol_flags")
+                # 同值重复不计、仅冲突计（Round
+                # VQ，VP 交叉残留）；畸形重复值已
+                # 在上方逐项计数，不叠加重复计数。
+                if value is not None \
+                        and value != flags[name]:
+                    bump(
+                        "kicad_sch_malformed_symbol_flags")
             elif value is not None:
                 flags[name] = value
     return flags
@@ -1964,8 +1974,9 @@ def _load_kicad_sch(path: str | Path,
             # 标志畸形计数同账（Round VP）：check1
             # 连通判定不因标志改变（on_board no
             # 电源/器件网名照常传播），只计数披露
-            # 与 check2/scan 同键。
-            _kicad_symbol_flags(node, bump)
+            # 与 check2/scan 同键。返回值显式丢弃
+            # （VQ，VP 交叉残留）。
+            _ = _kicad_symbol_flags(node, bump)
             reference = props.get("Reference", "").strip()
             # Value 回退 lib 默认（Round VL）：电源
             # 实例省略 Value 时 lib Value 即网名，
