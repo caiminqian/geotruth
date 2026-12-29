@@ -311,6 +311,20 @@ class Zone:
     # 切，重叠外框是正常意图。缺省 0，畸形不猜
     # 回退 0；判定降级在 check3.scan_elements。
     priority: int = 0
+    # hatch/island/smoothing 声明（Round UP）：
+    # 此前只验形态计数、不入 Zone，priority 降
+    # 级 detail 披露 connect/thermal/min_thickness
+    # 却漏 fill 侧声明——island_removal_mode 决定
+    # 孤岛铜去留、smoothing/radius 改填充轮廓，
+    # 裁决后铜形无从归因。现合法首声明入表供
+    # 逐侧披露，畸形不猜（计数口径不变），判定
+    # 仍按 filled 实际铜/hatch 显示口径不变。
+    hatch_style: str | None = None
+    hatch_pitch_mm: float | None = None
+    island_removal_mode: int | None = None
+    island_area_min_mm2: float | None = None
+    smoothing: str | None = None
+    smoothing_radius_mm: float | None = None
 
 
 @dataclass
@@ -1983,6 +1997,15 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
                         if str(item[1]) == "not_allowed":
                             restrictions.add(name)
                 keepout = frozenset(restrictions)
+            # hatch/island/smoothing 合法首声明入表
+            # （Round UP）：供 priority 降级逐侧披露，
+            # 畸形值只计数不入表。
+            zone_hatch_style = None
+            zone_hatch_pitch_mm = None
+            zone_island_removal_mode = None
+            zone_island_area_min_mm2 = None
+            zone_smoothing = None
+            zone_smoothing_radius_mm = None
             fill_child = _first_child(child, "fill")
             fill = not (fill_child is not None
                         and len(fill_child) > 1
@@ -2026,6 +2049,8 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
                             smoothing[1]) not in (
                             "none", "chamfer", "fillet")):
                     zone_unknown_fill_count += 1
+                elif smoothing is not None:
+                    zone_smoothing = str(smoothing[1])
                 # island_removal_mode 合法集 0/1/2
                 # （Round UD，UC 交叉残留）：UC 报告
                 # 合法形态只列 0/2 与实现不一致，现统
@@ -2038,12 +2063,22 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
                         or str(island_mode[1])
                         not in ("0", "1", "2")):
                     zone_unknown_fill_count += 1
+                elif island_mode is not None:
+                    zone_island_removal_mode = int(
+                        str(island_mode[1]))
                 for name in ("island_area_min", "radius"):
                     rule = _first_child(fill_child, name)
                     if rule is not None and (
                             len(rule) <= 1
                             or _size_mm(rule[1]) is None):
                         zone_unknown_fill_count += 1
+                    elif rule is not None:
+                        if name == "island_area_min":
+                            zone_island_area_min_mm2 = \
+                                _size_mm(rule[1])
+                        else:
+                            zone_smoothing_radius_mm = \
+                                _size_mm(rule[1])
             # hatch 未应用形态披露（Round UC）：zone
             # 级 (hatch style pitch) 此前整段忽略。
             hatch_children = _children(child, "hatch")
@@ -2057,9 +2092,13 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
                 if len(hatch) <= 1 or str(hatch[1]) not in (
                         "none", "edge", "full"):
                     zone_unknown_hatch_count += 1
+                else:
+                    zone_hatch_style = str(hatch[1])
                 if len(hatch) > 2 and _size_mm(
                         hatch[2]) is None:
                     zone_unknown_hatch_count += 1
+                elif len(hatch) > 2:
+                    zone_hatch_pitch_mm = _size_mm(hatch[2])
                 zone_unknown_hatch_count += max(
                     0, len(hatch) - 3)
             connect_child = _first_child(
@@ -2348,7 +2387,16 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
                 thermal_gap_mm=thermal_gap,
                 thermal_bridge_width_mm=thermal_bridge,
                 min_thickness_mm=min_thickness,
-                priority=priority))
+                priority=priority,
+                hatch_style=zone_hatch_style,
+                hatch_pitch_mm=zone_hatch_pitch_mm,
+                island_removal_mode=(
+                    zone_island_removal_mode),
+                island_area_min_mm2=(
+                    zone_island_area_min_mm2),
+                smoothing=zone_smoothing,
+                smoothing_radius_mm=(
+                    zone_smoothing_radius_mm)))
         elif child[0] == "footprint" and len(child) >= 2:
             fprint_name = str(child[1]) if isinstance(child[1], str) else ""
             at = _first_child(child, "at")
@@ -2765,7 +2813,11 @@ def check_board(
 
     def _zone_from_primitive(primitive_id):
         parts = str(primitive_id or "").split(":")
-        if len(parts) < 2 or parts[0] != "zone":
+        # 段数限定（Round UP，UO 交叉残留）：
+        # 现行两段 zone:<序号> 与旧三段形态同认，
+        # 四段以上不是本引擎生成的 id，不猜。
+        if len(parts) < 2 or len(parts) > 3 \
+                or parts[0] != "zone":
             return None
         try:
             return zone_by_index_all.get(int(parts[1]))
@@ -2950,6 +3002,28 @@ def check_board(
             if zone.min_thickness_mm is not None:
                 detail[f"min_thickness_mm_{side}"] = (
                     zone.min_thickness_mm)
+            # hatch/island/smoothing 声明逐侧披露
+            # （Round UP）：此前只计数不入 Zone，
+            # priority 裁决后孤岛去留/轮廓平滑/
+            # hatch 显示声明无从归因。None 为未
+            # 声明/畸形，不虚构键；只披露不改判。
+            if zone.hatch_style is not None:
+                detail[f"hatch_style_{side}"] = (
+                    zone.hatch_style)
+            if zone.hatch_pitch_mm is not None:
+                detail[f"hatch_pitch_mm_{side}"] = (
+                    zone.hatch_pitch_mm)
+            if zone.island_removal_mode is not None:
+                detail[f"island_removal_mode_{side}"] = (
+                    zone.island_removal_mode)
+            if zone.island_area_min_mm2 is not None:
+                detail[f"island_area_min_mm2_{side}"] = (
+                    zone.island_area_min_mm2)
+            if zone.smoothing is not None:
+                detail[f"smoothing_{side}"] = zone.smoothing
+            if zone.smoothing_radius_mm is not None:
+                detail[f"smoothing_radius_mm_{side}"] = (
+                    zone.smoothing_radius_mm)
         if finding.kind == "SPACING_VIOLATION" and \
                 "fill 按优先级裁决" not in finding.message:
             finding.message += (
