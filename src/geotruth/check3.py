@@ -2592,8 +2592,38 @@ def _load_elements(path: str | Path,
     unqualified_pads: dict[str, _PadDef] = {}
     component_footprints: dict[str, str] = {}
     pad_links: list[_PadLink] = []
+    # 层表预扫（Round TK）：铜层集合须与记录顺序无关。此前
+    # copper_ids 随流增补，LAYER 记录之前的 POUR 被入场门
+    # 静默丢弃、VIA 只覆盖已见铜层，异网重叠静默漏报
+    # SHORT（合成证明：POUR 在 LAYER 前整层丢失、VIA 在
+    # BOTTOM 定义前对底铜走线零 finding）。预扫不计数
+    # （stats=None），主循环 LAYER 分支照常逐条计数披露。
+    # 同 id 重复定义：后写显式类型胜（TOP 后改 TOP_SILK
+    # 不再是铜，此前 copper_ids 只增不减仍按铜判定）；
+    # 畸形/未设（""）不撤销既有资格（Round PN 口径不变）。
+    # layerType 大小写/首尾空白归一（"top" 此前非铜：
+    # POUR 被门丢、LINE 却经 layer 回退照常判定，口径分裂）。
     layer_types: dict[int, str] = {}
-    copper_ids: set[int] = set()
+    _scan_doc = ""
+    for _rec in iter_records(path):
+        if _rec.type == "DOCHEAD":
+            _scan_doc = _doc_type(_rec.body.get("docType"))
+            continue
+        if _rec.type != "LAYER" or _scan_doc != "PCB":
+            continue
+        _refs = _json_id(_rec.head.get("id"))
+        try:
+            _lid = int(_refs[-1]) if _refs else _layer_id(
+                _rec.body.get("layerId"), unset=0, fallback=0)
+        except (TypeError, ValueError, IndexError, OverflowError):
+            _lid = _layer_id(_rec.body.get("layerId"),
+                             unset=0, fallback=0)
+        _ltype = _layer_type(_rec.body.get("layerType")) \
+            .strip().upper()
+        if _ltype:
+            layer_types[_lid] = _ltype
+    copper_ids: set[int] = {lid for lid, lt in layer_types.items()
+                            if lt in ("TOP", "BOTTOM", "SIGNAL")}
     elements: list = []
     doc_type = ""
     doc_uuid = ""
@@ -2745,10 +2775,9 @@ def _load_elements(path: str | Path,
             except (TypeError, ValueError, IndexError):
                 layer_id = _layer_id(body.get("layerId"), stats,
                                      unset=0, fallback=0)
-            layer_type = _layer_type(body.get("layerType"), stats)
-            layer_types[layer_id] = layer_type
-            if layer_type in ("TOP", "BOTTOM", "SIGNAL"):
-                copper_ids.add(layer_id)
+            # 层表已预扫（Round TK）：此处只逐条计数披露，
+            # 不再随流增补 copper_ids。
+            _layer_type(body.get("layerType"), stats)
             continue
         if kind == "PAD_NET":
             parts = _json_id(rec.head.get("id"))
@@ -2783,6 +2812,14 @@ def _load_elements(path: str | Path,
                                 unset=None, fallback=0)
             layers = (layer_i,) if layer_i in copper_ids else ()
             width = _line_width(body.get("width"), stats)
+            if layer_i in layer_types and layer_i not in copper_ids:
+                # 已知非铜层（丝印等）带网 LINE 此前经 layer
+                # 回退参与判定、同层异网假报 SHORT，与 POLY
+                # 入场门口径分裂（Round TK 合成证明）。层表
+                # 未知层（无 LAYER 表的旧档）维持回退判定，
+                # 不整档丢铜。width 已读计数、id 不读，
+                # 与 POLY 门同口径。
+                continue
             if a == b:
                 if width > 0:
                     elements.append(Circle(
