@@ -375,6 +375,11 @@ def scan(path: str) -> dict:
                     **({"exclude_from_pos_files": True}
                        if fp.exclude_from_pos_files
                        else {}),
+                    # 安装类型动态披露（Round VR）：
+                    # attr smd/through_hole 声明才入
+                    # 放置表，未声明不虚构键。
+                    **({"mount_type": fp.mount_type}
+                       if fp.mount_type else {}),
                 }
                 for fp in board.footprints
             ],
