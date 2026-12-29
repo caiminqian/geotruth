@@ -6347,6 +6347,56 @@ def test_tk_auto_net_downgrade_and_model_casefold():
     assert "NO_REFERENCE" not in kinds, result["findings"]
 
 
+
+def test_tl_casefold_reference_conflict_disclosed():
+    # Round TL（TK 交叉残留）：参照表 KT-0603R 与 kt-0603r
+    # 并存时 fold 查找此前静默后写胜；现冲突计数披露，
+    # 变体型号不猜（NO_REFERENCE），精确命中不受影响。
+    refs = [
+        {"model": "KT-0603R", "symmetric": False,
+         "polarity_sensitive": True,
+         "polarity_roles": {"A": "anode", "K": "cathode"},
+         "pins": {"1": "A", "2": "K"}},
+        {"model": "kt-0603r", "symmetric": False,
+         "polarity_sensitive": True,
+         "polarity_roles": {"A": "anode", "K": "cathode"},
+         "pins": {"1": "K", "2": "A"}},
+    ]
+    schematic = _write_tmp([_join(h, b) for h, b in [
+        ({"type": "COMPONENT", "id": "c0"},
+         {"partId": "Kt-0603R.1", "x": 0, "y": 0}),
+        ({"type": "ATTR", "id": "a0"},
+         {"parentId": "c0", "key": "Designator", "value": "D1"}),
+        ({"type": "PIN", "id": "pin1"},
+         {"partId": "Kt-0603R.1", "x": -10, "y": 0}),
+        ({"type": "ATTR", "id": "ap1"},
+         {"parentId": "pin1", "partId": "Kt-0603R.1",
+          "key": "Pin Number", "value": "1"}),
+        ({"type": "PIN", "id": "pin2"},
+         {"partId": "Kt-0603R.1", "x": 10, "y": 0}),
+        ({"type": "ATTR", "id": "ap2"},
+         {"parentId": "pin2", "partId": "Kt-0603R.1",
+          "key": "Pin Number", "value": "2"}),
+    ]], ".esch2")
+    pcb_file = _write_tmp([_join(h, b) for h, b in [
+        ({"type": "COMPONENT", "id": "b1"}, {"x": 0, "y": 0}),
+        ({"type": "ATTR", "id": "ba1"},
+         {"parentId": "b1", "key": "Designator", "value": "D1"}),
+        ({"type": "ATTR", "id": "ba2"},
+         {"parentId": "b1", "key": "DeviceName",
+          "value": "Kt-0603R"}),
+        ({"type": "PAD", "id": "pad1"},
+         {"centerX": -10, "centerY": 0, "num": "1"}),
+        ({"type": "PAD", "id": "pad2"},
+         {"centerX": 10, "centerY": 0, "num": "2"}),
+    ]], ".epcb2")
+    result = check_pin_mapping(schematic, pcb_file, references=refs)
+    assert result["coverage"]["casefold_reference_model_conflicts"] == 1, \
+        result["coverage"]
+    kinds = [f["kind"] for f in result["findings"]]
+    assert "NO_REFERENCE" in kinds, result["findings"]
+
+
 if __name__ == "__main__":
     test_baseline_is_handoff_clean()
     test_duplicate_designator_is_reported_not_silently_skipped()
@@ -6402,4 +6452,5 @@ if __name__ == "__main__":
     test_th_reference_loading_malformed_sweep()
     test_tj_symbol_footprint_mapping_sweep()
     test_tk_auto_net_downgrade_and_model_casefold()
-    print("54 check2 tests passed")
+    test_tl_casefold_reference_conflict_disclosed()
+    print("55 check2 tests passed")
