@@ -9401,5 +9401,133 @@ def test_wd_board_edge_dimension_value_slots():
     assert board.board_edge_unknown_count == 0
 
 
+def test_we_footprint_at_arbitration():
+    # Round WE：footprint at 声明仲裁。合成证
+    # 明改前只取首节点：重复静默、畸形首节
+    # 点阻断后续合法致原点回 (0,0)、畸形角
+    # 度静默回 0、多余/缺节点零信号。现首合
+    # 法坐标胜逐项计
+    # footprint_at_unknown_count。
+    # 合法带角度零计数、scan 不虚构键。
+    text = _VW_HEAD + (
+        '(footprint "R" (layer "F.Cu") '
+        '(at 10 10 90)) '
+        '(footprint "R" (layer "F.Cu") '
+        '(at -5 2.5)))')
+    board, scan = _vw_parse(text)
+    assert [(f.at.x, f.at.y, f.angle)
+            for f in board.footprints] == [
+        (10.0, 10.0, 90.0), (-5.0, 2.5, 0.0)]
+    assert board.footprint_at_unknown_count == 0
+    assert "footprint_at_unknown_count" not in scan
+    # 重复计一首合法胜；畸形首节点不阻断后
+    # 续合法；畸形角度计一坐标照绑角度回
+    # 0；多余 token 逐个计；缺节点/缺分量
+    # 计一；空节点双分量计二；超界坐标+角
+    # 度计二不绑定。
+    text = _VW_HEAD + (
+        '(footprint "R" (layer "F.Cu") '
+        '(at 10 10 90) (at 20 20 45)) '
+        '(footprint "R" (layer "F.Cu") '
+        '(at bogus 10) (at 20 20)) '
+        '(footprint "R" (layer "F.Cu") '
+        '(at 10 10 bogus)) '
+        '(footprint "R" (layer "F.Cu") '
+        '(at 10 10 90 extra (bogus 1))) '
+        '(footprint "R" (layer "F.Cu")) '
+        '(footprint "R" (layer "F.Cu") (at 10)) '
+        '(footprint "R" (layer "F.Cu") (at)) '
+        '(footprint "R" (layer "F.Cu") '
+        '(at 1e999 10 inf)))')
+    board, scan = _vw_parse(text)
+    assert [(f.at.x, f.at.y, f.angle)
+            for f in board.footprints] == [
+        (10.0, 10.0, 90.0), (20.0, 20.0, 0.0),
+        (10.0, 10.0, 0.0), (10.0, 10.0, 90.0),
+        (0.0, 0.0, 0.0), (0.0, 0.0, 0.0),
+        (0.0, 0.0, 0.0), (0.0, 0.0, 0.0)]
+    # 重复一 + 畸形首一 + 畸形角度一 + 多余
+    # 二 + 缺节点一 + 缺分量一 + 空二 +
+    # 超界二。
+    assert board.footprint_at_unknown_count == 11
+    assert scan["footprint_at_unknown_count"] == 11
+
+
+def test_we_board_edge_dimension_uuid_nested_at():
+    # Round WE：板框 dimension uuid 与嵌套
+    # gr_text at 值槽畸形披露。合成证明改前
+    # 只核子节点名：(uuid)/(uuid 12345) 与嵌
+    # 套 (at bogus 2) 整段静默，重复节点内
+    # 部亦跳过。现逐项计
+    # board_edge_unknown_count，条数不变、非
+    # Edge.Cuts 不计数、at 缺失不虚构必备。
+    def dim(inner, layer="Edge.Cuts"):
+        return _VW_HEAD + (
+            f'(dimension {inner} '
+            f'(layer "{layer}")))')
+
+    # 合法 uuid+嵌套 at 带角度零计数。
+    text = dim(
+        '(type aligned) (uuid "abc-123") '
+        '(gr_text "1" (at 1 2 90) '
+        '(layer "Edge.Cuts"))')
+    board, scan = _vw_parse(text)
+    assert board.board_edge_dimension_count == 1
+    assert board.board_edge_unknown_count == 0
+    assert "board_edge_unknown_count" not in scan
+    # uuid 空一 + 重复一 + 数值一 + 多余一；
+    # 纯数值 uuid 单独计一。
+    text = dim('(type aligned) (uuid) '
+               '(uuid 42 extra)')
+    board, scan = _vw_parse(text)
+    assert board.board_edge_unknown_count == 4
+    assert scan["board_edge_unknown_count"] == 4
+    text = dim('(type aligned) (uuid 12345)')
+    board, _scan = _vw_parse(text)
+    assert board.board_edge_unknown_count == 1
+    # 嵌套 at 畸形坐标/多余 token 各计一；
+    # 重复 at 计一且内部双畸形照核；重复嵌
+    # 套 gr_text 计一且内部畸形照核；at 缺失
+    # 不计数。
+    text = dim(
+        '(type aligned) (gr_text "1" '
+        '(at bogus 2) (layer "Edge.Cuts"))')
+    board, _scan = _vw_parse(text)
+    assert board.board_edge_unknown_count == 1
+    text = dim(
+        '(type aligned) (gr_text "1" '
+        '(at 1 2 90 extra) (layer "Edge.Cuts"))')
+    board, _scan = _vw_parse(text)
+    assert board.board_edge_unknown_count == 1
+    text = dim(
+        '(type aligned) (gr_text "1" (at 1 2) '
+        '(at bogus bogus) (layer "Edge.Cuts"))')
+    board, _scan = _vw_parse(text)
+    assert board.board_edge_unknown_count == 3
+    text = dim(
+        '(type aligned) '
+        '(gr_text "1" (at bogus 2) '
+        '(layer "Edge.Cuts")) '
+        '(gr_text "2" (at bogus 2) '
+        '(layer "Edge.Cuts"))')
+    board, _scan = _vw_parse(text)
+    assert board.board_edge_unknown_count == 3
+    text = dim(
+        '(type aligned) (gr_text "1" '
+        '(layer "Edge.Cuts"))')
+    board, _scan = _vw_parse(text)
+    assert board.board_edge_unknown_count == 0
+    # 非 Edge.Cuts dimension uuid/at 畸形不
+    # 计数。
+    text = dim(
+        '(type aligned) (uuid 42) '
+        '(gr_text "1" (at bogus 2) '
+        '(layer "Edge.Cuts"))',
+        layer="F.SilkS")
+    board, _scan = _vw_parse(text)
+    assert board.board_edge_dimension_count == 0
+    assert board.board_edge_unknown_count == 0
+
+
 if __name__ == "__main__":
     _run_all()
