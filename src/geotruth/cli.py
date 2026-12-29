@@ -105,18 +105,186 @@ def _add_malformed_transform_keys(result: dict,
                 "malformed_degenerate_polygon_inputs",
                 "intersecting_polygon_ring_inputs",
                 "kicad_sch_bus_segments",
+                "kicad_sch_bus_labels",
+                "kicad_sch_bus_entries",
+                "kicad_sch_malformed_bus_entries",
+                "kicad_sch_bus_entry_label_conflicts",
+                "kicad_sch_junctions",
+                "kicad_sch_malformed_junctions",
+                "kicad_sch_malformed_sheet_pins",
                 "kicad_sch_sheet_instances",
                 "kicad_sch_malformed_wire_points",
                 "kicad_sch_duplicate_properties",
+                "kicad_sch_malformed_properties",
                 "kicad_sch_power_without_net_name",
-                "kicad_sch_malformed_mirror_inputs"):
+                "kicad_sch_malformed_mirror_inputs",
+                "kicad_sch_malformed_symbol_angles",
+                "kicad_sch_malformed_unit_inputs",
+                "kicad_sch_duplicate_lib_symbols",
+                "kicad_sch_malformed_lib_pins",
+                "kicad_sch_symbol_without_selected_pins",
+                "kicad_sch_malformed_symbol_positions",
+                "kicad_sch_malformed_symbol_declarations",
+                "kicad_sch_empty_lib_symbols"):
         if stats.get(key):
             result[key] = stats[key]
     return result
 
 
+def _scan_kicad_sch(p: Path) -> dict:
+    # KiCad 原理图路由（Round UX）：scan 此前对
+    # .kicad_sch 落入 .esch2 记录解析，inventory
+    # 空、placements 空（只带 malformed_record_
+    # lines），与 UT 的 .kicad_pcb 同类静默零元
+    # 素——check1/check2 已直解（UV/UW），唯
+    # scan 命令面未收尾。现直解 root 子节点：
+    # inventory 为符号/标号/wire/bus/sheet/
+    # no_connect/junction 计数，placements 为
+    # symbol 实例（位号/Value/Footprint 属性、
+    # lib_id、坐标 mm 明示 units、角度/mirror/
+    # unit），bus/sheet/畸形 wire 点/重复属性/
+    # 电源无网名/mirror 畸形计数复用 check1
+    # _load_kicad_sch 同口径动态披露，零计数不
+    # 虚构键。根节点非 kicad_sch 抛 ValueError，
+    # cli 同畸形 .kicad_pcb 口径 rc=1。at 畸形
+    # 的 symbol 保留放置行、坐标 None 并计数
+    # kicad_sch_malformed_symbol_positions，不
+    # 猜坐标不静默消失。
+    from .check1 import _kicad_property_fallback, \
+        _kicad_symbol_properties, _load_kicad_sch
+    from .kicad import _children, _first_child, \
+        _parse_s_expressions, _tokenize_s_expression
+    text = p.read_text(encoding="utf-8")
+    roots = _parse_s_expressions(_tokenize_s_expression(text))
+    if not roots or not isinstance(roots[0], list) \
+            or not roots[0] or roots[0][0] != "kicad_sch":
+        raise ValueError(f"not a KiCad schematic: {p}")
+    root = roots[0]
+    stats: dict[str, int] = {}
+    _load_kicad_sch(p, stats)
+
+    def num(value: object) -> float | None:
+        try:
+            result = float(value)  # type: ignore[arg-type]
+        except (TypeError, ValueError):
+            return None
+        return result if math.isfinite(result) else None
+
+    # lib 模板默认（Round VL）：计数已由
+    # _load_kicad_sch 同账，此处 lambda 不重复
+    # 计，只取首声明 lib 的 property 供回退。
+    lib_properties = {}
+    for lib in _children(root, "lib_symbols"):
+        for symbol in _children(lib, "symbol"):
+            if len(symbol) >= 2 and isinstance(
+                    symbol[1], str) \
+                    and symbol[1] not in lib_properties:
+                lib_properties[symbol[1]] = \
+                    _kicad_symbol_properties(
+                        symbol, lambda _key: None)
+    placements = []
+    for node in _children(root, "symbol"):
+        lib_node = _first_child(node, "lib_id")
+        lib_id = lib_node[1] if lib_node is not None \
+            and len(lib_node) >= 2 \
+            and isinstance(lib_node[1], str) else ""
+        # property 仲裁同 check1 共享口径
+        # （Round VJ）：计数已由 _load_kicad_sch
+        # 同账，放置表取值不重复计。
+        props = _kicad_symbol_properties(
+            node, lambda _key: None)
+        reference = props.get("Reference", "").strip() or None
+        at = _first_child(node, "at")
+        x = num(at[1]) if at is not None and len(at) > 1 else None
+        y = num(at[2]) if at is not None and len(at) > 2 else None
+        angle = num(at[3]) if at is not None and len(at) > 3 else 0.0
+        if at is not None and len(at) > 3 and (
+                angle is None
+                or isinstance(at[3], bool)):
+            # scan 角度畸形回退 0（Round UY）；
+            # 计数由 _load_kicad_sch 共享放置口
+            # 径统一计（Round VI），scan 不重复
+            # 计（此前 check1/check2 不计、scan
+            # 独计，三路分裂）。坐标畸形同理。
+            angle = None
+        mirror_node = _first_child(node, "mirror")
+        mirror = None
+        if mirror_node is not None:
+            tokens = [str(t) for t in mirror_node[1:]
+                      if str(t) in ("x", "y")]
+            mirror = " ".join(tokens) if tokens else None
+        unit = 1
+        unit_node = _first_child(node, "unit")
+        if unit_node is not None and len(unit_node) >= 2:
+            # unit 畸形计数（Round UY，UX 交叉残
+            # 留）：_load_kicad_sch 已同键计数，
+            # scan 不重复计；回退 1 口径不变。
+            try:
+                unit = int(unit_node[1]) \
+                    if not isinstance(
+                        unit_node[1], bool) else 1
+            except (TypeError, ValueError):
+                unit = 1
+            if unit < 1:
+                # 非法 unit（Round VH）：选脚按 1，
+                # 放置表同口径不显示 0/负值。
+                unit = 1
+        lib_props = lib_properties.get(lib_id)
+        placement = {
+            "part_id": reference or lib_id,
+            "footprint": _kicad_property_fallback(
+                props, lib_props, "Footprint") or None,
+            "reference": reference,
+            "value": _kicad_property_fallback(
+                props, lib_props, "Value") or None,
+            "lib_id": lib_id,
+            "x": x,
+            "y": y,
+            "rotation": angle if angle is not None else 0.0,
+            "mirror": mirror,
+            "unit": unit,
+        }
+        # Datasheet 动态披露（Round VK）：此前
+        # property 解析入表却无任何出口，重复/
+        # 畸形仲裁结果不可见。非空才入放置表。
+        datasheet = _kicad_property_fallback(
+            props, lib_props, "Datasheet")
+        if datasheet:
+            placement["datasheet"] = datasheet
+        # Description 动态披露（Round VL）：同
+        # Datasheet 口径，实例/lib 回退后非空
+        # 才入放置表。
+        description = _kicad_property_fallback(
+            props, lib_props, "Description")
+        if description:
+            placement["description"] = description
+        placements.append(placement)
+    lib_count = sum(
+        len(_children(lib, "symbol"))
+        for lib in _children(root, "lib_symbols"))
+    result = {
+        "file": str(p),
+        "units": "mm",
+        "inventory": {
+            "lib_symbols": lib_count,
+            "symbols": len(placements),
+            "labels": sum(len(_children(root, kind)) for kind in (
+                "label", "global_label", "hierarchical_label")),
+            "wires": len(_children(root, "wire")),
+            "buses": len(_children(root, "bus")),
+            "sheets": len(_children(root, "sheet")),
+            "no_connects": len(_children(root, "no_connect")),
+            "junctions": len(_children(root, "junction")),
+        },
+        "placements": placements,
+    }
+    return _add_malformed_transform_keys(result, stats)
+
+
 def scan(path: str) -> dict:
     p = Path(path)
+    if p.suffix.lower() == ".kicad_sch":
+        return _scan_kicad_sch(p)
     if p.suffix.lower() == ".kicad_pcb":
         # KiCad 路由（Round UT）：scan 此前落入记录
         # 解析，inventory 空、placements 空（只带
@@ -476,7 +644,7 @@ def _main(argv: list[str] | None = None) -> int:
     argv = sys.argv[1:] if argv is None else argv
     if argv and argv[0] == "scan":
         if len(argv) != 2:
-            print("usage: geotruth scan <file.esch2|file.epcb2>", file=sys.stderr)
+            print("usage: geotruth scan <file.esch2|file.epcb2|file.kicad_sch|file.kicad_pcb>", file=sys.stderr)
             return 2
         print(json.dumps(scan(argv[1]), ensure_ascii=False, indent=2))
         return 0
@@ -537,7 +705,7 @@ def _main(argv: list[str] | None = None) -> int:
             return 1
         print(json.dumps(summary, ensure_ascii=False, indent=2))
         return 0
-    print("usage: geotruth scan <file.esch2|file.epcb2>\n"
+    print("usage: geotruth scan <file.esch2|file.epcb2|file.kicad_sch|file.kicad_pcb>\n"
           "       geotruth check1 <file.esch2|file.kicad_sch>\n"
           "       geotruth check2 <file.esch2|file.kicad_sch> "
           "<file.epcb2|file.kicad_pcb>\n"
