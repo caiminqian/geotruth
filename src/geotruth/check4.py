@@ -850,7 +850,11 @@ def _split_designators(value: object) -> list[str]:
 def _parse_length_mm(value: object) -> float | None:
     if value is None:
         return None
-    text = str(value).strip().strip('"')
+    text = str(value).strip()
+    # 只剥成对包裹引号（Round TH，TG 交叉残留）：此前 strip('"')
+    # 把英寸记号 1" 的尾引号剥掉，1 英寸静默变 1.0mm（错 25.4 倍）。
+    if len(text) >= 2 and text.startswith('"') and text.endswith('"'):
+        text = text[1:-1].strip()
     if not text:
         return None
     # 指数段须整段捕获（Round RO）：此前 "1e999" 只匹配尾数
@@ -864,9 +868,15 @@ def _parse_length_mm(value: object) -> float | None:
     # 逗号小数（"1,5"）保留，千分位形态拒绝降级 None。
     match = re.fullmatch(
         r"([-+]?(?:\d+(?:[.,]\d*)?|[.,]\d+)(?:[eE][+-]?\d*)?)"
-        r"\s*(mm|mil|inch|in|\")?",
+        r"\s*(mm|mil|inch|in|\"|″)?",
         text, re.IGNORECASE)
     if not match:
+        return None
+    if re.fullmatch(r"[-+]?\d{1,3}(,\d{3})+", match.group(1)):
+        # 千分位/逗号小数二义形态（"1,000"、"12,345"，Round TH）：
+        # 此前按逗号小数读成 1.0，与 TG 报告"千分位拒绝"表述矛盾。
+        # 口径定为拒绝降级 None（上游计 malformed 披露），不猜；
+        # "1,5"/"1000,5" 等无二义逗号小数保留。
         return None
     try:
         number = float(match.group(1).replace(",", "."))
@@ -876,7 +886,7 @@ def _parse_length_mm(value: object) -> float | None:
         return None
     unit = (match.group(2) or "").lower()
     factor = 0.0254 if unit == "mil" else 25.4 if unit in (
-        "inch", "in", '"') else 1.0
+        "inch", "in", '"', "″") else 1.0
     result = number * factor
     if abs(result) > _COORDINATE_BOUND:
         # 超大有限长度（1e308mm，Round RR）同阈值钳制降级。
@@ -891,15 +901,54 @@ def _delimited_table(path: str | Path) -> dict[str, object]:
         raise ValueError(f"空表格：{path}")
     # 分隔符按表头行出现次数选（Round TG）：分号分隔（欧式
     # CSV）此前整行成单列、Designator 不命中静默当无 BOM。
-    delimiter = max(("\t", ",", ";"), key=lambda d: lines[0].count(d))
-    if lines[0].count(delimiter) == 0:
-        delimiter = ","
-    try:
-        parsed = list(csv.reader(io.StringIO(text), delimiter=delimiter))
-    except csv.Error as exc:
+    # 引号感知+表头校验回退（Round TH，TG 交叉残留）：引号内
+    # 分隔符不计数；候选按计数降序逐个试解析，首个表头含
+    # Designator 规范键者胜（Comment 列名含分号此前劫持分隔符，
+    # Designator 整列丢失）；无一命中时回退计数最高者旧口径。
+    def _outside_quotes(line: str, delim: str) -> int:
+        count = 0
+        in_quotes = False
+        index = 0
+        while index < len(line):
+            char = line[index]
+            if char == '"':
+                if in_quotes and index + 1 < len(line) and line[index + 1] == '"':
+                    index += 1
+                else:
+                    in_quotes = not in_quotes
+            elif char == delim and not in_quotes:
+                count += 1
+            index += 1
+        return count
+
+    ranked = sorted(
+        ("\t", ",", ";"),
+        key=lambda d: -_outside_quotes(lines[0], d))
+    if _outside_quotes(lines[0], ranked[0]) == 0:
+        ranked = [","]
+    parsed: list[list[str]] | None = None
+    delimiter = ranked[0]
+    first_error: csv.Error | None = None
+    for candidate in ranked:
+        try:
+            rows = list(csv.reader(io.StringIO(text), delimiter=candidate))
+        except csv.Error as exc:
+            if first_error is None:
+                first_error = exc
+            continue
+        if parsed is None:
+            parsed = rows
+            delimiter = candidate
+        header_keys = {
+            _header_key(cell) for cell in (rows[0] if rows else [])}
+        if "designator" in header_keys:
+            parsed = rows
+            delimiter = candidate
+            break
+    if parsed is None:
         # 超大字段等 csv.Error 转 ValueError（Round TG）：
         # _find_csv 已跳过此类文件，parse_* 直调不再裸崩。
-        raise ValueError(f"表格解析失败：{path}: {exc}") from exc
+        raise ValueError(f"表格解析失败：{path}: {first_error}")
     if not parsed:
         raise ValueError(f"空表格：{path}")
     header = [str(cell).strip() for cell in parsed[0]]
@@ -1014,10 +1063,18 @@ def parse_pick_and_place(path: str | Path) -> dict[str, object]:
     positions: dict[str, Point] = {}
     duplicate_rows = 0
     malformed_position_rows = 0
+    seen_designators: set[str] = set()
     for row in table["rows"]:  # type: ignore[union-attr]
         designators = _split_designators(_row_get(row, "Designator"))
         if not designators:
             continue
+        # 重复计数与 BOM 同口径（Round TH，TG 交叉残留）：全部行
+        # 位号出现次数减去重数，坐标畸形行也计；此前只计坐标
+        # 合法行内的重复，畸形行首现的位号重复被低估。
+        for name in designators:
+            if name in seen_designators:
+                duplicate_rows += 1
+            seen_designators.add(name)
         x = _parse_length_mm(_row_get(row, "Mid X"))
         y = _parse_length_mm(_row_get(row, "Mid Y"))
         if x is None or y is None:
@@ -1026,9 +1083,7 @@ def parse_pick_and_place(path: str | Path) -> dict[str, object]:
             malformed_position_rows += 1
             continue
         for name in designators:
-            if name in positions:
-                # 重复位号首行坐标为准，此前静默（Round TG）。
-                duplicate_rows += 1
+            # 重复位号首个合法坐标为准，此前静默（Round TG）。
             positions.setdefault(name, (x, y))
     info: dict[str, object] = {
         "path": str(path),
@@ -4143,18 +4198,35 @@ def parse_gerber(text: str, path: str) -> GerberLayer:
 # ---------------------------------------------------------------------------
 
 
+_SENSITIVE_LAYER_TAGS = (
+    "silk", "mask", "paste", "outline", "cutout", "fpc", "stiffener", "document"
+)
+
+
+def _member_base(name: str) -> str:
+    """成员/文件名的 basename（小写）；目录段不参与层名判定（Round TH）。"""
+    return name.replace("\\", "/").rsplit("/", 1)[-1].casefold()
+
+
 def _top_gerber_rank(name: str) -> int | None:
-    low = name.lower()
-    if low.endswith((".drl", ".json", ".txt", ".7z")):
+    # Round TH：判定只看 basename（目录名 top_layer/silkscreen 此前
+    # 劫持/误杀）；.gtl 扩展名是无歧义顶层铜皮信号，优先于
+    # maskless/silk_top 类敏感子串；.gbl/.g<数字> 是底/内层扩展名，
+    # 与文件名里的 top 字样冲突时以扩展名为准，不冒充顶层。
+    base = _member_base(name)
+    if base.endswith((".drl", ".json", ".txt", ".7z")):
         return None
-    sensitive = ("silk", "mask", "paste", "outline", "cutout", "fpc", "stiffener", "document")
-    if any(tag in low for tag in sensitive):
-        return None
-    if low.endswith(".gtl"):
+    if base.endswith(".gtl"):
         return 0
-    if "top" in low and "layer" in low:
+    if base.endswith(".gbl") or re.search(r"\.g\d+$", base):
+        return None
+    if any(tag in base for tag in _SENSITIVE_LAYER_TAGS):
+        return None
+    if "bottom" in base or "inner" in base:
+        return None
+    if "top" in base and "layer" in base:
         return 1
-    if low.endswith(".gbr"):
+    if base.endswith(".gbr"):
         return 2
     return None
 
@@ -5454,16 +5526,27 @@ def _dedupe_drill_points(points: Iterable[DrillPoint]) -> list[DrillPoint]:
 def _pick_zip(directory: Path) -> Path | None:
     if directory.is_file() and directory.suffix.lower() == ".zip":
         return directory
-    zips = sorted(p for p in directory.rglob("*.zip") if p.is_file())
-    for path in zips:
+    readable: list[Path] = []
+    for path in sorted(p for p in directory.rglob("*.zip") if p.is_file()):
         try:
             with zipfile.ZipFile(path) as archive:
                 names = archive.namelist()
         except (OSError, zipfile.BadZipFile):
+            # 损坏 zip 跳过（Round TH）：此前全损坏时回退 zips[0]，
+            # 下游无守卫打开裸崩 BadZipFile，连散装 Gerber 一并陪葬。
             continue
         if any(_top_gerber_rank(name) is not None for name in names):
             return path
-    return zips[0] if zips else None
+        readable.append(path)
+    if not readable:
+        return None
+    # 无 Gerber 的 zip（说明包/空包）不压过散装 Gerber（Round TH）：
+    # 此前 readme.zip 在场即整包只读 zip，散装顶层静默丢失。
+    if any(
+            p.is_file() and _top_gerber_rank(p.name) is not None
+            for p in directory.rglob("*")):
+        return None
+    return readable[0]
 
 
 def _normalize_layer_name(value: str) -> str:
@@ -5471,27 +5554,29 @@ def _normalize_layer_name(value: str) -> str:
 
 
 def _is_copper_layer_file(name: str, layer_name: str) -> bool:
-    low = name.casefold()
-    if low.endswith((".drl", ".json", ".txt", ".7z")):
+    # Round TH：只看 basename；.gtl/.gbl 扩展名无歧义铜皮，敏感
+    # 子串（maskless 等）不再误杀；.g<数字> 是内层铜皮扩展名，
+    # 无 Layer 头时此前整层静默丢弃，现按铜皮入账（层映射不到
+    # 源工程时走既有 unmapped 披露），Layer 头明确非铜皮才排除。
+    base = _member_base(name)
+    if base.endswith((".drl", ".json", ".txt", ".7z")):
         return False
-    sensitive = ("silk", "mask", "paste", "outline", "cutout", "fpc", "stiffener", "document")
-    if any(tag in low for tag in sensitive):
-        return False
-    base = low.rsplit("/", 1)[-1]
-    if base.endswith((".gtl", ".gbl", ".gbr")) or re.search(r"\.g\d+$", base):
-        if base.endswith((".gtl", ".gbl")):
-            return True
-        norm = _normalize_layer_name(layer_name)
-        if (
-            norm in ("toplayer", "bottomlayer", "top", "bottom")
-            or norm.startswith("inner")
-            or "copper" in norm
-        ):
-            return True
-        if base.endswith(".gbr") and ("top" in low or "bottom" in low) and "layer" in low:
-            return True
-        return False
+    if base.endswith((".gtl", ".gbl")):
+        return True
     norm = _normalize_layer_name(layer_name)
+    copper_norm = (
+        norm in ("toplayer", "bottomlayer", "top", "bottom")
+        or norm.startswith("inner")
+        or "copper" in norm
+    )
+    if re.search(r"\.g\d+$", base):
+        return copper_norm or not norm
+    if any(tag in base for tag in _SENSITIVE_LAYER_TAGS):
+        return False
+    if base.endswith(".gbr"):
+        if copper_norm:
+            return True
+        return ("top" in base or "bottom" in base) and "layer" in base
     return norm in ("toplayer", "bottomlayer") or "copper" in norm or bool(
         re.match(r"^inner\d+$", norm)
     )
@@ -5499,44 +5584,110 @@ def _is_copper_layer_file(name: str, layer_name: str) -> bool:
 
 def _is_gerber_candidate(name: str) -> bool:
     """粗筛可能是 Gerber 的成员/文件名，避免把二进制、说明文件送去解析。"""
-    low = name.casefold()
-    if low.endswith((".drl", ".json", ".txt", ".7z")):
+    base = _member_base(name)
+    if base.endswith((".drl", ".json", ".txt", ".7z")):
         return False
-    sensitive = ("silk", "mask", "paste", "outline", "cutout", "fpc", "stiffener", "document")
-    if any(tag in low for tag in sensitive):
-        return False
-    base = low.rsplit("/", 1)[-1]
-    if base.endswith((".gtl", ".gbl", ".gbr")) or re.search(r"\.g\d+$", base):
+    if base.endswith((".gtl", ".gbl")) or re.search(r"\.g\d+$", base):
         return True
-    return "copper" in low or (
-        ("top" in low or "bottom" in low or "inner" in low) and "layer" in low
+    if any(tag in base for tag in _SENSITIVE_LAYER_TAGS):
+        return False
+    if base.endswith(".gbr"):
+        return True
+    return "copper" in base or (
+        ("top" in base or "bottom" in base or "inner" in base) and "layer" in base
     )
 
 
+# 单成员解压上限（Round TH）：zip 炸弹成员此前整段读入内存无界；
+# 超限成员跳过并计数披露，不静默截断解析。
+_MAX_PACKAGE_MEMBER_BYTES = 256 * 1024 * 1024
+
+_DRILL_EXTENSIONS = (".drl", ".nc", ".xln", ".exc")
+
+
+def _is_drill_name(name: str) -> bool:
+    return _member_base(name).endswith(_DRILL_EXTENSIONS)
+
+
+def _looks_like_excellon(text: str) -> bool:
+    """``.txt`` 钻孔（Altium 导出）内容嗅探：M48 头或 FILE_FORMAT 注释。"""
+    for line in text.splitlines()[:20]:
+        stripped = line.strip().upper()
+        if stripped.startswith("M48") or "FILE_FORMAT" in stripped:
+            return True
+        if stripped and not stripped.startswith(";"):
+            return False
+    return False
+
+
 def _read_gerber_package(production_dir: Path) -> dict:
-    """返回顶层 Gerber、全部铜皮层 Gerber、钻孔点、文件清单与来源描述。"""
+    """返回顶层 Gerber、全部铜皮层 Gerber、钻孔点、文件清单与来源描述。
+
+    包面畸形只计数披露（``package_notes`` 动态键，非零才进
+    coverage，Round TH）：重复成员、嵌套 zip、超大成员、不可读
+    成员（CRC 损坏/加密/不支持压缩）、解析失败候选、非铜皮候选。
+    """
     drill_points: list[DrillPoint] = []
     drill_files: list[str] = []
     copper_layers: list[dict] = []
+    notes: dict[str, int] = {}
+
+    def bump(key: str) -> None:
+        notes[key] = notes.get(key, 0) + 1
+
     archive = _pick_zip(production_dir)
     if archive is not None:
         with zipfile.ZipFile(archive) as loaded:
-            names = [name for name in loaded.namelist() if not name.endswith("/")]
+            infos: dict[str, zipfile.ZipInfo] = {}
+            names: list[str] = []
+            for info in loaded.infolist():
+                if info.filename.endswith("/"):
+                    continue
+                if info.filename in infos:
+                    # 重复成员：read() 取末条，此前同名解析两遍、
+                    # 铜皮层/钻孔清单双记。现只入账一次并计数。
+                    bump("duplicate_zip_member_count")
+                else:
+                    names.append(info.filename)
+                infos[info.filename] = info
+            for name in names:
+                if _member_base(name).endswith(".zip"):
+                    bump("nested_zip_member_count")
+
+            def member_text(name: str) -> str | None:
+                if infos[name].file_size > _MAX_PACKAGE_MEMBER_BYTES:
+                    bump("oversized_package_member_count")
+                    return None
+                try:
+                    return _zip_member_text(loaded, name)
+                except (OSError, EOFError, RuntimeError, NotImplementedError,
+                        zipfile.BadZipFile):
+                    bump("unreadable_package_member_count")
+                    return None
+
             candidates = [name for name in names if _is_gerber_candidate(name)]
-            top_name = _pick_top_name(candidates)
+            texts = {name: member_text(name) for name in candidates}
+            top_name = _pick_top_name(
+                [name for name in candidates if texts[name] is not None])
             top = None
             if top_name is not None:
-                top = parse_gerber(
-                    _zip_member_text(loaded, top_name), f"{archive.name}::{top_name}"
-                )
-            for name in candidates:
                 try:
-                    layer = parse_gerber(
-                        _zip_member_text(loaded, name), f"{archive.name}::{name}"
-                    )
+                    top = parse_gerber(
+                        texts[top_name] or "", f"{archive.name}::{top_name}")
                 except Exception:
+                    bump("unparseable_gerber_candidate_count")
+                    top_name = None
+            for name in candidates:
+                text = texts[name]
+                if text is None:
+                    continue
+                try:
+                    layer = parse_gerber(text, f"{archive.name}::{name}")
+                except Exception:
+                    bump("unparseable_gerber_candidate_count")
                     continue
                 if not _is_copper_layer_file(name, layer.layer_name):
+                    bump("non_copper_gerber_candidate_count")
                     continue
                 copper_layers.append(
                     {
@@ -5547,11 +5698,17 @@ def _read_gerber_package(production_dir: Path) -> dict:
                     }
                 )
             for name in names:
-                if name.casefold().endswith(".drl"):
+                if _is_drill_name(name):
+                    text = member_text(name)
+                    if text is None:
+                        continue
                     drill_files.append(name)
-                    drill_points.extend(
-                        _parse_drill_text(_zip_member_text(loaded, name), name)
-                    )
+                    drill_points.extend(_parse_drill_text(text, name))
+                elif _member_base(name).endswith(".txt"):
+                    text = member_text(name)
+                    if text is not None and _looks_like_excellon(text):
+                        drill_files.append(name)
+                        drill_points.extend(_parse_drill_text(text, name))
             gerber_files = [name for name in names if _top_gerber_rank(name) is not None]
             return {
                 "top": top,
@@ -5562,6 +5719,7 @@ def _read_gerber_package(production_dir: Path) -> dict:
                 "gerber_source": str(archive),
                 "archive": str(archive),
                 "top_source": f"{archive.name}::{top_name}" if top_name else "",
+                "package_notes": notes,
             }
 
     candidates = sorted(
@@ -5570,18 +5728,38 @@ def _read_gerber_package(production_dir: Path) -> dict:
     )
     top = None
     top_source = ""
-    if candidates:
-        top_path = min(candidates, key=lambda p: (_top_gerber_rank(p.name) or 99))
-        top = parse_gerber(top_path.read_text(encoding="latin-1", errors="replace"), str(top_path))
+    for top_path in sorted(
+            candidates, key=lambda p: (_top_gerber_rank(p.name) or 99, str(p))):
+        try:
+            if top_path.stat().st_size > _MAX_PACKAGE_MEMBER_BYTES:
+                bump("oversized_package_member_count")
+                continue
+            top = parse_gerber(
+                top_path.read_text(encoding="latin-1", errors="replace"),
+                str(top_path))
+        except OSError:
+            bump("unreadable_package_member_count")
+            continue
+        except Exception:
+            bump("unparseable_gerber_candidate_count")
+            continue
         top_source = str(top_path)
+        break
     for path in sorted(
         p for p in production_dir.rglob("*")
         if p.is_file() and _is_gerber_candidate(p.name)
     ):
         try:
+            if path.stat().st_size > _MAX_PACKAGE_MEMBER_BYTES:
+                bump("oversized_package_member_count")
+                continue
             text = path.read_text(encoding="latin-1", errors="replace")
             layer = parse_gerber(text, str(path))
+        except OSError:
+            bump("unreadable_package_member_count")
+            continue
         except Exception:
+            bump("unparseable_gerber_candidate_count")
             continue
         if _is_copper_layer_file(path.name, layer.layer_name):
             copper_layers.append(
@@ -5592,13 +5770,23 @@ def _read_gerber_package(production_dir: Path) -> dict:
                     "layer_name": layer.layer_name,
                 }
             )
+        else:
+            bump("non_copper_gerber_candidate_count")
     for path in sorted(
-        p for p in production_dir.rglob("*") if p.is_file() and p.suffix.lower() == ".drl"
+        p for p in production_dir.rglob("*")
+        if p.is_file() and (_is_drill_name(p.name) or p.suffix.lower() == ".txt")
     ):
-        drill_files.append(path.name)
-        drill_points.extend(
-            _parse_drill_text(path.read_text(encoding="latin-1", errors="replace"), path.name)
-        )
+        try:
+            if path.stat().st_size > _MAX_PACKAGE_MEMBER_BYTES:
+                bump("oversized_package_member_count")
+                continue
+            text = path.read_text(encoding="latin-1", errors="replace")
+        except OSError:
+            bump("unreadable_package_member_count")
+            continue
+        if _is_drill_name(path.name) or _looks_like_excellon(text):
+            drill_files.append(path.name)
+            drill_points.extend(_parse_drill_text(text, path.name))
     return {
         "top": top,
         "copper_layers": copper_layers,
@@ -5608,6 +5796,7 @@ def _read_gerber_package(production_dir: Path) -> dict:
         "gerber_source": str(production_dir),
         "archive": None,
         "top_source": top_source,
+        "package_notes": notes,
     }
 
 
@@ -7514,6 +7703,10 @@ def _coverage(package: dict, bom_info: dict | None,
         ),
         "tolerance_mm": tolerance_mm,
     }
+    # 包面畸形计数（Round TH）：非零才出现，零畸形基线逐字不变。
+    for key, value in sorted((package.get("package_notes") or {}).items()):
+        if value:
+            coverage[key] = value
     totals = _unreconciled_totals(package)
     via_unreconciled = bool(via_notes) and bool(
         via_notes.get("duplicate_via_point_count")
