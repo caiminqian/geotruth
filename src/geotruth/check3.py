@@ -2298,6 +2298,10 @@ _ARC_SAMPLE_STEP_DEG = 5.0
 # 线性放大，r=10000 mil 时每段弦高约 9.5 mil——弧帽区元素
 # 被假报 SHORT 或真接触漏报。现步长随半径自适应，弦高
 # 压到 0.02 mil（远低于 6 mil 间距带），步数封顶防爆炸。
+# 精度限定（Round TN，TM 交叉残留）：0.02 mil 保证只在
+# 所需步数不超过封顶时成立；半径大到封顶绑定后弦高随
+# 半径回升（约 r·(sweep/8192)²/8），超大弧帽区判定精度
+# 相应退化，不宣称全半径恒定弦高。
 _ARC_MAX_SAGITTA_MIL = 0.02
 _ARC_MAX_STEPS = 8192
 
@@ -3200,7 +3204,12 @@ def scan_elements(elements: Sequence,
             b = elements[j]
             if _bbox_gap(boxes[i], boxes[j]) > threshold + _TOUCH_EPS:
                 continue
-            if _net_identity(a.net) == _net_identity(b.net):
+            # 同网豁免须网名非空（Round TN，TM 交叉残留）：
+            # 两元素网名皆空/纯空白时 _net_identity 同为 ""，
+            # 此前被当同网豁免——未声明网络的接触恰是最该
+            # 报的异网短路候选，不猜同网。
+            net_identity = _net_identity(a.net)
+            if net_identity and net_identity == _net_identity(b.net):
                 continue
             if not _layers_compatible(a, b):
                 continue
