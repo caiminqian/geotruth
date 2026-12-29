@@ -626,6 +626,48 @@ def test_qz_open_circuit_endpoint_inputs_reject_malformed():
         _cleanup([workspace])
 
 
+
+def test_tl_inject_parameter_and_workspace_guards():
+    # Round TL：seed 畸形前置拒绝、workspace 与 fixture 重叠
+    # 拒绝、重复注入非空 workspace 拒绝，拒绝均无写盘副作用。
+    def expect_value_error(fn, label):
+        try:
+            fn()
+        except ValueError:
+            return
+        raise AssertionError(f"{label} 应抛 ValueError")
+
+    for bad_seed in ("x", True, 1.5, None):
+        workspace = _workspace()
+        try:
+            expect_value_error(
+                lambda: inject.inject_all(FIXTURES, workspace,
+                                          seed=bad_seed),
+                f"seed={bad_seed!r}")
+            assert not workspace.exists() or \
+                not any(workspace.iterdir()), workspace
+        finally:
+            _cleanup([workspace])
+    # workspace 与 fixture 重叠（等同/祖先/后代）一律拒绝，
+    # fixture 原件不动。
+    for workspace in (PACKAGE, PACKAGE.parent, PACKAGE / "sub",
+                      SCHEMATIC.parent, ROOT):
+        expect_value_error(
+            lambda ws=workspace: inject.inject_all(FIXTURES, ws),
+            f"workspace={workspace}")
+    # 重复注入同 workspace：拒绝且首轮 manifest 完好。
+    workspace = _workspace()
+    try:
+        _cases, manifest = inject.inject_all(FIXTURES, workspace)
+        expect_value_error(
+            lambda: inject.inject_all(FIXTURES, workspace), "repeat")
+        on_disk = json.loads(
+            (workspace / "manifest.json").read_text(encoding="utf-8"))
+        assert on_disk == manifest, on_disk
+    finally:
+        _cleanup([workspace])
+
+
 if __name__ == "__main__":
     import traceback
 
