@@ -11492,6 +11492,114 @@ def test_tw_ab_sr_nested_modal_scope_and_tv_residual():
     assert layer.step_repeat_unexpanded_region_count == 1
 
 
+
+def test_tx_ab_sr_region_crossing_and_boundary_draw():
+    # Round TX：%AB 模板内 %SR x G36/G37 跨界组合
+    # bounds 降级复核 + 跨 SR 边界 draw。region 跨
+    # 界（开在块外闭在块内/反之/横跨整块/嵌套放
+    # 弃）模板 bounds 一律降级 unknown 不猜实例几
+    # 何，完全块内照常展开（TW pin 不变），单实例
+    # 跨界基础几何即全集照常判。跨界 draw 此前随
+    # 边界重置 modal 点整段静默消失（主层无段无披
+    # 露、模板无几何降级），现基础段记录、实例不
+    # 展开计 step_repeat_unexpanded_draws，模板
+    # bounds 见未展开降级、单实例照常判。
+    from geotruth.check4 import _top_layer_summary
+    base = ("%FSLAX46Y46*%\n%MOMM*%\n"
+            "G04 Pad Start*\n")
+    square = ("X0Y0D02*\nX10000000Y0D01*\n"
+              "X10000000Y10000000D01*\n"
+              "X0Y10000000D01*\nX0Y0D01*\n")
+    sr = "%SRX2Y1I20000000J0*%\n"
+
+    def template(body):
+        layer = parse_gerber(
+            base + "%ABD10*%\n" + body
+            + "%AB*%\nD10*\nX0Y0D03*\n", "top.gtl")
+        return layer, _aperture_size_mm(layer, 10)
+
+    # region 跨界四形态降级，块内展开不变。
+    for body in (
+            "G36*\n" + square + sr + "G37*\n%SR*%\n",
+            sr + "G36*\n" + square + "%SR*%\nG37*\n",
+            "G36*\n" + square + sr + "%SR*%\nG37*\n",
+            sr + "G36*\n" + square + "G36*\n" + square
+            + "G37*\n%SR*%\n"):
+        _layer, size = template(body)
+        assert size == (None, "unknown_aperture_shape"), size
+    _layer, size = template(
+        sr + "G36*\n" + square + "G37*\n%SR*%\n")
+    assert size == ((30.0, 10.0), ""), size
+    _layer, size = template(
+        "%SRX1Y1I0J0*%\nG36*\n" + square
+        + "%SR*%\nG37*\n")
+    assert size == ((10.0, 10.0), ""), size
+    # 跨界 draw 模板：多实例降级且计数披露，单
+    # 实例照常判 bounds。
+    draw_body = ("%ADD11C,1*%\nD11*\nX0Y0D02*\n"
+                 + sr + "X10000000Y0D01*\n%SR*%\n"
+                 "X10000000Y10000000D01*\n")
+    layer, size = template(draw_body)
+    assert size == (None, "unknown_aperture_shape"), size
+    _layer, size = template(draw_body.replace(
+        "%SRX2Y1I20000000J0*%", "%SRX1Y1I0J0*%"))
+    assert size == ((11.0, 11.0), ""), size
+    # 主层跨界 draw：基础段记录不展开、计数披露；
+    # 块内完整 draw 照常展开不计。
+    track_base = ("%FSLAX46Y46*%\n%MOMM*%\n"
+                  "%ADD11C,1*%\nG04 Track Start*\nD11*\n")
+    layer = parse_gerber(
+        track_base + "X0Y0D02*\n" + sr
+        + "X10000000Y0D01*\n%SR*%\n"
+        "X10000000Y10000000D01*\n", "top.gtl")
+    assert [(seg.start, seg.end)
+            for seg in layer.drawn_track_segments] == [
+        ((0.0, 0.0), (10.0, 0.0)),
+        ((10.0, 0.0), (10.0, 10.0))], \
+        layer.drawn_track_segments
+    assert layer.step_repeat_unexpanded_draw_count == 2
+    assert _top_layer_summary(layer)[
+        "unreconciled_counts"][
+            "step_repeat_unexpanded_draws"] == 2
+    layer = parse_gerber(
+        track_base + sr + "X0Y0D02*\n%SR*%\n"
+        "X10000000Y0D01*\n", "top.gtl")
+    assert [(seg.start, seg.end)
+            for seg in layer.drawn_track_segments] == [
+        ((0.0, 0.0), (10.0, 0.0))]
+    assert layer.step_repeat_unexpanded_draw_count == 1
+    layer = parse_gerber(
+        track_base + sr + "X0Y0D02*\n"
+        "X10000000Y0D01*\n%SR*%\n", "top.gtl")
+    assert len(layer.drawn_track_segments) == 2
+    assert layer.step_repeat_unexpanded_draw_count == 0
+    # 模板 SR clear 操作展开复核（TW 交叉残留）：
+    # clear flash/draw 在 SR 内或块外均使模板
+    # bounds 降级不猜挖空几何，dark 对照照常展开；
+    # 主层 SR 内 clear 计未展开披露。
+    for body in (
+            "%ADD11R,2X2*%\nD11*\n" + sr
+            + "X0Y0D03*\n%LPC*%\nX5000000Y0D03*\n"
+              "%LPD*%\n%SR*%\n",
+            "%ADD11C,1*%\nD11*\n" + sr
+            + "X0Y0D02*\nX10000000Y0D01*\n%LPC*%\n"
+              "X0Y5000000D02*\nX10000000Y5000000D01*\n"
+              "%LPD*%\n%SR*%\n",
+            "%ADD11R,2X2*%\nD11*\n" + sr
+            + "X0Y0D03*\n%SR*%\n%LPC*%\n"
+              "X5000000Y0D03*\n%LPD*%\n"):
+        _layer, size = template(body)
+        assert size == (None, "unknown_aperture_shape"), size
+    _layer, size = template(
+        "%ADD11R,2X2*%\nD11*\n" + sr
+        + "X0Y0D03*\n%SR*%\n")
+    assert size == ((22.0, 2.0), ""), size
+    layer = parse_gerber(
+        base + "%ADD11R,2X2*%\nD11*\n" + sr
+        + "X0Y0D03*\n%LPC*%\nX5000000Y0D03*\n"
+          "%LPD*%\n%SR*%\n", "top.gtl")
+    assert layer.step_repeat_unexpanded_clear_primitive_count == 1
+
 if __name__ == "__main__":
     _tests = [
         fn for name, fn in sorted(globals().items())
