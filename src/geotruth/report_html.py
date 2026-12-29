@@ -714,6 +714,54 @@ def build_report(board_path: str | Path,
     结果 JSON 与 ``cli.check3`` 的输出结构一致。
     """
     path = Path(board_path)
+    if path.suffix.lower() == ".kicad_pcb":
+        # KiCad 路由（Round UT）：report 此前落入
+        # 记录解析，整板静默零元素零 finding、HTML
+        # 报「未见异常」（与 cli check3 US 前同类）。
+        # 现走 kicad 直解进同一判定，结果 schema
+        # 与 cli.check3 KiCad 分支一致，板几何按
+        # mil 元素/层名/铜层 id 组装渲染。
+        from .kicad import MIL_PER_MM, \
+            ZONE_DISCLOSURE_KEYS, check_board, \
+            parse_kicad_pcb, summarize_board
+        kboard = parse_kicad_pcb(path)
+        elements = kboard.to_check3_elements()
+        findings = check_board(
+            kboard, min_spacing, pour_clearance)
+        disposition = summarize_dispositions(findings)
+        result = {
+            "file": str(path),
+            "min_spacing": min_spacing,
+            "pour_clearance": pour_clearance,
+            "elements": len(elements),
+            "element_counts": summarize_elements(elements),
+            "raw_hard": disposition["raw_hard"],
+            "dispositioned_hard":
+                disposition["dispositioned_hard"],
+            "hard_downgrades": disposition["hard_downgrades"],
+            "disposition_counts": disposition["dispositions"],
+            "spacing_bands": summarize_spacing_bands(findings),
+            "findings": [f.to_dict() for f in findings],
+        }
+        disclose_foreign_lt4_clusters(result, findings)
+        board_summary = summarize_board(kboard)
+        for key in ZONE_DISCLOSURE_KEYS:
+            if key in board_summary:
+                result[key] = board_summary[key]
+        board = {
+            "elements": elements,
+            "outline": None,
+            "line_widths": {
+                trace.identifier: trace.width_mm * MIL_PER_MM
+                for trace in kboard.traces},
+            "layer_names": {
+                layer.id: layer.name
+                for layer in kboard.layers},
+            "copper_ids": tuple(sorted(
+                kboard.copper_layer_ids)),
+            "unit": "mil",
+        }
+        return result, render_html(result, board)
     elements = load_elements(path)
     findings = check_spacing(path, min_spacing, pour_clearance)
     disposition = summarize_dispositions(findings)
