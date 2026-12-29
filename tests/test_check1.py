@@ -1581,7 +1581,9 @@ def test_tn_hierarchy_port_and_package_variant_sweep():
     ]
     st = {}
     assert len(placements(_write_records(variant), st)) == 3
-    assert st == {"unhandled_y_axis_direction_inputs": 1}, st
+    # Round TO（TN 交叉残留）：标签异值组合计数披露。
+    assert st == {"unhandled_y_axis_direction_inputs": 1,
+                  "placement_label_conflicts": 1}, st
 
 
 if __name__ == "__main__":
