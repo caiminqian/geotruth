@@ -13241,6 +13241,66 @@ def test_ur_nested_ab_flash_draw_bounds_materialization_count():
         # 此前内层随 256 实例逐次重解析。
         assert len(calls) == want_calls, calls
 
+
+def test_us_nested_ab_redefinition_bounds_memo_timing():
+    # Round US：%AB 模板内嵌套 %AB 重定义与 bounds
+    # 记忆失效时序组合复核。探针全口径正确 pin：
+    # 模板内嵌套同号重定义（flash 前后）走 UL 时序
+    # 降级 unknown 不猜；主层重定义 ABD/父层标准/
+    # 嵌套所引父层光圈后再次 flash，bbox 角点按
+    # flash 时几何（缓存失效重算），尺寸按终表；
+    # 主层同号 ABD 定义不污染模板内嵌套定义；
+    # 宏重定义不回溯快照。
+    head = "%FSLAX46Y46*%\n%MOMM*%\n"
+
+    def run(text):
+        layer = parse_gerber(head + text, "t.gbr")
+        return layer, _aperture_size_mm(layer, 11)
+
+    nested = ("%ABD11*%\n%ABD12*%\n%ADD10C,2*%\nD10*\n"
+              "X0Y0D03*\n%AB*%\nD12*\nX0Y0D03*\n%AB*%\n")
+    main12 = ("%ABD12*%\n%ADD10C,8*%\nD10*\nX0Y0D03*\n%AB*%\n")
+    # 模板内嵌套重定义：时序歧义整块降级。
+    _layer, size = run(
+        "%ABD11*%\n%ABD12*%\n%ADD10C,2*%\nD10*\nX0Y0D03*\n"
+        "%AB*%\nD12*\nX10000000Y0D03*\n"
+        "%ABD12*%\n%ADD10C,8*%\nD10*\nX0Y0D03*\n%AB*%\n"
+        "D12*\nX20000000Y0D03*\n%AB*%\nD11*\nX0Y0D03*\nM02*\n")
+    assert size == (None, "unknown_aperture_shape"), size
+    # 主层重定义 ABD11：两 flash 角点各按当时几何。
+    layer, size = run(
+        "%ABD11*%\n%ADD10C,2*%\nD10*\nX0Y0D03*\n%AB*%\n"
+        "D11*\nX0Y0D03*\n"
+        "%ABD11*%\n%ADD10C,8*%\nD10*\nX0Y0D03*\n%AB*%\n"
+        "D11*\nX20000000Y0D03*\nM02*\n")
+    assert size == ((8.0, 8.0), "")
+    assert layer.aperture_geometry_bbox_points == (
+        (-1.0, -1.0), (-1.0, 1.0), (1.0, -1.0), (1.0, 1.0),
+        (16.0, -4.0), (16.0, 4.0), (24.0, -4.0), (24.0, 4.0))
+    # 父层标准光圈重定义：模板 flash 角点随之更新。
+    layer, size = run(
+        "%ADD12C,2*%\n%ABD11*%\nD12*\nX0Y0D03*\n%AB*%\n"
+        "D11*\nX0Y0D03*\n%ADD12C,8*%\n"
+        "D11*\nX20000000Y0D03*\nM02*\n")
+    assert size == ((8.0, 8.0), "")
+    assert layer.aperture_geometry_bbox_points[-1] == (24.0, 4.0)
+    # 主层同号 ABD12 不污染嵌套定义（flash 前后同）。
+    for text in (nested + main12 + "D11*\nX0Y0D03*\nM02*\n",
+                 nested + "D11*\nX0Y0D03*\n" + main12
+                 + "D11*\nX20000000Y0D03*\nM02*\n"):
+        layer, size = run(text)
+        assert size == ((2.0, 2.0), ""), size
+        assert max(p[0] for p in
+                   layer.aperture_geometry_bbox_points) <= 21.0
+    # 宏重定义不回溯：模板尺寸恒首定义快照。
+    _layer, size = run(
+        "%AMM1*1,1,2,0,0,0*%\n%ADD12M1*%\n"
+        "%ABD11*%\nD12*\nX0Y0D03*\n%AB*%\n"
+        "D11*\nX0Y0D03*\n%AMM1*1,1,8,0,0,0*%\n"
+        "D11*\nX20000000Y0D03*\nM02*\n")
+    assert size == ((2.0, 2.0), "")
+
+
 if __name__ == "__main__":
     _tests = [
         fn for name, fn in sorted(globals().items())
