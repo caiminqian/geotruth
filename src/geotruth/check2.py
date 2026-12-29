@@ -473,7 +473,8 @@ from .check1 import _kicad_at_entry_point, \
     _kicad_net_point_route, \
     _kicad_pin_alternate_selections, \
     _kicad_resolve_pin_alternates, \
-    _kicad_property_fallback, \
+    _kicad_flag_fallback, _kicad_property_fallback, \
+    _kicad_symbol_flags, \
     _kicad_symbol_placement, _kicad_symbol_properties, \
     _kicad_unit_style, \
     _kicad_on_bus_not_wire, _kicad_virtual_real_connect, \
@@ -570,6 +571,15 @@ class _SchematicComponent:
     ki_fp_filters: str | None = None
     ki_locked: bool = False
     ki_description: str | None = None
+    # 符号标志（Round VP）：in_bom/on_board/
+    # exclude_from_sim/dnp 实例/lib 回退后取
+    # 值，默认 True/True/False/False。摘要只
+    # 披露非默认值；on_board False 时封装三
+    # 项对账不报（不上板无封装依据）。
+    in_bom: bool = True
+    on_board: bool = True
+    exclude_from_sim: bool = False
+    dnp: bool = False
 
 
 @dataclass
@@ -1808,6 +1818,8 @@ def _load_kicad_sch_components(
     # check1）：实例 Value/Footprint/Datasheet/
     # Description 空/缺失回退，畸形/重复同账。
     lib_properties: dict[str, dict[str, str]] = {}
+    # lib 标志默认（Round VP，同 check1）。
+    lib_flags: dict[str, dict[str, bool]] = {}
     for lib in _children(root, "lib_symbols"):
         for symbol in _children(lib, "symbol"):
             if len(symbol) < 2 or not isinstance(symbol[1], str):
@@ -1855,6 +1867,8 @@ def _load_kicad_sch_components(
             lib_pins[symbol[1]] = pins
             lib_properties[symbol[1]] = \
                 _kicad_symbol_properties(symbol, bump)
+            lib_flags[symbol[1]] = \
+                _kicad_symbol_flags(symbol, bump)
 
     components: list[_SchematicComponent] = []
     segments: list[tuple[tuple[float, float],
@@ -2041,6 +2055,9 @@ def _load_kicad_sch_components(
             # （Round VJ，同 check1）：见
             # _kicad_symbol_properties。
             props = _kicad_symbol_properties(node, bump)
+            # 符号标志仲裁（Round VP，同 check1
+            # 同账）：实例标志缺失回退 lib。
+            flags = _kicad_symbol_flags(node, bump)
             reference = props.get("Reference", "").strip()
             # Value 回退 lib 默认（Round VL，同
             # check1）：型号仲裁与电源网名同源。
@@ -2180,7 +2197,19 @@ def _load_kicad_sch_components(
                             or {})),
                     ki_description=_kicad_property_fallback(
                         props, lib_properties.get(lib_id),
-                        "ki_description") or None))
+                        "ki_description") or None,
+                    in_bom=_kicad_flag_fallback(
+                        flags, lib_flags.get(lib_id),
+                        "in_bom"),
+                    on_board=_kicad_flag_fallback(
+                        flags, lib_flags.get(lib_id),
+                        "on_board"),
+                    exclude_from_sim=_kicad_flag_fallback(
+                        flags, lib_flags.get(lib_id),
+                        "exclude_from_sim"),
+                    dnp=_kicad_flag_fallback(
+                        flags, lib_flags.get(lib_id),
+                        "dnp")))
 
     # 同名标号经 bus 虚拟连接（Round UZ，同
     # check1）：虚拟段入 segments 后再算连通
@@ -3367,6 +3396,16 @@ def _component_summary(sym: _SchematicComponent, pcb: _PcbComponent,
         summary["ki_locked"] = True
     if sym.ki_description:
         summary["ki_description"] = sym.ki_description
+    # 符号标志动态披露（Round VP）：非默认值
+    # 才入摘要，默认形态零案例不变。
+    if not sym.in_bom:
+        summary["in_bom"] = False
+    if not sym.on_board:
+        summary["on_board"] = False
+    if sym.exclude_from_sim:
+        summary["exclude_from_sim"] = True
+    if sym.dnp:
+        summary["dnp"] = True
     return summary
 
 
@@ -3535,7 +3574,12 @@ def check_pin_mapping(schematic_path: str | Path, pcb_path: str | Path,
         # Value 一致时 0805 声明/0603 落板静默假
         # 绿。两侧都在场且归一后不一致报
         # FOOTPRINT_MISMATCH；一侧缺失不猜不报。
-        if (sym.footprint and pcb.footprint
+        # on_board no 不上板（Round VP）：封装
+        # 三项对账（MISMATCH/MISSING/FILTER）
+        # 无依据不报，摘要 on_board False 披露；
+        # 引脚/焊盘对账照常。
+        if (sym.on_board and sym.footprint
+                and pcb.footprint
                 and not _footprint_names_match(
                     sym.footprint, pcb.footprint)):
             findings.append(Finding(
@@ -3569,14 +3613,22 @@ def check_pin_mapping(schematic_path: str | Path, pcb_path: str | Path,
         # 未指派属流程态）。PCB 侧有封装时同报
         # （锁定指派缺失、落板封装无原理图依据），
         # detail 带两侧封装与声明。
-        if (sym.ki_locked and not sym.footprint) or (
-                sym.ki_fp_filters
-                and not (pcb.footprint or sym.footprint)):
+        if sym.on_board and (
+                (sym.ki_locked and not sym.footprint) or (
+                    sym.ki_fp_filters
+                    and not (pcb.footprint
+                             or sym.footprint))):
             findings.append(Finding(
                 "FOOTPRINT_MISSING",
                 f"器件 {sym.designator}："
-                + ("封装指派已锁定（ki_locked）但"
-                   "原理图封装为空"
+                # 双声明并列提及（Round VP，VO 交
+                # 叉残留）：锁定+过滤器双声明时消
+                # 息此前只提锁定，过滤器声明只在
+                # detail 不可见于消息。
+                + ("封装指派已锁定（ki_locked）"
+                   + ("且声明 ki_fp_filters，"
+                      if sym.ki_fp_filters else "")
+                   + "但原理图封装为空"
                    if sym.ki_locked
                    and not sym.footprint else
                    "声明 ki_fp_filters 但两侧封装"
@@ -3600,7 +3652,7 @@ def check_pin_mapping(schematic_path: str | Path, pcb_path: str | Path,
         # 未声明封装而落板封装越界均假绿。现报
         # FOOTPRINT_FILTER_MISMATCH；无过滤器声
         # 明或两侧封装皆缺失不猜不报。
-        if sym.ki_fp_filters:
+        if sym.on_board and sym.ki_fp_filters:
             target = pcb.footprint or sym.footprint
             if target and not _footprint_filter_matches(
                     sym.ki_fp_filters, target):
