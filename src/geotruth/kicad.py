@@ -2954,6 +2954,36 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
             fill_value = str(fill_child[1])
         return fill_value, unknown
 
+    def _edge_arc_circle_necessity(item, kind):
+        # 板框 arc/circle stroke/fill 节点
+        # 必备性（Round WV）：KiCad gr_arc/
+        # gr_circle（fp_ 同）恒写 stroke
+        # （含 width）与 fill，此前两节点
+        # 整体缺失静默——描边宽按零、fill
+        # 按缺省猜，板框段表与声明偏差无
+        # 信号。现无 width 声明（stroke 内
+        # 与直挂皆无）计一、无 fill 节点计
+        # 一，入 board_edge_unknown 同账；
+        # 节点在场畸形已由 _edge_stroke_
+        # width/_edge_fill 计数不叠加，段
+        # 表绑定口径不变。gr_line/gr_rect/
+        # gr_poly 不在此列（fill 非必备或
+        # 另账口径，不虚构）。
+        if kind not in ("gr_arc", "gr_circle",
+                        "fp_arc", "fp_circle"):
+            return 0
+        unknown = 0
+        width_nodes = [
+            sub for stroke_child
+            in _children(item, "stroke")
+            for sub in _children(stroke_child, "width")]
+        if not width_nodes and not _children(
+                item, "width"):
+            unknown += 1
+        if not _children(item, "fill"):
+            unknown += 1
+        return unknown
+
     def _edge_hide_value_unknown(sub):
         # hide 值槽共用校验（Round WJ，WI 交叉
         # 残留）：effects 内（WB）、标注直挂
@@ -3291,9 +3321,12 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
         # thickness，旧版/第三方缺槽计披露
         # unknown 非 finding，同 WM 版本口
         # 径）。
-        required_inner = "units" if name == "format" \
-            else "thickness"
-        if not seen.get(required_inner):
+        required_inner = {
+            "format": "units",
+            "style": "thickness",
+        }.get(name)
+        if required_inner is not None and not seen.get(
+                required_inner):
             unknown += 1
         return unknown
 
@@ -5360,6 +5393,13 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
             # 节点四槽全缺计四），多余逐个
             # 计，重复计一且内部照核；缺失
             # 不计（可选节点不虚构必备）。
+            # 重复计数耦合明示（Round WV，
+            # WU 交叉残留）：margins 重复一
+            # 来自上方通用 seen 账（name 在
+            # 核查名单内、seen>1 计一），本
+            # 分支只核四槽不另计重复——改
+            # 名单或 seen 口径时须同步本分
+            # 支期望，勿在此叠加重复计数。
             if name == "margins":
                 for i in range(4):
                     if i >= len(vals) or _size_mm(
@@ -5878,6 +5918,11 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
             # 未知子节点披露（Round VZ），同账。
             board_edge_unknown_count += \
                 _edge_unknown_subnodes(
+                    child, str(child[0]))
+            # arc/circle stroke/fill 必备性
+            # （Round WV），同账。
+            board_edge_unknown_count += \
+                _edge_arc_circle_necessity(
                     child, str(child[0]))
             kind = str(child[0])
             if kind == "gr_curve":
@@ -7234,6 +7279,11 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
                 board_edge_unknown_count += \
                     _edge_unknown_subnodes(
                         item, str(item[0]))
+                # arc/circle stroke/fill 必备性
+                # （Round WV），同顶层口径。
+                board_edge_unknown_count += \
+                    _edge_arc_circle_necessity(
+                        item, str(item[0]))
                 kind = str(item[0])
                 if kind == "fp_curve":
                     board_edge_unknown_count += 1
@@ -7603,7 +7653,13 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
                 # 部畸形/多余跳过，len!=2 整
                 # 项只计一。现重复计一且内部
                 # 照核，绑定只认单合法槽首合
-                # 法胜（多余在场不绑定）。
+                # 法胜（多余在场不绑定）。首畸
+                # 形不占重复位口径明示（Round
+                # WV，WU 交叉残留）：重复计数
+                # 以已绑定合法值为准，首声明
+                # 畸形/多余未绑定时后续合法声
+                # 明只绑不计重复（余量同口
+                # 径），合法绑定后重复才计一。
                 if footprint_clearance is not None:
                     footprint_clearance_unknown_count += 1
                 clearance_vals = clearance_child[1:]
@@ -8097,6 +8153,50 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
                     custom_primitive_unknown_count += 1
                     custom_primitive_unknown_count += len(
                         _children(extra_options, "anchor"))
+                    custom_primitive_unknown_count += len(
+                        _children(
+                            extra_options, "clearance"))
+                # options 内部必备槽完整性披露
+                # （Round WV）：合法附属仅 anchor/
+                # clearance，此前未知子节点、裸
+                # token、clearance 值槽畸形/重复
+                # /多余、options 无 anchor（锚形
+                # 静默回退 rect）全零信号。现逐
+                # options 节点审计（重复节点内部
+                # 照核）：未知/裸逐个计，clearance
+                # 只认单 outline/convexhull 槽
+                # （缺值/未知值计一、多余逐个
+                # 计、同节点重复计一且内部照
+                # 核），首 options 无 anchor 计一。
+                for options_node in options_children:
+                    clearance_seen = 0
+                    for sub in options_node[1:]:
+                        if not isinstance(sub, list) \
+                                or not sub:
+                            custom_primitive_unknown_count \
+                                += 1
+                            continue
+                        sub_name = str(sub[0])
+                        if sub_name == "anchor":
+                            continue
+                        if sub_name != "clearance":
+                            custom_primitive_unknown_count \
+                                += 1
+                            continue
+                        clearance_seen += 1
+                        if clearance_seen > 1:
+                            custom_primitive_unknown_count \
+                                += 1
+                        if len(sub) < 2 or str(
+                                sub[1]) not in (
+                                "outline", "convexhull"):
+                            custom_primitive_unknown_count \
+                                += 1
+                        custom_primitive_unknown_count \
+                            += max(0, len(sub) - 2)
+                if options_children and not _children(
+                        options_children[0], "anchor"):
+                    custom_primitive_unknown_count += 1
                 if options_children:
                     anchor_children = _children(
                         options_children[0], "anchor")
@@ -8145,6 +8245,19 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
                     pad_child, "primitives")
                 custom_primitive_unknown_count += max(
                     0, len(primitives_children) - 1)
+                # primitives 必备性披露（Round
+                # WV）：custom 焊盘无 primitives
+                # 节点、或节点为空，此前只剩锚
+                # 点铜整段静默——声明的自定义铜
+                # 形缺失无信号。现 custom 缺节点
+                # 计一、空节点逐个计一，锚点铜
+                # 口径不变不猜图元。
+                if shape == "custom" \
+                        and not primitives_children:
+                    custom_primitive_unknown_count += 1
+                custom_primitive_unknown_count += sum(
+                    1 for node in primitives_children
+                    if len(node) < 2)
                 primitives_items = [
                     item for node in primitives_children
                     for item in node[1:]]
@@ -8170,6 +8283,34 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
                         custom_primitive_unknown_count += sum(
                             1 for sub in item[1:]
                             if not isinstance(sub, list))
+                        # 图元 stroke/fill 节点必备性
+                        # 披露（Round WV）：KiCad pad
+                        # primitives 图元恒写 stroke
+                        # （含 width），arc/circle/
+                        # rect/poly 另恒写 fill，此前
+                        # 节点整体缺失静默——描边宽
+                        # 按零、fill 按实心猜，舌形
+                        # 铜形态偏差无信号。现非
+                        # gr_line 无 stroke 且无直挂
+                        # width 计一（gr_line 缺失已
+                        # 由零宽无铜退化计数不双
+                        # 计），arc/circle/rect/poly
+                        # 无 fill 节点计一；节点在场
+                        # 畸形已由 width/fill 仲裁计
+                        # 数不叠加，几何口径不变。
+                        if kind != "gr_line" and not \
+                                _children(item, "stroke") \
+                                and not _children(
+                                    item, "width"):
+                            custom_primitive_unknown_count \
+                                += 1
+                        if kind in (
+                                "gr_arc", "gr_circle",
+                                "gr_rect", "gr_poly") \
+                                and not _children(
+                                    item, "fill"):
+                            custom_primitive_unknown_count \
+                                += 1
                         # width 声明畸形计数（Round
                         # VI）：重复 width/stroke、width
                         # 多余 token、width 值畸形此前
