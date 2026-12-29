@@ -205,6 +205,12 @@ class Pad:
     # （源器件静默为零、BOM/PnP 全报 EXTRA）。
     # 现首个非空字符串入表，缺失为 None 不猜。
     reference: str | None = None
+    # 所属 footprint 序号（Round UU）：check2 PCB
+    # 侧按位号配对时，同位号多实例/无位号封装的
+    # 焊盘此前只能按 reference 归组、重复位号两
+    # 实例焊盘会并成一组。现解析期记录实例序号，
+    # 合成构造缺省 -1（未归属，不猜）。
+    footprint_index: int = -1
 
     @property
     def number(self) -> str:
@@ -370,6 +376,11 @@ class FootprintPlacement:
     angle: float = 0.0
     mirrored: bool = False
     layer: str = ""
+    # 器件值/型号（Round UU）：(fp_text value ...)
+    # / (property "Value" ...) 首个非空字符串，
+    # 供 check2 PCB 侧型号对账；封装名是封装而非
+    # 型号，不冒充。缺失为 None 不猜。
+    value: str | None = None
 
 
 @dataclass
@@ -447,6 +458,15 @@ class KicadBoard:
     # 数供归因不作违规。to_check3_elements 计算
     # 赋值，一致时为 0。
     zone_fill_area_mismatch_count: int = 0
+    # 逐 zone 陈旧/面积不一致标记（Round UU）：
+    # 上两计数是板级汇总，priority 降级 detail
+    # 此前无从归因裁决对象本身是否陈旧/面积不
+    # 一致（filled 层已披露、但点落外框外/面积
+    # 比异常不可见）。现 to_check3_elements 同
+    # 步逐 zone 标记（与 zones 同序），priority
+    # detail 逐侧披露真值；计数口径不变。
+    zone_stale_fill_flags: tuple[bool, ...] = ()
+    zone_fill_area_mismatch_flags: tuple[bool, ...] = ()
     # filled 岛间重叠/自交环计数（Round TX）：同一
     # zone 同层多个 filled_polygon 岛部分重叠此前
     # 零披露——异网元素落重叠区逐岛各报一条重复
@@ -537,6 +557,12 @@ class KicadBoard:
     # 声明冲突计 zone_rule_conflict。attr 只验结构
     # （teardrop/type 形态），不猜 type 取值集。
     zone_unknown_attr_count: int = 0
+    # 位号双形态冲突计数（Round UU，UT 交叉残
+    # 留）：fp_text reference 与 property
+    # "Reference" 值不一致时此前首个静默胜、
+    # 对账位号无从归因。现逐冲突声明计数披露，
+    # 首声明胜口径不变；同值重复不计。
+    footprint_reference_conflict_count: int = 0
     version: str = ""
     generator: str = ""
 
@@ -797,11 +823,57 @@ class KicadBoard:
                             grow = item.width_mm / 2.0
                             x1, x2 = sorted((pts[0][0], pts[1][0]))
                             y1, y2 = sorted((pts[0][1], pts[1][1]))
-                            add_polygon(pad, [
-                                (x1 - grow, y1 - grow),
-                                (x2 + grow, y1 - grow),
-                                (x2 + grow, y2 + grow),
-                                (x1 - grow, y2 + grow)], primitive, layer_ids)
+                            if grow <= 0:
+                                add_polygon(pad, [
+                                    (x1, y1), (x2, y1),
+                                    (x2, y2), (x1, y2)],
+                                    primitive, layer_ids)
+                            else:
+                                # 圆角外框（Round UU）：描边
+                                # 半宽外扩此前方角，角点距
+                                # 真铜圆 join 达 grow·(√2−1)
+                                # ——舌尖角对环形圆 gap 低估
+                                # 同量级、margin 归因误导
+                                # （假 HARD 方向）。现外框
+                                # 四角按半径 grow 圆弧采样
+                                # （弦高 ≤0.02mil、每角封顶
+                                # 2048 步，同 roundrect 口
+                                # 径）；退化线/点矩形同成胶
+                                # 囊/圆盘。filled/unfilled
+                                # 不区分的保守包络口径不变。
+                                grow_mil = grow * MIL_PER_MM
+                                corner_steps = 4
+                                if grow_mil > 0.02:
+                                    seg_rad = 2.0 * math.acos(
+                                        max(-1.0, 1.0
+                                            - 0.02 / grow_mil))
+                                    if seg_rad > 0.0:
+                                        corner_steps = max(
+                                            corner_steps, int(
+                                                math.ceil(
+                                                    (math.pi / 2.0)
+                                                    / seg_rad)))
+                                corner_steps = min(
+                                    corner_steps, 2048)
+                                points = []
+                                for cx, cy, start in (
+                                        (x2, y1, -math.pi / 2),
+                                        (x2, y2, 0.0),
+                                        (x1, y2, math.pi / 2),
+                                        (x1, y1, math.pi)):
+                                    for i in range(
+                                            corner_steps + 1):
+                                        angle = start + i * (
+                                            math.pi / 2.0
+                                            / corner_steps)
+                                        points.append((
+                                            cx + grow
+                                            * math.cos(angle),
+                                            cy + grow
+                                            * math.sin(angle)))
+                                add_polygon(
+                                    pad, points, primitive,
+                                    layer_ids)
                         elif item.kind == "gr_circle" \
                                 and item.center is not None:
                             add_circle(
@@ -961,10 +1033,14 @@ class KicadBoard:
         zone_fill_area_mismatch_count = 0
         zone_fill_island_overlap_count = 0
         zone_fill_self_intersecting_count = 0
+        # 逐 zone 标记（Round UU，见字段注释）。
+        stale_flags = [False] * len(self.zones)
+        area_flags = [False] * len(self.zones)
         for zone_index, zone in enumerate(self.zones):
             if zone.keepout or not zone.fill or not zone.net:
                 if zone.filled:
                     stale_zone_fill_count += 1
+                    stale_flags[zone_index] = True
                 continue
             # "*.Cu" 通配展开全部铜层（Round TQ，TP
             # 交叉残留）：此前通配名查无层 id 整区丢弃。
@@ -1010,6 +1086,7 @@ class KicadBoard:
                         for _layer_name, ring
                         in zone.filled)):
                     stale_zone_fill_count += 1
+                    stale_flags[zone_index] = True
                 rings = []
                 for layer_name, ring in zone.filled:
                     loops = _split_keyhole_ring(ring)
@@ -1237,6 +1314,7 @@ class KicadBoard:
                             / outline_area > 1.0 + 1e-9
                             for name in declared_layers):
                         zone_fill_area_mismatch_count += 1
+                        area_flags[zone_index] = True
             elif len(zone.outline) >= 3:
                 rings = tuple(
                     (name, zone.outline, ())
@@ -1312,6 +1390,9 @@ class KicadBoard:
         self.stale_zone_fill_count = stale_zone_fill_count
         self.zone_fill_area_mismatch_count = (
             zone_fill_area_mismatch_count)
+        self.zone_stale_fill_flags = tuple(stale_flags)
+        self.zone_fill_area_mismatch_flags = tuple(
+            area_flags)
         self.zone_fill_island_overlap_count = (
             zone_fill_island_overlap_count)
         self.zone_fill_self_intersecting_count = (
@@ -1602,6 +1683,7 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
     zone_unknown_net_layer_count = 0
     zone_unknown_meta_count = 0
     zone_unknown_attr_count = 0
+    footprint_reference_conflict_count = 0
     for child in root[1:]:
         if not child:
             continue
@@ -2640,28 +2722,41 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
             # property "Reference" 两形态首个非空
             # 字符串胜，缺失/畸形为 None 不猜。
             reference = None
+            value = None
             for item in child[1:]:
                 if not isinstance(item, list) or len(item) < 3:
                     continue
+                if not (isinstance(item[2], str)
+                        and item[2].strip()):
+                    continue
+                # value 同口径首个非空胜（Round UU，
+                # 供 check2 型号对账）；reference 与
+                # value 各取首个，互不阻断。
                 if (str(item[0]) == "fp_text"
-                        and str(item[1]) == "reference"
-                        and isinstance(item[2], str)
-                        and item[2].strip()):
-                    reference = item[2].strip()
-                    break
-                if (str(item[0]) == "property"
-                        and str(item[1]) == "Reference"
-                        and isinstance(item[2], str)
-                        and item[2].strip()):
-                    reference = item[2].strip()
-                    break
+                        and str(item[1]) == "reference") or (
+                        str(item[0]) == "property"
+                        and str(item[1]) == "Reference"):
+                    declared = item[2].strip()
+                    if reference is None:
+                        reference = declared
+                    elif declared != reference:
+                        # 双形态冲突计数（Round UU）：
+                        # 首声明胜，后续异值逐条计数。
+                        footprint_reference_conflict_count += 1
+                elif value is None and (
+                        (str(item[0]) == "fp_text"
+                         and str(item[1]) == "value")
+                        or (str(item[0]) == "property"
+                            and str(item[1]) == "Value")):
+                    value = item[2].strip()
             footprints.append(FootprintPlacement(
                 reference=reference, name=fprint_name,
                 at=origin, angle=angle,
                 mirrored=footprint_mirrored,
                 layer=(str(layer_child[1])
                        if layer_child is not None
-                       and len(layer_child) > 1 else "")))
+                       and len(layer_child) > 1 else ""),
+                value=value))
             for pad_child in _children(child, "pad"):
                 if len(pad_child) < 4:
                     continue
@@ -2853,6 +2948,7 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
                     padstack_layers=tuple(padstack_layers),
                     clearance_mm=pad_clearance,
                     reference=reference,
+                    footprint_index=len(footprints) - 1,
                 ))
 
     return KicadBoard(
@@ -2886,6 +2982,8 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
             zone_unknown_net_layer_count),
         zone_unknown_meta_count=zone_unknown_meta_count,
         zone_unknown_attr_count=zone_unknown_attr_count,
+        footprint_reference_conflict_count=(
+            footprint_reference_conflict_count),
         version=version,
         generator=generator,
     )
@@ -3079,6 +3177,21 @@ def check_board(
             return zone_by_index_all.get(int(parts[1]))
         except ValueError:
             return None
+
+    def _zone_index_from_primitive(primitive_id):
+        # 逐 zone 标记定位（Round UU）：与
+        # _zone_from_primitive 同段数口径，返回
+        # zones 序号（0 起），不猜形态返 None。
+        parts = str(primitive_id or "").split(":")
+        if len(parts) < 2 or len(parts) > 3 \
+                or parts[0] != "zone":
+            return None
+        try:
+            index = int(parts[1]) - 1
+        except ValueError:
+            return None
+        return index if 0 <= index < len(board.zones) \
+            else None
 
     zone_by_index = {
         index: zone
@@ -3334,6 +3447,27 @@ def check_board(
                     filled_layers
             if len(zone.outline) >= 3:
                 detail[f"zone_outline_present_{side}"] = True
+            # 陈旧/面积不一致逐侧披露（Round UU）：
+            # 板级计数此前无从归因到裁决对象——
+            # filled 点落外框外（层集一致亦陈旧）、
+            # 面积比 <0.5/>1 时降级 WARN 的对象是
+            # 陈旧铜还是意图不可见。现逐 zone 标记
+            # 真值才入 detail，未标记不虚构键，
+            # 只披露不改判（计数口径不变）。
+            zone_index = _zone_index_from_primitive(
+                detail.get(f"primitive_id_{side}"))
+            if zone_index is not None:
+                if zone_index < len(
+                        board.zone_stale_fill_flags) \
+                        and board.zone_stale_fill_flags[
+                            zone_index]:
+                    detail[f"zone_stale_fill_{side}"] = True
+                if zone_index < len(
+                        board.zone_fill_area_mismatch_flags) \
+                        and board.zone_fill_area_mismatch_flags[
+                            zone_index]:
+                    detail[
+                        f"zone_fill_area_mismatch_{side}"] = True
         if finding.kind == "SPACING_VIOLATION" and \
                 "fill 按优先级裁决" not in finding.message:
             finding.message += (
@@ -3622,6 +3756,7 @@ ZONE_DISCLOSURE_KEYS = (
     "zone_unknown_net_layer_count",
     "zone_unknown_meta_count",
     "zone_unknown_attr_count",
+    "footprint_reference_conflict_count",
 )
 
 
