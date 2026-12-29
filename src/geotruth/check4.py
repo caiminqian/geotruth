@@ -581,6 +581,9 @@ class PcbModel:
     # 既有 <=0 过滤整条丢弃，但畸形本身计数（否则该键恒为 0）；
     # center 仅在记录实际入模（holeDiameter 合法 >0）时计数。
     malformed_check4_via_center_inputs: int = 0
+    malformed_record_lines: int = 0
+    malformed_record_duplicate_keys: int = 0
+    malformed_record_nonfinite_constants: int = 0
     malformed_check4_via_hole_inputs: int = 0
     # 畸形 LINE 字段计数（Round OP，queue H seed step 9）：PCB
     # LINE startX/startY/endX/endY 与 width 畸形时计数披露、
@@ -872,11 +875,13 @@ def _parse_length_mm(value: object) -> float | None:
         text, re.IGNORECASE)
     if not match:
         return None
-    if re.fullmatch(r"[-+]?\d{1,3}(,\d{3})+", match.group(1)):
+    if re.fullmatch(r"[-+]?\d+(,\d{3})+", match.group(1)):
         # 千分位/逗号小数二义形态（"1,000"、"12,345"，Round TH）：
         # 此前按逗号小数读成 1.0，与 TG 报告"千分位拒绝"表述矛盾。
         # 口径定为拒绝降级 None（上游计 malformed 披露），不猜；
-        # "1,5"/"1000,5" 等无二义逗号小数保留。
+        # "1,5"/"1000,5" 等无二义逗号小数保留。首段位数不限
+        # （Round TI，TH 交叉残留）："1000,000" 此前漏网读成
+        # 1000.0，与 "1,000" 拒绝口径不一致。
         return None
     try:
         number = float(match.group(1).replace(",", "."))
@@ -2113,12 +2118,15 @@ def load_pcb(path: str | Path) -> PcbModel:
         "malformed_check4_layer_head_id_inputs": 0,
         "malformed_check4_pad_id_inputs": 0,
         "malformed_check4_component_id_inputs": 0,
+        "malformed_record_lines": 0,
+        "malformed_record_duplicate_keys": 0,
+        "malformed_record_nonfinite_constants": 0,
     }
     designator_attrs: dict[str, str] = {}
     layers: dict[str, dict[str, str]] = {}
     doc_type = ""
 
-    for rec in iter_records(path):
+    for rec in iter_records(path, transform_stats):
         kind = rec.type
         body = rec.body
         if kind == "DOCHEAD":
@@ -2478,6 +2486,11 @@ def load_pcb(path: str | Path) -> PcbModel:
         malformed_check4_component_id_inputs=(
             transform_stats[
                 "malformed_check4_component_id_inputs"]),
+        malformed_record_lines=transform_stats["malformed_record_lines"],
+        malformed_record_duplicate_keys=(
+            transform_stats["malformed_record_duplicate_keys"]),
+        malformed_record_nonfinite_constants=(
+            transform_stats["malformed_record_nonfinite_constants"]),
         arc_pour_probes=arc_pour_probes,
     )
 # ---------------------------------------------------------------------------
@@ -5523,10 +5536,24 @@ def _dedupe_drill_points(points: Iterable[DrillPoint]) -> list[DrillPoint]:
     return out
 
 
-def _pick_zip(directory: Path) -> Path | None:
+def _zip_has_package_content(names: Sequence[str]) -> bool:
+    return any(_is_gerber_candidate(name) or _is_drill_name(name)
+               for name in names)
+
+
+def _pick_zip(directory: Path) -> tuple[Path | None, int]:
+    """选生产包 zip，返回 (选中包, 被丢弃的有内容 zip 数)。
+
+    只含底铜/钻孔的 zip 与散装顶层并存时散装胜出（顶层是
+    主对账面），但 zip 里的底铜/钻孔此前静默丢弃、无任何
+    披露（Round TI，TH 交叉残留）；多 zip 时未选中者同理。
+    现丢弃计数由调用方进 ``package_notes`` 动态键披露，
+    不静默。无内容 zip（说明包/空包）丢弃不计数。
+    """
     if directory.is_file() and directory.suffix.lower() == ".zip":
-        return directory
-    readable: list[Path] = []
+        return directory, 0
+    readable: list[tuple[Path, bool]] = []
+    chosen: Path | None = None
     for path in sorted(p for p in directory.rglob("*.zip") if p.is_file()):
         try:
             with zipfile.ZipFile(path) as archive:
@@ -5535,18 +5562,23 @@ def _pick_zip(directory: Path) -> Path | None:
             # 损坏 zip 跳过（Round TH）：此前全损坏时回退 zips[0]，
             # 下游无守卫打开裸崩 BadZipFile，连散装 Gerber 一并陪葬。
             continue
-        if any(_top_gerber_rank(name) is not None for name in names):
-            return path
-        readable.append(path)
+        if chosen is None and any(
+                _top_gerber_rank(name) is not None for name in names):
+            chosen = path
+            continue
+        readable.append((path, _zip_has_package_content(names)))
+    if chosen is not None:
+        return chosen, sum(1 for _p, has in readable if has)
     if not readable:
-        return None
-    # 无 Gerber 的 zip（说明包/空包）不压过散装 Gerber（Round TH）：
-    # 此前 readme.zip 在场即整包只读 zip，散装顶层静默丢失。
+        return None, 0
+    # 无顶层 Gerber 的 zip 不压过散装顶层（Round TH）：此前
+    # readme.zip 在场即整包只读 zip，散装顶层静默丢失。
     if any(
             p.is_file() and _top_gerber_rank(p.name) is not None
             for p in directory.rglob("*")):
-        return None
-    return readable[0]
+        return None, sum(1 for _p, has in readable if has)
+    return readable[0][0], sum(
+        1 for _p, has in readable[1:] if has)
 
 
 def _normalize_layer_name(value: str) -> str:
@@ -5570,7 +5602,15 @@ def _is_copper_layer_file(name: str, layer_name: str) -> bool:
         or "copper" in norm
     )
     if re.search(r"\.g\d+$", base):
-        return copper_norm or not norm
+        # 敏感子串先于 .g<数字> 扩展名（Round TI，TH 交叉残留）：
+        # silk_g1.g2 无 Layer 头此前按内层铜皮入账；Layer 头
+        # 明确铜皮（copper_norm）仍优先，文件名敏感词只在
+        # 无头/非铜头时排除。
+        if copper_norm:
+            return True
+        if any(tag in base for tag in _SENSITIVE_LAYER_TAGS):
+            return False
+        return not norm
     if any(tag in base for tag in _SENSITIVE_LAYER_TAGS):
         return False
     if base.endswith(".gbr"):
@@ -5635,7 +5675,9 @@ def _read_gerber_package(production_dir: Path) -> dict:
     def bump(key: str) -> None:
         notes[key] = notes.get(key, 0) + 1
 
-    archive = _pick_zip(production_dir)
+    archive, discarded_zips = _pick_zip(production_dir)
+    if discarded_zips:
+        notes["discarded_package_zip_count"] = discarded_zips
     if archive is not None:
         with zipfile.ZipFile(archive) as loaded:
             infos: dict[str, zipfile.ZipInfo] = {}
@@ -7680,7 +7722,10 @@ def _coverage(package: dict, bom_info: dict | None,
             malformed_check4_pad_net_number_inputs: int = 0,
             malformed_check4_layer_head_id_inputs: int = 0,
             malformed_check4_pad_id_inputs: int = 0,
-            malformed_check4_component_id_inputs: int = 0
+            malformed_check4_component_id_inputs: int = 0,
+            malformed_record_lines: int = 0,
+            malformed_record_duplicate_keys: int = 0,
+            malformed_record_nonfinite_constants: int = 0
             ) -> dict[str, object]:
     coverage: dict[str, object] = {
         "bom": "by Designator set" if bom_info is not None else "not present",
@@ -8100,6 +8145,15 @@ def _coverage(package: dict, bom_info: dict | None,
     if malformed_check4_component_id_inputs:
         coverage["malformed_check4_component_id_inputs"] = (
             malformed_check4_component_id_inputs)
+    # 畸形记录行/重复键/非有限常量（Round TI）：同上，非零才出现。
+    if malformed_record_lines:
+        coverage["malformed_record_lines"] = malformed_record_lines
+    if malformed_record_duplicate_keys:
+        coverage["malformed_record_duplicate_keys"] = (
+            malformed_record_duplicate_keys)
+    if malformed_record_nonfinite_constants:
+        coverage["malformed_record_nonfinite_constants"] = (
+            malformed_record_nonfinite_constants)
     return coverage
 
 
@@ -8874,6 +8928,11 @@ def check_production(
                 model.malformed_check4_pad_id_inputs),
             malformed_check4_component_id_inputs=(
                 model.malformed_check4_component_id_inputs),
+            malformed_record_lines=model.malformed_record_lines,
+            malformed_record_duplicate_keys=(
+                model.malformed_record_duplicate_keys),
+            malformed_record_nonfinite_constants=(
+                model.malformed_record_nonfinite_constants),
         ),
         "not_covered": not_covered,
         "summary": summary,
