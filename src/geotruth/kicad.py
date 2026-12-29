@@ -80,6 +80,7 @@ from __future__ import annotations
 
 import math
 import re
+import unicodedata
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Sequence, Union
@@ -3401,6 +3402,13 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
             # 计一入同账（空 font 已计一不
             # 叠加、畸形 size 在场不叠加缺
             # 失、重复 font 逐个判）。
+            # seen/font_seen 不叠加口径明示
+            # （Round XN，XM 交叉残留）：
+            # font_seen/seen 按节点存在性记
+            # 账，畸形 size/font 在场时只计
+            # 值槽畸形、不再叠加缺失一；节
+            # 点整体缺失才计必备性一，两账
+            # 不双计同一缺失。
             if not font_seen.get("size"):
                 unknown += 1
         # effects font 必备性（Round XM）：
@@ -4080,7 +4088,22 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
             # 失、只计值槽畸形，同 WS 口径）；
             # 非 Edge.Cuts 不计数（调用方先筛
             # layer，嵌套显式非板框整段不核）。
-            for required in ("at", "effects"):
+            # uuid 必备性（Round XN）：WE 只
+            # 核在场 uuid 值槽，dimension 嵌
+            # 套 gr_text（及顶层 gr_text/
+            # fp_text，共享口径同 WT）缺 uuid
+            # 此前整段静默——标注身份声明缺
+            # 失无从归因（KiCad 写出形态恒含
+            # uuid，同 WO dimension 本体口
+            # 径）。现缺失计一入同账（空/畸
+            # 形 uuid 在场只计值槽畸形不叠加
+            # 缺失，重复内部照核）；旧版/第
+            # 三方缺 uuid 只计披露 unknown、
+            # 非 finding。text_box uuid 必备
+            # 性不在本轮（WS 三节点口径不
+            # 变）。
+            for required in ("at", "effects",
+                             "uuid"):
                 if not seen.get(required):
                     unknown += 1
         if kind == "dimension":
@@ -5601,6 +5624,29 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
                 if char.isspace() and char != " ")
             unknown += len(re.findall(
                 r"%[0-9A-Fa-f]{2}", path))
+            # model 路径控制/格式字符形态
+            # （Round XN）：XM 只计空白类控
+            # 制字符（制表/换行等），非空白
+            # C0/DEL/C1 控制字符（\x01/\x07/
+            # \x7f/\x9f）与零宽/BOM 等格式
+            # 字符（U+200B/U+FEFF）此前与字
+            # 面路径同零计数静默，模型文件
+            # 声明不可见偏差无从归因。现逐
+            # 字计一入同账：Unicode 类别
+            # Cc/Cf 且非空白者逐个计（空白
+            # 类控制字符已由 XM 空白账计、
+            # 不双计）；可打印非 ASCII（中
+            # 文/café/emoji 文件名）为合法
+            # UTF-8 路径形态不收紧，NBSP/
+            # 全角空格等非 ASCII 空白已由
+            # XM 空白账计。与扩展名/变量/
+            # 目录/协议账逐项叠加不合并。
+            # 只入披露账、非 finding。
+            unknown += sum(
+                1 for char in path
+                if not char.isspace()
+                and unicodedata.category(char)
+                in ("Cc", "Cf"))
             base = re.split(r"[/\\]", path)[-1]
             stem, dot, ext = base.rpartition(".")
             # 扩展名白名单口径（XK，XJ 交叉
