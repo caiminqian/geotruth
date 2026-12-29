@@ -11126,6 +11126,96 @@ def test_vu_annulus_custom_anchor_oval_gr_poly_fill_solid_gap():
     assert len(board.to_check3_elements()) == 2
 
 
+def test_vv_annulus_custom_anchor_oval_gr_circle_fill_solid_gap():
+    # Round VV：check3 anchor oval 与 gr_circle
+    # fill solid 舌形 gap。合成复核几何 sound
+    # pin 锁定：实心盘 r15 轴向舌尖 gap 精确
+    # 0.5、对角采样口径、盘内舌负 gap、宽描
+    # 边外扩 r17 后 0.5、零宽 solid 仍成盘
+    # （与 fill none 零宽只剩胶囊对照）、偏心
+    # 盘舌尖 0.5、旋转 90° 胶囊随转盘不变。
+    # 文件解析 anchor oval + gr_circle fill
+    # solid 零 unknown、锚点+盘两元素。
+    from geotruth import kicad, cli
+    mil = kicad.MIL_PER_MM
+
+    def elements(size=(30.0, 10.0), r=15.0,
+                 width=0.0, fill=True, angle=0.0,
+                 center=(0.0, 0.0)):
+        prim = kicad.CustomPrimitive(
+            "gr_circle", (), width / mil,
+            center=kicad.Point(
+                center[0] / mil, center[1] / mil),
+            radius_mm=r / mil, fill=fill)
+        pad = kicad.Pad(
+            "1", "custom", kicad.Point(0.0, 0.0),
+            (size[0] / mil, size[1] / mil),
+            net="GND", copper_layer_ids=(0,),
+            custom_anchor="oval",
+            custom_primitives=(prim,),
+            pad_angle=angle)
+        return kicad.KicadBoard(
+            pads=(pad,)).to_check3_elements()
+
+    def min_gap(els, center):
+        return min(
+            check3_mod._distance(
+                el, check3_mod.Circle(
+                    "VCC", center, 2.0, 0,
+                    "tongue", "VIA", (0,)))
+            for el in els)
+
+    els = elements()
+    assert len(els) == 2
+    # 轴向舌尖对盘缘/胶囊尖精确 0.5，顶舌
+    # 只对盘缘 0.5，对角采样口径，盘内负。
+    assert abs(min_gap(els, (17.5, 0.0)) - 0.5) < 1e-9
+    assert abs(min_gap(els, (0.0, 17.5)) - 0.5) < 1e-9
+    gap = min_gap(els, (12.374, 12.374))
+    assert 0.48 <= gap <= 0.52, gap
+    assert min_gap(els, (0.0, 10.5)) < 0
+    # 宽描边 4 外扩 r17：舌尖 gap 仍 0.5；
+    # 零宽 solid 仍成盘两元素，fill none 零
+    # 宽只剩胶囊一元素（VP 对照）。
+    assert abs(min_gap(elements(width=4.0),
+                       (19.5, 0.0)) - 0.5) < 1e-9
+    assert len(elements(width=0.0)) == 2
+    assert len(elements(width=0.0, fill=False)) == 1
+    # 偏心盘 center(20,0) r10：顶舌/右舌对
+    # 盘缘精确 0.5，胶囊尖没入盘内。
+    els = elements(r=10.0, center=(20.0, 0.0))
+    assert abs(min_gap(els, (20.0, 12.5)) - 0.5) < 1e-9
+    assert abs(min_gap(els, (32.5, 0.0)) - 0.5) < 1e-9
+    assert min_gap(els, (15.0, 0.0)) < 0
+    # 旋转 90°：胶囊长轴转竖顶尖 y=15 与盘
+    # 缘同高，顶舌/侧舌 gap 精确 0.5。
+    els = elements(angle=90.0)
+    assert abs(min_gap(els, (0.0, 17.5)) - 0.5) < 1e-9
+    assert abs(min_gap(els, (17.5, 0.0)) - 0.5) < 1e-9
+    # 文件解析：anchor oval + gr_circle fill
+    # solid 零 unknown，锚点+盘两元素。
+    text = (
+        '(kicad_pcb (version 20240108) '
+        '(layers (0 "F.Cu" signal)) (net 0 "") '
+        '(net 1 "GND") (footprint "X" '
+        '(layer "F.Cu") (at 0 0) (pad "1" smd '
+        'custom (at 0 0) (size 2 1) '
+        '(layers "F.Cu") (net 1 "GND") '
+        '(options (anchor oval)) '
+        '(primitives (gr_circle (center 0 0) '
+        '(end 1 0) (stroke (width 0)) '
+        '(fill solid))))))')
+    with tempfile.TemporaryDirectory() as tmp:
+        path = Path(tmp) / "probe.kicad_pcb"
+        path.write_text(text, encoding="utf-8")
+        board = kicad.parse_kicad_pcb(str(path))
+        scan = cli.scan(str(path))
+    assert board.pads[0].custom_anchor == "oval"
+    assert board.custom_primitive_unknown_count == 0
+    assert "custom_primitive_unknown_count" not in scan
+    assert len(board.to_check3_elements()) == 2
+
+
 if __name__ == "__main__":
     test_clean_fixture_has_no_foreign_net_short()
     test_clean_fixture_models_expected_elements()
@@ -11247,4 +11337,5 @@ if __name__ == "__main__":
     test_vs_annulus_custom_anchor_oval_gr_arc_fill_none_gap()
     test_vt_annulus_custom_anchor_oval_gr_line_wide_stroke_gap()
     test_vu_annulus_custom_anchor_oval_gr_poly_fill_solid_gap()
-    print("120 check3 tests passed")
+    test_vv_annulus_custom_anchor_oval_gr_circle_fill_solid_gap()
+    print("121 check3 tests passed")
