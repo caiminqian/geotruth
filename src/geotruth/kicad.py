@@ -744,6 +744,7 @@ class KicadBoard:
                         out.append(name)
                 return out
 
+            ring_group_ids: list[int] = []
             if zone.filled:
                 # filled keyhole 多环（Round TU）：单环
                 # 重复点切分子环后按包含深度分类，
@@ -898,6 +899,20 @@ class KicadBoard:
                     if _rings_properly_cross(
                             _xy(loop), _xy(loop)):
                         zone_fill_self_intersecting_count += 1
+                # 重叠岛组（Round TY，TX 交叉残留）：
+                # 共享 primitive_id 只限重叠岛组（并
+                # 查集连通），分离岛保留环序号归因——
+                # 此前同 zone 全环共享 id，同走线贯穿
+                # 两分离岛只报一条、另一岛短路无归因。
+                island_parent = list(range(len(rings)))
+
+                def _island_find(item):
+                    while island_parent[item] != item:
+                        island_parent[item] = island_parent[
+                            island_parent[item]]
+                        item = island_parent[item]
+                    return item
+
                 for i in range(len(rings)):
                     for j in range(i + 1, len(rings)):
                         if rings[i][0] != rings[j][0]:
@@ -908,29 +923,50 @@ class KicadBoard:
                         loop_j, holes_j = (
                             _xy(rings[j][1]),
                             tuple(_xy(h) for h in rings[j][2]))
-                        def _samples(loop):
+                        def _samples(loop, holes):
                             # 顶点+边中点：边界对齐的部分
                             # 重叠（共线边）顶点全落对方
-                            # 边界，边中点才严格入内。
-                            return list(loop) + [
-                                ((loop[k][0]
-                                  + loop[(k + 1) % len(loop)][0])
-                                 / 2.0,
-                                 (loop[k][1]
-                                  + loop[(k + 1) % len(loop)][1])
-                                 / 2.0)
-                                for k in range(len(loop))]
+                            # 边界，边中点才严格入内。洞
+                            # 边同采样（Round TY，TX 交
+                            # 叉残留）：同外环异洞岛外环
+                            # 采样全落对方边界此前漏检，
+                            # 洞边中点严格落对方铜区。
+                            points = []
+                            for ring in (loop, *holes):
+                                points.extend(ring)
+                                points.extend(
+                                    ((ring[k][0]
+                                      + ring[(k + 1)
+                                             % len(ring)][0])
+                                     / 2.0,
+                                     (ring[k][1]
+                                      + ring[(k + 1)
+                                             % len(ring)][1])
+                                     / 2.0)
+                                    for k in range(len(ring)))
+                            return points
 
                         if _rings_properly_cross(
                                 loop_i, loop_j) or any(
                                 _strictly_in_region(
                                     point, loop_j, holes_j)
-                                for point in _samples(loop_i)) \
+                                for point in _samples(
+                                    loop_i, holes_i)) \
                                 or any(
                                 _strictly_in_region(
                                     point, loop_i, holes_i)
-                                for point in _samples(loop_j)):
+                                for point in _samples(
+                                    loop_j, holes_j)):
                             zone_fill_island_overlap_count += 1
+                            root_i = _island_find(i)
+                            root_j = _island_find(j)
+                            if root_i != root_j:
+                                island_parent[max(
+                                    root_i, root_j)] = min(
+                                        root_i, root_j)
+                ring_group_ids = [
+                    _island_find(index)
+                    for index in range(len(rings))]
                 kind = "FILL"
                 # filled/outline 面积比（Round TW，见
                 # 字段注释）：逐声明层净面积比 <0.5
@@ -1022,14 +1058,22 @@ class KicadBoard:
                             for hole in hole_points
                             for point in hole for axis in point):
                     continue
+                # 重叠岛组共享 primitive_id（Round
+                # TX/TY）：重叠岛对同一异网元素逐岛
+                # 重复 HARD，共享 id 后 scan 同记录
+                # 去重只留最强一条；分离岛带环组序
+                # 号各自归因，同走线贯穿两岛各报一
+                # 条。单环/POUR 外框 id 口径不变。
+                if kind == "FILL" and len(rings) > 1 \
+                        and ring_index < len(ring_group_ids):
+                    primitive_id = (
+                        f"zone:{zone_index + 1}:"
+                        f"{ring_group_ids[ring_index] + 1}")
+                else:
+                    primitive_id = f"zone:{zone_index + 1}"
                 elements.append(Check3Polygon(
                     zone.net, points, layer_id,
-                    # 同 zone 各环共享 primitive_id
-                    # （Round TX）：重叠岛对同一异网元
-                    # 素此前逐岛重复 HARD；共享 id 后
-                    # scan 同记录去重只留最强一条，层
-                    # 标识在去重键内跨层不误吞。
-                    f"zone:{zone_index + 1}",
+                    primitive_id,
                     kind, (layer_id,), holes=hole_points,
                     zone_priority=zone.priority))
         self.stale_zone_fill_count = stale_zone_fill_count
