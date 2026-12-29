@@ -17968,7 +17968,8 @@ def test_xz_footprint_model_path_variable_nesting_adjacency():
             "${FOO}/a.step",
             f"${{FOO}}{_bs}a.step",
             "${FOO}.step",
-            "pre${FOO}/a.step",
+            # pre${FOO}/a.step 字面前缀拼
+            # 接 YA 起计一（见 YA 用例）。
             "${FOO}/${BAR}/a.step",
             "${KICAD6_3DMODEL_DIR}/a.step",
             "a.step"):
@@ -17988,7 +17989,9 @@ def test_xz_footprint_model_path_variable_nesting_adjacency():
             ("${KICAD6_3DMODEL_DIR}models/a.step",
              1),
             ("dir/${FOO}bar.step", 1),
-            ("a${FOO}b.step", 1),
+            # 前后双拼接 YA 起两账共二
+            # （XZ 时只计后邻接一）。
+            ("a${FOO}b.step", 2),
             # 相邻双变量：首变量后紧跟 $
             # 计一，次变量后分隔符合法。
             ("${FOO}${BAR}/a.step", 1),
@@ -17998,7 +18001,9 @@ def test_xz_footprint_model_path_variable_nesting_adjacency():
             # 嵌套：外层 $ 畸形一 + 内层
             # 变量后紧跟 } 邻接一共二。
             ("${${FOO}}/a.step", 2),
-            ("${FOO${BAR}}/a.step", 2),
+            # YA 起内层变量前字面 FOO 另
+            # 计前缀拼接一，共三。
+            ("${FOO${BAR}}/a.step", 3),
             # 多余闭合括号邻接一。
             ("${FOO}}/a.step", 1),
             # 坏 KICAD 变量与邻接叠加。
@@ -18123,6 +18128,180 @@ def test_xz_board_edge_text_box_domain():
     board, _scan = _vw_parse(fp_text_missing(
         "user", layer="F.SilkS"))
     assert board.board_edge_unknown_count == 0
+
+
+def test_ya_footprint_model_path_variable_prefix_adjacency():
+    # Round YA：footprint model 路径变
+    # 量前紧跟非分隔符（字面前缀拼
+    # 接）形态完整性披露。合成证明改
+    # 前真洞：pre${FOO}/a.step、
+    # dir/pre${FOO}/a.step 字面前缀拼
+    # 接与段界形态同零计数静默（XZ
+    # 只核变量后邻接）。现合法变量前
+    # 紧跟字符非 / \ . 且非路径首逐个
+    # 计一；相邻双变量/嵌套不双计，
+    # 前后双拼接两账共二。
+    def fp(model):
+        return _VW_HEAD + (
+            '(footprint "R" (layer "F.Cu") '
+            f'(at 0 0) {model} '
+            '(pad "1" smd rect (at 0 0) '
+            '(size 1 1) (layers "F.Cu") '
+            '(net 1 "GND"))))')
+
+    full = ('(offset (xyz 0 0 0)) '
+            '(scale (xyz 1 1 1)) '
+            '(rotate (xyz 0 0 0)) '
+            '(hide no) (opacity 1)')
+    _bs = chr(92)
+    for raw in (
+            "${FOO}/a.step",
+            f"dir{_bs}${{FOO}}{_bs}a.step",
+            "dir/${FOO}/a.step",
+            ".${FOO}/a.step",
+            "${FOO}.step",
+            "${KICAD6_3DMODEL_DIR}/a.step",
+            "a.step"):
+        esc = raw.replace(_bs, _bs * 2)
+        board, scan = _vw_parse(
+            fp(f'(model "{esc}" {full})'))
+        assert len(board.pads) == 1, raw
+        assert board.footprint_unknown_count \
+            == 0, raw
+        assert "footprint_unknown_count" \
+            not in scan, raw
+    for raw, want in (
+            ("pre${FOO}/a.step", 1),
+            ("dir/pre${FOO}/a.step", 1),
+            ("-${FOO}/a.step", 1),
+            ("_${FOO}/a.step", 1),
+            ("pre${KICAD6_3DMODEL_DIR}/a.step",
+             1),
+            # 双前缀拼接逐个计。
+            ("pre${FOO}/pre${BAR}/a.step", 2),
+            # 前后双拼接两账共二。
+            ("a${FOO}b.step", 2),
+            ("pre${FOO}bar/a.step", 2),
+            # 相邻双变量只计 XZ 后邻接一，
+            # 前账不双计（XZ 交叉残留）；
+            # 次变量后再拼接 baz 另计后邻
+            # 接一，叠加共二。
+            ("${FOO}${BAR}/a.step", 1),
+            ("${FOO}${BAR}baz/a.step", 2),
+            # 嵌套外层畸形+内层后邻接共
+            # 二，前账不叠加。
+            ("${${FOO}}/a.step", 2),
+            # 坏 KICAD 变量与前缀拼接叠加。
+            ("pre${KICAD_3DMODEL_DIR}/a.step",
+             2)):
+        esc = raw.replace(_bs, _bs * 2)
+        board, scan = _vw_parse(
+            fp(f'(model "{esc}" {full})'))
+        assert board.footprint_unknown_count \
+            == want, raw
+        assert scan["footprint_unknown_count"] \
+            == want, raw
+    # 路径畸形只计路径一；重复 model
+    # 逐个判（两前缀拼接各一共二）。
+    board, _scan = _vw_parse(fp(
+        f'(model 42 {full})'))
+    assert board.footprint_unknown_count == 1
+    board, _scan = _vw_parse(fp(
+        f'(model "pre${{FOO}}/a.step" {full}) '
+        f'(model "pre${{BAR}}/a.step" {full})'))
+    assert board.footprint_unknown_count == 2
+
+
+def test_ya_board_edge_dimension_render_cache_text_domain():
+    # Round YA：板框 dimension 嵌套
+    # gr_text render_cache 文本值域完
+    # 整性披露。合成证明改前真洞：WF
+    # 只核文本槽单标量在场，缓存文本
+    # 零宽/私有区/未分配/控制字符与
+    # 合法字形缓存同零计数静默。现同
+    # XY 值域计一（单槽一计）；空串/
+    # 纯普通空格无字形合法不变（WF
+    # pin），多行换行/制表合法，非
+    # Edge.Cuts 不计数，顶层 gr_text
+    # 共享口径同核。
+    font = ('(font (face "KiCad Font") '
+            '(size 1 1) (thickness 0.15) '
+            '(bold no) (italic no) '
+            '(line_spacing 1.0) '
+            '(color 0 0 0 255))')
+    eff = (f'(effects {font} '
+           '(justify left) (hide no))')
+
+    def dim(cache, layer="Edge.Cuts"):
+        return _VW_HEAD + (
+            '(dimension (type aligned) '
+            '(height 2) '
+            '(gr_text "10" (uuid "t1") '
+            f'(at 1 2) (layer "{layer}") '
+            f'{eff} {cache}) '
+            '(uuid "d1") (pts (xy 0 0) '
+            '(xy 1 1)) '
+            '(format (prefix "") (suffix "") '
+            '(units 2) (units_format 1) '
+            '(precision 2) '
+            '(suppress_zeroes yes)) '
+            '(style (thickness 0.1) '
+            '(arrow_length 1) '
+            '(arrow_direction inward) '
+            '(text_position_mode 0) '
+            '(keep_text_aligned yes) '
+            '(extension_height 0.5) '
+            '(extension_offset 0.5)) '
+            f'(layer "{layer}")))')
+
+    for text, want in (
+            ("10", 0), (" ", 0), ("", 0),
+            ("Ø10 中文", 0),
+            ("1\\n0", 0), ("1\\t0", 0),
+            (chr(0x200b) + "10", 1),
+            ("1" + chr(0xe000), 1),
+            ("1" + chr(0x0378), 1),
+            ("1" + chr(0x01), 1),
+            (chr(0xa0) + "10", 1),
+            # 单槽多缺陷只计一。
+            (chr(0x200b) + chr(0xe000), 1)):
+        board, scan = _vw_parse(dim(
+            f'(render_cache "{text}" 0)'))
+        assert board.board_edge_dimension_count \
+            == 1
+        assert board.board_edge_unknown_count \
+            == want, repr(text)
+        if want:
+            assert scan[
+                "board_edge_unknown_count"] \
+                == want
+        else:
+            assert "board_edge_unknown_count" \
+                not in scan
+    # 值域与角度畸形逐项叠加共二；重
+    # 复 render_cache 重复一+值域一
+    # 共二，内部照核。
+    board, _scan = _vw_parse(dim(
+        '(render_cache "' + chr(0x200b)
+        + '10" bogus)'))
+    assert board.board_edge_unknown_count == 2
+    board, _scan = _vw_parse(dim(
+        '(render_cache "10" 0) '
+        '(render_cache "' + chr(0x200b)
+        + '10" 0)'))
+    assert board.board_edge_unknown_count == 2
+    # 非 Edge.Cuts 不计数；顶层 gr_text
+    # render_cache 共享口径同核。
+    board, _scan = _vw_parse(dim(
+        '(render_cache "' + chr(0x200b)
+        + '10" 0)', layer="F.SilkS"))
+    assert board.board_edge_unknown_count == 0
+    board, _scan = _vw_parse(_VW_HEAD + (
+        '(gr_text "10" (uuid "t1") (at 1 2) '
+        '(layer "Edge.Cuts") '
+        f'{eff} (render_cache "'
+        + chr(0x200b) + '10" 0)))'))
+    assert board.board_edge_unknown_count == 1
 
 if __name__ == "__main__":
     _run_all()
