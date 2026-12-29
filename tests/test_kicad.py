@@ -6906,10 +6906,11 @@ def test_vs_setup_microvia_edge_clearance_allow_flags():
     board, scan = parse(text)
     assert len(board.board_edge_segments) > 5
     # gr_curve 1 + 畸形 start 1 + gr_arc 无
-    # stroke/fill 必备性 2（Round WV 更新，
-    # 原裸 gr_arc 静默），共四。
-    assert board.board_edge_unknown_count == 4
-    assert scan["board_edge_unknown_count"] == 4
+    # stroke/fill 必备性 2（Round WV）+
+    # gr_line 两条无 stroke 各 1、gr_poly
+    # 无 stroke/fill 2（Round WW），共八。
+    assert board.board_edge_unknown_count == 8
+    assert scan["board_edge_unknown_count"] == 8
     assert not [f for f in kicad.check_board(board)
                 if f.kind ==
                 "COPPER_EDGE_CLEARANCE_VIOLATION"]
@@ -7197,9 +7198,11 @@ def test_vt_setup_hole_rules_fp_edge():
         "(gr_line (start 5 5) (end 5 5) "
         '(layer "Edge.Cuts")))')
     board, _scan = parse(text)
-    # 重复 layer 1 + 零长段 1；arc 采样段
-    # 入表（>3 段），零长段不在表内。
-    assert board.board_edge_unknown_count == 2, \
+    # 重复 layer 1 + 零长段 1 + gr_line 两条
+    # 无 stroke 各 1、gr_poly 无 stroke/fill
+    # 2（Round WW）；arc 采样段入表（>3
+    # 段），零长段不在表内，共六。
+    assert board.board_edge_unknown_count == 6, \
         board.board_edge_unknown_count
     assert len(board.board_edge_segments) > 3
     assert all(first != second for first, second
@@ -7341,8 +7344,10 @@ def test_vu_setup_annular_width_edge_integrity():
 
     # VT 交叉残留：零长段计数区分解析重合
     # 点与采样重合段。gr_line 起终重合 +
-    # gr_poly 相邻 xy 重合各计一；poly arc
-    # 采样端点与相邻 xy 重合静默剔除不计。
+    # gr_poly 相邻 xy 重合各计一，另 gr_line
+    # 无 stroke 一、gr_poly 无 stroke/fill
+    # 二（Round WW），共五；poly arc 采样
+    # 端点与相邻 xy 重合静默剔除不计。
     text = head + (
         '(gr_line (start 5 5) (end 5 5) '
         '(layer "Edge.Cuts")) '
@@ -7350,7 +7355,7 @@ def test_vu_setup_annular_width_edge_integrity():
         '(xy 10 0) (xy 10 10) (xy 0 10)) '
         '(layer "Edge.Cuts")))')
     board, _scan = parse(text)
-    assert board.board_edge_unknown_count == 2, \
+    assert board.board_edge_unknown_count == 5, \
         board.board_edge_unknown_count
     assert len(board.board_edge_segments) == 4
     assert board.board_edge_open_endpoint_count == 0
@@ -7360,13 +7365,16 @@ def test_vu_setup_annular_width_edge_integrity():
         '(xy 10 0) (xy 10 10) (xy 0 10)) '
         '(layer "Edge.Cuts")))')
     board, _scan = parse(text)
-    assert board.board_edge_unknown_count == 0, \
+    # gr_poly 无 stroke/fill 必备性二
+    # （Round WW 更新，原裸形态静默）。
+    assert board.board_edge_unknown_count == 2, \
         board.board_edge_unknown_count
     assert len(board.board_edge_segments) > 4
     # fp_rect 退化（x1==x2）与 fp_circle 零
     # 半径各计 unknown 一、无段入表；
     # fp_circle 无 stroke/fill 必备性另计
-    # 二（Round WV 更新），共四。
+    # 二（Round WV）、fp_rect 无 stroke/
+    # fill 另计二（Round WW），共六。
     text = head + (
         '(footprint "MH" (layer "F.Cu") (at 10 10) '
         '(fp_rect (start -5 -5) (end -5 5) '
@@ -7374,7 +7382,7 @@ def test_vu_setup_annular_width_edge_integrity():
         '(fp_circle (center 0 0) (end 0 0) '
         '(layer "Edge.Cuts"))))')
     board, _scan = parse(text)
-    assert board.board_edge_unknown_count == 4, \
+    assert board.board_edge_unknown_count == 6, \
         board.board_edge_unknown_count
     assert len(board.board_edge_segments) == 0
     # element.net 归一空串再比同网：未连接
@@ -7989,9 +7997,10 @@ def test_vx_board_edge_nonzero_stroke():
     # rect/旧式 line/fp_line 非零各一；arc 首
     # width 畸形计 unknown、次合法 0.3 绑定
     # 非零计一，无 fill 必备性另计一（Round
-    # WV 更新）。共四。
+    # WV），rect 无 fill 另计一（Round WW）；
+    # 非零共四、unknown 共三。
     assert board.board_edge_nonzero_stroke_count == 4
-    assert board.board_edge_unknown_count == 2
+    assert board.board_edge_unknown_count == 3
     assert scan["board_edge_nonzero_stroke_count"] == 4
     assert len(board.board_edge_segments) > 4
     # 重复合法 width：首胜非零计一、重复计
@@ -8227,7 +8236,9 @@ def test_vy_board_edge_non_none_fill():
     assert len(board.board_edge_segments) == 16
     # 畸形 fill 逐项计 unknown 首合法胜：bogus
     # 后 solid 绑定计数；重复 none 首胜不计
-    # non_none；缺值/多余 token 整项不绑定。
+    # non_none；缺值/多余 token 整项不绑定；
+    # 三 rect 无 stroke 必备性另计三（Round
+    # WW），unknown 共七。
     text = _VW_HEAD + (
         '(gr_rect (start 0 0) (end 10 10) '
         '(fill bogus) (fill solid) '
@@ -8240,11 +8251,13 @@ def test_vy_board_edge_non_none_fill():
         '(layer "Edge.Cuts")))')
     board, _scan = _vw_parse(text)
     assert board.board_edge_non_none_fill_count == 1
-    assert board.board_edge_unknown_count == 4
+    assert board.board_edge_unknown_count == 7
     # stroke 跨形态优先级 pin（VX 交叉残留）：
     # stroke 内 width 先收集、直挂 width 后，
     # 与文档书写序无关——直挂在前 stroke 在后
-    # 仍 stroke 形态胜、直挂计重复 unknown。
+    # 仍 stroke 形态胜、直挂计重复 unknown；
+    # 两 rect 无 fill 必备性另计二（Round
+    # WW），unknown 共四。
     text = _VW_HEAD + (
         '(gr_rect (start 0 0) (end 10 10) '
         '(width 0.1) (stroke (width 0)) '
@@ -8254,7 +8267,7 @@ def test_vy_board_edge_non_none_fill():
         '(layer "Edge.Cuts")))')
     board, _scan = _vw_parse(text)
     assert board.board_edge_nonzero_stroke_count == 1
-    assert board.board_edge_unknown_count == 2
+    assert board.board_edge_unknown_count == 4
     # 去重键舍入口径 pin（VX 交叉残留）：
     # round 半偶+浮点表示——端点偏移 5e-7mm
     # 归 0 格判重复，偏移 1.5e-6mm 归 2e-6
@@ -8451,9 +8464,10 @@ def test_vz_board_edge_unknown_subnodes():
     board, scan = _vw_parse(_VW_HEAD + bad + ")")
     # bogus 子节点/重复 start/裸标量/stroke
     # 内 bogus/重复 type/stroke 内裸标量/重复
-    # uuid 共七，段表照常四段。
-    assert board.board_edge_unknown_count == 7
-    assert scan["board_edge_unknown_count"] == 7
+    # uuid 七项，另 rect 无 fill 必备性一
+    # （Round WW），共八，段表照常四段。
+    assert board.board_edge_unknown_count == 8
+    assert scan["board_edge_unknown_count"] == 8
     assert len(board.board_edge_segments) == 4
     # fp_* 同口径；非 Edge.Cuts 图形未知子节
     # 点不计数；layer 多余 token 计数。
@@ -8466,7 +8480,9 @@ def test_vz_board_edge_unknown_subnodes():
         '(gr_line (start 0 2) (end 10 2) '
         '(layer "Edge.Cuts" extra)))')
     board, _scan = _vw_parse(text)
-    assert board.board_edge_unknown_count == 2
+    # bogus 一 + layer 多余一 + 两 line 无
+    # stroke 必备性二（Round WW），共四。
+    assert board.board_edge_unknown_count == 4
     assert len(board.board_edge_segments) == 2
     # gr_poly 重复 pts 计数首 pts 绑定；重复
     # layer/fill/width 既有计数不叠加。
@@ -8493,8 +8509,9 @@ def test_vz_vy_cross_residuals():
     # 独立计数键（见 VY 测试更新断言）；
     # pad_clearance_count 含继承口径 pin；
     # footprint 负 clearance 专项断言。
-    # fill 三合法形态逐图元入 non-none、零
-    # unknown；未知值照计 unknown 不入。
+    # fill 三合法形态逐图元入 non-none；rect
+    # 无 stroke 必备性计一（Round WW）；
+    # 未知值照计 unknown 不入。
     for value in ("hatch", "outline", "background",
                   "solid"):
         text = _VW_HEAD + (
@@ -8503,7 +8520,7 @@ def test_vz_vy_cross_residuals():
         board, scan = _vw_parse(text)
         assert board.board_edge_non_none_fill_count \
             == 1, value
-        assert board.board_edge_unknown_count == 0, \
+        assert board.board_edge_unknown_count == 1, \
             value
         assert scan[
             "board_edge_non_none_fill_count"] == 1
@@ -8512,7 +8529,8 @@ def test_vz_vy_cross_residuals():
         '(layer "Edge.Cuts") (fill bogus)))')
     board, _scan = _vw_parse(text)
     assert board.board_edge_non_none_fill_count == 0
-    assert board.board_edge_unknown_count == 1
+    # fill bogus 一 + rect 无 stroke 一，共二。
+    assert board.board_edge_unknown_count == 2
     # pad_clearance_count 含继承：footprint
     # 默认 0.3、两焊盘无逐焊盘声明，计数为
     # 二（有效值在场）非声明数零；一焊盘零
@@ -8741,10 +8759,11 @@ def test_wa_vz_cross_residuals():
     assert len(board.board_edge_segments) == 4
     assert board.board_edge_text_count == 1
     # gr_rect 重复 layer 两节点计二 + 空值两
-    # 项计二；gr_text 重复 layer 计一 + 空白
-    # 值计一、缺 effects 另计一（WT）。
-    assert board.board_edge_unknown_count == 7
-    assert scan["board_edge_unknown_count"] == 7
+    # 项计二、无 stroke/fill 另计二（WW）；
+    # gr_text 重复 layer 计一 + 空白值计一、
+    # 缺 effects 另计一（WT），共九。
+    assert board.board_edge_unknown_count == 9
+    assert scan["board_edge_unknown_count"] == 9
     # 畸形 offset 连坐：尺寸合法亦整条不绑
     # 定（孔位不猜中心），计数披露；后续合
     # 法 drill 照常绑定。重复 offset/未知子
@@ -10315,15 +10334,19 @@ def test_wj_board_edge_graphic_hide_value():
     # WI 标注口径：只认裸声明或 yes/no，多
     # 余逐个计，重复计一且内部照核；段表不
     # 变，非 Edge.Cuts 不计数。
+    # gr_line/fp_line 补 stroke 合法节点
+    # （Round WW 必备性更新，原裸形态静默）。
     def gr(body, layer="Edge.Cuts"):
         return _VW_HEAD + (
             '(gr_line (start 0 0) (end 10 0) '
+            '(stroke (width 0)) '
             '(layer "' + layer + '") ' + body
             + '))')
     def fp(body, layer="Edge.Cuts"):
         return _VW_HEAD + (
             '(footprint "R" (layer "F.Cu") (at 0 0) '
             '(fp_line (start 0 0) (end 10 0) '
+            '(stroke (width 0)) '
             '(layer "' + layer + '") ' + body
             + ')))')
     # 合法形态（裸/yes/no、gr_circle/fp_arc
@@ -10415,6 +10438,7 @@ def test_wj_cross_residuals():
                 '(hide bogus extra)))'),
             _VW_HEAD + (
                 '(gr_line (start 0 0) (end 10 0) '
+                '(stroke (width 0)) '
                 '(layer "Edge.Cuts") '
                 '(hide bogus extra)))')):
         board, _scan = _vw_parse(text)
@@ -11318,6 +11342,7 @@ def test_wn_trace_unknown_subnodes():
             '(effects (font (size 1 1))) '
             '(hide bogus extra)))',
             '(gr_line (start 0 0) (end 10 0) '
+            '(stroke (width 0)) '
             '(layer "Edge.Cuts") '
             '(hide bogus extra))',
             '(gr_arc (start 0 0) (mid 5 5) '
@@ -11329,9 +11354,11 @@ def test_wn_trace_unknown_subnodes():
             '(layer "Edge.Cuts") '
             '(hide bogus extra))',
             '(gr_poly (pts (xy 0 0) (xy 10 0) '
-            '(xy 10 5)) (layer "Edge.Cuts") '
+            '(xy 10 5)) (stroke (width 0)) '
+            '(fill none) (layer "Edge.Cuts") '
             '(hide bogus extra))',
             '(gr_rect (start 0 0) (end 10 5) '
+            '(stroke (width 0)) (fill none) '
             '(layer "Edge.Cuts") '
             '(hide bogus extra))'):
         board, _scan = _vw_parse(_VW_HEAD + frag + ')')
@@ -12848,9 +12875,10 @@ def test_wv_board_edge_arc_circle_stroke_fill_necessity():
         '(end 10 0) (stroke (type solid)) '
         '(fill bogus) (layer "Edge.Cuts")))'))
     assert board.board_edge_unknown_count == 2
-    # gr_line/gr_rect/gr_poly 裸形态不虚构
-    # 必备性；fp_arc 裸计二；非板框 arc
-    # 裸不计数。
+    # gr_line 裸计一、gr_rect/gr_poly 裸各
+    # 计二（Round WW 扩必备性，原不虚构
+    # 口径更新）；fp_arc 裸计二；非板框
+    # arc 裸不计数。
     board, _scan = _vw_parse(_VW_HEAD + (
         '(gr_line (start 0 0) (end 10 0) '
         '(layer "Edge.Cuts")) '
@@ -12860,13 +12888,221 @@ def test_wv_board_edge_arc_circle_stroke_fill_necessity():
         '(xy 30 10)) (layer "Edge.Cuts")) '
         '(gr_arc (start 0 20) (mid 5 25) '
         '(end 10 20) (layer "F.SilkS")))'))
-    assert board.board_edge_unknown_count == 0
+    assert board.board_edge_unknown_count == 5
     board, _scan = _vw_parse(_VW_HEAD + (
         '(footprint "R" (layer "F.Cu") (at 0 0) '
         '(fp_arc (start 0 0) (mid 5 5) '
         '(end 10 0) (layer "Edge.Cuts"))))'))
     assert board.board_edge_unknown_count == 2
     assert board.board_edge_segments
+
+
+def test_ww_pad_padstack_inner_necessity():
+    # Round WW：pad padstack 内部 layer/
+    # shape/size 必备槽完整性披露。合成证
+    # 明改前真洞：空 padstack、未知子节
+    # 点/裸 token、重复 padstack、layer
+    # 缺名/shape/size、shape 空/未知/多
+    # 余、size 短/畸形/零/多余、重复
+    # shape/size、layer 内未知/裸、同名
+    # layer 全部 padstack 零计数静默跳
+    # 过。现逐项计 padstack_unknown_
+    # count，绑定首 padstack/首合法
+    # shape/size 胜，合法零计数。
+    def pad(stack):
+        return _VW_HEAD + (
+            '(footprint "R" (layer "F.Cu") (at 0 0) '
+            '(pad "1" thru_hole rect (at 0 0) '
+            '(size 2 2) (drill 0.5) '
+            '(layers "*.Cu") (net 1 "GND") '
+            + stack + ')))')
+    board, scan = _vw_parse(pad(
+        '(padstack (layer "F.Cu" (shape rect) '
+        '(size 1 1)) (layer "B.Cu" '
+        '(shape circle) (size 0.5 0.5)))'))
+    assert board.padstack_unknown_count == 0
+    assert board.pads[0].padstack_layers == (
+        ("F.Cu", "rect", (1.0, 1.0)),
+        ("B.Cu", "circle", (0.5, 0.5)))
+    assert "padstack_unknown_count" not in scan
+    cases = [
+        # (stack, unknown, bound_layers)
+        ('(padstack)', 1, ()),
+        ('(padstack (bogus 1) (layer "F.Cu" '
+         '(shape rect) (size 1 1)))', 1,
+         (("F.Cu", "rect", (1.0, 1.0)),)),
+        ('(padstack bogus (layer "F.Cu" '
+         '(shape rect) (size 1 1)))', 1,
+         (("F.Cu", "rect", (1.0, 1.0)),)),
+        ('(padstack (layer "F.Cu" (shape rect) '
+         '(size 1 1))) (padstack (layer "B.Cu" '
+         '(shape bogus) (size 0.5 0.5)))', 2,
+         (("F.Cu", "rect", (1.0, 1.0)),)),
+        # 缺名 + 缺 shape + 缺 size 三槽。
+        ('(padstack (layer))', 3, ()),
+        ('(padstack (layer "F.Cu" (size 1 1)))',
+         1, ()),
+        ('(padstack (layer "F.Cu" (shape rect)))',
+         1, ()),
+        ('(padstack (layer "F.Cu" (shape) '
+         '(size 1 1)))', 1, ()),
+        ('(padstack (layer "F.Cu" (shape bogus) '
+         '(size 1 1)))', 1, ()),
+        ('(padstack (layer "F.Cu" '
+         '(shape rect extra) (size 1 1)))', 1,
+         (("F.Cu", "rect", (1.0, 1.0)),)),
+        ('(padstack (layer "F.Cu" (shape rect) '
+         '(size 1)))', 1, ()),
+        ('(padstack (layer "F.Cu" (shape rect) '
+         '(size bogus 1)))', 1, ()),
+        ('(padstack (layer "F.Cu" (shape rect) '
+         '(size 0 1)))', 1, ()),
+        ('(padstack (layer "F.Cu" (shape rect) '
+         '(size 1 1 9)))', 1,
+         (("F.Cu", "rect", (1.0, 1.0)),)),
+        ('(padstack (layer "F.Cu" (shape rect) '
+         '(shape circle) (size 1 1) '
+         '(size 0.5 0.5)))', 2,
+         (("F.Cu", "rect", (1.0, 1.0)),)),
+        ('(padstack (layer "F.Cu" (shape rect) '
+         '(size 1 1) (bogus 1) stray))', 2,
+         (("F.Cu", "rect", (1.0, 1.0)),)),
+        ('(padstack (layer ("F.Cu") '
+         '(shape rect) (size 1 1)))', 1, ()),
+        ('(padstack (layer "F.Cu" extra '
+         '(shape rect) (size 1 1)))', 1,
+         (("F.Cu", "rect", (1.0, 1.0)),)),
+        ('(padstack (layer "F.Cu" (shape rect) '
+         '(size 1 1)) (layer "F.Cu" '
+         '(shape circle) (size 0.5 0.5)))', 1,
+         (("F.Cu", "rect", (1.0, 1.0)),
+          ("F.Cu", "circle", (0.5, 0.5)))),
+        # 首 shape 畸形不阻断后续合法绑定，
+        # 重复一 + 畸形一。
+        ('(padstack (layer "F.Cu" (shape bogus) '
+         '(shape oval) (size 1 1)))', 2,
+         (("F.Cu", "oval", (1.0, 1.0)),)),
+    ]
+    for stack, unknown, layers in cases:
+        board, scan = _vw_parse(pad(stack))
+        assert board.padstack_unknown_count == \
+            unknown, (stack,
+                      board.padstack_unknown_count)
+        assert board.pads[0].padstack_layers == \
+            layers, stack
+        assert scan["padstack_unknown_count"] == \
+            unknown, stack
+    # 未识别列明层仍入原账不双计 unknown。
+    board, _scan = _vw_parse(pad(
+        '(padstack (layer "Nope.Cu" '
+        '(shape rect) (size 0.5 0.5)))'))
+    assert board.padstack_unknown_count == 0
+    assert board.padstack_unrecognized_layer_count \
+        == 1
+
+
+def test_ww_board_edge_rect_poly_line_stroke_fill_necessity():
+    # Round WW：板框 gr_rect/gr_poly
+    # stroke/fill 与 gr_line stroke 节点
+    # 必备性披露（WV arc/circle 扩面）。
+    # 合成证明改前真洞：裸 line/rect/poly
+    # board_edge_unknown 零计数。现 line
+    # 无 width 声明计一、rect/poly 无
+    # width/fill 各计一，fp_ 同口径，非
+    # 板框不计，段表不变；节点在场畸形
+    # 不叠加。追加 WV 残留：非首 options
+    # anchor 畸形值核查、非 custom 空
+    # primitives 口径、fp_arc 非板框零
+    # 计数 pin。
+    board, scan = _vw_parse(_VW_HEAD + (
+        '(gr_line (start 0 0) (end 10 0) '
+        '(stroke (width 0)) (layer "Edge.Cuts")) '
+        '(gr_rect (start 0 5) (end 10 15) '
+        '(stroke (width 0)) (fill none) '
+        '(layer "Edge.Cuts")) '
+        '(gr_poly (pts (xy 20 0) (xy 30 0) '
+        '(xy 30 10)) (stroke (width 0)) '
+        '(fill none) (layer "Edge.Cuts")))'))
+    assert board.board_edge_unknown_count == 0
+    assert board.board_edge_segments
+    assert "board_edge_unknown_count" not in scan
+    # 裸 line 一 + rect 二 + poly 二共五。
+    board, _scan = _vw_parse(_VW_HEAD + (
+        '(gr_line (start 0 0) (end 10 0) '
+        '(layer "Edge.Cuts")) '
+        '(gr_rect (start 0 5) (end 10 15) '
+        '(layer "Edge.Cuts")) '
+        '(gr_poly (pts (xy 20 0) (xy 30 0) '
+        '(xy 30 10)) (layer "Edge.Cuts")))'))
+    assert board.board_edge_unknown_count == 5
+    assert board.board_edge_segments
+    # fp_ 裸同五；非板框裸零计数无段。
+    board, _scan = _vw_parse(_VW_HEAD + (
+        '(footprint "R" (layer "F.Cu") (at 0 0) '
+        '(fp_line (start 0 0) (end 10 0) '
+        '(layer "Edge.Cuts")) '
+        '(fp_rect (start 0 5) (end 10 15) '
+        '(layer "Edge.Cuts")) '
+        '(fp_poly (pts (xy 20 0) (xy 30 0) '
+        '(xy 30 10)) (layer "Edge.Cuts"))))'))
+    assert board.board_edge_unknown_count == 5
+    board, _scan = _vw_parse(_VW_HEAD + (
+        '(gr_line (start 0 0) (end 10 0) '
+        '(layer "F.SilkS")) '
+        '(gr_rect (start 0 5) (end 10 15) '
+        '(layer "F.SilkS")) '
+        '(footprint "R" (layer "F.Cu") (at 0 0) '
+        '(fp_arc (start 0 0) (mid 5 5) '
+        '(end 10 0) (layer "F.SilkS"))))'))
+    assert board.board_edge_unknown_count == 0
+    assert not board.board_edge_segments
+    # stroke 在场无 width 计一、fill 畸形
+    # 只计畸形一；直挂 width 满足必备性。
+    board, _scan = _vw_parse(_VW_HEAD + (
+        '(gr_line (start 0 0) (end 10 0) '
+        '(stroke (type solid)) '
+        '(layer "Edge.Cuts")) '
+        '(gr_rect (start 0 5) (end 10 15) '
+        '(stroke (type solid)) (fill bogus) '
+        '(layer "Edge.Cuts")) '
+        '(gr_poly (pts (xy 20 0) (xy 30 0) '
+        '(xy 30 10)) (width 0) (fill none) '
+        '(layer "Edge.Cuts")))'))
+    assert board.board_edge_unknown_count == 3
+    # WV 残留一：非首 options anchor 畸形
+    # 值另计（重复 options 一 + anchor 节
+    # 点一 + 畸形值一 + 多余一共四；合法
+    # anchor 只计重复+节点共二）。
+    def custom_pad(extra_options):
+        return _VW_HEAD + (
+            '(footprint "R" (layer "F.Cu") (at 0 0) '
+            '(pad "1" smd custom (at 0 0) '
+            '(size 3 1) (layers "F.Cu") '
+            '(net 1 "GND") '
+            '(options (anchor rect)) '
+            + extra_options
+            + ' (primitives (gr_line '
+            '(start -1 -1) (end 1 -1) '
+            '(stroke (width 0.2)))))))')
+    board, _scan = _vw_parse(custom_pad(
+        '(options (anchor bogus extra))'))
+    assert board.custom_primitive_unknown_count == 4
+    board, _scan = _vw_parse(custom_pad(
+        '(options (anchor circle))'))
+    assert board.custom_primitive_unknown_count == 2
+    # WV 残留二：非 custom 空 primitives
+    # 照计一、缺节点不虚构。
+    board, _scan = _vw_parse(_VW_HEAD + (
+        '(footprint "R" (layer "F.Cu") (at 0 0) '
+        '(pad "1" smd rect (at 0 0) (size 1 1) '
+        '(layers "F.Cu") (net 1 "GND") '
+        '(primitives))))'))
+    assert board.custom_primitive_unknown_count == 1
+    board, _scan = _vw_parse(_VW_HEAD + (
+        '(footprint "R" (layer "F.Cu") (at 0 0) '
+        '(pad "1" smd rect (at 0 0) (size 1 1) '
+        '(layers "F.Cu") (net 1 "GND"))))'))
+    assert board.custom_primitive_unknown_count == 0
 
 
 if __name__ == "__main__":
