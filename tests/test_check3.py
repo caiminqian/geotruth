@@ -7753,6 +7753,88 @@ def test_uj_annulus_concave_outer_tongue_sample_boundary():
             annulus, pour) == want, (width, tip)
 
 
+def test_uk_annulus_polygon_element_concave_tongue_sample_boundary():
+    # Round UK：环形圆与多边形元素凹舌 margin
+    # 取样边界复核。元素侧整环包住判定此前只
+    # 取环带单取样点 (+mid,0)，与 POUR margin
+    # 72 点过半口径（UI/UJ）分裂；现同口径环
+    # 带 72 点取样、边界点计半、过半在铜区才
+    # 判包住返负半环宽。合成探针既有形态全口
+    # 径正确，旋转一致性 pin 锁定：整环包住
+    # （带洞/偏心洞）、扇形恰半环、凹舌穿环、
+    # 整块落钻孔。
+    import math as _math
+    annulus = Circle("VCC", (0.0, 0.0), 30.0, 1,
+                     "pad1", "PAD", (1,), hole_radius=20.0)
+    big = ((-100., -100.), (100., -100.),
+           (100., 100.), (-100., 100.))
+
+    def gap(poly, holes=()):
+        return check3_mod._polygon_circle_annulus_gap(
+            poly, (0., 0.), 30., 20., holes)
+
+    def rot(pts, deg):
+        a = _math.radians(deg)
+        return tuple(
+            (x * _math.cos(a) - y * _math.sin(a),
+             x * _math.sin(a) + y * _math.cos(a))
+            for x, y in pts)
+
+    # 整环包住：带洞半宽 10/19、偏心洞，旋转
+    # 一致负半环宽，scan 判 SHORT HARD。
+    for hole in (
+            ((-10., -10.), (10., -10.),
+             (10., 10.), (-10., 10.)),
+            ((-19., -19.), (19., -19.),
+             (19., 19.), (-19., 19.)),
+            ((-4., -9.), (14., -9.),
+             (14., 9.), (-4., 9.))):
+        for deg in (0, 45, 90, 180):
+            assert gap(rot(big, deg),
+                       (rot(hole, deg),)) == -5.0, deg
+    element = Polygon(
+        "GND", big, 1, "poly1", "POLY", (1,),
+        holes=(((-10., -10.), (10., -10.),
+                (10., 10.), (-10., 10.)),))
+    findings = scan_elements([annulus, element], 6.0, 6.0)
+    assert [(f.kind, f.level) for f in findings] == [
+        ("FOREIGN_NET_SHORT", "HARD")], findings
+    # 扇形恰半环/过半/未过半：边界穿环带恒负
+    # 半环宽，旋转 2.5 度同口径。
+    def sector(a0, a1):
+        return tuple(
+            [(0.0, 0.0)] + [
+                (100.0 * _math.cos(_math.radians(a)),
+                 100.0 * _math.sin(_math.radians(a)))
+                for a in (a0 + i * (a1 - a0) / 72.0
+                          for i in range(73))])
+
+    for a0, a1 in ((0.0, 180.0), (2.5, 182.5),
+                   (0.0, 175.0), (0.0, 185.0),
+                   (30.0, 330.0)):
+        assert gap(sector(a0, a1)) == -5.0, (a0, a1)
+    # 凹舌自外伸入：舌尖至钻孔内/环带中线负
+    # 半环宽，恰切外边 0，旋转一致。
+    for width, tip, want in (
+            (4.0, 16.0, -5.0), (40.0, 16.0, -5.0),
+            (4.0, 25.0, -5.0), (4.0, 30.0, 0.0)):
+        poly = ((-100., -100.), (100., -100.),
+                (100., -width / 2), (tip, -width / 2),
+                (tip, width / 2), (100., width / 2),
+                (100., 100.), (-100., 100.))
+        for deg in (0, 90, 180, 270):
+            assert gap(rot(poly, deg)) == want, (
+                width, tip, deg)
+    # 整块落钻孔：正间隙旋转一致不误判包住。
+    square = ((5., -5.), (15., -5.),
+              (15., 5.), (5., 5.))
+    values = [gap(rot(square, deg))
+              for deg in (0, 90, 180, 270)]
+    assert all(v > 0 for v in values), values
+    assert max(values) - min(values) < 1e-9, values
+
+
+
 if __name__ == "__main__":
     test_clean_fixture_has_no_foreign_net_short()
     test_clean_fixture_models_expected_elements()
@@ -7836,4 +7918,5 @@ if __name__ == "__main__":
     test_uh_annulus_concave_element_tongue_margin()
     test_ui_annulus_concave_hole_tongue_margin()
     test_uj_annulus_concave_outer_tongue_sample_boundary()
-    print("82 check3 tests passed")
+    test_uk_annulus_polygon_element_concave_tongue_sample_boundary()
+    print("83 check3 tests passed")
