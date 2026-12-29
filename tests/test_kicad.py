@@ -8555,5 +8555,234 @@ def test_vz_vy_cross_residuals():
     assert "pad_clearance_count" not in scan
 
 
+def test_wa_via_drill_arbitration():
+    # Round WA：via drill 声明仲裁。合成证明
+    # 改前重复异值静默首胜、畸形首声明阻断
+    # 后续合法整孔消失（声明环宽/孔距下假
+    # 绿）、多余 token/offset/未知子节点整段
+    # 忽略。现文档序首合法胜逐项计数，offset
+    # 只披露不猜孔位，显式零钻孔合法绑定。
+    head = _VW_HEAD + (
+        "(setup (min_hole_to_hole 0.5) "
+        "(min_annular_width 0.15)) ")
+    # 畸形首声明不阻断：drill 0.5 环宽 0.05
+    # 违规照报；两 via 孔边距 0.3 孔距违规。
+    text = head + (
+        '(via (at 0 0) (size 0.6) (drill bogus) '
+        '(drill 0.5) (layers "F.Cu" "B.Cu") '
+        '(net 1 "GND")) '
+        '(via (at 0.8 0) (size 0.6) (drill 0.5) '
+        '(layers "F.Cu" "B.Cu") (net 1 "GND")))')
+    board, scan = _vw_parse(text)
+    assert [v.drill_mm for v in board.vias] == [0.5, 0.5]
+    assert board.via_drill_unknown_count == 1
+    assert scan["via_drill_unknown_count"] == 1
+    kinds = [f.kind for f in kicad.check_board(board)]
+    assert kinds.count("HOLE_TO_HOLE_VIOLATION") == 1
+    assert kinds.count("ANNULAR_WIDTH_VIOLATION") == 2
+    # 重复/多余/offset/未知子节点/oval/缺值/
+    # 负值逐项计数；多余 token 声明不绑、后
+    # 续合法照绑；offset 计数但值照绑中心。
+    text = _VW_HEAD + (
+        '(via (at 0 0) (size 0.6) (drill 0.2) '
+        '(drill 0.5) (layers "F.Cu") (net 1)) '
+        '(via (at 5 0) (size 0.6) (drill 0.3 extra) '
+        '(drill 0.4) (layers "F.Cu") (net 1)) '
+        '(via (at 10 0) (size 0.6) '
+        '(drill 0.3 (offset 0.1 0)) '
+        '(layers "F.Cu") (net 1)) '
+        '(via (at 15 0) (size 0.6) '
+        '(drill 0.3 (bogus 1)) '
+        '(layers "F.Cu") (net 1)) '
+        '(via (at 20 0) (size 0.6) (drill oval 0.4 0.2) '
+        '(drill) (drill -0.3) (drill 0.35) '
+        '(layers "F.Cu") (net 1)))')
+    board, scan = _vw_parse(text)
+    assert [v.drill_mm for v in board.vias] == [
+        0.2, 0.4, 0.3, 0.3, 0.35]
+    # 重复 1 + 多余 token 1 + offset 1 + 未知
+    # 子节点 1 + oval 两多余标量 2 + 缺值 1
+    # + 负值 1。
+    assert board.via_drill_unknown_count == 8
+    assert scan["via_drill_unknown_count"] == 8
+    # 旧式 (size d d2) 第二值同账：合法绑定
+    # 零计数；与 drill 节点并存文档序首胜、
+    # 后声明计重复；畸形第二值不阻断 drill
+    # 节点；size 多余 token 计数；显式零钻
+    # 孔合法绑定 0.0 零计数（UT 口径）。
+    text = _VW_HEAD + (
+        '(via (at 0 0) (size 0.6 0.3) '
+        '(layers "F.Cu") (net 1)) '
+        '(via (at 5 0) (size 0.6 0.2) (drill 0.5) '
+        '(layers "F.Cu") (net 1)) '
+        '(via (at 10 0) (size 0.6 bogus) (drill 0.3) '
+        '(layers "F.Cu") (net 1)) '
+        '(via (at 15 0) (size 0.6 0.3 extra) '
+        '(layers "F.Cu") (net 1)) '
+        '(via (at 20 0) (size 0.8) (drill 0) '
+        '(layers "F.Cu") (net 1)))')
+    board, scan = _vw_parse(text)
+    assert [v.drill_mm for v in board.vias] == [
+        0.3, 0.2, 0.3, 0.3, 0.0]
+    assert board.via_drill_unknown_count == 3
+    assert scan["via_drill_unknown_count"] == 3
+    # 合法单声明零计数、scan 不虚构键。
+    text = _VW_HEAD + (
+        '(via (at 0 0) (size 0.6) (drill 0.3) '
+        '(layers "F.Cu") (net 1)))')
+    board, scan = _vw_parse(text)
+    assert board.vias[0].drill_mm == 0.3
+    assert board.via_drill_unknown_count == 0
+    assert "via_drill_unknown_count" not in scan
+
+
+def test_wa_board_edge_annotation_unknown_subnodes():
+    # Round WA：板框 Edge.Cuts gr_text/fp_text/
+    # dimension 未知子节点完整性披露。合成证
+    # 明改前只计标注条数、未知子节点/裸标量/
+    # 重复附属整段静默 unknown 为零。现逐项
+    # 计 board_edge_unknown_count，条数不变，
+    # 合法附属（含 effects/format/style 内合
+    # 法集）零计数，非 Edge.Cuts 不计数。
+    text = _VW_HEAD + (
+        '(gr_text "EDGE" (at 0 0) '
+        '(layer "Edge.Cuts") '
+        '(effects (font (size 1 1)) '
+        '(justify left))) '
+        '(dimension (type aligned) '
+        '(layer "Edge.Cuts") '
+        '(pts (xy 0 0) (xy 10 0)) (height 2) '
+        '(gr_text "10" (at 5 2) '
+        '(layer "Edge.Cuts")) '
+        '(format (prefix "") (units 2)) '
+        '(style (thickness 0.1) '
+        '(arrow_length 1))) '
+        '(footprint "R" (layer "F.Cu") (at 0 0) '
+        '(fp_text user "EDGE" (at 0 0) '
+        '(layer "Edge.Cuts") '
+        '(effects (font (size 1 1))))))')
+    board, scan = _vw_parse(text)
+    assert board.board_edge_text_count == 2
+    assert board.board_edge_dimension_count == 1
+    assert board.board_edge_unknown_count == 0
+    assert "board_edge_unknown_count" not in scan
+    # 未知子节点/裸标量/重复 at/layer 逐项
+    # 计数；dimension 重复 type/pts 与嵌套
+    # gr_text 未知子节点同账；fp_text 同口径。
+    text = _VW_HEAD + (
+        '(gr_text "EDGE" (at 0 0) (at 1 1) '
+        '(layer "Edge.Cuts") (layer "Edge.Cuts") '
+        '(bogus 1) stray '
+        '(effects (font (size 1 1)) (bogus x))) '
+        '(dimension (type aligned) '
+        '(type orthogonal) (layer "Edge.Cuts") '
+        '(pts (xy 0 0)) (pts (xy 1 1)) '
+        '(gr_text "10" (at 5 2) '
+        '(layer "Edge.Cuts") (bogus 1)) '
+        '(format (units 2) (bogus x)) extra) '
+        '(footprint "R" (layer "F.Cu") (at 0 0) '
+        '(fp_text user "EDGE" (at 0 0) '
+        '(layer "Edge.Cuts") (bogus 1) stray)))')
+    board, scan = _vw_parse(text)
+    assert board.board_edge_text_count == 2
+    assert board.board_edge_dimension_count == 1
+    # gr_text 重复 at/layer + bogus + 裸标量 +
+    # effects 内 bogus 共 5；dimension 重复
+    # type/pts + 嵌套 bogus + format 内 bogus
+    # + 裸标量共 5；fp_text bogus + 裸标量 2。
+    assert board.board_edge_unknown_count == 12
+    assert scan["board_edge_unknown_count"] == 12
+    # gr_text 文本缺失计一；非 Edge.Cuts 标注
+    # 未知子节点不计数、条数不计。
+    text = _VW_HEAD + (
+        '(gr_text (at 0 0) (layer "Edge.Cuts")) '
+        '(gr_text "X" (at 0 0) (layer "F.SilkS") '
+        '(bogus 1)) '
+        '(dimension (type aligned) '
+        '(layer "F.SilkS") (bogus 1)))')
+    board, _scan = _vw_parse(text)
+    assert board.board_edge_text_count == 1
+    assert board.board_edge_dimension_count == 0
+    assert board.board_edge_unknown_count == 1
+
+
+def test_wa_vz_cross_residuals():
+    # Round WA（VZ 交叉验证窄残留三项）：
+    # (layer) 空值计 unknown；畸形 offset 连
+    # 坐口径明示（整条 drill 不绑定、后续合
+    # 法照绑）；oval 环宽 detail 逐轴披露
+    # diameter/drill（diameter_oval 与
+    # annular_width_axes 可复算）。
+    # layer 空值：图形图元与标注同口径，缺
+    # 值/空串各计一，段表/条数不变；合法
+    # layer 零计数（见 VZ/WA 前测）。
+    text = _VW_HEAD + (
+        '(gr_rect (start 0 0) (end 10 10) '
+        '(layer "Edge.Cuts") (layer) (layer "")) '
+        '(gr_text "EDGE" (at 0 0) '
+        '(layer "Edge.Cuts") (layer "  ")))')
+    board, scan = _vw_parse(text)
+    assert len(board.board_edge_segments) == 4
+    assert board.board_edge_text_count == 1
+    # gr_rect 重复 layer 两节点计二 + 空值两
+    # 项计二；gr_text 重复 layer 计一 + 空白
+    # 值计一。
+    assert board.board_edge_unknown_count == 6
+    assert scan["board_edge_unknown_count"] == 6
+    # 畸形 offset 连坐：尺寸合法亦整条不绑
+    # 定（孔位不猜中心），计数披露；后续合
+    # 法 drill 照常绑定。重复 offset/未知子
+    # 节点同连坐口径。
+    text = _VW_HEAD + (
+        '(footprint "R" (layer "F.Cu") (at 0 0) '
+        '(pad "1" thru_hole circle (at 0 0) '
+        '(size 1.0 1.0) (drill 0.6 (offset bogus 0)) '
+        '(drill 0.5) '
+        '(layers "*.Cu") (net 1 "GND")) '
+        '(pad "2" thru_hole circle (at 5 0) '
+        '(size 1.0 1.0) '
+        '(drill 0.6 (offset 0.1 0) (offset 0 0.1)) '
+        '(layers "*.Cu") (net 1 "GND")) '
+        '(pad "3" thru_hole circle (at 10 0) '
+        '(size 1.0 1.0) (drill 0.6 (bogus 1)) '
+        '(layers "*.Cu") (net 1 "GND"))))')
+    board, scan = _vw_parse(text)
+    assert board.pads[0].drill == 0.5
+    assert board.pads[0].drill_offset is None
+    assert board.pads[1].drill is None
+    assert board.pads[2].drill is None
+    assert board.pad_drill_unknown_count == 3
+    assert scan["pad_drill_unknown_count"] == 3
+    # oval detail 逐轴：size 2.0x1.0、oval
+    # 1.9x0.9、offset (0.1, 0) 逐轴环宽
+    # x (2.0-1.9)/2-0.1=-0.05、y 0.05，detail
+    # diameter_oval/drill_oval/axes/offset
+    # 逐值可复算 annular_width 为小者。
+    head = _VW_HEAD + (
+        "(setup (min_annular_width 0.15)) ")
+    text = head + (
+        '(footprint "R" (layer "F.Cu") (at 0 0) '
+        '(pad "1" thru_hole oval (at 0 0) '
+        '(size 2.0 1.0) '
+        '(drill oval 1.9 0.9 (offset 0.1 0)) '
+        '(layers "*.Cu") (net 1 "GND"))))')
+    board, _scan = _vw_parse(text)
+    annular = [f for f in kicad.check_board(board)
+               if f.kind == "ANNULAR_WIDTH_VIOLATION"]
+    assert len(annular) == 1
+    detail = annular[0].detail
+    mil = kicad.MIL_PER_MM
+    assert detail["diameter_oval"] == [
+        round(2.0 * mil, 3), round(1.0 * mil, 3)]
+    assert detail["drill_oval"] == [
+        round(1.9 * mil, 3), round(0.9 * mil, 3)]
+    assert detail["annular_width_axes"] == [
+        round(-0.05 * mil, 3), round(0.05 * mil, 3)]
+    assert detail["annular_width"] == round(
+        -0.05 * mil, 3)
+    assert detail["drill_offset"] == [
+        round(0.1 * mil, 3), 0.0]
+
+
 if __name__ == "__main__":
     _run_all()
