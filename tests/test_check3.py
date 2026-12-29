@@ -3159,13 +3159,21 @@ def test_malformed_check3_layer_type_counted_not_guessed():
         stats = _fresh_stats()
         assert probe(synth([layer(legal)]), stats) == copper, legal
         assert key not in stats, (legal, stats)
-    # Legal non-copper strings verbatim (incl. "" and
-    # unstripped " TOP"): non-copper, uncounted, exactly
-    # as today.
-    for legal in ("TOP_SILK", "OUTLINE", "", " TOP", "top"):
+    # Legal non-copper strings: uncounted. Round TK: explicit
+    # non-copper type gates the netted LINE too (only VIA
+    # remains); "" is unset/unknown so LINE keeps fallback;
+    # " TOP"/"top" now normalize to copper.
+    for legal in ("TOP_SILK", "OUTLINE"):
         stats = _fresh_stats()
         assert probe(synth([layer(legal)]), stats) == \
-            non_copper, legal
+            [("VIA", ())], legal
+        assert key not in stats, (legal, stats)
+    stats = _fresh_stats()
+    assert probe(synth([layer("")]), stats) == non_copper, stats
+    assert key not in stats, stats
+    for legal in (" TOP", "top"):
+        stats = _fresh_stats()
+        assert probe(synth([layer(legal)]), stats) == copper, legal
         assert key not in stats, (legal, stats)
     # None/missing unset: "" non-copper, uncounted.
     for unset in (None, missing):
@@ -6509,6 +6517,66 @@ def test_ti_degenerate_geometry_sweep():
     assert scan_elements([empty]) == []
 
 
+def test_tk_layer_table_order_and_stackup_sweep():
+    # Round TK：层叠面横扫。LAYER 记录在几何之后时 POUR 被
+    # 入场门静默丢弃、VIA 只覆盖已见铜层，漏报 SHORT；
+    # 同 id 改定义为丝印后 copper_ids 只增不减仍按铜判定；
+    # 丝印层带网 LINE 经 layer 回退假报 SHORT（POLY 已门控）；
+    # layerType 小写 "top" 非铜致口径分裂。现层表预扫顺序
+    # 无关、显式类型后写胜、大小写归一、已知非铜层 LINE 门控。
+    pcb = _join({"type": "DOCHEAD"}, {"docType": "PCB"})
+
+    def layer(i, ty):
+        return _join({"type": "LAYER", "id": f'["LAYER",{i}]'},
+                     {"layerId": i, "layerType": ty})
+
+    def line(i, net, lay, y=50):
+        return _join({"type": "LINE", "id": i},
+                     {"netName": net, "layerId": lay, "startX": 0,
+                      "startY": y, "endX": 100, "endY": y, "width": 10})
+
+    pour = _join({"type": "POUR", "id": "p1"},
+                 {"netName": "GND", "layerId": 15,
+                  "path": [[0, 0, "L", 100, 0, "L", 100, 100,
+                            "L", 0, 100]]})
+    via = _join({"type": "VIA", "id": "v1"},
+                {"netName": "GND", "centerX": 50, "centerY": 50,
+                 "viaDiameter": 20})
+    # POUR/VIA 在 LAYER 之前：与层表在前同判 SHORT。
+    for recs in ([pcb, pour, line("l1", "VCC", 15), layer(15, "SIGNAL")],
+                 [pcb, layer(15, "SIGNAL"), pour, line("l1", "VCC", 15)],
+                 [pcb, via, line("l1", "VCC", 2), layer(1, "TOP"),
+                  layer(2, "BOTTOM")],
+                 [pcb, layer(1, "TOP"), via, line("l1", "VCC", 2),
+                  layer(2, "BOTTOM")]):
+        kinds = _kinds(check_spacing(_write_tmp(recs)))
+        assert kinds == ["FOREIGN_NET_SHORT"], kinds
+    # 异层重叠不报（顺序无关的另一面）。
+    recs = [pcb, line("a", "GND", 1), line("b", "VCC", 2),
+            layer(1, "TOP"), layer(2, "BOTTOM")]
+    assert check_spacing(_write_tmp(recs)) == []
+    # 同 id 后写显式非铜类型撤销铜资格；畸形后写不撤销。
+    recs = [pcb, layer(1, "TOP"), layer(1, "TOP_SILK"),
+            line("a", "GND", 1), line("b", "VCC", 1)]
+    assert check_spacing(_write_tmp(recs)) == []
+    recs = [pcb, layer(1, "TOP"), layer(1, 123),
+            line("a", "GND", 1), line("b", "VCC", 1)]
+    assert _kinds(check_spacing(_write_tmp(recs))) == \
+        ["FOREIGN_NET_SHORT"]
+    # 丝印层带网 LINE 不进几何；无层表旧档维持回退判定。
+    recs = [pcb, layer(3, "TOP_SILK"), line("a", "GND", 3),
+            line("b", "VCC", 3)]
+    assert load_elements(_write_tmp(recs)) == []
+    recs = [pcb, line("a", "GND", 1), line("b", "VCC", 1)]
+    assert _kinds(check_spacing(_write_tmp(recs))) == \
+        ["FOREIGN_NET_SHORT"]
+    # layerType 大小写/空白归一为铜。
+    recs = [pcb, layer(1, " top "), line("a", "GND", 1),
+            line("b", "VCC", 1)]
+    els = load_elements(_write_tmp(recs))
+    assert [e.layers for e in els] == [(1,), (1,)], els
+
+
 if __name__ == "__main__":
     test_clean_fixture_has_no_foreign_net_short()
     test_clean_fixture_models_expected_elements()
@@ -6571,4 +6639,5 @@ if __name__ == "__main__":
     test_rt_malformed_pad_center_skips_pad_template_shared()
     test_ru_malformed_via_center_skips_via()
     test_ti_degenerate_geometry_sweep()
-    print("61 check3 tests passed")
+    test_tk_layer_table_order_and_stackup_sweep()
+    print("62 check3 tests passed")
