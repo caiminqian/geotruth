@@ -3530,8 +3530,8 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
                 # gr_text_box 角点值槽深核（Round
                 # WG）：x/y 只认有限带符号数逐槽
                 # 计，多余逐个计，重复计一且内部
-                # 照核；角点缺失不计（不虚构必备
-                # 槽，同 WE at 口径）。
+                # 照核；角点节点缺失必备性另计
+                # （Round WS，见下）。
                 vals = sub[1:]
                 for i in (0, 1):
                     if i >= len(vals) or _signed_mm(
@@ -3697,6 +3697,23 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
                     "fp_text_box") \
                 and scalars == 0:
             unknown += 1
+        if kind in ("gr_text_box", "fp_text_box"):
+            # text_box start/end/effects 节点
+            # 必备性（Round WS）：WG/WH 只核
+            # 在场角点值槽与 effects 内部，节
+            # 点整体缺失整段静默——无 start/
+            # end 的文本框外廓无从归因、无
+            # effects 的字体声明偏差零信号
+            # （KiCad 写出形态恒含三节点）。
+            # 现缺失逐个计一入同账（空节点
+            # 在场不计缺失、只计值槽畸形，
+            # 同 WL 空槽口径）；margins 可选
+            # 不虚构（WM 明示），非 Edge.Cuts
+            # 不计数（调用方先筛 layer）。
+            for required in ("start", "end",
+                             "effects"):
+                if not seen.get(required):
+                    unknown += 1
         if kind == "dimension":
             # dimension 专属值槽随 type 必备性
             # （Round WL）：WD 只核各值槽形态，
@@ -4923,6 +4940,30 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
         unknown += sum(
             1 for head in pad_child[1:4]
             if isinstance(head, list))
+        # pad 头三槽畸形标量取值核查（Round
+        # WS，WR 交叉残留）：列表占位已计，
+        # 标量取值此前只核 type（VR 另账
+        # footprint_unknown_pad_type，不双
+        # 计）——shape 未知标量整焊盘无铜
+        # 静默、编号纯空白照绑。现 shape
+        # 标量不在 rect/circle/oval/
+        # roundrect/trapezoid/custom 集计
+        # 一（大小写不敏感同绑定口径，列表
+        # 槽已计不叠加），编号纯空白计一
+        # （空串为无名焊盘合法不计）；绑定
+        # 口径不变。
+        if len(pad_child) > 1 and isinstance(
+                pad_child[1], str) \
+                and pad_child[1] \
+                and not pad_child[1].strip():
+            unknown += 1
+        if len(pad_child) > 3 and not isinstance(
+                pad_child[3], list) and str(
+                pad_child[3]).lower() not in (
+                    "rect", "circle", "oval",
+                    "roundrect", "trapezoid",
+                    "custom"):
+            unknown += 1
         for sub in pad_child[4:]:
             if not isinstance(sub, list) or not sub:
                 unknown += 1
@@ -4971,7 +5012,8 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
         # offset/scale/rotate 只认单
         # (xyz x y z) 有限带符号三槽，
         # hide 只认裸声明或 yes/no，
-        # opacity 只认单非负数；未知附属/
+        # opacity 只认单 [0,1] 数（WS 收紧
+        # 上限）；未知附属/
         # 裸标量/空节点/重复附属逐项计，
         # 重复内部照核。model 本身可多节
         # 点合法，重复判定在调用方豁免。
@@ -5001,8 +5043,13 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
                 unknown += _edge_hide_value_unknown(
                     item)
             elif name == "opacity":
-                if len(item) < 2 or _size_mm(
-                        item[1]) is None:
+                # opacity 上限收紧（Round WS，WR
+                # 交叉残留）：不透明度只认单
+                # [0,1] 数，超一此前照放行零信
+                # 号，现与负数/畸形同计一。
+                _opacity = _size_mm(item[1]) \
+                    if len(item) >= 2 else None
+                if _opacity is None or _opacity > 1:
                     unknown += 1
                 unknown += max(0, len(item) - 2)
             else:
@@ -5049,6 +5096,14 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
         # fp_text 类型槽与 property 名槽，
         # 不是 footprint 子节点名，不入白
         # 名单（直挂计未知一）。
+        # 头槽列表占位分账明示（Round WS，
+        # WR 交叉残留）：名/值槽为列表或缺
+        # 失在绑定处计 property 冲突账一
+        # （VL），此处只核 sub[3:] 附属不
+        # 双计；移位附属占名槽（如
+        # (property (at 0 0) "R1")）整节点
+        # 只计冲突一、内部不深核，同未知
+        # 节点整体只计一口径。
         unknown = 0
         seen = {}
         for item in sub[3:]:
@@ -5191,7 +5246,11 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
                             "tstamp", "descr",
                             "tags", "model",
                             "property",
-                            "component_classes"):
+                            "component_classes",
+                            "path", "sheetname",
+                            "sheetfile",
+                            "autoplace_cost90",
+                            "autoplace_cost180"):
                 continue
             seen[name] = seen.get(name, 0) + 1
             # descr/tags/model 值槽完整性
@@ -5210,6 +5269,38 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
             if name in ("descr", "tags"):
                 if not vals or isinstance(
                         vals[0], list):
+                    unknown += 1
+                unknown += max(0, len(vals) - 1)
+                continue
+            # path/sheetname/sheetfile/
+            # autoplace_cost90/180 值槽完整性
+            # （Round WS）：WQ 只核子节点名，
+            # 五节点值槽畸形整段静默——
+            # (path 123 extra)/(sheetname)/
+            # (sheetfile (bogus))/
+            # (autoplace_cost90 bogus extra)/
+            # (autoplace_cost180 -5) 均零计数，
+            # 原理图层级归属/自动布局代价声
+            # 明偏差无从归因。现逐项计同账：
+            # path/sheetname/sheetfile 只认单
+            # 字符串槽（空串/纯数值文本合法不
+            # 误判，同 descr 口径，缺槽/列表
+            # 槽计一、多余逐个计），
+            # autoplace_cost90/180 只认单非负
+            # 有限数（缺槽/畸形/负数计一、多
+            # 余逐个计）；五节点重复均计一且
+            # 内部照核。绑定口径不变。
+            if name in ("path", "sheetname",
+                        "sheetfile"):
+                if not vals or isinstance(
+                        vals[0], list):
+                    unknown += 1
+                unknown += max(0, len(vals) - 1)
+                continue
+            if name in ("autoplace_cost90",
+                        "autoplace_cost180"):
+                if not vals or _size_mm(
+                        vals[0]) is None:
                     unknown += 1
                 unknown += max(0, len(vals) - 1)
                 continue
