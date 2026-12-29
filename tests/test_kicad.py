@@ -11788,7 +11788,10 @@ def test_wq_footprint_unknown_subnodes():
         '(sheetname "S") (sheetfile "s.sch") '
         '(autoplace_cost90 1) '
         '(autoplace_cost180 2) '
-        '(model "m.step") (attr smd) '
+        '(model "m.step" (offset (xyz 0 0 0)) (scale (xyz 1 1 1)) (rotate (xyz 0 0 0))) '
+        # XF：model 补 offset/scale/rotate
+        # 全形态保零计数（必备性披露）。
+        '(attr smd) '
         # XB：property 补 at/layer/effects
         # 全形态保零计数（必备性披露）。
         '(property "Reference" "R1" (at 0 1) '
@@ -11942,7 +11945,7 @@ def test_wr_footprint_descr_tags_model():
         '(offset (xyz 0 0 1)) '
         '(scale (xyz 1 1 1)) '
         '(rotate (xyz 0 0 90)) (opacity 0.5)) '
-        '(model "b.step") '
+        '(model "b.step" (offset (xyz 0 0 0)) (scale (xyz 1 1 1)) (rotate (xyz 0 0 0))) '
         '(pad "1" smd rect (at 0 0) (size 1 1) '
         '(layers "F.Cu") (net 1 "GND"))))')
     board, scan = _vw_parse(text)
@@ -11960,7 +11963,7 @@ def test_wr_footprint_descr_tags_model():
         '(tags) '
         '(model 42 (bogus 1) '
         '(offset (xyz 1 x)) stray) '
-        '(model "ok.step" (offset (xyz 0 0 0))) '
+        '(model "ok.step" (offset (xyz 0 0 0)) (scale (xyz 1 1 1)) (rotate (xyz 0 0 0))) '
         '(pad "1" smd rect (at 0 0) (size 1 1) '
         '(layers "F.Cu") (net 1 "GND"))))')
     board, scan = _vw_parse(text)
@@ -12436,8 +12439,8 @@ def test_ws_wr_kimi_residuals():
     # 1 合法零计，超一计一。
     text = _VW_HEAD + (
         '(footprint "R" (layer "F.Cu") (at 0 0) '
-        '(model "a.step" (opacity 1)) '
-        '(model "b.step" (opacity 1.5))))')
+        '(model "a.step" (offset (xyz 0 0 0)) (scale (xyz 1 1 1)) (rotate (xyz 0 0 0)) (opacity 1)) '
+        '(model "b.step" (offset (xyz 0 0 0)) (scale (xyz 1 1 1)) (rotate (xyz 0 0 0)) (opacity 1.5))))')
     board, _scan = _vw_parse(text)
     assert board.footprint_unknown_count == 1
     # WR 残留三 property 头槽列表占位分
@@ -12597,8 +12600,8 @@ def test_wt_ws_residuals():
     # （超一已 WS pin、1 合法已 pin）。
     text = _VW_HEAD + (
         '(footprint "R" (layer "F.Cu") (at 0 0) '
-        '(model "a.step" (opacity -0.5)) '
-        '(model "b.step" (opacity 0.5 extra))))')
+        '(model "a.step" (offset (xyz 0 0 0)) (scale (xyz 1 1 1)) (rotate (xyz 0 0 0)) (opacity -0.5)) '
+        '(model "b.step" (offset (xyz 0 0 0)) (scale (xyz 1 1 1)) (rotate (xyz 0 0 0)) (opacity 0.5 extra))))')
     board, _scan = _vw_parse(text)
     assert board.footprint_unknown_count == 2
     # property 值槽列表占位/值槽缺失各计
@@ -14276,6 +14279,13 @@ def test_xe_dimension_height_leader_length_ranges():
             ("(leader_length 0)", "radial", 1),
             ("(leader_length -1)", "radial", 1),
             ("(height (5))", "aligned", 1),
+            # XF 残留：height 非数值/缺槽与
+            # leader_length 非数值形态 pin
+            # （解析器差异见源码注释）。
+            ("(height bogus)", "aligned", 1),
+            ("(height)", "aligned", 1),
+            ("(leader_length bogus)",
+             "radial", 1),
             ("(leader_length (5))", "radial", 1)):
         board, scan = _vw_parse(dim(extra, typ))
         assert board.board_edge_unknown_count \
@@ -14284,6 +14294,109 @@ def test_xe_dimension_height_leader_length_ranges():
             == want, (extra, typ)
     board, _scan = _vw_parse(
         dim("(height 0)").replace(
+            '"Edge.Cuts") (uuid',
+            '"F.SilkS") (uuid', 1))
+    assert board.board_edge_dimension_count == 0
+    assert board.board_edge_unknown_count == 0
+
+
+def test_xf_footprint_model_necessity():
+    # Round XF：footprint model offset/
+    # scale/rotate 必备性披露。合成证明
+    # 改前真洞：路径合法却缺三附属（裸
+    # 路径/只挂 hide/只挂 offset）与
+    # KiCad 写出全形态同零计数静默。现
+    # 缺失逐个计 footprint_unknown；路
+    # 径缺失/畸形只计路径一不叠加，
+    # hide/opacity 可选不虚构，既有
+    # fixture 补全形态保原计数。
+    full = ('(offset (xyz 0 0 0)) '
+            '(scale (xyz 1 1 1)) '
+            '(rotate (xyz 0 0 0))')
+
+    def fp(model):
+        return _VW_HEAD + (
+            '(footprint "R" (layer "F.Cu") '
+            f'(at 0 0) {model} '
+            '(pad "1" smd rect (at 0 0) '
+            '(size 1 1) (layers "F.Cu") '
+            '(net 1 "GND"))))')
+
+    for model in (
+            f'(model "a.step" {full})',
+            f'(model "a.step" {full} '
+            '(hide yes) (opacity 0.5))',
+            f'(model "a.step" {full}) '
+            f'(model "b.step" {full})'):
+        board, scan = _vw_parse(fp(model))
+        assert len(board.pads) == 1, model
+        assert board.footprint_unknown_count \
+            == 0, model
+        assert "footprint_unknown_count" \
+            not in scan, model
+    for model, want in (
+            ('(model "a.step")', 3),
+            ('(model "a.step" (hide yes))', 3),
+            ('(model "a.step" '
+             '(offset (xyz 0 0 0)))', 2),
+            ('(model "a.step" '
+             '(scale (xyz 1 1 1)) '
+             '(rotate (xyz 0 0 0)))', 1),
+            ('(model)', 1),
+            ('(model 42)', 1),
+            (f'(model 42 {full})', 1),
+            ('(model "" (hide yes))', 1)):
+        board, scan = _vw_parse(fp(model))
+        assert board.footprint_unknown_count \
+            == want, model
+        assert scan["footprint_unknown_count"] \
+            == want, model
+
+
+def test_xf_dimension_extension_ranges():
+    # Round XF：板框 dimension style
+    # extension_height/extension_offset
+    # 值域完整性披露。合成证明改前真
+    # 洞：零值与合法值同零计数静默，延
+    # 伸线高/偏移为零时标注几何退化无
+    # 从归因。现零值计一入
+    # board_edge_unknown（重复零值逐节
+    # 点计、重复账另计）；负值既有拒计
+    # 不变，非板框不计数。
+    def dim(style):
+        return _VW_HEAD + (
+            '(dimension (type aligned) '
+            '(layer "Edge.Cuts") '
+            '(uuid "d-xf") '
+            '(pts (xy 0 0) (xy 10 0)) '
+            '(height 5) (format (units 2)) '
+            f'(style (thickness 0.1) {style}) '
+            '(gr_text "10" (at 5 5) '
+            '(layer "Edge.Cuts") '
+            '(effects (font (size 1 1))))))')
+
+    board, scan = _vw_parse(dim(
+        '(extension_height 0.5) '
+        '(extension_offset 0.5)'))
+    assert board.board_edge_unknown_count == 0
+    assert "board_edge_unknown_count" not in scan
+    for style, want in (
+            ('(extension_height 0)', 1),
+            ('(extension_offset 0)', 1),
+            ('(extension_height 0.0) '
+             '(extension_offset 0)', 2),
+            ('(extension_height 0) '
+             '(extension_height 0)', 3),
+            ('(extension_height -1)', 1),
+            ('(extension_offset -1)', 1),
+            ('(extension_height (0))', 1)):
+        board, scan = _vw_parse(dim(style))
+        assert board.board_edge_unknown_count \
+            == want, style
+        assert scan["board_edge_unknown_count"] \
+            == want, style
+    board, _scan = _vw_parse(
+        dim('(extension_height 0)').replace(
             '"Edge.Cuts") (uuid',
             '"F.SilkS") (uuid', 1))
     assert board.board_edge_dimension_count == 0
