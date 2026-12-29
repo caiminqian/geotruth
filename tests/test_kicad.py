@@ -28,18 +28,19 @@ from pathlib import Path
 # 测试临时文件清理（Round UL，UK 交叉残留）：
 # 各用例 write/check 辅助以 delete=False 建临时
 # .kicad_pcb 后从不删除，整套跑完在 /tmp 累积
-# 数百文件。现统一登记路径、退出时清理。
+# 数百文件。现统一登记路径、退出时清理。登记
+# 改局部（Round UM，UL 交叉残留）：此前
+# monkeypatch 全局 tempfile.NamedTemporaryFile，
+# 同进程其它测试模块一并被登记；现本模块调用
+# 点改走 _tracked_named_temporary_file 辅助，
+# 全局 tempfile 不动。
 _TEMP_PATHS: list[str] = []
-_real_named_temporary_file = tempfile.NamedTemporaryFile
 
 
 def _tracked_named_temporary_file(*args, **kwargs):
-    handle = _real_named_temporary_file(*args, **kwargs)
+    handle = tempfile.NamedTemporaryFile(*args, **kwargs)
     _TEMP_PATHS.append(handle.name)
     return handle
-
-
-tempfile.NamedTemporaryFile = _tracked_named_temporary_file
 
 
 def _cleanup_temp_files() -> None:
@@ -1192,7 +1193,7 @@ def test_to_footprint_variants_rotation_mirror_and_shapes():
               (stroke (width 0) (type solid))))
           (net 2 "B") (layers "B.Cu"))))
     """
-    with tempfile.NamedTemporaryFile(
+    with _tracked_named_temporary_file(
             "w", suffix=".kicad_pcb", delete=False,
             encoding="utf-8") as stream:
         stream.write(text)
@@ -1222,7 +1223,7 @@ def test_tp_zone_fill_outline_and_keepout():
 )"""
 
     def write(text):
-        handle = tempfile.NamedTemporaryFile(
+        handle = _tracked_named_temporary_file(
             "w", suffix=".kicad_pcb", delete=False)
         handle.write(text)
         handle.close()
@@ -1277,7 +1278,7 @@ def test_tq_arc_track_dimension_and_bowtie_keepout():
     # dimension 非铜标注不进判定；bowtie keepout
     # 叶内焊盘判违规。
     def write(text):
-        handle = tempfile.NamedTemporaryFile(
+        handle = _tracked_named_temporary_file(
             "w", suffix=".kicad_pcb", delete=False)
         handle.write(text)
         handle.close()
@@ -1333,7 +1334,7 @@ def test_tr_netclass_padstack_and_via_drill():
     # 寸此前忽略每层按基础 size 判（假 SHORT）；
     # via (drill d) 规范形态此前 drill_mm 恒 None。
     def write(text):
-        handle = tempfile.NamedTemporaryFile(
+        handle = _tracked_named_temporary_file(
             "w", suffix=".kicad_pcb", delete=False)
         handle.write(text)
         handle.close()
@@ -1403,7 +1404,7 @@ def test_ts_pad_clearance_diff_pair_track_width_connect_pads():
     # 报双向）。合成证明改前：四面均零 finding 或
     # 等级错判。
     def write(text):
-        handle = tempfile.NamedTemporaryFile(
+        handle = _tracked_named_temporary_file(
             "w", suffix=".kicad_pcb", delete=False)
         handle.write(text)
         handle.close()
@@ -1535,7 +1536,7 @@ def test_tr_keepout_merge_caliber():
             "(net 0 \"\") (net 1 \"GND\") "
             "(segment (start 5 5) (end 15 5) (width 0.25) "
             "(layer \"F.Cu\") (net 1)) " + zone + zone + ")")
-    handle = tempfile.NamedTemporaryFile(
+    handle = _tracked_named_temporary_file(
         "w", suffix=".kicad_pcb", delete=False)
     handle.write(text)
     handle.close()
@@ -1558,7 +1559,7 @@ def test_tt_via_thermal_and_residual_sweep():
             '(net 0 "") (net 1 "GND") (net 2 "VCC") ')
 
     def check(text):
-        handle = tempfile.NamedTemporaryFile(
+        handle = _tracked_named_temporary_file(
             "w", suffix=".kicad_pcb", delete=False)
         handle.write(text)
         handle.close()
@@ -1632,7 +1633,7 @@ def test_tt_via_thermal_and_residual_sweep():
     findings = check(head + stack + ")")
     assert [f for f in findings
             if f.kind == "FOREIGN_NET_SHORT"] == [], findings
-    handle = tempfile.NamedTemporaryFile(
+    handle = _tracked_named_temporary_file(
         "w", suffix=".kicad_pcb", delete=False)
     handle.write(head + stack + ")")
     handle.close()
@@ -3162,7 +3163,7 @@ def test_uk_netclass_zone_connect_clearance_combination():
             '(net 0 "") (net 1 "GND") (net 2 "VCC") ')
 
     def check(text):
-        with tempfile.NamedTemporaryFile(
+        with _tracked_named_temporary_file(
                 "w", suffix=".kicad_pcb",
                 delete=False) as handle:
             handle.write(text)
@@ -3243,7 +3244,7 @@ def test_uk_netclass_zone_connect_clearance_combination():
     # 径——netclass 与 connect 声明值不同是两
     # 关系取大生效，不计 zone_rule_conflict，
     # 冲突披露只在 finding detail 两声明值。
-    handle = tempfile.NamedTemporaryFile(
+    handle = _tracked_named_temporary_file(
         "w", suffix=".kicad_pcb", delete=False)
     handle.write(
         head + '(net_class "C" "" (clearance 0.2) '
@@ -3273,7 +3274,7 @@ def test_ul_netclass_pad_clearance_combination():
     mil = 39.37007874015748
 
     def write(text):
-        handle = tempfile.NamedTemporaryFile(
+        handle = _tracked_named_temporary_file(
             "w", suffix=".kicad_pcb", delete=False)
         handle.write(text)
         handle.close()
@@ -3375,6 +3376,135 @@ def test_ul_netclass_pad_clearance_combination():
     assert path in _TEMP_PATHS
     _cleanup_temp_files()
     assert not os.path.exists(path)
+
+
+def test_um_zone_priority_clearance_combination_arbitration():
+    # Round UM：KiCad zone priority WARN 降级与
+    # pad/netclass clearance 组合仲裁复核。真
+    # 洞：声明（netclass/pad/diff）在场时
+    # SHORT message 被间距文案覆写——priority
+    # WARN 与 pad-pad SHORT 皆报「间距 0.000
+    # 小于阈值」，裁决/接触语义全丢；priority
+    # 降级 detail 无声明值，fill 须维持的间隙
+    # 无从归因。现 SHORT 保留原 message、
+    # SPACING 按对阈值重写并明示 priority 裁
+    # 决，降级项逐项披露 netclass/diff 声明；
+    # level 仲裁口径不变（priority 不同降
+    # WARN、低 FILL 对高外框 HARD）。
+    head = ('(kicad_pcb (version 20240108) '
+            '(layers (0 "F.Cu" signal) (2 "B.Cu" signal)) '
+            '(net 0 "") (net 1 "GND") (net 2 "VCC") ')
+    mil = 39.37007874015748
+
+    def check(text):
+        handle = _tracked_named_temporary_file(
+            "w", suffix=".kicad_pcb", delete=False)
+        handle.write(head + text)
+        handle.close()
+        return kicad.check_kicad_pcb(handle.name)
+
+    def zone(net, name, pri, x0, x1, filled=False):
+        text = (f'(zone (net {net}) (net_name "{name}") '
+                f'(layer "F.Cu") (priority {pri}) '
+                f'(polygon (pts (xy {x0} 0) (xy {x1} 0) '
+                f'(xy {x1} 10) (xy {x0} 10)))')
+        if filled:
+            text += (f' (filled_polygon (layer "F.Cu") '
+                     f'(pts (xy {x0} 0) (xy {x1} 0) '
+                     f'(xy {x1} 10) (xy {x0} 10)))')
+        return text + ')'
+
+    cls = ('(net_class "C" "" (clearance 0.5) '
+           '(add_net "GND") (add_net "VCC")) ')
+    # 重叠 priority 降级 + netclass：WARN 不
+    # 变，message 明示裁决，detail 披露声明。
+    findings = check(
+        cls + zone(1, "GND", 1, 0, 10)
+        + zone(2, "VCC", 2, 5, 15) + ")")
+    assert [(f.kind, f.level) for f in findings] == [
+        ("FOREIGN_NET_SHORT", "WARN")], findings
+    assert "fill 按优先级裁决" in findings[0].message
+    assert "异网间距" not in findings[0].message
+    detail = findings[0].detail
+    assert detail["tag"] == "zone-priority-resolved"
+    assert abs(detail["netclass_clearance"]
+               - 0.5 * mil) < 1e-6
+    assert detail["threshold"] == 6.0
+    # 相离 0.2mm priority 降级 + netclass：
+    # SPACING WARN，message 对阈值 + 裁决明示。
+    findings = check(
+        cls + zone(1, "GND", 1, 0, 10)
+        + zone(2, "VCC", 2, 10.2, 20) + ")")
+    assert [(f.kind, f.level) for f in findings] == [
+        ("SPACING_VIOLATION", "WARN")], findings
+    assert "fill 按优先级裁决" in findings[0].message
+    assert abs(findings[0].detail["threshold"]
+               - 0.5 * mil) < 1e-6
+    assert abs(findings[0].detail["netclass_clearance"]
+               - 0.5 * mil) < 1e-6
+    # 低 FILL 对高外框相离：HARD 不变，message
+    # 不带裁决文案。
+    findings = check(
+        cls + zone(1, "GND", 1, 0, 10, filled=True)
+        + zone(2, "VCC", 2, 10.2, 20) + ")")
+    assert [(f.kind, f.level) for f in findings] == [
+        ("SPACING_VIOLATION", "HARD")], findings
+    assert "优先级裁决" not in findings[0].message
+    # pad-pad SHORT + netclass/pad clearance：
+    # message 保留接触语义，不再覆写间距文案。
+    pads = ('(footprint "R" (layer "F.Cu") (at 0 0) '
+            '(pad "1" smd rect (at 0 0) (size 2 2) '
+            '(layers "F.Cu") (net 1 "GND") '
+            '(clearance 0.5)) '
+            '(pad "2" smd rect (at 1 0) (size 2 2) '
+            '(layers "F.Cu") (net 2 "VCC"))))')
+    for prefix in (cls, ""):
+        findings = check(prefix + pads)
+        assert [(f.kind, f.level) for f in findings] == [
+            ("FOREIGN_NET_SHORT", "HARD")], findings
+        assert "接触/重叠" in findings[0].message
+        assert "异网间距" not in findings[0].message
+    # UL 交叉残留：占优标签相等口径——pad 与
+    # netclass 同为 0.5mm 标签归 pad，connect
+    # 与 netclass 同值标签归 connect，detail
+    # 两声明逐项披露。
+    zone = ('(footprint "R" (layer "F.Cu") (at 0 0) '
+            '(pad "1" smd rect (at 0.9 0.9) (size 1 1) '
+            '(layers "F.Cu") (net 2 "VCC") '
+            '(clearance 0.5)))'
+            '(zone (net 1) (net_name "GND") '
+            '(layer "F.Cu") {extra}'
+            '(polygon (pts (xy 0 0) (xy 1.8 0) '
+            '(xy 1.8 1.8) (xy 0 1.8)))))')
+    findings = check(cls + zone.format(extra=""))
+    assert [(f.kind, f.level) for f in findings] == [
+        ("FOREIGN_NET_SHORT", "HARD")], findings
+    assert "pad clearance 间隙" in findings[0].message
+    assert abs(findings[0].detail["netclass_clearance"]
+               - 0.5 * mil) < 1e-6
+    assert abs(findings[0].detail["pad_clearance"]
+               - 0.5 * mil) < 1e-6
+    plain = zone.replace(" (clearance 0.5)", "")
+    findings = check(cls + plain.format(
+        extra="(connect_pads (clearance 0.5)) "))
+    assert [(f.kind, f.level) for f in findings] == [
+        ("FOREIGN_NET_SHORT", "HARD")], findings
+    assert "connect_pads 间隙" in findings[0].message
+    assert abs(findings[0].detail["netclass_clearance"]
+               - 0.5 * mil) < 1e-6
+    assert abs(findings[0].detail[
+        "connect_pads_clearance"] - 0.5 * mil) < 1e-6
+    # UL 交叉残留：临时文件登记改局部——全局
+    # tempfile 未被 monkeypatch，本模块辅助登记
+    # 且清理删除。
+    assert tempfile.NamedTemporaryFile is not \
+        _tracked_named_temporary_file
+    handle = _tracked_named_temporary_file(
+        "w", suffix=".kicad_pcb", delete=False)
+    handle.close()
+    assert handle.name in _TEMP_PATHS
+    _cleanup_temp_files()
+    assert not os.path.exists(handle.name)
 
 
 if __name__ == "__main__":
