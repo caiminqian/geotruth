@@ -7431,6 +7431,53 @@ def test_ud_annulus_line_tongue_envelope_margin():
         through_hole, pour) is None
 
 
+def test_ue_annulus_arc_sampled_tongue_envelope_margin():
+    # Round UE：环形圆与弧采样段舌形包络 margin
+    # 归因复核。合成探针全口径正确，pin 锁定：
+    # 弧舌形伸入钻孔逐采样段按包络距内边计间
+    # 隙（半径 10 弧、宽 10 判 5，宽 24 包络压
+    # 内边判 -2，弦高口径同 TM 自适应采样）；
+    # 弧段落铜环带内判负；POUR 内弧采样段
+    # margin 按中心线到铜边（含洞环）距减半宽，
+    # 弧链逐段最小 margin 归因不漏段。
+    import math as _math
+    annulus = Circle("GND", (0.0, 0.0), 30.0, 1,
+                     "pad1", "PAD", (1,), hole_radius=20.0)
+
+    def arc_chain(radius, width):
+        start = (radius / 2,
+                 -radius * _math.sqrt(3) / 2)
+        end = (radius / 2, radius * _math.sqrt(3) / 2)
+        points = [start] + check3_mod._arc_samples(
+            start, end, 120.0)
+        return [Segment("VCC", a, b, 1, "arc1", "LINE",
+                        (1,), width=width)
+                for a, b in zip(points, points[1:])]
+
+    tongue = arc_chain(10.0, 10.0)
+    assert abs(min(check3_mod._distance(seg, annulus)
+                   for seg in tongue) - 5.0) < 0.01
+    wide = arc_chain(10.0, 24.0)
+    assert abs(min(check3_mod._distance(seg, annulus)
+                   for seg in wide) + 2.0) < 0.01
+    band = arc_chain(25.0, 10.0)
+    assert min(check3_mod._distance(seg, annulus)
+               for seg in band) < 0.0
+    pour = Polygon(
+        "GND", ((-100., -100.), (100., -100.),
+                (100., 100.), (-100., 100.)), 1,
+        "pour1", "POUR", (1,),
+        holes=(((-10., -10.), (10., -10.),
+                (10., 10.), (-10., 10.)),))
+    inside = arc_chain(25.0, 10.0)
+    margins = [check3_mod._pour_containment_margin(
+        seg, pour) for seg in inside]
+    assert all(margin is not None for margin in margins)
+    # 弧顶段距洞边最远、近端段距洞角最近，链
+    # 最小 margin 为正且小于弧顶 margin。
+    assert 0.0 < min(margins) < max(margins), margins
+
+
 if __name__ == "__main__":
     test_clean_fixture_has_no_foreign_net_short()
     test_clean_fixture_models_expected_elements()
@@ -7508,4 +7555,5 @@ if __name__ == "__main__":
     test_ub_annulus_arc_segment_polygon_hole_attribution()
     test_uc_annulus_pour_tongue_hole_margin()
     test_ud_annulus_line_tongue_envelope_margin()
-    print("76 check3 tests passed")
+    test_ue_annulus_arc_sampled_tongue_envelope_margin()
+    print("77 check3 tests passed")
