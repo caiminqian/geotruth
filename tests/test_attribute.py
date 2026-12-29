@@ -423,6 +423,103 @@ def test_api_key_can_be_loaded_from_the_opencode_env_file():
         ) == "process-key"
 
 
+def test_tj_attribution_malformed_sweep():
+    # Round TJ：构造参数严格、请求/解析错误统一包装、
+    # 重复 cause_id/evidence 形态、detail 回退、非有限清洗。
+    import urllib.error
+
+    for kwargs in ({"timeout": -1}, {"timeout": 0}, {"timeout": True},
+                   {"max_tokens": "abc"}, {"max_tokens": -5},
+                   {"max_tokens": True}, {"max_tokens": 1.5},
+                   {"base_url": 123}, {"base_url": "  "},
+                   {"model": 123}):
+        try:
+            attribute.BohriumAttributionModel(api_key="k", **kwargs)
+        except attribute.AttributionModelConfigError:
+            pass
+        else:
+            raise AssertionError(f"ctor should reject {kwargs}")
+    try:
+        attribute.BohriumAttributionModel(api_key=123)
+    except attribute.AttributionModelConfigError:
+        pass
+    else:
+        raise AssertionError("ctor should reject non-string api_key")
+
+    finding = {"kind": "FOREIGN_NET_SHORT",
+               "detail": {"kind_a": "PAD", "clearance": float("nan"),
+                          "net_a": "GND", "net_b": "VCC",
+                          "co_island": True, "island_n_labels": 2.0}}
+    request = attribute.AttributionRequest(
+        "FOREIGN_NET_SHORT", attribute.build_evidence(finding))
+    # 非有限 clearance 清洗为 None，证据可严格 JSON 序列化。
+    json.dumps([e.to_dict() for e in request.evidence], allow_nan=False)
+    # island_n_labels 整数值浮点认多标签候选。
+    assert "multi_net_copper_island" in _cause_ids(
+        attribute.build_deterministic_tree(finding))
+    # detail 畸形回退顶层字段，不丢几何证据。
+    flat = {"kind": "FOREIGN_NET_SHORT", "detail": "junk",
+             "kind_a": "PAD", "clearance": 0.0,
+             "net_a": "GND", "net_b": "VCC"}
+    assert _cause_ids(attribute.build_deterministic_tree(flat)) == [
+        "foreign_net_contact"]
+
+    # 重复 cause_id / 非字符串 evidence id / 超界候选拒绝。
+    base = {"cause_id": "x", "claim": "a",
+            "evidence_ids": ["ev-geometry"],
+            "action": "inspect_geometry"}
+    for proposal in (
+            {"candidates": [base, dict(base, claim="b")]},
+            {"candidates": [dict(base, evidence_ids=[123])]},
+            {"candidates": [dict(base, cause_id=123)]},
+            {"candidates": [dict(base, claim="x" * 4001)]},
+            {"candidates": [dict(base, cause_id=f"c{i}")
+                            for i in range(65)]},
+            {"candidates": []}):
+        try:
+            attribute.normalize_model_proposal(proposal, request)
+        except attribute.AttributionModelError:
+            pass
+        else:
+            raise AssertionError(f"proposal should reject: {proposal!r:.80}")
+
+    class _Resp:
+        def __init__(self, text):
+            self._text = text
+
+        def read(self):
+            return self._text.encode()
+
+    def model_with(opener):
+        return attribute.BohriumAttributionModel(
+            api_key="k", base_url="https://example.test/v1",
+            opener=opener)
+
+    # choices 畸形/深嵌套/重复键/网络错误统一 AttributionModelError，
+    # 且 attribute_finding_with_model 回退确定性树。
+    bad_openers = [
+        lambda r, timeout=None: _Resp('{"choices": {"0": {}}}'),
+        lambda r, timeout=None: _Resp("[" * 20000 + "]" * 20000),
+        lambda r, timeout=None: _Resp(
+            '{"choices":[{"message":{"content":'
+            '"{\\"candidates\\":[],\\"candidates\\":[]}"}}]}'),
+        lambda r, timeout=None: (_ for _ in ()).throw(
+            urllib.error.URLError("down")),
+        lambda r, timeout=None: (_ for _ in ()).throw(
+            TimeoutError("slow")),
+    ]
+    for opener in bad_openers:
+        model = model_with(opener)
+        try:
+            model.propose(request)
+        except attribute.AttributionModelError:
+            pass
+        else:
+            raise AssertionError("propose should wrap failure")
+        tree = attribute.attribute_finding_with_model(finding, model)
+        assert tree.source == "deterministic-rule-layer", tree.source
+
+
 if __name__ == "__main__":
     import traceback
 
