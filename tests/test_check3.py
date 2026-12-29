@@ -10222,6 +10222,108 @@ def test_vl_annulus_custom_anchor_rect_gr_arc_sector_gap():
         assert scan[
             "custom_primitive_malformed_point_count"] == 1
 
+def test_vm_annulus_custom_anchor_circle_full_gr_arc_gap():
+    # Round VM：check3 环形圆与 custom anchor
+    # circle + 整圆 gr_arc stroke/fill 舌形
+    # gap。合成证明改前：整圆采样多边形/矩形
+    # 串对侧舌尖 gap 0.5199（弦切误差近
+    # 0.02mil）、fill none 宽描边 70 元素；
+    # stroke 未知子节点/type 畸形/color 畸形
+    # 全静默。现整圆精确圆/环元素（同
+    # gr_circle），舌尖 gap 精确、元素恒 2
+    # （锚点+整圆）；stroke 子节点逐项计数。
+    # VL 交叉残留口径 pin：start==end 且 mid
+    # 任意方向（偏心）按 start-mid 为直径定义
+    # 整圆，mid 按构造对径、不计 malformed。
+    from geotruth import kicad, cli
+    mil = kicad.MIL_PER_MM
+
+    def elements(fill=True, width_mil=0.0,
+                 pts=((15.0, 0.0), (-15.0, 0.0),
+                      (15.0, 0.0))):
+        prim = kicad.CustomPrimitive(
+            "gr_arc",
+            tuple(kicad.Point(x / mil, y / mil)
+                  for x, y in pts),
+            width_mil / mil, fill=fill)
+        pad = kicad.Pad(
+            "1", "custom", kicad.Point(0.0, 0.0),
+            (10.0 / mil, 10.0 / mil), net="GND",
+            copper_layer_ids=(0,),
+            custom_anchor="circle",
+            custom_primitives=(prim,))
+        return kicad.KicadBoard(
+            pads=(pad,)).to_check3_elements()
+
+    def min_gap(els, center):
+        return min(
+            check3_mod._circle_circle_annulus_gap(
+                el.center, el.radius, el.hole_radius,
+                center, 2.0, 0.5) for el in els)
+
+    els = elements()
+    assert len(els) == 2
+    assert abs(min_gap(els, (17.5, 0.0)) - 0.5) < 1e-9
+    assert abs(min_gap(els, (-17.5, 0.0)) - 0.5) < 1e-9
+    els = elements(width_mil=4.0)
+    assert len(els) == 2
+    assert abs(min_gap(els, (19.5, 0.0)) - 0.5) < 1e-9
+    els = elements(fill=False, width_mil=4.0)
+    assert len(els) == 2
+    assert abs(min_gap(els, (19.5, 0.0)) - 0.5) < 1e-9
+    # 环带内腔舌尖：内半径 13，舌外缘 12。
+    assert abs(min_gap(els, (10.0, 0.0)) - 1.0) < 1e-9
+    assert len(elements(fill=False, width_mil=0.0)) == 1
+    # 偏心 mid：圆心 (7.5,7.5)、半径 15/sqrt2，
+    # 沿圆心->start 方向舌尖 gap 精确 0.5。
+    els = elements(pts=((15.0, 0.0), (0.0, 15.0),
+                        (15.0, 0.0)))
+    assert len(els) == 2
+    reach = 15.0 / (2 ** 0.5) + 2.5
+    point = (7.5 + reach / (2 ** 0.5),
+             7.5 + reach / (2 ** 0.5))
+    assert abs(min_gap(els, point) - 0.5) < 1e-9
+
+    def parse(body):
+        text = (
+            '(kicad_pcb (version 20240108) '
+            '(layers (0 "F.Cu" signal)) (net 0 "") '
+            '(net 1 "GND") (footprint "X" '
+            '(layer "F.Cu") (at 0 0) (pad "1" smd '
+            'custom (at 0 0) (size 1 1) '
+            '(layers "F.Cu") (net 1 "GND") '
+            '(options (anchor circle)) '
+            '(primitives (gr_arc (start 1 0) '
+            '(mid -1 0) (end 1 0) '
+            + body + ')))))')
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "probe.kicad_pcb"
+            path.write_text(text, encoding="utf-8")
+            board = kicad.parse_kicad_pcb(str(path))
+            scan = cli.scan(str(path))
+        return board, scan
+
+    board, scan = parse(
+        '(stroke (width 0.1) (type dash) '
+        '(color 0 0 0 1)) (fill none)')
+    assert board.custom_primitive_unknown_count == 0
+    assert len(board.to_check3_elements()) == 2
+    for body in (
+            '(stroke (width 0.1) (bogus 1)) (fill none)',
+            '(stroke bogus (width 0.1)) (fill none)',
+            '(stroke (width 0.1) (type bogus)) '
+            '(fill none)',
+            '(stroke (width 0.1) (type dash extra)) '
+            '(fill none)',
+            '(stroke (width 0.1) (color 1 2)) '
+            '(fill none)'):
+        board, scan = parse(body)
+        assert board.custom_primitive_unknown_count == 1, \
+            (body, board.custom_primitive_unknown_count)
+        assert scan[
+            "custom_primitive_unknown_count"] == 1
+
+
 if __name__ == "__main__":
     test_clean_fixture_has_no_foreign_net_short()
     test_clean_fixture_models_expected_elements()
@@ -10333,4 +10435,5 @@ if __name__ == "__main__":
     test_vj_annulus_custom_anchor_circle_gr_line_wide_stroke_gap()
     test_vk_annulus_custom_anchor_rect_gr_line_wide_stroke_gap()
     test_vl_annulus_custom_anchor_rect_gr_arc_sector_gap()
-    print("110 check3 tests passed")
+    test_vm_annulus_custom_anchor_circle_full_gr_arc_gap()
+    print("111 check3 tests passed")
