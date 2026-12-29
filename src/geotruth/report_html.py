@@ -89,7 +89,9 @@ def normalize_level(finding: dict) -> str:
     优先级：顶层 ``level`` > ``detail.level`` > ``severity`` >
     ``detail.severity``；皆无（check1 / check4）默认 HARD。未知词保守归 HARD。
     """
-    detail = finding.get("detail") or {}
+    detail = finding.get("detail")
+    if not isinstance(detail, dict):
+        detail = {}
     raw = (finding.get("level") or detail.get("level")
            or finding.get("severity") or detail.get("severity") or "HARD")
     return _LEVEL_ALIASES.get(str(raw).strip().lower(), "HARD")
@@ -274,7 +276,9 @@ def _finding_points(finding: dict) -> list[tuple[float, float]]:
     x, y = finding.get("x"), finding.get("y")
     if isinstance(x, (int, float)) and isinstance(y, (int, float)):
         pts.append((float(x), float(y)))
-    detail = finding.get("detail") or {}
+    detail = finding.get("detail")
+    if not isinstance(detail, dict):
+        detail = {}
     for key in ("center_a", "center_b"):
         c = detail.get(key)
         if (isinstance(c, (list, tuple)) and len(c) == 2
@@ -388,7 +392,9 @@ def _render_svg(result: dict, board: dict | None, findings: list[dict]) -> str:
                 f'cx="{_fmt(float(x))}" cy="{_fmt(-float(y))}" r="{_fmt(mark_r)}" '
                 f'fill="rgba(224,0,0,0.06)" stroke="{_MARK_COLOR}" '
                 f'stroke-width="{_fmt(mark_sw)}"><title>{_esc(label)}</title></circle>')
-        detail = finding.get("detail") or {}
+        detail = finding.get("detail")
+        if not isinstance(detail, dict):
+            detail = {}
         cb = detail.get("center_b")
         if (isinstance(cb, (list, tuple)) and len(cb) == 2
                 and all(isinstance(v, (int, float)) for v in cb)
@@ -615,7 +621,14 @@ def render_html(result: dict, board: dict | None = None, *,
     ``min_spacing`` / ``pour_clearance`` / ``element_counts`` 存在时展示。
     ``board`` 为 ``collect_board`` 的输出；缺省时只渲染标记与表格。
     """
-    findings = list(result.get("findings") or [])
+    # 畸形 result/findings 不裸崩（Round TG）：非 dict result
+    # 按空结果、非 list findings 按空、非 dict finding 跳过；
+    # 合法输入路径逐字不变。
+    if not isinstance(result, dict):
+        result = {}
+    raw_findings = result.get("findings")
+    findings = [f for f in raw_findings if isinstance(f, dict)] \
+        if isinstance(raw_findings, list) else []
     counts = count_levels(findings)
     total = len(findings)
     file_label = str(result.get("file") or result.get("pcb")
@@ -639,7 +652,8 @@ def render_html(result: dict, board: dict | None = None, *,
         meta_bits.append(f"min_spacing = {_esc(result['min_spacing'])} mil")
     if "pour_clearance" in result:
         meta_bits.append(f"pour_clearance = {_esc(result['pour_clearance'])} mil")
-    if result.get("element_counts"):
+    if isinstance(result.get("element_counts"), dict) \
+            and result["element_counts"]:
         counts_txt = ", ".join(f"{k}×{v}" for k, v in
                                sorted(result["element_counts"].items()))
         meta_bits.append(f"几何元素：{_esc(result.get('elements', '?'))}（{_esc(counts_txt)}）")
