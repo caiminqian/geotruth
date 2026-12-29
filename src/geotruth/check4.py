@@ -3153,10 +3153,20 @@ def parse_gerber(text: str, path: str) -> GerberLayer:
                                 or re.match(
                                     r"0(?:[ \t]|$)",
                                     segments[-1]))
-                            if trailing_chain or \
-                                    am_comment_chain_residual(
-                                        am_body.group(1)) in (
-                                            "", "%"):
+                            # 纯 "0" 尾段真终结（Round SN，
+                            # SM 交叉验证窄残留）：同行
+                            # %AMFOO*..*0*%ADD.. 此前纯
+                            # "0" 段被当注释链尾计未闭合
+                            # 一，分行等价形态（0*%ADD..
+                            # 行）*% 为真终结零计数。纯
+                            # "0" 段后 *% 与分行同为终结
+                            # 符（注释链在前同），不计；
+                            # "0 note"/G04 尾段计一不变。
+                            if segments and segments[-1] != "0" \
+                                    and (trailing_chain or
+                                         am_comment_chain_residual(
+                                             am_body.group(1)) in (
+                                                 "", "%")):
                                 unclosed_macro_block_count += 1
                     if remainder:
                         logical_lines.insert(line_index, remainder)
@@ -4081,6 +4091,19 @@ def _parse_drill_text(text: str, source: str) -> list[DrillPoint]:
     # 与 RX 单位判定同口径。
     for raw_line in text.splitlines():
         code = strip_drill_g04(raw_line.split(";", 1)[0])
+        # 工具段间 G 码不参与工具表解析（Round SN）：
+        # 此前尾段/行首多工具段 G 码交错定义段
+        # （X1Y1T2G91T3C1.1、T2G05T3C1.1）被 tool_re
+        # 第二式作畸形垃圾整段匹配，选择段 T2 条目
+        # 被移除、次点直径 None，与分行等价口径（选
+        # T2+模式、定义 T3 不切换）不一致。G 码是模式/
+        # 槽孔指令非工具参数（SL 选择段排除 G 同口
+        # 径），工具表扫描前剥独立 G 码（空格占位防
+        # token 粘连），定义段照常入表、选择段不误
+        # 移除；畸形尾（T1G91XYZ）剥后仍垃圾移除。
+        code = re.sub(
+            r"(?<![A-Za-z])G\d+", " ", code,
+            flags=re.IGNORECASE)
         for m in tool_re.finditer(code):
             try:
                 tool_code = int(m.group(1) or m.group(7))
@@ -4270,7 +4293,15 @@ def _parse_drill_text(text: str, source: str) -> list[DrillPoint]:
             r"(?:\s*G85\s*((?:[XY]\s*"
             r"[+-]?(?:\d+(?:\.\d*)?|\.\d+)"
             r"(?:[eE][+-]?\d*)?){1,2}))?"
-            r"(\s*(?:T\d|G(?:90|91|93)(?!\d)).*)?$",
+            # R 尾段任意 G 码（Round SN）：此前尾段只认
+            # G90/G91/G93，X10Y10R2X5Y0G05T2 的非模式
+            # G 码使 repeat_match 整式不匹配，重复点与
+            # 尾随选择一并丢失，与 R 中段 G05/坐标尾段
+            # G05T2 照常 pending 不一致。现尾段 G 码泛
+            # 化，模式码 pending、其余忽略（尾段解析同
+            # 口径）；无端点 G85 尾同理只降级槽段、重
+            # 复照常。垃圾尾（ZZ/GXYZ）仍整段不认。
+            r"(\s*(?:T\d|G\d+).*)?$",
             value, re.IGNORECASE)
         main_value = (value[:repeat_match.start()]
                       if repeat_match else value)
