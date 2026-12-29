@@ -842,6 +842,21 @@ class KicadBoard:
     # 回退全铜口径不变（保守判定+计数披露），
     # 缺 layers 节点为旧式通孔不计数。
     via_layers_unknown_count: int = 0
+    # via net 声明畸形计数（Round WI）：(net
+    # id "name") 此前只取首节点——重复静默、
+    # 畸形首节点阻断后续合法整 via 消失（铜
+    # 元素/孔判定假绿）、小数/负 id 经 float
+    # 截断静默改写网归属、未知 id 绑幻影网
+    # 或无名整条消失全零信号。现首合法 id
+    # 胜逐项计数入披露白名单（同 WH pad net
+    # 口径）；畸形 id 不绑定不阻断后续合法，
+    # 重复计一且内部照核，未知 id 计一内联
+    # 名照绑，缺节点计一（via 须连网，不同
+    # pad 未连接合法形态），net 0 空名合法绑
+    # 定后按空名口径丢弃不计数；多余 token/
+    # 内联名冲突/空白形态计 netclass unknown
+    # 同账不叠加。
+    via_net_unknown_count: int = 0
     # footprint 焊盘畸形丢弃计数（Round VK）：
     # pad size 缺维/负值/畸形或 at 畸形时整焊盘
     # （含 custom anchor rect + gr_line 舌形铜）
@@ -2387,21 +2402,39 @@ def _net_id(net_node: Sequence | None) -> int | None:
 
 
 def _strict_net_id(net_node: Sequence) -> int | None:
-    # pad net id 严格校验（Round WH）：_layer_id
-    # 经 float() 截断，小数 id 1.9 静默绑 net 1、
-    # 负 id -1 照绑声明名，焊盘实际网归属被
+    # pad/via net id 严格校验（Round WH/WI）：
+    # _layer_id 经 float() 截断，小数 id 1.9 静
+    # 默绑 net 1、负 id -1 照绑声明名，实际网归属被
     # 改写零信号。现只认非负整数值（1.0/1e2
     # 等整数值形态无歧义照绑），非数/小数/负
     # 值/非有限/列表 token/缺 id 槽为畸形。
     if len(net_node) < 2 or isinstance(
             net_node[1], list):
         return None
+    # 先 int 精确解析（Round WI，WC-WH 交叉
+    # 残留）：float 对 >2^53 的 id 舍入，
+    # 9007199254740993 经 float 静默绑
+    # 9007199254740992 幻影网。整数形态先
+    # int 精确绑定，1.0/1e2 等整数值浮点形
+    # 态回退 float 且超 2^53 不猜。
+    token = net_node[1]
     try:
-        value = float(net_node[1])
+        exact = int(token, 10) if isinstance(
+            token, str) and token.strip().lstrip(
+                "+-").isdigit() else None
+    except (TypeError, ValueError, OverflowError):
+        exact = None
+    if exact is not None:
+        return exact if exact >= 0 else None
+    if isinstance(token, str) and "_" in token:
+        return None
+    try:
+        value = float(token)
     except (TypeError, ValueError, OverflowError):
         return None
     if not math.isfinite(value) or value < 0 \
-            or value != int(value):
+            or value != int(value) \
+            or value >= 9007199254740992:
         return None
     return int(value)
 
@@ -2643,6 +2676,7 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
     via_unknown_type_count = 0
     via_drill_unknown_count = 0
     via_layers_unknown_count = 0
+    via_net_unknown_count = 0
     malformed_footprint_pad_count = 0
     custom_primitive_malformed_point_count = 0
     custom_primitive_unknown_count = 0
@@ -2992,16 +3026,26 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
             return 1
         text_slots = {"prefix", "suffix",
                       "override_value"}
-        int_slots = {"units", "units_format",
-                     "precision", "text_position_mode"}
+        # int_slots 分开定义（Round WI，WC-WH
+        # 交叉残留）：此前 format/style 共用
+        # int_slots，style 内 (units 1)、
+        # format 内 (text_position_mode 1) 串
+        # 槽合法化零计数。现 format 整数槽
+        # units/units_format/precision、style
+        # 整数槽仅 text_position_mode，串槽
+        # 按未知子节点计。
+        format_int_slots = {"units", "units_format",
+                            "precision"}
+        style_int_slots = {"text_position_mode"}
+        int_slots = format_int_slots | style_int_slots
         yes_no_slots = {"suppress_zeroes",
                         "keep_text_aligned"}
         size_slots = {"thickness", "arrow_length",
                       "extension_height",
                       "extension_offset"}
-        allowed = (text_slots | int_slots
+        allowed = (text_slots | format_int_slots
                    | yes_no_slots) if name == "format" \
-            else (size_slots | int_slots
+            else (size_slots | style_int_slots
                   | yes_no_slots
                   | {"arrow_direction"})
         unknown = 0
@@ -3097,6 +3141,22 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
                 unknown += 1
         return unknown
 
+    def _edge_annotation_on_edge_cuts(item):
+        # 标注 layer 全 token 判定（Round WI，
+        # WC-WH 交叉残留）：此前筛层只看每
+        # layer 节点首 token，(layer "F.SilkS"
+        # "Edge.Cuts") 多余 token 里的板框层
+        # 漏判、text_box 等标注整条静默不计
+        # 数。现全部 token 参与判定（同 WC
+        # dimension 嵌套 gr_text 口径），任一
+        # token 为 Edge.Cuts 即板框标注；多余
+        # token 畸形计数由标注内部核同账。
+        return any(
+            token == "Edge.Cuts"
+            for sub in _children(item, "layer")
+            for token in sub[1:]
+            if isinstance(token, str))
+
     def _edge_annotation_unknown_subnodes(item, kind):
         # Edge.Cuts 标注未知子节点披露（Round
         # WA）：gr_text/fp_text/dimension 在板框
@@ -3108,7 +3168,7 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
         # 条数与段表口径不变；非 Edge.Cuts 标
         # 注不计数（调用方先筛 layer）。合法附
         # 属：gr_text at/layer/effects/uuid/
-        # render_cache，fp_text 另 hide，
+        # render_cache/hide（WI），fp_text 同，
         # dimension type/layer/uuid/pts/height/
         # orientation/leader_length/gr_text/
         # format/style；effects 内合法仅 font/
@@ -3119,8 +3179,19 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
         # （fp_text 值槽畸形已计 property 冲突
         # 账，不叠加）。
         allowed = {
+            # hide 直挂值槽（Round WI）：fp_text/
+            # fp_text_box 直挂 (hide ...) 此前只
+            # 核子节点名，(hide bogus extra) 值
+            # 槽整段静默；gr_text/gr_text_box 直
+            # 挂合法 (hide yes) 反被当未知子节
+            # 点误计。现四标注 kind 直挂 hide
+            # 同口径：只认裸声明或 yes/no，多
+            # 余 token 逐个计，重复计一且内部
+            # 照核（effects 内 hide 同 WB 口径
+            # 不变）。
             "gr_text": {"at", "layer", "effects",
-                        "uuid", "render_cache"},
+                        "uuid", "render_cache",
+                        "hide"},
             # gr_text_box（Round WG）：板框层文
             # 本框此前整段静默（条数/未知均零
             # 信号），合法附属 start/end/layer/
@@ -3128,7 +3199,7 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
             # 量为文本同 gr_text 口径。
             "gr_text_box": {"start", "end", "layer",
                             "uuid", "effects",
-                            "render_cache"},
+                            "render_cache", "hide"},
             # fp_text_box（Round WH）：footprint
             # 内板框层文本框此前整段静默（条数/
             # 未知均零信号，WG 只扩顶层
@@ -3171,12 +3242,13 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
                 unknown += 1
                 # 重复节点内部照核（Round WE 扩
                 # uuid/at/gr_text，WF 扩
-                # render_cache）：此前重复
-                # uuid/at/嵌套 gr_text/render_cache
-                # 只计重复一、内部畸形整段跳过。
+                # render_cache，WI 扩 effects/
+                # format/style）：此前重复节点只
+                # 计重复一、内部畸形整段跳过。
                 if name not in (
                         "layer", "uuid", "at",
-                        "start", "end",
+                        "start", "end", "hide",
+                        "effects", "format", "style",
                         "gr_text", "render_cache") and not (
                         kind == "dimension" and name in (
                             "type", "pts", "height",
@@ -3245,6 +3317,17 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
                             vals[i]) is None:
                         unknown += 1
                 unknown += max(0, len(vals) - 2)
+            elif name == "hide":
+                # 直挂 hide 值槽深核（Round WI）：
+                # 只认裸声明或单 yes/no（同 WB
+                # effects 内 hide 口径），畸形值
+                # 计一、多余 token 逐个计，重复
+                # 计一且内部照核。
+                vals = sub[1:]
+                if vals and str(vals[0]) not in (
+                        "yes", "no"):
+                    unknown += 1
+                unknown += max(0, len(vals) - 1)
             elif name == "render_cache":
                 # render_cache 内部深核（Round
                 # WF）：文本/角度槽与 polygon/pts/
@@ -4174,18 +4257,60 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
                     names = ["*.Cu"]
                 if names and not duplicate_layers:
                     layer_names = tuple(names)
+            # via net 声明仲裁（Round WI）：此前
+            # 只取首个 (net ...) 节点——重复静
+            # 默丢弃，畸形首节点阻断后续合法整
+            # via 消失（铜元素/孔判定假绿），小
+            # 数/负 id 经 float 截断静默改写网
+            # 归属，未知 id 绑幻影网或无名整条
+            # 消失全零信号。现按文档序首合法
+            # id 胜（同 WH pad net 口径），逐项
+            # 计 via_net_unknown_count：畸形 id
+            # 计一不绑定不阻断后续合法（多余
+            # token 逐个同计），重复节点计一且
+            # 内部照核（未知 id 另计一，多余/
+            # 冲突/空白经 _net_name 计 netclass
+            # unknown 同账），未知 id 计一内联
+            # 名照绑保守入判定；缺节点计一（via
+            # 须连网，不同 pad 未连接合法形
+            # 态），net 0 空名合法绑定后按空名
+            # 口径丢弃不计数。仲裁先于 center/
+            # size 畸形跳过，整 via 丢弃时 net
+            # 声明偏差仍有信号（同 WA/WB）。
+            nid = None
+            net = None
+            net_bound = False
+            net_nodes = _children(child, "net")
+            if not net_nodes:
+                via_net_unknown_count += 1
+            for net_node in net_nodes:
+                cand = _strict_net_id(net_node)
+                if cand is None:
+                    via_net_unknown_count += 1 + max(
+                        0, len(net_node) - 3)
+                    continue
+                if net_bound:
+                    via_net_unknown_count += 1
+                    if cand not in nets:
+                        via_net_unknown_count += 1
+                    _net_name(
+                        net_node, nets,
+                        inline_blank_by_net)
+                    continue
+                net_bound = True
+                nid = cand
+                if cand not in nets:
+                    via_net_unknown_count += 1
+                net = _net_name(
+                    net_node, nets,
+                    inline_blank_by_net)
             center = _coord(_first_child(child, "at"))
             size_child = _first_child(child, "size")
-            net_child = _first_child(child, "net")
             if center is None or size_child is None or len(size_child) < 2:
                 continue
             diameter = _size_mm(size_child[1])
             if diameter is None:
                 continue
-            nid = _net_id(net_child)
-            net = _net_name(
-                net_child, nets, inline_blank_by_net) \
-                if nid is not None else None
             if not net:
                 continue
             lids = copper_ids_for_layer_names(layer_names)
@@ -4389,10 +4514,7 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
             # 完整性无从归因。逐条计
             # board_edge_text_count 披露，不入段
             # 表；非 Edge.Cuts 文字不计数。
-            if any(
-                    len(item) > 1 and str(item[1])
-                    == "Edge.Cuts"
-                    for item in _children(child, "layer")):
+            if _edge_annotation_on_edge_cuts(child):
                 board_edge_text_count += 1
                 # 未知子节点披露（Round WA/WG），
                 # 同账。
@@ -4407,10 +4529,7 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
             # 计 board_edge_dimension_count 披
             # 露，不入段表；非 Edge.Cuts 标注不
             # 计数（同 gr_text 口径）。
-            if any(
-                    len(item) > 1 and str(item[1])
-                    == "Edge.Cuts"
-                    for item in _children(child, "layer")):
+            if _edge_annotation_on_edge_cuts(child):
                 board_edge_dimension_count += 1
                 # 未知子节点披露（Round WA，含
                 # 嵌套 gr_text 同口径），同账。
@@ -5508,11 +5627,8 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
                 if isinstance(item, list) and item \
                         and str(item[0]) in (
                             "fp_text", "fp_text_box") \
-                        and any(
-                            len(sub) > 1 and str(sub[1])
-                            == "Edge.Cuts"
-                            for sub in _children(
-                                item, "layer")):
+                        and _edge_annotation_on_edge_cuts(
+                            item):
                     board_edge_text_count += 1
                     # 未知子节点披露（Round WA/WH），
                     # 同顶层 gr_text 口径。
@@ -7155,6 +7271,7 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
         via_drill_unknown_count=via_drill_unknown_count,
         via_layers_unknown_count=(
             via_layers_unknown_count),
+        via_net_unknown_count=via_net_unknown_count,
         malformed_footprint_pad_count=(
             malformed_footprint_pad_count),
         custom_primitive_malformed_point_count=(
@@ -8821,6 +8938,7 @@ ZONE_DISCLOSURE_KEYS = (
     "via_unknown_type_count",
     "via_drill_unknown_count",
     "via_layers_unknown_count",
+    "via_net_unknown_count",
     "malformed_footprint_pad_count",
     "custom_primitive_malformed_point_count",
     "custom_primitive_unknown_count",
