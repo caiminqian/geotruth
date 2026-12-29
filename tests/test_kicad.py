@@ -17205,18 +17205,22 @@ def test_xv_footprint_model_path_windows_env_var():
             ("%KICAD6_3DMODEL_DIR%/a.step", 1),
             ("%PATH%/a.step", 1),
             ("dir/%FOO%.step", 1),
-            ("%FOO%%BAR%/a.step", 2),
+            ("%FOO%%BAR%/a.step", 3),
             ("%FOO-BAR%/a.step", 1),
             # 未闭合跟分隔符、空名逐个计。
             ("%FOO/a.step", 1),
             ("%%/a.step", 1),
             # 跨度内 %XX 不双计：%AB% 只计
             # 环境变量一；跨度外编码叠加，
-            # 共享闭合 % 只计环境变量一。
+            # 共享闭合 %FOO%20b.step 编码
+            # 账不双计、YB 后邻接另计一
+            # 共二（XV 期望一更新注明）；
+            # 相邻双变量 YB 后邻接另计一
+            # 共三（XV 期望二更新注明）。
             ("%AB%/a.step", 1),
             ("%A1%/a.step", 1),
             ("%FOO%/a%20b.step", 2),
-            ("%FOO%20b.step", 1),
+            ("%FOO%20b.step", 2),
             ("a%20b.step", 1),
             # 无扩展名账叠加不合并。
             ("dir/%FOO%", 2),
@@ -17416,13 +17420,14 @@ def test_xw_footprint_model_path_short_name_tilde():
             # 口径：中文/café/下划线起名
             # 同计一（非 ASCII-only）；
             # 数字起只计 %1F 编码一；段
-            # 内闭合照计，闭合后余 % 只
-            # 共一。
+            # 内闭合照计且 YB 前后邻接各
+            # 一共三（XW 期望一更新注
+            # 明），闭合后余 % 只共一。
             ("%中文%/a.step", 1),
             ("%café%/a.step", 1),
             ("%_FOO%/a.step", 1),
             ("%1FOO%/a.step", 1),
-            ("a%FOO%b.step", 1),
+            ("a%FOO%b.step", 3),
             ("%FOO%%/a.step", 1)):
         board, scan = _vw_parse(
             fp(f'(model "{raw}" {full})'))
@@ -18302,6 +18307,192 @@ def test_ya_board_edge_dimension_render_cache_text_domain():
         f'{eff} (render_cache "'
         + chr(0x200b) + '10" 0)))'))
     assert board.board_edge_unknown_count == 1
+
+def test_yb_footprint_model_path_env_var_adjacency():
+    # Round YB：footprint model 路径
+    # Windows 环境变量 %VAR% 前后邻接
+    # 拼接形态完整性披露。合成证明改
+    # 前真洞：pre%FOO%/a.step 前缀拼
+    # 接、%FOO%bar/a.step 后缀拼接与
+    # 段界形态 %FOO%/a.step 同只计本
+    # 体一静默（XV 只计本体，XZ/YA
+    # 只扩 ${NAME} 邻接）。现闭合
+    # %NAME% 前后紧跟非 / \ . 逐个
+    # 计一；相邻双变量后邻接计一不
+    # 双计，闭合后余 % 不另计，未闭
+    # 合/空名只计本体。
+    def fp(model):
+        return _VW_HEAD + (
+            '(footprint "R" (layer "F.Cu") '
+            f'(at 0 0) {model} '
+            '(pad "1" smd rect (at 0 0) '
+            '(size 1 1) (layers "F.Cu") '
+            '(net 1 "GND"))))')
+
+    full = ('(offset (xyz 0 0 0)) '
+            '(scale (xyz 1 1 1)) '
+            '(rotate (xyz 0 0 0)) '
+            '(hide no) (opacity 1)')
+    _bs = chr(92)
+    # 段界/扩展名界/隐藏段界只计本体
+    # 一；合法字面路径零计。
+    for raw, want in (
+            ("%FOO%/a.step", 1),
+            ("dir/%FOO%/a.step", 1),
+            (f"dir{_bs}%FOO%{_bs}a.step", 1),
+            (".%FOO%/a.step", 1),
+            ("dir/.%FOO%/a.step", 1),
+            ("%FOO%.step", 1),
+            ("dir/%FOO%.step", 1),
+            ("%FOO%%/a.step", 1),
+            ("%FOO/a.step", 1),
+            ("%%/a.step", 1),
+            ("a.step", 0)):
+        esc = raw.replace(_bs, _bs * 2)
+        board, scan = _vw_parse(
+            fp(f'(model "{esc}" {full})'))
+        assert len(board.pads) == 1, raw
+        assert board.footprint_unknown_count \
+            == want, raw
+        if want:
+            assert scan[
+                "footprint_unknown_count"] == want
+        else:
+            assert "footprint_unknown_count" \
+                not in scan, raw
+    for raw, want in (
+            # 前缀/后缀拼接各另计一。
+            ("pre%FOO%/a.step", 2),
+            ("dir/pre%FOO%/a.step", 2),
+            ("-%FOO%/a.step", 2),
+            ("%FOO%bar/a.step", 2),
+            ("%FOO%-bar/a.step", 2),
+            # 前后双拼接三账共三；双前缀
+            # 拼接逐个计共四（本体二与前
+            # 邻接二）。
+            ("pre%FOO%bar/a.step", 3),
+            ("a%FOO%b.step", 3),
+            ("pre%FOO%/pre%BAR%/a.step", 4),
+            # 相邻双变量后邻接计一共三，
+            # 次变量后再拼接另计一共四。
+            ("%FOO%%BAR%/a.step", 3),
+            ("%FOO%%BAR%baz/a.step", 4),
+            # 共享闭合后邻接计一、编码账
+            # 不双计共二。
+            ("%FOO%20b.step", 2),
+            # YA 残留前邻接豁免收窄：点
+            # 只限段首、字面花括号计一
+            # （${NAME} 与 %VAR% 同口
+            # 径）；相邻/嵌套豁免不变。
+            ("a.${FOO}/a.step", 1),
+            ("}${FOO}/a.step", 1),
+            ("{${FOO}/a.step", 1),
+            ("a.%FOO%/a.step", 2),
+            # YA 残留 Cf 连接符口径：
+            # ZWNJ/ZWJ 逐个计披露一。
+            ("a" + chr(0x200c) + "b.step", 1),
+            ("a" + chr(0x200d) + "b.step", 1)):
+        board, scan = _vw_parse(
+            fp(f'(model "{raw}" {full})'))
+        assert board.footprint_unknown_count \
+            == want, raw
+        assert scan["footprint_unknown_count"] \
+            == want, raw
+    # 路径畸形只计路径一；重复 model
+    # 逐个判（两前缀拼接各二共四）。
+    board, _scan = _vw_parse(fp(
+        f'(model 42 {full})'))
+    assert board.footprint_unknown_count == 1
+    board, _scan = _vw_parse(fp(
+        f'(model "pre%FOO%/a.step" {full}) '
+        f'(model "pre%BAR%/a.step" {full})'))
+    assert board.footprint_unknown_count == 4
+
+
+def test_yb_board_edge_annotation_at_angle_bound():
+    # Round YB：板框标注 at 角度值域
+    # 界完整性披露。合成证明改前真
+    # 洞：WE 只认有限带符号数，(at 1
+    # 2 720)/(at 1 2 -720) 超一整圈
+    # 未归一角度与合法角度同零计数
+    # 静默（XH 只扩 model rotate 分
+    # 量界）。现超 [-360, 360] 计一
+    # 入 board_edge_unknown_count
+    # （360 整圈合法、畸形不双计）；
+    # dimension 嵌套 gr_text 递归同
+    # 口径，非 Edge.Cuts 不计数。
+    font = ('(font (face "KiCad Font") '
+            '(size 1 1) (thickness 0.15) '
+            '(bold no) (italic no) '
+            '(line_spacing 1.0) '
+            '(color 0 0 0 255))')
+    eff = (f'(effects {font} '
+           '(justify left) (hide no))')
+
+    def gt(at, layer="Edge.Cuts"):
+        return _VW_HEAD + (
+            '(gr_text "10" (uuid "t1") '
+            f'(at {at}) (layer "{layer}") '
+            f'{eff} (render_cache "10" 0)))')
+
+    for at, want in (
+            ("1 2", 0), ("1 2 0", 0),
+            ("1 2 90", 0), ("1 2 -90", 0),
+            ("1 2 360", 0), ("1 2 -360", 0),
+            ("1 2 359.5", 0),
+            ("1 2 361", 1), ("1 2 -361", 1),
+            ("1 2 720", 1), ("1 2 -720", 1),
+            # 畸形角度既有计一不双计；坐
+            # 标畸形与超界逐项叠加共二；
+            # 多余 token 逐个计叠加共二。
+            ("1 2 bogus", 1),
+            ("bogus 2 720", 2),
+            ("1 2 720 extra", 2)):
+        board, scan = _vw_parse(gt(at))
+        assert board.board_edge_unknown_count \
+            == want, at
+        if want:
+            assert scan[
+                "board_edge_unknown_count"] == want
+        else:
+            assert "board_edge_unknown_count" \
+                not in scan, at
+    # 重复 at 重复一与超界一叠加共
+    # 二，内部照核；非 Edge.Cuts 超
+    # 界不计数。
+    board, _scan = _vw_parse(_VW_HEAD + (
+        '(gr_text "10" (uuid "t1") (at 1 2) '
+        '(at 1 2 720) (layer "Edge.Cuts") '
+        f'{eff} (render_cache "10" 0)))'))
+    assert board.board_edge_unknown_count == 2
+    board, _scan = _vw_parse(
+        gt("1 2 720", layer="F.SilkS"))
+    assert board.board_edge_unknown_count == 0
+    # dimension 嵌套 gr_text at 超界
+    # 递归同口径计一。
+    board, _scan = _vw_parse(_VW_HEAD + (
+        '(dimension (type aligned) '
+        '(height 2) '
+        '(gr_text "10" (uuid "t1") '
+        '(at 1 2 720) (layer "Edge.Cuts") '
+        f'{eff} (render_cache "10" 0)) '
+        '(uuid "d1") (pts (xy 0 0) '
+        '(xy 1 1)) '
+        '(format (prefix "") (suffix "") '
+        '(units 2) (units_format 1) '
+        '(precision 2) '
+        '(suppress_zeroes yes)) '
+        '(style (thickness 0.1) '
+        '(arrow_length 1) '
+        '(arrow_direction inward) '
+        '(text_position_mode 0) '
+        '(keep_text_aligned yes) '
+        '(extension_height 0.5) '
+        '(extension_offset 0.5)) '
+        '(layer "Edge.Cuts")))'))
+    assert board.board_edge_dimension_count == 1
+    assert board.board_edge_unknown_count == 1
+
 
 if __name__ == "__main__":
     _run_all()
