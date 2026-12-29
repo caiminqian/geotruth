@@ -2720,5 +2720,127 @@ def test_uf_zone_meta_unknown_disclosure():
             "zone_unknown_net_layer_count") == count, zone
 
 
+def test_ug_zone_filled_attr_clearance_disclosure():
+    # Round UG：KiCad zone 未知 filled_areas_
+    # thickness/attr/clearance 子节点形态披露。
+    # 真洞：三子节点此前只认名字不验取值全静默，
+    # 直挂 clearance 合法值整段忽略、anti-pad
+    # 余量恒按全局口径假降 WARN。现逐项计
+    # zone_unknown_attr_count 入 summary，直挂
+    # clearance 作 connect_pads 未声明时回退、
+    # 冲突计数 connect 优先；attr 只验结构不猜
+    # teardrop type 取值集。
+    head = ('(kicad_pcb (version 1) '
+            '(layers (0 "F.Cu" signal) (31 "B.Cu" signal)) '
+            '(net 0 "") (net 1 "GND") (net 2 "VCC") ')
+    outline = ('(polygon (pts (xy 0 0) (xy 10 0) '
+               '(xy 10 10) (xy 0 10)))')
+
+    def board_of(zone):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "b.kicad_pcb"
+            path.write_text(head + zone + ")",
+                            encoding="utf-8")
+            return kicad.parse_kicad_pcb(path)
+
+    cases = (
+        ('(filled_areas_thickness yes)', 0, None),
+        ('(filled_areas_thickness no) '
+         '(attr (teardrop (type pth)))', 0, None),
+        ('(filled_areas_thickness maybe)', 1, None),
+        ('(filled_areas_thickness)', 1, None),
+        ('(filled_areas_thickness yes no)', 1, None),
+        ('(filled_areas_thickness yes) '
+         '(filled_areas_thickness no)', 1, None),
+        ('(attr bogus)', 1, None),
+        ('(attr)', 1, None),
+        ('(attr (teardrop (type)))', 1, None),
+        ('(attr (teardrop (type pth extra)))', 1, None),
+        ('(attr (teardrop)) (attr (teardrop))', 1, None),
+        ('(clearance 0.5)', 0, 0.5),
+        ('(clearance abc)', 1, None),
+        ('(clearance)', 1, None),
+        ('(clearance 0.5 0.6)', 1, 0.5),
+        ('(clearance 0.5) (clearance 0.6)', 1, 0.5),
+        ('(clearance -1)', 1, None),
+    )
+    for extra, count, clearance in cases:
+        board = board_of(
+            f'(zone (net 1) (layer "F.Cu") {extra} '
+            f'{outline})')
+        summary = kicad.summarize_board(board)
+        assert summary.get(
+            "zone_unknown_attr_count", 0) == count, \
+            (extra, summary)
+        assert board.zones[0].connect_pads_clearance_mm \
+            == clearance, extra
+        if count == 0:
+            assert "zone_unknown_attr_count" not in summary
+    # 直挂与 connect 声明冲突计数、connect 优先；
+    # 同值不计数。
+    board = board_of(
+        f'(zone (net 1) (layer "F.Cu") (clearance 0.5) '
+        f'(connect_pads yes (clearance 0.25)) {outline})')
+    assert kicad.summarize_board(board).get(
+        "zone_rule_conflict_count") == 1
+    assert board.zones[0].connect_pads_clearance_mm == 0.25
+    board = board_of(
+        f'(zone (net 1) (layer "F.Cu") (clearance 0.5) '
+        f'(connect_pads yes (clearance 0.5)) {outline})')
+    assert "zone_rule_conflict_count" not in \
+        kicad.summarize_board(board)
+    # 直挂 clearance 余量判定：声明 0.5mm、余量
+    # 不足维持 HARD（此前忽略假降 WARN）。
+    zone = (' (footprint "R" (layer "F.Cu") (at 0 0) '
+            '(pad "1" smd rect (at 0.9 0.9) (size 1 1) '
+            '(layers "F.Cu") (net 2 "VCC"))) '
+            '(zone (net 1) (net_name "GND") '
+            '(layer "F.Cu") (clearance 0.5) '
+            '(polygon (pts (xy 0 0) (xy 1.8 0) '
+            '(xy 1.8 1.8) (xy 0 1.8))))')
+    with tempfile.TemporaryDirectory() as tmp:
+        path = Path(tmp) / "b.kicad_pcb"
+        path.write_text(head + zone + ")",
+                        encoding="utf-8")
+        findings = kicad.check_kicad_pcb(path)
+    assert [(f.kind, f.level) for f in findings] == [
+        ("FOREIGN_NET_SHORT", "HARD")], findings
+    # UF 交叉残留：重复 meta/attr 节点畸形取值
+    # 逐项计数（重复与畸形分别计）；arc 起点与
+    # 前一点近重合（<=1e-6mm）吸附不计数、超
+    # 容差仍计数丢弃。
+    board = board_of(
+        f'(zone (net 1) (layer "F.Cu") (locked yes) '
+        f'(locked maybe) (min_thickness 0.25) '
+        f'(min_thickness abc) {outline})')
+    assert kicad.summarize_board(board).get(
+        "zone_unknown_meta_count") == 4
+    board = board_of(
+        f'(zone (net 1) (layer "F.Cu") '
+        f'(filled_areas_thickness yes) '
+        f'(filled_areas_thickness maybe) '
+        f'(clearance 0.5) (clearance abc) {outline})')
+    assert kicad.summarize_board(board).get(
+        "zone_unknown_attr_count") == 4
+    assert board.zones[0].connect_pads_clearance_mm == 0.5
+    arc_head = ('(zone (net 1) (layer "F.Cu") (fill yes) '
+                '(polygon (pts (xy 0 0) (xy 10 0) ')
+    arc_tail = ' (xy 0 10))))'
+    board = board_of(
+        arc_head + '(arc (start 10.0000005 0) '
+        '(mid 15 5) (end 10 10))' + arc_tail)
+    assert "zone_unknown_polygon_count" not in \
+        kicad.summarize_board(board)
+    assert max(point.x for point in
+               board.zones[0].outline) > 14.9
+    board = board_of(
+        arc_head + '(arc (start 10.000002 0) '
+        '(mid 15 5) (end 10 10))' + arc_tail)
+    assert kicad.summarize_board(board).get(
+        "zone_unknown_polygon_count") == 1
+    assert max(point.x for point in
+               board.zones[0].outline) == 10.0
+
+
 if __name__ == "__main__":
     _run_all()
