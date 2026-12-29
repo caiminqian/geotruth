@@ -31,6 +31,15 @@ KiCad 的原生渲染语义会再加一次足迹原点，得到 63.81 mm（板�
   ``(fill no)`` 不产铜；``keepout`` 区按限制项判
   ``KEEPOUT_VIOLATION``。``gr_rect`` / ``gr_line`` /
   ``gr_text`` / ``fp_line`` / ``fp_text`` 不进判定。
+- ``arc``（Round TQ）：圆弧走线三点采样折线进判定；
+  ``dimension`` 等非铜标注不进判定。
+- 口径边界（Round TQ，TO 交叉残留明示）：B.Cu 封装
+  镜像按局部 y 取负后叠加旋转（未经独立语料验证
+  KiCad 翻转轴语义）；custom pad 的 ``gr_rect``
+  不区分 filled/unfilled，一律按外框加半宽外扩；
+  ``anchor circle`` 按短边半径圆、``rect`` 按外接
+  矩形，图元铜皮另行叠加。三者均为保守包络口径，
+  不宣称与 KiCad 渲染逐像素一致。
 
 ``to_check3_elements`` 默认 ``track_width="centerline"``，即 check3 文档中
 “以线中心线计算最小间距”的原生口径；KiCad 文件还带 ``width``。可选
@@ -725,6 +734,57 @@ def _net_name(net_node: Sequence | None, nets: dict[int, str]) -> str | None:
 # ---------------------------------------------------------------------------
 
 
+def _arc_sample_points(start: Point, mid: Point,
+                       end: Point) -> list[Point]:
+    """三点定圆弧采样（Round TQ，mm）。
+
+    KiCad ``(arc (start)(mid)(end)...)`` 圆弧走线此前
+    整段跳过、铜皮不可见。采样步数按半径弦高上限
+    自适应（0.02 mil 同 check3 口径、封顶 8192）；
+    三点共线退化为弦两端点，不猜圆心。
+    """
+    d = 2 * (start.x * (mid.y - end.y)
+             + mid.x * (end.y - start.y)
+             + end.x * (start.y - mid.y))
+    if abs(d) <= 1e-12:
+        return [start, end]
+    ux = ((start.x ** 2 + start.y ** 2) * (mid.y - end.y)
+          + (mid.x ** 2 + mid.y ** 2) * (end.y - start.y)
+          + (end.x ** 2 + end.y ** 2) * (start.y - mid.y)) / d
+    uy = ((start.x ** 2 + start.y ** 2) * (end.x - mid.x)
+          + (mid.x ** 2 + mid.y ** 2) * (start.x - end.x)
+          + (end.x ** 2 + end.y ** 2) * (mid.x - start.x)) / d
+    if not (math.isfinite(ux) and math.isfinite(uy)):
+        return [start, end]
+    angles = [math.atan2(point.y - uy, point.x - ux)
+              for point in (start, mid, end)]
+    sweep = angles[2] - angles[0]
+    mid_sweep = angles[1] - angles[0]
+    while sweep <= -math.pi:
+        sweep += 2 * math.pi
+    while sweep > math.pi:
+        sweep -= 2 * math.pi
+    while mid_sweep <= -math.pi:
+        mid_sweep += 2 * math.pi
+    while mid_sweep > math.pi:
+        mid_sweep -= 2 * math.pi
+    if (sweep > 0) != (mid_sweep > 0):
+        sweep += 2 * math.pi if sweep < 0 else -2 * math.pi
+    radius = math.hypot(start.x - ux, start.y - uy)
+    steps = max(8, int(math.ceil(abs(sweep) / math.radians(5))))
+    sagitta_mm = 0.02 / MIL_PER_MM
+    if radius > sagitta_mm:
+        seg_rad = 2.0 * math.acos(
+            max(-1.0, 1.0 - sagitta_mm / radius))
+        if seg_rad > 0.0:
+            steps = max(steps, int(math.ceil(
+                abs(sweep) / seg_rad)))
+    steps = min(steps, 8192)
+    return [Point(ux + radius * math.cos(angles[0] + sweep * i / steps),
+                  uy + radius * math.sin(angles[0] + sweep * i / steps))
+            for i in range(steps + 1)]
+
+
 def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
     """直解一个 ``.kicad_pcb`` 文件。
 
@@ -834,6 +894,46 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
                 net_number=nid, layer=layer, layer_id=lid,
                 identifier=f"segment:{len(traces) + 1}",
             ))
+        elif child[0] == "arc" and len(child) >= 2:
+            # 圆弧走线（Round TQ）：此前整段跳过铜皮
+            # 不可见；三点采样折线逐段作 Trace 进判定，
+            # 宽度/层/网口径同 segment。dimension 等
+            # 非铜标注不进判定（pin）。
+            start = _coord(_first_child(child, "start"))
+            mid = _coord(_first_child(child, "mid"))
+            end = _coord(_first_child(child, "end"))
+            width_child = _first_child(child, "width")
+            layer_child = _first_child(child, "layer")
+            net_child = _first_child(child, "net")
+            if start is None or mid is None or end is None \
+                    or width_child is None:
+                continue
+            width = _size_mm(width_child[1]) \
+                if len(width_child) > 1 else None
+            if width is None:
+                continue
+            layer = str(layer_child[1]) \
+                if layer_child and len(layer_child) > 1 else ""
+            lid = next((layer_def.id
+                        for layer_def in layer_map.values()
+                        if layer_def.name == layer), None)
+            if lid is None:
+                continue
+            nid = _net_id(net_child)
+            net = _net_name(net_child, nets) \
+                if nid is not None else None
+            if not net:
+                continue
+            samples = _arc_sample_points(start, mid, end)
+            arc_index = len(traces) + 1
+            for seg_index, (first, second) in enumerate(
+                    zip(samples, samples[1:])):
+                traces.append(Trace(
+                    start=first, end=second, width_mm=width,
+                    net=net, net_number=nid, layer=layer,
+                    layer_id=lid,
+                    identifier=f"arc:{arc_index}:{seg_index + 1}",
+                ))
         elif child[0] == "via" and len(child) >= 2:
             center = _coord(_first_child(child, "at"))
             size_child = _first_child(child, "size")
