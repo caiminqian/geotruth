@@ -3002,12 +3002,15 @@ def parse_gerber(text: str, path: str,
                 via_points.extend(current_points)
                 via_point_region_ids.extend(
                     current_point_region_ids)
-                # 两序列恒等长断言（Round UA，TZ 交
-                # 叉残留）：同步靠成对 extend/删除维
-                # 持，失同步时后续 SR 切片静默错位，
-                # 断言使回归当场暴露不假绿。
-                assert len(via_points) == len(
-                    via_point_region_ids)
+                # 两序列恒等长显式检查（Round UA/UB，
+                # TZ/UA 交叉残留）：同步靠成对
+                # extend/删除维持，失同步时后续 SR
+                # 切片静默错位。显式 raise 不用 assert，
+                # python -O 下检查不消失。
+                if len(via_points) != len(
+                        via_point_region_ids):
+                    raise RuntimeError(
+                        "via point/region id desync")
         crossing_stroke_pending = False
         substroke_start = 0
         crossing_substroke_ranges = []
@@ -3959,8 +3962,10 @@ def parse_gerber(text: str, path: str,
                         # via_points 计、region id 切片
                         # 错位截断，块内 via 点整段不展
                         # 开。现基点带 region id 成对展开。
-                        assert len(via_points) == len(
-                            via_point_region_ids)
+                        if len(via_points) != len(
+                                via_point_region_ids):
+                            raise RuntimeError(
+                                "via point/region id desync")
                         base_via_points = [
                             (point, region_id)
                             for index, (point, region_id) in
@@ -7317,10 +7322,15 @@ def _macro_aperture_bounds_mm(
     支持图元 1 圆 / 2·20 向量线 / 21 中心矩形 / 22 左下矩形 /
     4 轮廓多边形 / 5 正多边形 / 6 莫尔 / 7 热焊盘（Round
     TP），变量 $n 由 %ADD 参数代入，宏内 $n= 赋值与四则
-    表达式求值。图元 1/2/4/20/21/22 旋转只认 90 度倍数
+    表达式求值。图元 2/4/20/21/22 旋转只认 90 度倍数
     （尺寸比较按排序维度，任意角包围盒与源焊盘宽高不可
-    比）；5/6 的旋转是图元自身朝向，顶点/十字线包围盒
-    精确计算，任意角可判。6/7 无曝光字段（恒曝光）；
+    比）；图元 1 圆任意角旋转只转中心、包围盒恒为直径
+    方框，精确可判（Round UB：此前同降级，%AB 模板内
+    引用此类宏整块 unknown）；5/6 的旋转是图元自身朝
+    向，顶点/十字线包围盒精确计算，任意角可判。无铜
+    图元（零宽向量线、无环无十字莫尔、热焊盘间隙吞
+    全铜）不入 bounds，此前幻影外形撑大尺寸/bbox。
+    6/7 无曝光字段（恒曝光）；
     曝光关闭图元（挖孔/切边改变外形语义）、未知图元、
     参数缺失/畸形、非正尺寸一律 None 降级
     （unknown_aperture_shape 计数口径不变）。尺寸判定只
@@ -7390,17 +7400,26 @@ def _macro_aperture_bounds_mm(
                  cross_t, cross_len) = values[:8]
                 rotation = values[8] if len(values) == 9 else 0.0
                 if (outer <= 0 or ring_t < 0 or gap < 0
-                        or max_rings < 0 or cross_t < 0
-                        or cross_len < 0):
+                        or max_rings < 0
+                        or max_rings != int(max_rings)
+                        or cross_t < 0 or cross_len < 0):
                     return None
                 # 外径圆与十字线（长 cross_len、宽 cross_t，
                 # 旋转 rotation）包围盒并集，精确计算。
+                # 无环（max_rings=0 或环厚 0）时外径不是
+                # 铜、十字线缺失时同理（Round UB）：只取
+                # 实际有铜分量，两者皆无则整图元无铜。
                 rad = math.radians(rotation)
                 cos_r, sin_r = abs(math.cos(rad)), abs(math.sin(rad))
                 half = max(
-                    outer / 2,
-                    (cross_len * cos_r + cross_t * sin_r) / 2,
-                    (cross_len * sin_r + cross_t * cos_r) / 2)
+                    outer / 2 if max_rings >= 1 and ring_t > 0
+                    else 0.0,
+                    (cross_len * cos_r + cross_t * sin_r) / 2
+                    if cross_t > 0 and cross_len > 0 else 0.0,
+                    (cross_len * sin_r + cross_t * cos_r) / 2
+                    if cross_t > 0 and cross_len > 0 else 0.0)
+                if half == 0:
+                    continue
                 corners = [(cx - half, cy - half),
                            (cx + half, cy + half)]
             else:
@@ -7410,6 +7429,10 @@ def _macro_aperture_bounds_mm(
                 if outer <= 0 or inner < 0 or inner >= outer \
                         or gap_t < 0:
                     return None
+                if gap_t >= outer:
+                    # 十字间隙吞全铜（Round UB）：无铜
+                    # 图元不入 bounds。
+                    continue
                 corners = [(cx - outer / 2, cy - outer / 2),
                            (cx + outer / 2, cy + outer / 2)]
             for corner in corners:
@@ -7427,8 +7450,20 @@ def _macro_aperture_bounds_mm(
             rotation = values[4] if len(values) == 5 else 0.0
             if diameter <= 0:
                 return None
-            corners = [(cx - diameter / 2, cy - diameter / 2),
-                       (cx + diameter / 2, cy + diameter / 2)]
+            # 圆任意角旋转（Round UB）：旋转绕宏原点转
+            # 中心，包围盒恒为中心 ± 半径（转方框角点
+            # 会虚增）；尺寸恒直径、与源焊盘可比，不
+            # 随矩形/线图元一同降级。
+            rad = math.radians(rotation)
+            rcx = cx * math.cos(rad) - cy * math.sin(rad)
+            rcy = cx * math.sin(rad) + cy * math.cos(rad)
+            corners = [(rcx - diameter / 2, rcy - diameter / 2),
+                       (rcx + diameter / 2, rcy + diameter / 2)]
+            for corner in corners:
+                if not all(math.isfinite(axis) for axis in corner):
+                    return None
+                points.append(corner)
+            continue
         elif code in (2, 20):
             if len(values) not in (6, 7):
                 return None
@@ -7436,6 +7471,10 @@ def _macro_aperture_bounds_mm(
             rotation = values[6] if len(values) == 7 else 0.0
             if width < 0:
                 return None
+            if width == 0:
+                # 零宽向量线无铜（Round UB）：端点此前
+                # 入 bounds 幻影撑大尺寸/bbox。
+                continue
             # 斜线精确 AABB（Round TO，TN 交叉残留）：
             # 矩形向量线角点为端点 ± 法向半宽，此前
             # 端点 ± 半宽双轴方框与真外形不符（尺寸
