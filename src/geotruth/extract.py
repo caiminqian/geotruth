@@ -140,7 +140,7 @@ def _placement_coordinate(value: object) -> float | None:
 def placements(path: str | Path,
                stats: dict[str, int] | None = None) -> list[Placement]:
     out: list[Placement] = []
-    for rec in iter_records(path):
+    for rec in iter_records(path, stats):
         if rec.type != "COMPONENT":
             continue
         b = rec.body
