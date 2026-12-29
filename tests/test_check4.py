@@ -11829,6 +11829,59 @@ def test_ua_add_redefinition_bounds_cache_scope():
     assert layer.step_repeat_expanded_via_point_count == 4
     assert len(layer.via_points) == 8, layer.via_points
 
+def test_ub_macro_exposure_rotation_ab_bounds():
+    # Round UB：宏图元曝光/旋转与 %AB bounds 组合。
+    # 圆图元任意角旋转此前同矩形降级（%AB 模板引用
+    # 整块 unknown）；零宽向量线、无环无十字莫尔、
+    # 热焊盘间隙吞全铜的无铜图元此前幻影撑大
+    # bounds。曝光关闭与矩形任意角仍降级不猜。
+    import math as _math
+    bounds = _macro_aperture_bounds_mm(
+        "1,1,2,1,0,45", "", 1.0)
+    assert bounds is not None
+    center = _math.sqrt(0.5)
+    assert all(abs(got - want) < 1e-9 for got, want in zip(
+        bounds, (center - 1, center - 1,
+                 center + 1, center + 1))), bounds
+    layer = parse_gerber(
+        "%FSLAX46Y46*%\n%MOMM*%\n"
+        "%AMCirc*1,1,2,1,0,45*%\n%ABD10*%\n"
+        "%ADD11Circ*%\nD11*\nX0Y0D03*\n%AB*%\n"
+        "D10*\nX0Y0D03*\nM02*\n", "ub.gtl")
+    assert _aperture_size_mm(layer, 10) == ((2.0, 2.0), "")
+    # 无铜图元不入 bounds；只有无铜图元则降级。
+    assert _macro_aperture_bounds_mm(
+        "21,1,2,2,0,0,0*2,1,0,-10,0,10,0,0",
+        "", 1.0) == (-1.0, -1.0, 1.0, 1.0)
+    assert _macro_aperture_bounds_mm(
+        "6,0,0,2,0,0.1,0,0,0,0", "", 1.0) is None
+    assert _macro_aperture_bounds_mm(
+        "6,0,0,2,0,0.1,0,0.2,3,0",
+        "", 1.0) == (-1.5, -1.5, 1.5, 1.5)
+    assert _macro_aperture_bounds_mm(
+        "7,0,0,2,1,5,0", "", 1.0) is None
+    # 曝光关闭/畸形曝光、矩形任意角仍降级。
+    assert _macro_aperture_bounds_mm(
+        "1,0,2,0,0,45", "", 1.0) is None
+    assert _macro_aperture_bounds_mm(
+        "1,2,2,0,0,45", "", 1.0) is None
+    assert _macro_aperture_bounds_mm(
+        "21,1,2,1,0,0,45", "", 1.0) is None
+    # UA 交叉残留：via 两序列同步检查改显式
+    # raise（-O 不消失）；双 SR 块 via 展开 pin
+    # 复跑不触发、展开计数不变。
+    via_base = ("%FSLAX46Y46*%\n%MOMM*%\n%ADD11C,1*%\n"
+                "G04 Via Start*\nD11*\n")
+    sr20 = "%SRX2Y1I20000000J0*%\n"
+    layer = parse_gerber(
+        via_base + sr20 + "X0Y0D02*\nX10000000Y0D01*\n"
+        "%SR*%\n" + sr20
+        + "X0Y10000000D02*\nX10000000Y10000000D01*\n"
+          "%SR*%\n", "ub.gtl")
+    assert layer.step_repeat_expanded_via_point_count == 4
+    assert len(layer.via_points) == 8, layer.via_points
+
+
 if __name__ == "__main__":
     _tests = [
         fn for name, fn in sorted(globals().items())
