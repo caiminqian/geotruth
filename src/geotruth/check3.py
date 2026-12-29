@@ -1054,6 +1054,10 @@ def _circle_circle_distance(c1: Point, r1: float,
 
 def _polygon_circle_distance(poly: Sequence[Point], center: Point,
                              radius: float) -> float:
+    if not poly:
+        # 空多边形无铜：与 _segment_polygon_distance 的 inf
+        # 口径一致，此前 min() 空序列裸崩（Round TI）。
+        return float("inf")
     if _point_in_polygon(center, poly):
         return -radius
     best = min(_point_segment_closest(center, a, b)[1]
@@ -1124,6 +1128,8 @@ class Polygon:
     layers: tuple[int, ...] = ()
 
     def center(self) -> Point:
+        if not self.points:
+            return (0.0, 0.0)
         xs = [p[0] for p in self.points]
         ys = [p[1] for p in self.points]
         return (sum(xs) / len(xs), sum(ys) / len(ys))
@@ -2407,6 +2413,23 @@ def _parse_polyline(raw: object,
     return out if len(out) >= 2 else None
 
 
+def _polygon_collinear(points: Sequence[Point]) -> bool:
+    """全部顶点共线（零面积细缝）：无铜面，不应当零宽线判短路。
+
+    自交 bowtie 两叶面积抵消但顶点不共线，不在此列，仍按
+    奇偶规则判叶内铜（Round TI pin）。
+    """
+    if len(points) < 3:
+        return True
+    origin = points[0]
+    far = max(points, key=lambda q: _dist(origin, q))
+    span = _dist(origin, far)
+    if span <= EPS:
+        return True
+    return all(abs(_cross(origin, far, q)) <= EPS * span
+               for q in points)
+
+
 class _Model:
     def __init__(self, elements: list) -> None:
         self.elements = elements
@@ -2574,7 +2597,7 @@ def _load_elements(path: str | Path,
     elements: list = []
     doc_type = ""
     doc_uuid = ""
-    for rec in iter_records(path):
+    for rec in iter_records(path, stats):
         kind = rec.type
         body = rec.body
         if kind == "DOCHEAD":
@@ -2749,15 +2772,24 @@ def _load_elements(path: str | Path,
                  _line_endpoint(body.get("startY"), stats))
             b = (_line_endpoint(body.get("endX"), stats),
                  _line_endpoint(body.get("endY"), stats))
-            if a == b:
-                continue
-            # layerId 在退化检查之后才读（与 width 同口径）：退化
-            # LINE 不进几何，其 layerId 不读、亦不计数。畸形回退
-            # 既有垃圾值默认 0（非铜层），未设为 None。
+            # layerId/width 在端点之后读：零长 LINE 此前整条
+            # 静默丢弃，但 width>0 的零长线是直径=width 的铜点
+            # （Gerber 圆头描点），异网铜压上会静默漏报 SHORT
+            # （Round TI 合成证明：近零长 0.001 报 SHORT、恰
+            # 零长不报）。现零长且 width>0 按圆铜点入模；
+            # width<=0/未设仍无铜丢弃。畸形回退既有垃圾值
+            # 默认 0（非铜层），未设为 None。
             layer_i = _layer_id(body.get("layerId"), stats,
                                 unset=None, fallback=0)
             layers = (layer_i,) if layer_i in copper_ids else ()
             width = _line_width(body.get("width"), stats)
+            if a == b:
+                if width > 0:
+                    elements.append(Circle(
+                        net, a, width / 2.0, layer_i,
+                        _line_id(rec.head.get("id"), stats),
+                        "LINE", layers))
+                continue
             elements.append(Segment(net, a, b, layer_i,
                                     _line_id(rec.head.get("id"), stats),
                                     "LINE", layers,
@@ -2798,11 +2830,21 @@ def _load_elements(path: str | Path,
             if layer_i not in copper_ids:
                 continue
             poly = _parse_polyline(body.get("path"), stats)
-            if poly and len(poly) >= 3:
+            if poly and len(poly) >= 3 and not _polygon_collinear(poly):
                 elements.append(Polygon(net, tuple(poly), layer_i,
                                         _poly_id(rec.head.get("id"), stats),
                                         kind,
                                         (layer_i,)))
+            elif poly:
+                # 退化多边形（<3 点 / 全共线零面积）此前：<3 点
+                # 静默丢弃、共线按零宽线参与判定可假报 SHORT
+                # （Round TI）。现整条不进几何并计数披露；
+                # path 不可解析（poly=None）不计，token 畸形
+                # 已由 malformed_path_token_inputs 披露。
+                if stats is not None:
+                    stats["malformed_degenerate_polygon_inputs"] = \
+                        stats.get(
+                            "malformed_degenerate_polygon_inputs", 0) + 1
 
     # ---- 焊盘：按封装 → PAD 图元 → 网络的顺序同步到画布 ----
     for link in pad_links:
@@ -2873,6 +2915,10 @@ def _element_bbox(element) -> tuple[float, float, float, float]:
         xs = (cx - element.radius, cx + element.radius)
         ys = (cy - element.radius, cy + element.radius)
     else:
+        if not element.points:
+            # 空多边形无铜：包围盒退化为原点点盒，精确距离
+            # 恒 inf 不产生 finding；此前 min() 空序列裸崩。
+            return (0.0, 0.0, 0.0, 0.0)
         xs = tuple(p[0] for p in element.points)
         ys = tuple(p[1] for p in element.points)
     return (min(xs), min(ys), max(xs), max(ys))
