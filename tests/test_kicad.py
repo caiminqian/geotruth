@@ -1367,6 +1367,121 @@ def test_tr_netclass_padstack_and_via_drill():
     assert board.vias[0].drill_mm == 0.4, board.vias
 
 
+def test_ts_pad_clearance_diff_pair_track_width_connect_pads():
+    # Round TS：pad 级 (clearance) 覆盖、netclass
+    # diff_pair_gap/diff_pair_width/track_width 与
+    # zone connect_pads 间隙此前整段忽略（假绿/误
+    # 报双向）。合成证明改前：四面均零 finding 或
+    # 等级错判。
+    def write(text):
+        handle = tempfile.NamedTemporaryFile(
+            "w", suffix=".kicad_pcb", delete=False)
+        handle.write(text)
+        handle.close()
+        return handle.name
+
+    head = """(kicad_pcb (version 20240108) (generator test)
+ (layers (0 "F.Cu" signal) (2 "B.Cu" signal))
+ (net 0 "") (net 1 "GND") (net 2 "VCC")
+ (net 3 "USB_P") (net 4 "USB_N")
+"""
+    pads = """ (footprint "R" (layer "F.Cu") (at 0 0)
+   (pad "1" smd rect (at 0 0) (size 1 1) (layers "F.Cu")
+        (net 1 "GND") (clearance 0.3))
+   (pad "2" smd rect (at 1.2 0) (size 1 1) (layers "F.Cu")
+        (net 2 "VCC"))))
+"""
+    # 边距 0.2mm：pad 声明 0.3mm 间隙下 SPACING，
+    # 阈值按声明披露；畸形 clearance 不猜。
+    findings = kicad.check_kicad_pcb(write(head + pads))
+    assert [(f.kind, f.level) for f in findings] == [
+        ("SPACING_VIOLATION", "HARD")], findings
+    assert abs(findings[0].detail["threshold"]
+               - 0.3 * 39.37007874015748) < 1e-6, findings
+    bad = pads.replace("(clearance 0.3)", "(clearance inf)")
+    assert kicad.check_kicad_pcb(write(head + bad)) == []
+    # diff_pair_gap 只判差分对两网：同类非对网与
+    # 单侧绑定均不猜。
+    dpads = pads.replace('(net 1 "GND") (clearance 0.3)',
+                         '(net 3 "USB_P")').replace(
+                             '(net 2 "VCC")', '(net 4 "USB_N")')
+    dp_class = (' (net_class "DP" "dp" (clearance 0.1) '
+                '(diff_pair_gap 0.3) (add_net "USB_P") '
+                '(add_net "USB_N"))\n')
+    findings = kicad.check_kicad_pcb(
+        write(head + dp_class + dpads))
+    assert [f.kind for f in findings] == [
+        "SPACING_VIOLATION"], findings
+    assert abs(findings[0].detail["threshold"]
+               - 0.3 * 39.37007874015748) < 1e-6, findings
+    nonpair = dp_class.replace('"USB_P") (add_net "USB_N"',
+                               '"GND") (add_net "VCC"')
+    plain = pads.replace(" (clearance 0.3)", "")
+    assert kicad.check_kicad_pcb(
+        write(head + nonpair + plain)) == []
+    one_side = (' (net_class "DP" "dp" (clearance 0.1) '
+                '(diff_pair_gap 0.3) (add_net "USB_P"))\n')
+    assert kicad.check_kicad_pcb(
+        write(head + one_side + dpads)) == []
+    # track_width/diff_pair_width：窄于声明报
+    # TRACK_WIDTH_VIOLATION，等宽不报，arc 采样段
+    # 同组只报一条；单项畸形不连带其余规则。
+    seg = (' (segment (start 0 5) (end 10 5) '
+           '(width 0.1) (layer "F.Cu") (net 1))\n')
+    pwr = (' (net_class "PWR" "p" (clearance inf) '
+           '(track_width 0.25) (add_net "GND"))\n')
+    findings = kicad.check_kicad_pcb(write(head + pwr + seg + ")"))
+    assert [f.kind for f in findings] == [
+        "TRACK_WIDTH_VIOLATION"], findings
+    assert abs(findings[0].detail["threshold"]
+               - 0.25 * 39.37007874015748) < 1e-6, findings
+    equal = seg.replace("(width 0.1)", "(width 0.25)")
+    assert kicad.check_kicad_pcb(write(head + pwr + equal + ")")) == []
+    arc = (' (arc (start 0 5) (mid 5 8) (end 10 5) '
+           '(width 0.1) (layer "F.Cu") (net 1))\n')
+    assert [f.kind for f in kicad.check_kicad_pcb(
+        write(head + pwr + arc + ")"))] == [
+            "TRACK_WIDTH_VIOLATION"]
+    dp_width = (' (net_class "DP" "dp" (track_width 0.1) '
+                '(diff_pair_width 0.2) (add_net "USB_P") '
+                '(add_net "USB_N"))\n')
+    pair_seg = seg.replace("(width 0.1)", "(width 0.15)").replace(
+        "(net 1)", "(net 3)")
+    assert [f.kind for f in kicad.check_kicad_pcb(
+        write(head + dp_width + pair_seg + ")"))] == [
+            "TRACK_WIDTH_VIOLATION"]
+    # connect_pads 间隙双向：声明 0.5mm、余量
+    # 15.7mil 不足恢复 HARD；声明 0.05mm、余量
+    # 3.9mil 达标降 WARN；filled 实际铜皮不适用。
+    zone = """ (footprint "R" (layer "F.Cu") (at 0 0)
+   (pad "1" smd rect (at 0.9 0.9) (size 1 1)
+        (layers "F.Cu") (net 2 "VCC")))
+ (zone (net 1) (net_name "GND") (layer "F.Cu")
+   (connect_pads (clearance 0.5))
+   (polygon (pts (xy 0 0) (xy 1.8 0) (xy 1.8 1.8)
+                 (xy 0 1.8)))))
+"""
+    findings = kicad.check_kicad_pcb(write(head + zone))
+    assert [(f.kind, f.level) for f in findings] == [
+        ("FOREIGN_NET_SHORT", "HARD")], findings
+    small = zone.replace("(clearance 0.5)",
+                         "(clearance 0.05)").replace(
+        "(xy 1.8 0) (xy 1.8 1.8) (xy 0 1.8)",
+        "(xy 1.2 0) (xy 1.2 1.2) (xy 0 1.2)").replace(
+            "(at 0.9 0.9)", "(at 0.6 0.6)")
+    findings = kicad.check_kicad_pcb(write(head + small))
+    assert [(f.kind, f.level) for f in findings] == [
+        ("FOREIGN_NET_SHORT", "WARN")], findings
+    filled = zone.replace(
+        "(clearance 0.5)", "(clearance 0.05)").replace(
+            "))))\n", "))\n   (filled_polygon (layer \"F.Cu\") "
+            "(pts (xy 0 0) (xy 1.8 0) (xy 1.8 1.8) "
+            "(xy 0 1.8)))))\n")
+    findings = kicad.check_kicad_pcb(write(head + filled))
+    assert [(f.kind, f.level) for f in findings] == [
+        ("FOREIGN_NET_SHORT", "HARD")], findings
+
+
 def _run_all():
     tests = sorted(name for name, value in globals().items()
                    if name.startswith("test_") and callable(value))
