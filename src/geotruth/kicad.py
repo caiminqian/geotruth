@@ -3136,7 +3136,13 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
                     # 审计：xy 多余逐个计，重复
                     # pts 内畸形 xy/非 xy 逐个
                     # 计（首 pts 绑定账已计不叠
-                    # 加；与几何点节点口径差异明
+                    # 加；首 pts arc 内部分工明示
+                    # （XA，WZ 交叉残留）：arc 缺
+                    # 点/点畸形由绑定账计、此处只
+                    # 计未知/裸/重复点/点内多余，
+                    # 重复 pts 内 arc 缺点才在此
+                    # 逐个计，两账不双计；与几何
+                    # 点节点口径差异明
                     # 示，WZ WY 交叉残留：点节点
                     # 重复只核坐标畸形+多余，
                     # pts 是容器、重复内部全部偏
@@ -4017,9 +4023,15 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
                     if dim_type == "radial" else
                     ("height", "orientation",
                      "leader_length"))
+                # 错挂槽逐节点计（Round XA）：
+                # 此前按存在性只计一，重复错
+                # 挂节点只计重复一、第二节点
+                # 错挂本身静默。现按 seen 节
+                # 点数逐个计（重复账另计不合
+                # 并，aligned/orthogonal 同）。
                 unknown += sum(
-                    1 for slot in nonspecific
-                    if seen.get(slot))
+                    seen.get(slot, 0)
+                    for slot in nonspecific)
             # dimension height/orientation 随
             # type 必备性（Round WR）：WL 只判
             # leader/center/radial 专属集，
@@ -4042,17 +4054,16 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
                 if not seen.get("height"):
                     unknown += 1
                 unknown += sum(
-                    1 for slot in (
+                    seen.get(slot, 0) for slot in (
                         "orientation",
-                        "leader_length")
-                    if seen.get(slot))
+                        "leader_length"))
             elif dim_type == "orthogonal":
                 if not seen.get("height"):
                     unknown += 1
                 if not seen.get("orientation"):
                     unknown += 1
-                if seen.get("leader_length"):
-                    unknown += 1
+                unknown += seen.get(
+                    "leader_length", 0)
             if dim_type is not None:
                 pts_nodes = _children(item, "pts")
                 if not pts_nodes:
@@ -4087,6 +4098,30 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
                         else 2)
                     if 0 < valid_pts < need_pts:
                         unknown += 1
+                    # pts 合法点超需求逐个计
+                    # （Round XA）：此前只判点
+                    # 不足，center 挂两三点、其
+                    # 余类型挂三点整段静默（WD
+                    # 只计超三点）。现逐 pts 节
+                    # 点计超需求点（与 WD 超三
+                    # 分账不双计：每节点只计
+                    # min(valid,3)-need 的正部，
+                    # 超三部分 WD 已计）。
+                    for pts_node in pts_nodes:
+                        node_valid = sum(
+                            1 for point_item
+                            in pts_node[1:]
+                            if isinstance(point_item, list)
+                            and len(point_item) == 3
+                            and str(point_item[0])
+                            == "xy"
+                            and _signed_mm(
+                                point_item[1]) is not None
+                            and _signed_mm(
+                                point_item[2]) is not None)
+                        unknown += max(
+                            0, min(node_valid, 3)
+                            - need_pts)
             # dimension format/style 节点必备性
             # （Round WM）：WC 只核两节点内部值
             # 槽，节点整体缺失整段静默——无
@@ -5242,9 +5277,13 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
                 # 点 WQ 只入白名单、值槽畸形/
                 # 重复整段静默。现 chamfer_
                 # ratio 只认单 [0,0.5] 有限数
-                # （倒角占短边比例上限半边），
+                # （倒角占短边比例上限半边，
+                # 下界零合法：无倒角声明不计，
+                # 负值经 _size_mm 拒计一，XA
+                # WZ 交叉残留注释明示），
                 # die_length 只认单非负有限
-                # 数；缺槽/畸形/超界计一、多余
+                # 数（零合法同理）；缺槽/畸形/
+                # 超界计一、多余
                 # 逐个计，重复计一且内部照核。
                 # 绑定口径不变（不入几何判定）。
                 value = _size_mm(vals[0]) \
@@ -8236,6 +8275,194 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
                         0, len(vals) - 2)
                     if not bad and width is None:
                         width, height = dims
+                # 逐焊盘 clearance 覆盖仲裁
+                # （Round VY）：此前只取首声明、
+                # 畸形首声明阻断后续合法、重复/
+                # 多余 token 静默，footprint 级
+                # 默认整段忽略。现逐项计
+                # pad_clearance_unknown_count 首
+                # 合法胜；焊盘声明（含零）在场
+                # 胜，缺失/畸形无合法声明时继
+                # 承 footprint 默认，有效值入
+                # Pad 照常入判定阈值。
+                # pad clearance/margins/rratio/
+                # rect_delta 仲裁前移（Round XA）：
+                # 此前四仲裁在 at/size 丢弃之后
+                # （rratio/rect_delta/margins 更
+                # 在无铜丢弃之后），被丢弃焊盘
+                # 四账偏差整段静默；已绑定后重
+                # 复只计一、内部畸形/多余整段
+                # 跳过，多余 token 整项只计一
+                # （footprint 级 margins WU 已逐
+                # 项、pad 级未扩）。现四仲裁前移
+                # 至丢弃判定之前（同 net/layers
+                # 口径），重复计一且内部照核、
+                # 多余逐个计；绑定仍只认单合法
+                # 槽首合法胜，有效值计数仍只计
+                # 入模焊盘（clearance 计 at/size
+                # 存活者、margins 计有铜存活者，
+                # 口径不变）。
+                pad_clearance = None
+                for clearance_child in _children(
+                        pad_child, "clearance"):
+                    if pad_clearance is not None:
+                        pad_clearance_unknown_count += 1
+                    clearance_vals = clearance_child[1:]
+                    parsed_clearance = _size_mm(
+                        clearance_vals[0]) \
+                        if clearance_vals else None
+                    if parsed_clearance is None:
+                        pad_clearance_unknown_count += 1
+                    pad_clearance_unknown_count += max(
+                        0, len(clearance_vals) - 1)
+                    if pad_clearance is None and len(
+                            clearance_vals) == 1 and \
+                            parsed_clearance is not None:
+                        pad_clearance = parsed_clearance
+                if pad_clearance is None:
+                    pad_clearance = footprint_clearance
+                if pad_clearance is not None and \
+                        pos is not None and \
+                        width is not None and \
+                        height is not None:
+                    pad_clearance_count += 1
+                # roundrect_rratio 仲裁（Round
+                # VX）：超 [0, 0.5]/畸形/多余
+                # token 此前整焊盘铜静默消失或静
+                # 默回退，重复静默首胜。现逐项计
+                # pad_roundrect_ratio_unknown_count
+                # 首合法胜，无合法声明为 None 回退
+                # 默认 0.25 照常产铜。
+                roundrect_ratio = None
+                for ratio_child in _children(
+                        pad_child, "roundrect_rratio"):
+                    if roundrect_ratio is not None:
+                        pad_roundrect_ratio_unknown_count += 1
+                    ratio_vals = ratio_child[1:]
+                    parsed_ratio = _signed_mm(
+                        ratio_vals[0]) \
+                        if ratio_vals else None
+                    if parsed_ratio is None or not (
+                            0 <= parsed_ratio <= 0.5):
+                        pad_roundrect_ratio_unknown_count += 1
+                    pad_roundrect_ratio_unknown_count += \
+                        max(0, len(ratio_vals) - 1)
+                    if roundrect_ratio is None and len(
+                            ratio_vals) == 1 and \
+                            parsed_ratio is not None and \
+                            0 <= parsed_ratio <= 0.5:
+                        roundrect_ratio = parsed_ratio
+                # trapezoid rect_delta 仲裁（Round
+                # VY）：此前只取首声明，缺分量/非
+                # 数/多余 token/重复静默回退矩形
+                # 或首胜（外扩舌形铜消失/幻影角
+                # 铜零信号），|dx| 超宽或 |dy| 超
+                # 高四边形自交亦静默。现逐项计
+                # pad_rect_delta_unknown_count 首
+                # 合法胜（畸形首声明不阻断后续
+                # 合法）；超范围数值照常绑定产铜
+                # （铜包络不猜消失），拆独立键
+                # pad_rect_delta_out_of_range_
+                # count 披露不计 unknown（Round
+                # VZ，VY 交叉残留），无合法声明
+                # 回退矩形。
+                rect_delta = None
+                for delta_child in _children(
+                        pad_child, "rect_delta"):
+                    if rect_delta is not None:
+                        pad_rect_delta_unknown_count += 1
+                    delta_vals = delta_child[1:]
+                    dx = _signed_mm(delta_vals[0]) \
+                        if delta_vals else None
+                    dy = _signed_mm(delta_vals[1]) \
+                        if len(delta_vals) > 1 else None
+                    # rect_delta 双槽逐槽计（Round
+                    # XA）：缺槽/畸形逐槽计一、多
+                    # 余逐个计（此前整项只计一）；
+                    # size 畸形时超范围无从判定不
+                    # 虚构，unknown 照计。
+                    if dx is None:
+                        pad_rect_delta_unknown_count += 1
+                    if dy is None:
+                        pad_rect_delta_unknown_count += 1
+                    pad_rect_delta_unknown_count += max(
+                        0, len(delta_vals) - 2)
+                    if rect_delta is None and len(
+                            delta_vals) == 2 and \
+                            dx is not None and \
+                            dy is not None:
+                        rect_delta = (dx, dy)
+                        if width is not None and \
+                                height is not None and (
+                                abs(dx) > width or
+                                abs(dy) > height):
+                            pad_rect_delta_out_of_range_count \
+                                += 1
+                # 逐焊盘余量声明绑定（Round VW）：
+                # solder_mask_margin /
+                # solder_paste_margin / ratio 此前
+                # 整段忽略。带符号解析（负值合法），
+                # 畸形/重复/多余 token 逐项计
+                # pad_margin_unknown_count，首合法
+                # 胜、畸形首声明不阻断后续合法，
+                # 多余 token 整项不绑定（同 setup
+                # 声明口径）。合法重复声明（含同
+                # 值）亦计 unknown：冗余声明披露
+                # 口径、非冲突才计（Round VX，VW
+                # 交叉残留语义对齐）。unknown 现
+                # 含丢弃焊盘（Round XA 前移），
+                # 有效值计数只计入模焊盘。
+                pad_margins: dict[str, float | None] = {}
+                for margin_name in (
+                        "solder_mask_margin",
+                        "solder_paste_margin",
+                        "solder_paste_margin_ratio"):
+                    margin_value = None
+                    for margin_child in _children(
+                            pad_child, margin_name):
+                        if margin_value is not None:
+                            pad_margin_unknown_count += 1
+                        margin_vals = margin_child[1:]
+                        parsed_margin = _signed_mm(
+                            margin_vals[0]) \
+                            if margin_vals else None
+                        if parsed_margin is None:
+                            pad_margin_unknown_count += 1
+                        pad_margin_unknown_count += max(
+                            0, len(margin_vals) - 1)
+                        if margin_value is None and len(
+                                margin_vals) == 1 and \
+                                parsed_margin is not None:
+                            margin_value = parsed_margin
+                    pad_margins[margin_name] = margin_value
+                # 逐焊盘覆盖仲裁（Round VX）：焊
+                # 盘声明在场（含零声明）胜，缺失
+                # /畸形无合法声明时继承 footprint
+                # 默认；有效值入 Pad 与 pad_*_count
+                # （有效值在场焊盘数）。畸形声明
+                # 继承语义明示（Round VY，VX 交叉
+                # 残留）：畸形声明本身不产生有效
+                # 值、也不阻断继承（只计 unknown
+                # 披露），只有合法声明（含零）才
+                # 覆盖 footprint 默认；clearance
+                # 仲裁同口径。
+                for margin_name in pad_margins:
+                    if pad_margins[margin_name] is None:
+                        pad_margins[margin_name] = \
+                            footprint_margins[margin_name]
+                _pad_survives = pos is not None and \
+                    width is not None and \
+                    height is not None and bool(layer_ids)
+                if _pad_survives and pad_margins[
+                        "solder_mask_margin"] is not None:
+                    pad_solder_mask_margin_count += 1
+                if _pad_survives and pad_margins[
+                        "solder_paste_margin"] is not None:
+                    pad_solder_paste_margin_count += 1
+                if _pad_survives and pad_margins[
+                        "solder_paste_margin_ratio"] \
+                        is not None:
+                    pad_solder_paste_margin_ratio_count += 1
                 if pos is None or width is None \
                         or height is None:
                     # 畸形焊盘丢弃计数（Round VK）：
@@ -8315,94 +8542,10 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
                     pad_drill_unknown_count += bad
                 if drill_oval is not None:
                     pad_oval_drill_count += 1
-                # 逐焊盘 clearance 覆盖仲裁
-                # （Round VY）：此前只取首声明、
-                # 畸形首声明阻断后续合法、重复/
-                # 多余 token 静默，footprint 级
-                # 默认整段忽略。现逐项计
-                # pad_clearance_unknown_count 首
-                # 合法胜；焊盘声明（含零）在场
-                # 胜，缺失/畸形无合法声明时继
-                # 承 footprint 默认，有效值入
-                # Pad 照常入判定阈值。
-                pad_clearance = None
-                for clearance_child in _children(
-                        pad_child, "clearance"):
-                    if pad_clearance is not None:
-                        pad_clearance_unknown_count += 1
-                        continue
-                    if len(clearance_child) != 2:
-                        pad_clearance_unknown_count += 1
-                        continue
-                    parsed_clearance = _size_mm(
-                        clearance_child[1])
-                    if parsed_clearance is None:
-                        pad_clearance_unknown_count += 1
-                        continue
-                    pad_clearance = parsed_clearance
-                if pad_clearance is None:
-                    pad_clearance = footprint_clearance
-                if pad_clearance is not None:
-                    pad_clearance_count += 1
                 if not layer_ids:
                     # 无铜丢弃专用计数（Round WM B6）。
                     pad_no_copper_count += 1
                     continue
-                # roundrect_rratio 仲裁（Round
-                # VX）：超 [0, 0.5]/畸形/多余
-                # token 此前整焊盘铜静默消失或静
-                # 默回退，重复静默首胜。现逐项计
-                # pad_roundrect_ratio_unknown_count
-                # 首合法胜，无合法声明为 None 回退
-                # 默认 0.25 照常产铜。
-                roundrect_ratio = None
-                for ratio_child in _children(
-                        pad_child, "roundrect_rratio"):
-                    if roundrect_ratio is not None:
-                        pad_roundrect_ratio_unknown_count += 1
-                        continue
-                    if len(ratio_child) != 2:
-                        pad_roundrect_ratio_unknown_count += 1
-                        continue
-                    parsed_ratio = _signed_mm(
-                        ratio_child[1])
-                    if parsed_ratio is None or not (
-                            0 <= parsed_ratio <= 0.5):
-                        pad_roundrect_ratio_unknown_count += 1
-                        continue
-                    roundrect_ratio = parsed_ratio
-                # trapezoid rect_delta 仲裁（Round
-                # VY）：此前只取首声明，缺分量/非
-                # 数/多余 token/重复静默回退矩形
-                # 或首胜（外扩舌形铜消失/幻影角
-                # 铜零信号），|dx| 超宽或 |dy| 超
-                # 高四边形自交亦静默。现逐项计
-                # pad_rect_delta_unknown_count 首
-                # 合法胜（畸形首声明不阻断后续
-                # 合法）；超范围数值照常绑定产铜
-                # （铜包络不猜消失），拆独立键
-                # pad_rect_delta_out_of_range_
-                # count 披露不计 unknown（Round
-                # VZ，VY 交叉残留），无合法声明
-                # 回退矩形。
-                rect_delta = None
-                for delta_child in _children(
-                        pad_child, "rect_delta"):
-                    if rect_delta is not None:
-                        pad_rect_delta_unknown_count += 1
-                        continue
-                    if len(delta_child) != 3:
-                        pad_rect_delta_unknown_count += 1
-                        continue
-                    dx = _signed_mm(delta_child[1])
-                    dy = _signed_mm(delta_child[2])
-                    if dx is None or dy is None:
-                        pad_rect_delta_unknown_count += 1
-                        continue
-                    rect_delta = (dx, dy)
-                    if abs(dx) > width or abs(dy) > height:
-                        pad_rect_delta_out_of_range_count \
-                            += 1
                 custom_anchor = "rect"
                 # 未知 anchor 形态计数（Round UY）：
                 # 重复 options/anchor、anchor 缺值/
@@ -9079,64 +9222,6 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
                             if entry_layer is None or \
                                     entry_layer.id not in layer_ids:
                                 padstack_unrecognized_layer_count += 1
-                # 逐焊盘余量声明绑定（Round VW）：
-                # solder_mask_margin /
-                # solder_paste_margin / ratio 此前
-                # 整段忽略。带符号解析（负值合法），
-                # 畸形/重复/多余 token 逐项计
-                # pad_margin_unknown_count，首合法
-                # 胜、畸形首声明不阻断后续合法，
-                # 多余 token 整项不绑定（同 setup
-                # 声明口径）。合法重复声明（含同
-                # 值）亦计 unknown：冗余声明披露
-                # 口径、非冲突才计（Round VX，VW
-                # 交叉残留语义对齐）。只计入模焊盘。
-                pad_margins: dict[str, float | None] = {}
-                for margin_name in (
-                        "solder_mask_margin",
-                        "solder_paste_margin",
-                        "solder_paste_margin_ratio"):
-                    margin_value = None
-                    for margin_child in _children(
-                            pad_child, margin_name):
-                        if margin_value is not None:
-                            pad_margin_unknown_count += 1
-                            continue
-                        if len(margin_child) != 2:
-                            pad_margin_unknown_count += 1
-                            continue
-                        parsed_margin = _signed_mm(
-                            margin_child[1])
-                        if parsed_margin is None:
-                            pad_margin_unknown_count += 1
-                            continue
-                        margin_value = parsed_margin
-                    pad_margins[margin_name] = margin_value
-                # 逐焊盘覆盖仲裁（Round VX）：焊
-                # 盘声明在场（含零声明）胜，缺失
-                # /畸形无合法声明时继承 footprint
-                # 默认；有效值入 Pad 与 pad_*_count
-                # （有效值在场焊盘数）。畸形声明
-                # 继承语义明示（Round VY，VX 交叉
-                # 残留）：畸形声明本身不产生有效
-                # 值、也不阻断继承（只计 unknown
-                # 披露），只有合法声明（含零）才
-                # 覆盖 footprint 默认；clearance
-                # 仲裁同口径。
-                for margin_name in pad_margins:
-                    if pad_margins[margin_name] is None:
-                        pad_margins[margin_name] = \
-                            footprint_margins[margin_name]
-                if pad_margins["solder_mask_margin"] \
-                        is not None:
-                    pad_solder_mask_margin_count += 1
-                if pad_margins["solder_paste_margin"] \
-                        is not None:
-                    pad_solder_paste_margin_count += 1
-                if pad_margins[
-                        "solder_paste_margin_ratio"] \
-                        is not None:
-                    pad_solder_paste_margin_ratio_count += 1
                 pads.append(Pad(
                     id=pad_id,
                     shape=shape,
