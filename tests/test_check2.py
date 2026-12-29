@@ -7736,13 +7736,22 @@ if __name__ == "__main__":
     _defined = sorted(
         _n for _n, _v in list(globals().items())
         if _n.startswith("test_") and callable(_v))
-    _src = open(__file__, encoding="utf-8").read()
-    _main = _src.split('if __name__', 1)[1]
+    # AST 解析调用表（Round WO，WN 交叉残
+    # 留）：文本行解析会被注释/字符串里的
+    # test_ 行误计、带参调用漏计；现 ast 解
+    # 析 __main__ 块内顶层 Call 节点逐名核。
+    import ast as _ast
+    _tree = _ast.parse(
+        open(__file__, encoding="utf-8").read())
     _called = sorted(
-        _line.strip()[:-2]
-        for _line in _main.splitlines()
-        if _line.strip().startswith("test_")
-        and _line.strip().endswith("()"))
+        _node.value.func.id
+        for _top in _tree.body
+        if isinstance(_top, _ast.If)
+        for _node in _top.body
+        if isinstance(_node, _ast.Expr)
+        and isinstance(_node.value, _ast.Call)
+        and isinstance(_node.value.func, _ast.Name)
+        and _node.value.func.id.startswith("test_"))
     assert _called == _defined, (
         set(_defined) ^ set(_called))
     print(f"{sum(1 for _n, _v in list(globals().items()) if _n.startswith('test_') and callable(_v))} check2 tests passed")
