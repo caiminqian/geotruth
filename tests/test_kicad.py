@@ -9529,5 +9529,156 @@ def test_we_board_edge_dimension_uuid_nested_at():
     assert board.board_edge_unknown_count == 0
 
 
+def test_wf_pad_at_arbitration():
+    # Round WF：pad at 声明仲裁。合成证明改
+    # 前只取首节点：重复静默、畸形首节点阻
+    # 断后续合法致整焊盘消失、畸形角度静默
+    # 回 0、多余/缺节点零信号。现首合法坐标
+    # 胜逐项计 pad_at_unknown_count，无合法
+    # 坐标仍 malformed 丢弃不猜。
+    # 合法带角度零计数、scan 不虚构键。
+    text = _VW_HEAD + (
+        '(footprint "R" (layer "F.Cu") (at 0 0) '
+        '(pad "1" smd rect (at 10 10 90) '
+        '(size 1 1) (layers "F.Cu") '
+        '(net 1 "GND")) '
+        '(pad "2" smd rect (at -5 2.5) '
+        '(size 1 1) (layers "F.Cu") '
+        '(net 1 "GND"))))')
+    board, scan = _vw_parse(text)
+    assert [(p.at.x, p.at.y, p.pad_angle)
+            for p in board.pads] == [
+        (10.0, 10.0, 90.0), (-5.0, 2.5, 0.0)]
+    assert board.pad_at_unknown_count == 0
+    assert "pad_at_unknown_count" not in scan
+    # 重复计一首合法胜；畸形首节点不阻断后
+    # 续合法；畸形角度计一坐标照绑角度回
+    # 0；多余 token 逐个计；缺节点/缺分量
+    # 计一且整焊盘丢弃；空节点双分量计二；
+    # 超界坐标+角度计二不绑定。
+    text = _VW_HEAD + (
+        '(footprint "R" (layer "F.Cu") (at 0 0) '
+        '(pad "1" smd rect (at 10 10 90) '
+        '(at 20 20 45) (size 1 1) '
+        '(layers "F.Cu") (net 1 "GND")) '
+        '(pad "2" smd rect (at bogus 10) '
+        '(at 20 20) (size 1 1) '
+        '(layers "F.Cu") (net 1 "GND")) '
+        '(pad "3" smd rect (at 10 10 bogus) '
+        '(size 1 1) (layers "F.Cu") '
+        '(net 1 "GND")) '
+        '(pad "4" smd rect '
+        '(at 10 10 90 extra (bogus 1)) '
+        '(size 1 1) (layers "F.Cu") '
+        '(net 1 "GND")) '
+        '(pad "5" smd rect (size 1 1) '
+        '(layers "F.Cu") (net 1 "GND")) '
+        '(pad "6" smd rect (at 10) (size 1 1) '
+        '(layers "F.Cu") (net 1 "GND")) '
+        '(pad "7" smd rect (at) (size 1 1) '
+        '(layers "F.Cu") (net 1 "GND")) '
+        '(pad "8" smd rect (at 1e999 10 inf) '
+        '(size 1 1) (layers "F.Cu") '
+        '(net 1 "GND"))))')
+    board, scan = _vw_parse(text)
+    assert [(p.at.x, p.at.y, p.pad_angle)
+            for p in board.pads] == [
+        (10.0, 10.0, 90.0), (20.0, 20.0, 0.0),
+        (10.0, 10.0, 0.0), (10.0, 10.0, 90.0)]
+    # 重复一 + 畸形首一 + 畸形角度一 + 多余
+    # 二 + 缺节点一 + 缺分量一 + 空二 +
+    # 超界二；无合法坐标四焊盘 malformed。
+    assert board.pad_at_unknown_count == 11
+    assert scan["pad_at_unknown_count"] == 11
+    assert board.malformed_footprint_pad_count == 4
+
+
+def test_wf_board_edge_dimension_render_cache():
+    # Round WF：板框 dimension 嵌套 gr_text
+    # render_cache 内部畸形披露。合成证明改
+    # 前只核子节点名：角度/polygon/pts/xy
+    # 畸形整段静默，重复节点内部亦跳过。现
+    # 逐项计 board_edge_unknown_count，条数
+    # 不变、非 Edge.Cuts 不计数、无 polygon
+    # （无字形）不虚构必备。
+    def dim(inner, layer="Edge.Cuts"):
+        return _VW_HEAD + (
+            f'(dimension (type aligned) {inner} '
+            f'(layer "{layer}")))')
+
+    def nested(cache):
+        return dim(
+            '(gr_text "1" (at 1 2) '
+            '(layer "Edge.Cuts") '
+            f'{cache})')
+
+    # 合法数值形文本+角度+polygon 零计数；
+    # 无 polygon 零计数。
+    text = nested(
+        '(render_cache "1" 0 (polygon (pts '
+        '(xy 0 0) (xy 1 0) (xy 1 1))))')
+    board, scan = _vw_parse(text)
+    assert board.board_edge_dimension_count == 1
+    assert board.board_edge_unknown_count == 0
+    assert "board_edge_unknown_count" not in scan
+    board, _scan = _vw_parse(nested(
+        '(render_cache " " 90)'))
+    assert board.board_edge_unknown_count == 0
+    # 空节点文本+角度双槽计二；角度畸形一；
+    # 文本为列表计一。
+    board, _scan = _vw_parse(nested(
+        '(render_cache)'))
+    assert board.board_edge_unknown_count == 2
+    board, scan = _vw_parse(nested(
+        '(render_cache "1" bogus)'))
+    assert board.board_edge_unknown_count == 1
+    assert scan["board_edge_unknown_count"] == 1
+    board, _scan = _vw_parse(nested(
+        '(render_cache (bogus) 0)'))
+    assert board.board_edge_unknown_count == 1
+    # polygon 内：xy 缺分量一 + xy 多余一 +
+    # 未知子节点一 + 裸标量一；非 polygon
+    # 节点与裸标量各一。
+    board, _scan = _vw_parse(nested(
+        '(render_cache "1" bogus (polygon (pts '
+        '(xy 0) (xy 1 1 extra))) (bogus 1) '
+        'extra)'))
+    assert board.board_edge_unknown_count == 5
+    # polygon 缺 pts 一；空 pts 一；重复 pts
+    # 计一且内部畸形照核；重复 render_cache
+    # 计一且内部照核。
+    board, _scan = _vw_parse(nested(
+        '(render_cache "1" 0 (polygon))'))
+    assert board.board_edge_unknown_count == 1
+    board, _scan = _vw_parse(nested(
+        '(render_cache "1" 0 (polygon (pts)))'))
+    assert board.board_edge_unknown_count == 1
+    board, _scan = _vw_parse(nested(
+        '(render_cache "1" 0 (polygon (pts '
+        '(xy 0 0)) (pts (xy bogus 0))))'))
+    assert board.board_edge_unknown_count == 2
+    board, _scan = _vw_parse(dim(
+        '(gr_text "1" (at 1 2) '
+        '(layer "Edge.Cuts") '
+        '(render_cache "1" 0) '
+        '(render_cache "1" bogus))'))
+    assert board.board_edge_unknown_count == 2
+    # dimension 直挂 render_cache 非合法附属
+    # （字形缓存只在嵌套 gr_text 内）计一；
+    # 非 Edge.Cuts dimension 内部畸形不计数。
+    board, _scan = _vw_parse(dim(
+        '(render_cache "1" 0 (polygon (pts '
+        '(xy 0 0))))'))
+    assert board.board_edge_unknown_count == 1
+    text = dim(
+        '(gr_text "1" (at 1 2) '
+        '(layer "Edge.Cuts") '
+        '(render_cache "1" bogus))',
+        layer="F.SilkS")
+    board, _scan = _vw_parse(text)
+    assert board.board_edge_dimension_count == 0
+    assert board.board_edge_unknown_count == 0
+
+
 if __name__ == "__main__":
     _run_all()
