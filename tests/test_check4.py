@@ -27,7 +27,7 @@ from geotruth.check4 import (
     _parse_drill_text, _aperture_size_mm, parse_pick_and_place,
     _gerber_multi_ring_arc_region_metrics,
     _component_position, _line_endpoint, _match_designators,
-    _designator_casefold_conflicts,
+    _designator_casefold_conflicts, _macro_aperture_bounds_mm,
 )
 from geotruth import cli
 from geotruth.report_html import normalize_level
@@ -6540,10 +6540,6 @@ def test_sa_multiline_macro_unknown_prefix_and_macro_add():
          "unknown_aperture_shape"),
         ("%ADD10My.Macro,1*%", "My.Macro", "1",
          "unknown_aperture_shape"),
-        ("%ADD10O,1.0X2.0*%", "O", "1.0X2.0",
-         "unknown_aperture_shape"),
-        ("%ADD10P,1.0X6*%", "P", "1.0X6",
-         "unknown_aperture_shape"),
         ("%ADD10C*%", "C", "", "unparsable_aperture_params"),
         ("%ADD10C,*%", "C", "", "unparsable_aperture_params"),
         ("%ADD10R,1.0*%", "R", "1.0",
@@ -6555,6 +6551,13 @@ def test_sa_multiline_macro_unknown_prefix_and_macro_add():
             10: {"shape": shape, "raw": raw}}, add
         assert layer.aperture_units == {10: "mm"}, add
         assert _aperture_size_mm(layer, 10) == (None, reason), add
+    # O/P 标准光圈展开判尺寸（Round TP，旧期望为
+    # unknown_aperture_shape 降级，行为已变同步更新）。
+    layer = via("%ADD10O,1.0X2.0*%\nX100000Y200000D03*\n")
+    assert _aperture_size_mm(layer, 10) == ((1.0, 2.0), "")
+    layer = via("%ADD10P,1.0X6*%\nX100000Y200000D03*\n")
+    size, reason = _aperture_size_mm(layer, 10)
+    assert reason == "" and size[0] == 1.0, (size, reason)
     layer = via("X100000Y200000D03*\n")
     assert _aperture_size_mm(layer, 99) == (
         None, "undefined_aperture")
@@ -10849,8 +10852,9 @@ def test_tn_macro_aperture_primitive_expansion():
             "%AMRECT*21,1,2.0,1.0,0,0,0*1,0,0.5,0,0,0*%\n"
             "%ADD10RECT*%\n",
             "%ADD10RECT*%\n%AMRECT*21,1,2.0,1.0,0,0,0*%\n",
-            "%AMRECT*21,1,$9,1.0,0,0,0*%\n%ADD10RECT,2.0*%\n",
-            "%AMRECT*5,1,6,0,0,2.0,0*%\n%ADD10RECT*%\n"):
+            "%AMRECT*21,1,$9,1.0,0,0,0*%\n%ADD10RECT,2.0*%\n"):
+        # 图元 5 正多边形 Round TP 起展开，不再降级
+        # （旧降级期望同步更新，见 test_tp_* pin）。
         assert size(downgraded) == (
             None, "unknown_aperture_shape"), downgraded
 
@@ -10925,6 +10929,47 @@ def test_to_macro_block_flash_geometry_and_tn_residuals():
             None, "unknown_aperture_shape"), downgraded
         assert "expanded_aperture_geometry_flashes" not in \
             got["counts"], got
+
+
+def test_tp_standard_op_and_macro_567_expansion():
+    # Round TP：O/P 标准光圈与宏图元 5/6/7 展开判尺寸，
+    # 畸形形态仍降级，O/P flash 展开 bounds 进 bbox。
+    import math as _math
+    layer = parse_gerber(
+        "%FSLAX46Y46*%\n%MOMM*%\n"
+        "%ADD10O,2X1*%\n%ADD11P,2X6*%\n%ADD12P,2X6X30*%\n"
+        "%ADD13P,2X2*%\n%ADD14O,2*%\n"
+        "D10*\nX0Y0D03*\nM02*\n", "tp-op.gtl")
+    assert _aperture_size_mm(layer, 10) == ((2.0, 1.0), "")
+    size, reason = _aperture_size_mm(layer, 11)
+    assert reason == "" and size[0] == 2.0
+    assert abs(size[1] - _math.sqrt(3)) < 1e-9, size
+    size, reason = _aperture_size_mm(layer, 12)
+    assert reason == "" and abs(size[0] - _math.sqrt(3)) < 1e-9
+    assert size[1] == 2.0, size
+    for code in (13, 14):
+        assert _aperture_size_mm(layer, code) == (
+            None, "unparsable_aperture_params"), code
+    assert layer.expanded_aperture_flash_count == 1
+    assert (-1.0, -0.5) in layer.aperture_geometry_bbox_points
+    assert (1.0, 0.5) in layer.aperture_geometry_bbox_points
+
+    bounds = _macro_aperture_bounds_mm("5,1,6,0,0,2,0", "", 1.0)
+    assert bounds is not None
+    assert abs(bounds[2] - bounds[0] - 2.0) < 1e-9
+    assert abs(bounds[3] - bounds[1] - _math.sqrt(3)) < 1e-9
+    # 莫尔：十字线长于外径时包围盒由十字线决定。
+    bounds = _macro_aperture_bounds_mm(
+        "6,0,0,1,0.1,0.1,3,0.2,3,0", "", 1.0)
+    assert bounds == (-1.5, -1.5, 1.5, 1.5), bounds
+    # 热焊盘：外径包围盒；内径不小于外径降级。
+    assert _macro_aperture_bounds_mm(
+        "7,0,0,2,1,0.2,0", "", 1.0) == (-1.0, -1.0, 1.0, 1.0)
+    assert _macro_aperture_bounds_mm(
+        "7,0,0,1,2,0.2,0", "", 1.0) is None
+    # 曝光关闭的正多边形仍降级。
+    assert _macro_aperture_bounds_mm(
+        "5,0,6,0,0,2,0", "", 1.0) is None
 
 
 if __name__ == "__main__":
