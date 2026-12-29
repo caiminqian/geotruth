@@ -10452,6 +10452,122 @@ def test_vn_annulus_custom_anchor_oval_full_gr_arc_gap():
     assert parse_stroke(
         '(stroke (width 0.1)) '
         '(stroke (width 0.2))') == 1
+    # color 显式长度守卫（VO，VN 交叉残留）：
+    # 分量不足/过多各计一、不越界崩溃。
+    for color in ('(color 1 2)', '(color 0 0 0)',
+                  '(color 0 0 0 1 9)'):
+        assert parse_stroke(
+            f'(stroke (width 0.1) {color})') == 1, color
+
+
+def test_vo_annulus_custom_anchor_oval_gr_arc_sector_gap():
+    # Round VO：check3 环形圆与 custom anchor
+    # oval + gr_arc 非整圆扇区舌形 gap。合成
+    # 复核：四分之一扇区 fill solid 舌尖对角
+    # gap 采样误差 ≤0.02mil，fill+描边外包络
+    # 半径+半宽，fill none 环带内腔 gap 同
+    # 口径；270° 大弧缺失象限不幻影铜、扇区
+    # 内舌尖照常；半圆扇区平边侧锚点胶囊主
+    # 导。文件解析 anchor oval + 非整圆
+    # gr_arc 零 unknown、元素入判定。
+    from geotruth import kicad, cli
+    mil = kicad.MIL_PER_MM
+
+    def elements(fill=True, width_mil=0.0,
+                 size_mil=(30.0, 10.0),
+                 pts=((15.0, 0.0), (10.6066, 10.6066),
+                      (0.0, 15.0))):
+        prim = kicad.CustomPrimitive(
+            "gr_arc",
+            tuple(kicad.Point(x / mil, y / mil)
+                  for x, y in pts),
+            width_mil / mil, fill=fill)
+        pad = kicad.Pad(
+            "1", "custom", kicad.Point(0.0, 0.0),
+            (size_mil[0] / mil, size_mil[1] / mil),
+            net="GND", copper_layer_ids=(0,),
+            custom_anchor="oval",
+            custom_primitives=(prim,))
+        return kicad.KicadBoard(
+            pads=(pad,)).to_check3_elements()
+
+    def min_gap(els, center):
+        return min(
+            check3_mod._distance(
+                el, check3_mod.Circle(
+                    "VCC", center, 2.0, 0,
+                    "tongue", "VIA", (0,)))
+            for el in els)
+
+    # 四分之一扇区对角舌尖：扇区外缘 r15，
+    # 舌内缘 r17.5 中心 r19.5 处 gap 0.5
+    # （采样弦高误差 ≤0.02，方向只偏大）。
+    els = elements()
+    assert len(els) == 2
+    gap = min_gap(els, (12.374, 12.374))
+    assert 0.48 <= gap <= 0.52, gap
+    # fill solid + 描边宽 4：外包络 r17，舌
+    # 中心 r19.5 gap 0.5 同口径；fill none
+    # 只描边外缘同 r17。
+    for fill in (True, False):
+        els = elements(fill=fill, width_mil=4.0)
+        gap = min_gap(els, (13.788, 13.788))
+        assert 0.48 <= gap <= 0.52, (fill, gap)
+    # fill none 环带内腔：内半径 13，舌外缘
+    # r12 gap 1.0（小锚点避开胶囊主导）。
+    els = elements(fill=False, width_mil=4.0,
+                   size_mil=(10.0, 10.0))
+    gap = min_gap(els, (7.071, 7.071))
+    assert 1.0 - 0.02 <= gap <= 1.0 + 1e-9, gap
+    # 270° 大弧：扇区内 SW 对角舌尖 gap 0.5
+    # 口径，缺失 SE 象限舌尖只受锚点胶囊
+    # 约束（gap 0.071 精确、无扇区幻影铜）。
+    major = ((15.0, 0.0), (-10.6066, 10.6066),
+             (0.0, -15.0))
+    els = elements(pts=major)
+    gap = min_gap(els, (-12.374, -12.374))
+    assert 0.48 <= gap <= 0.52, gap
+    assert abs(min_gap(els, (7.071, -7.071))
+               - 0.071) < 1e-6
+    # 半圆扇区平边侧：锚点胶囊底 y=-5 主导，
+    # 舌顶 y=-5.5 gap 精确 0.5。
+    els = elements(pts=((15.0, 0.0), (0.0, 15.0),
+                        (-15.0, 0.0)))
+    assert abs(min_gap(els, (0.0, -7.5)) - 0.5) < 1e-9
+    # 文件解析：anchor oval + 非整圆 gr_arc
+    # fill solid 零 unknown，锚点+扇区两元素。
+    text = (
+        '(kicad_pcb (version 20240108) '
+        '(layers (0 "F.Cu" signal)) (net 0 "") '
+        '(net 1 "GND") (footprint "X" '
+        '(layer "F.Cu") (at 0 0) (pad "1" smd '
+        'custom (at 0 0) (size 2 1) '
+        '(layers "F.Cu") (net 1 "GND") '
+        '(options (anchor oval)) '
+        '(primitives (gr_arc (start 1 0) '
+        '(mid 0.7071 0.7071) (end 0 1) '
+        '(stroke (width 0.1)) (fill solid))))))')
+    with tempfile.TemporaryDirectory() as tmp:
+        path = Path(tmp) / "probe.kicad_pcb"
+        path.write_text(text, encoding="utf-8")
+        board = kicad.parse_kicad_pcb(str(path))
+        scan = cli.scan(str(path))
+    assert board.pads[0].custom_anchor == "oval"
+    assert board.custom_primitive_unknown_count == 0
+    assert "custom_primitive_unknown_count" not in scan
+    assert len(board.to_check3_elements()) >= 2
+    # oval_stadium_points 模块级（VO，VN 交叉
+    # 残留）：此前嵌套闭包不可直测，现模块级
+    # 构造包络半宽/半高精确（长轴端采样点
+    # 内缩 ≤0.02mil 弦高口径）。
+    for width, height in ((2.0, 1.0), (1.0, 2.0)):
+        pts = kicad.oval_stadium_points(width, height)
+        assert abs(max(y for _x, y in pts)
+                   - height / 2.0) \
+            <= 0.02 / mil + 1e-9
+        assert abs(max(x for x, _y in pts)
+                   - width / 2.0) \
+            <= 0.02 / mil + 1e-9
 
 
 if __name__ == "__main__":
@@ -10567,4 +10683,5 @@ if __name__ == "__main__":
     test_vl_annulus_custom_anchor_rect_gr_arc_sector_gap()
     test_vm_annulus_custom_anchor_circle_full_gr_arc_gap()
     test_vn_annulus_custom_anchor_oval_full_gr_arc_gap()
-    print("112 check3 tests passed")
+    test_vo_annulus_custom_anchor_oval_gr_arc_sector_gap()
+    print("113 check3 tests passed")
