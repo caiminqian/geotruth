@@ -7478,6 +7478,53 @@ def test_ue_annulus_arc_sampled_tongue_envelope_margin():
     assert 0.0 < min(margins) < max(margins), margins
 
 
+def test_uf_annulus_polygon_tongue_envelope_margin():
+    # Round UF：环形圆与多边形舌形包络 margin 归
+    # 因复核。合成探针全口径正确，pin 锁定：多边
+    # 形舌形整落钻孔内按最远顶点距内边计间隙、舌
+    # 宽包络压内边判负、舌形穿铜环带判负；带洞多
+    # 边形包住环形圆按洞边距外边计间隙；POUR 内
+    # 环形圆 margin 逐铜边段净距、多边形元素舌形
+    # 跨洞边/包洞环 margin 为 None 维持 HARD。
+    import math as _math
+    annulus = Circle("GND", (0.0, 0.0), 30.0, 1,
+                     "pad1", "PAD", (1,), hole_radius=20.0)
+
+    def rect(x0, x1, half_y, holes=()):
+        return Polygon(
+            "VCC", ((x0, -half_y), (x1, -half_y),
+                    (x1, half_y), (x0, half_y)), 1,
+            "poly1", "POLY", (1,), holes=holes)
+
+    tongue = rect(5.0, 15.0, 2.0)
+    assert abs(check3_mod._distance(tongue, annulus)
+               - (20.0 - _math.hypot(15.0, 2.0))) < 1e-9
+    assert check3_mod._distance(
+        rect(5.0, 15.0, 14.0), annulus) < 0.0
+    assert check3_mod._distance(
+        rect(5.0, 40.0, 2.0), annulus) < 0.0
+    donut = rect(-40.0, 40.0, 40.0, holes=(
+        ((-35., -35.), (35., -35.),
+         (35., 35.), (-35., 35.)),))
+    assert abs(check3_mod._distance(donut, annulus)
+               - 5.0) < 1e-9
+    pour = Polygon(
+        "GND", ((-100., -100.), (100., -100.),
+                (100., 100.), (-100., 100.)), 1,
+        "pour1", "POUR", (1,),
+        holes=(((-10., -10.), (10., -10.),
+                (10., 10.), (-10., 10.)),))
+    assert abs(check3_mod._pour_containment_margin(
+        annulus, pour)
+        - (20.0 - _math.hypot(10.0, 10.0))) < 1e-9
+    assert check3_mod._pour_containment_margin(
+        rect(20.0, 40.0, 2.0), pour) == 10.0
+    assert check3_mod._pour_containment_margin(
+        rect(5.0, 40.0, 2.0), pour) is None
+    assert check3_mod._pour_containment_margin(
+        rect(-20.0, 20.0, 20.0), pour) is None
+
+
 if __name__ == "__main__":
     test_clean_fixture_has_no_foreign_net_short()
     test_clean_fixture_models_expected_elements()
@@ -7556,4 +7603,5 @@ if __name__ == "__main__":
     test_uc_annulus_pour_tongue_hole_margin()
     test_ud_annulus_line_tongue_envelope_margin()
     test_ue_annulus_arc_sampled_tongue_envelope_margin()
-    print("77 check3 tests passed")
+    test_uf_annulus_polygon_tongue_envelope_margin()
+    print("78 check3 tests passed")
