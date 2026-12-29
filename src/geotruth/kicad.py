@@ -756,6 +756,55 @@ class KicadBoard:
         layer_id_by_name_emit = {
             layer.name: layer.id for layer in self.layers
             if layer.is_copper}
+        def oval_stadium_points(width_mm, height_mm):
+            # oval 胶囊采样（Round UR 口径，VN 抽
+            # 共用）：半圆弧步数按弦高 ≤0.02mil
+            # 自适应、每半圆封顶 4096 步；小半径
+            # 维持 8 步。shape oval 焊盘与 custom
+            # anchor oval 共用同一构造。
+            half_w, half_h = width_mm / 2.0, height_mm / 2.0
+            radius = min(half_w, half_h)
+            radius_mil = radius * MIL_PER_MM
+            arc_steps = 8
+            if radius_mil > 0.02:
+                seg_rad = 2.0 * math.acos(
+                    max(-1.0, 1.0 - 0.02 / radius_mil))
+                if seg_rad > 0.0:
+                    arc_steps = max(
+                        arc_steps, int(math.ceil(
+                            math.pi / seg_rad)))
+            arc_steps = min(arc_steps, 4096)
+            points = []
+            if width_mm > height_mm:
+                offset = half_w - radius
+                for i in range(arc_steps + 1):
+                    angle = -math.pi / 2 + i * (
+                        math.pi / arc_steps)
+                    points.append((
+                        offset + radius * math.cos(angle),
+                        radius * math.sin(angle)))
+                for i in range(arc_steps + 1):
+                    angle = math.pi / 2 + i * (
+                        math.pi / arc_steps)
+                    points.append((
+                        -offset + radius * math.cos(angle),
+                        radius * math.sin(angle)))
+            else:
+                offset = half_h - radius
+                for i in range(arc_steps + 1):
+                    angle = i * (math.pi / arc_steps)
+                    points.append((
+                        radius * math.cos(angle),
+                        offset + radius * math.sin(angle)))
+                for i in range(arc_steps + 1):
+                    angle = math.pi + i * (
+                        math.pi / arc_steps)
+                    points.append((
+                        radius * math.cos(angle),
+                        -offset + radius * math.sin(angle)))
+            return points
+
+
         for pad in self.pads:
             if not pad.connected or not pad.copper_layer_ids:
                 continue
@@ -789,61 +838,11 @@ class KicadBoard:
                     if abs(width_mm - height_mm) <= 1e-9:
                         add_circle(pad, (0.0, 0.0), half_w, primitive, layer_ids)
                     else:
-                        # 半圆弧采样步数按弦高上限自
-                        # 适应（Round UR）：此前每半圆
-                        # 固定 9 点（22.5° 步），弦切
-                        # 内缩 radius*(1-cos11.25°)
-                        # ——半径 25mil 时约 0.48mil，
-                        # 环形圆舌形 gap 对密集采样
-                        # 偏大同量级（合成坐实 17.44
-                        # 对真 16.96），间距阈值附近
-                        # 可假绿。同 roundrect/椭圆
-                        # 口径弦高 ≤0.02mil、每半圆
-                        # 封顶 4096 步；小半径维持
-                        # 8 步 18 点。
-                        radius = min(half_w, half_h)
-                        radius_mil = radius * MIL_PER_MM
-                        arc_steps = 8
-                        if radius_mil > 0.02:
-                            seg_rad = 2.0 * math.acos(
-                                max(-1.0, 1.0
-                                    - 0.02 / radius_mil))
-                            if seg_rad > 0.0:
-                                arc_steps = max(
-                                    arc_steps, int(
-                                        math.ceil(
-                                            math.pi / seg_rad)))
-                        arc_steps = min(arc_steps, 4096)
-                        points = []
-                        if width_mm > height_mm:
-                            offset = half_w - radius
-                            for i in range(arc_steps + 1):
-                                angle = -math.pi / 2 + i * (
-                                    math.pi / arc_steps)
-                                points.append((
-                                    offset + radius * math.cos(angle),
-                                    radius * math.sin(angle)))
-                            for i in range(arc_steps + 1):
-                                angle = math.pi / 2 + i * (
-                                    math.pi / arc_steps)
-                                points.append((
-                                    -offset + radius * math.cos(angle),
-                                    radius * math.sin(angle)))
-                        else:
-                            offset = half_h - radius
-                            for i in range(arc_steps + 1):
-                                angle = i * (
-                                    math.pi / arc_steps)
-                                points.append((
-                                    radius * math.cos(angle),
-                                    offset + radius * math.sin(angle)))
-                            for i in range(arc_steps + 1):
-                                angle = math.pi + i * (
-                                    math.pi / arc_steps)
-                                points.append((
-                                    radius * math.cos(angle),
-                                    -offset + radius * math.sin(angle)))
-                        add_polygon(pad, points, primitive, layer_ids)
+                        add_polygon(
+                            pad,
+                            oval_stadium_points(
+                                width_mm, height_mm),
+                            primitive, layer_ids)
                 elif shape == "roundrect":
                     ratio = 0.25 if pad.roundrect_ratio is None \
                         else pad.roundrect_ratio
@@ -919,6 +918,28 @@ class KicadBoard:
                                 pad, (0.0, 0.0),
                                 min(half_w, half_h),
                                 primitive, layer_ids)
+                    elif pad.custom_anchor == "oval":
+                        # anchor oval（Round VN）：此前
+                        # (anchor oval) 计 unknown 并回
+                        # 退 rect，锚点四角幻影铜使舌
+                        # 尖 gap 低估（假 HARD 方向）。
+                        # 现按 oval 胶囊构造（同 shape
+                        # oval 采样口径）；任一维为 0
+                        # 锚点不产铜、图元照常，同
+                        # rect/circle 零锚点口径；等宽
+                        # 高退化为圆。
+                        if half_w > 0 and half_h > 0:
+                            if abs(width_mm
+                                   - height_mm) <= 1e-9:
+                                add_circle(
+                                    pad, (0.0, 0.0), half_w,
+                                    primitive, layer_ids)
+                            else:
+                                add_polygon(
+                                    pad,
+                                    oval_stadium_points(
+                                        width_mm, height_mm),
+                                    primitive, layer_ids)
                     elif half_w > 0 and half_h > 0:
                         add_polygon(pad, rect, primitive, layer_ids)
                     for item in pad.custom_primitives:
@@ -3858,7 +3879,7 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
                     for anchor_child in anchor_children:
                         if len(anchor_child) < 2 or str(
                                 anchor_child[1]) not in (
-                                "rect", "circle"):
+                                "rect", "circle", "oval"):
                             custom_primitive_unknown_count += 1
                             continue
                         if len(anchor_child) > 2:
@@ -3948,9 +3969,20 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
                         # 无从归因。现逐项计 unknown，
                         # width 取值口径不变；重复
                         # type/color 逐个计、首声明胜。
-                        if stroke_children:
+                        # 多 stroke 内部畸形逐项展开
+                        # （Round VN，VM 交叉残留）：此
+                        # 前只仲裁首 stroke，重复
+                        # stroke 只计节点数、其内未知
+                        # 子节点/type/color 畸形全静
+                        # 默。现逐 stroke 节点仲裁（重
+                        # 复节点计数不变、width 取值仍
+                        # 首 stroke）；color 分量范围
+                        # 校验（R/G/B ≤255、alpha ≤1，
+                        # 此前 alpha 2/RGB 300 静默通
+                        # 过），畸形 color 每节点计一。
+                        for stroke_node in stroke_children:
                             seen_stroke_kinds = set()
-                            for sub in stroke_children[0][1:]:
+                            for sub in stroke_node[1:]:
                                 if not isinstance(sub, list) \
                                         or not sub:
                                     custom_primitive_unknown_count += 1
@@ -3962,7 +3994,9 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
                                     custom_primitive_unknown_count += 1
                                     continue
                                 if sub_kind in seen_stroke_kinds:
-                                    if sub_kind != "width":
+                                    if sub_kind != "width" \
+                                            or stroke_node \
+                                            is not stroke_children[0]:
                                         custom_primitive_unknown_count += 1
                                     continue
                                 seen_stroke_kinds.add(sub_kind)
@@ -3974,13 +4008,20 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
                                             "dash_dot_dot",
                                             "default")):
                                     custom_primitive_unknown_count += 1
-                                elif sub_kind == "color" and (
-                                        len(sub) != 5
-                                        or any(
-                                            _size_mm(token)
-                                            is None
-                                            for token in sub[1:])):
-                                    custom_primitive_unknown_count += 1
+                                elif sub_kind == "color":
+                                    components = [
+                                        _size_mm(token)
+                                        for token in sub[1:]]
+                                    if len(sub) != 5 or any(
+                                            value is None
+                                            for value
+                                            in components) \
+                                            or any(
+                                                value > 255
+                                                for value in
+                                                components[:3]) \
+                                            or components[3] > 1:
+                                        custom_primitive_unknown_count += 1
                         width_child = width_children[0] \
                             if width_children else None
                         if width_child is None \
@@ -4959,6 +5000,22 @@ def check_board(
                 detail.setdefault(
                     f"zone_netclass_unknown_count_{side}",
                     netclass_unknown)
+            # via 规则逐侧披露（Round VN）：同
+            # diff_pair_width 口径，zone 网声明
+            # via_dia/via_drill 时逐侧带值（内联
+            # 空白回退绑定后规则照常生效，逐区
+            # 查无此前只剩板级 unknown 总账）。
+            # 只披露不参与间距判定。
+            via_dia = (board.net_via_dias or {}).get(
+                zone.net or "", 0.0)
+            if via_dia > 0:
+                detail.setdefault(
+                    f"via_dia_{side}", via_dia)
+            via_drill = (board.net_via_drills or {}).get(
+                zone.net or "", 0.0)
+            if via_drill > 0:
+                detail.setdefault(
+                    f"via_drill_{side}", via_drill)
         net_a = detail.get("net_a") or ""
         net_b = detail.get("net_b") or ""
         if net_a and _diff_pair_counterpart(net_a) == net_b:
@@ -5045,6 +5102,36 @@ def check_board(
     via_drills = board.net_via_drills or {}
     if via_dias or via_drills:
         for via in board.vias:
+            # 声明逐项披露（Round VN）：同 VM
+            # track-width 口径，detail 此前只剩
+            # 本项 threshold，配对声明（via_dia
+            # 与 via_drill 哪项在场）与内联空白
+            # 网名回退计数逐网多少全不可见。现
+            # 非零逐项入 detail（netclass_
+            # unknown_count 同 zone 账本 per-net
+            # 总账语义），判定不变。
+            def via_detail(via=via):
+                detail = {
+                    "kind_a": "VIA",
+                    "primitive_id_a": f"via:{via.net_number}",
+                    "net_a": via.net,
+                    "layer": (via.copper_layer_ids[0]
+                              if via.copper_layer_ids
+                              else None),
+                }
+                if via_dias.get(via.net, 0.0) > 0:
+                    detail["via_dia"] = via_dias[via.net]
+                if via_drills.get(via.net, 0.0) > 0:
+                    detail["via_drill"] = \
+                        via_drills[via.net]
+                netclass_unknown = \
+                    board.netclass_unknown_by_net.get(
+                        via.net, 0)
+                if netclass_unknown:
+                    detail["netclass_unknown_count"] = \
+                        netclass_unknown
+                return detail
+
             required_dia = via_dias.get(via.net, 0.0)
             dia_mil = via.diameter_mm * MIL_PER_MM
             if required_dia and dia_mil < required_dia - 1e-6:
@@ -5058,12 +5145,7 @@ def check_board(
                     y=via.center.y * MIL_PER_MM,
                     level="HARD",
                     detail={
-                        "kind_a": "VIA",
-                        "primitive_id_a": f"via:{via.net_number}",
-                        "net_a": via.net,
-                        "layer": (via.copper_layer_ids[0]
-                                  if via.copper_layer_ids
-                                  else None),
+                        **via_detail(),
                         "diameter": round(dia_mil, 3),
                         "threshold": required_dia,
                     }))
@@ -5081,12 +5163,7 @@ def check_board(
                         y=via.center.y * MIL_PER_MM,
                         level="HARD",
                         detail={
-                            "kind_a": "VIA",
-                            "primitive_id_a": f"via:{via.net_number}",
-                            "net_a": via.net,
-                            "layer": (via.copper_layer_ids[0]
-                                  if via.copper_layer_ids
-                                  else None),
+                            **via_detail(),
                             "drill": round(drill_mil, 3),
                             "threshold": required_drill,
                         }))
