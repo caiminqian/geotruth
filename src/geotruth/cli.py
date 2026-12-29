@@ -344,6 +344,23 @@ def scan(path: str) -> dict:
             parse_kicad_pcb, summarize_board
         board = parse_kicad_pcb(p)
         summary = summarize_board(board)
+        # 逐焊盘余量值动态披露（Round VW）：
+        # 按 footprint 归组非零声明值去重排序，
+        # 零/未声明不虚构键（声明计数入板级
+        # 披露键，含零声明）。
+        pad_margins: dict[int, dict[str, set]] = {}
+        for pad in board.pads:
+            for key, value in (
+                    ("solder_mask_margins_mm",
+                     pad.solder_mask_margin_mm),
+                    ("solder_paste_margins_mm",
+                     pad.solder_paste_margin_mm),
+                    ("solder_paste_margin_ratios",
+                     pad.solder_paste_margin_ratio)):
+                if value:
+                    pad_margins.setdefault(
+                        pad.footprint_index, {}
+                    ).setdefault(key, set()).add(value)
         result = {
             "file": str(p),
             "units": "mm",
@@ -388,8 +405,14 @@ def scan(path: str) -> dict:
                     **({"allow_missing_courtyard": True}
                        if fp.allow_missing_courtyard
                        else {}),
+                    # 逐焊盘余量非零值去重披露
+                    # （Round VW，mm/比值）。
+                    **{key: sorted(values)
+                       for key, values in pad_margins.get(
+                           fp_index, {}).items()},
                 }
-                for fp in board.footprints
+                for fp_index, fp in enumerate(
+                    board.footprints)
             ],
         }
         for key in ZONE_DISCLOSURE_KEYS:
