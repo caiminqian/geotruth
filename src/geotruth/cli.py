@@ -102,7 +102,8 @@ def _add_malformed_transform_keys(result: dict,
                 "placement_label_conflicts",
                 "symbol_template_conflicts",
                 "symbol_model_conflicts",
-                "malformed_degenerate_polygon_inputs"):
+                "malformed_degenerate_polygon_inputs",
+                "intersecting_polygon_ring_inputs"):
         if stats.get(key):
             result[key] = stats[key]
     return result
