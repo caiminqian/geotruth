@@ -8784,5 +8784,267 @@ def test_wa_vz_cross_residuals():
         round(0.1 * mil, 3), 0.0]
 
 
+def test_wb_via_layers_arbitration():
+    # Round WB：via layers 声明仲裁。合成证明
+    # 改前只取首节点、空/未知/非铜/畸形 token
+    # 全静默回退全铜层判定零信号。现首合法节
+    # 点胜逐项计 via_layers_unknown_count，无
+    # 合法层名回退全铜口径不变，缺节点旧式通
+    # 孔不计数。
+    head = _VW_HEAD.replace(
+        '(44 "Edge.Cuts" user)',
+        '(44 "Edge.Cuts" user) (37 "F.SilkS" user)')
+    # 合法双层/通配/缺节点零计数、scan 不虚
+    # 构键；层序原样保留。
+    text = head + (
+        '(via (at 0 0) (size 0.6) (drill 0.3) '
+        '(layers "B.Cu" "F.Cu") (net 1)) '
+        '(via (at 5 0) (size 0.6) (drill 0.3) '
+        '(layers "*.Cu") (net 1)) '
+        '(via (at 10 0) (size 0.6) (drill 0.3) '
+        '(net 1)))')
+    board, scan = _vw_parse(text)
+    assert [v.layer_names for v in board.vias] == [
+        ("B.Cu", "F.Cu"), ("*.Cu",), ()]
+    assert [v.copper_layer_ids for v in board.vias] \
+        == [(31, 0), (0, 31), (0, 31)]
+    assert board.via_layers_unknown_count == 0
+    assert "via_layers_unknown_count" not in scan
+    # 畸形首节点不阻断后续合法；重复节点计一
+    # 首合法胜；空节点计一后续合法照绑。
+    text = head + (
+        '(via (at 0 0) (size 0.6) (drill 0.3) '
+        '(layers "X.Cu") (layers "F.Cu") (net 1)) '
+        '(via (at 5 0) (size 0.6) (drill 0.3) '
+        '(layers "F.Cu") (layers "B.Cu") (net 1)) '
+        '(via (at 10 0) (size 0.6) (drill 0.3) '
+        '(layers) (layers "B.Cu") (net 1)))')
+    board, scan = _vw_parse(text)
+    assert [v.copper_layer_ids for v in board.vias] \
+        == [(0,), (0,), (31,)]
+    assert board.via_layers_unknown_count == 3
+    assert scan["via_layers_unknown_count"] == 3
+    # 无合法层名回退全铜+计数：未知层/非铜层
+    # /列表 token/数值 token/空串各计一；部
+    # 分合法只绑合法层不扩全铜；重复层名计
+    # 一去重；空白层名去空白绑定计一；通配
+    # 并具名层具名计冗余只绑通配。
+    text = head + (
+        '(via (at 0 0) (size 0.6) (drill 0.3) '
+        '(layers "X.Cu" "Edge.Cuts" ("F.Cu") 31 "") '
+        '(net 1)) '
+        '(via (at 5 0) (size 0.6) (drill 0.3) '
+        '(layers "F.Cu" "X.Cu" "F.Cu") (net 1)) '
+        '(via (at 10 0) (size 0.6) (drill 0.3) '
+        '(layers " F.Cu ") (net 1)) '
+        '(via (at 15 0) (size 0.6) (drill 0.3) '
+        '(layers "*.Cu" "F.Cu" "B.Cu") (net 1)))')
+    board, scan = _vw_parse(text)
+    assert [v.layer_names for v in board.vias] == [
+        (), ("F.Cu",), ("F.Cu",), ("*.Cu",)]
+    assert [v.copper_layer_ids for v in board.vias] \
+        == [(0, 31), (0,), (0,), (0, 31)]
+    # 首 via 五畸形 token + 次 via 未知/重复
+    # 二 + 空白一 + 通配冗余二。
+    assert board.via_layers_unknown_count == 10
+    assert scan["via_layers_unknown_count"] == 10
+
+
+def test_wb_board_edge_effects_internal():
+    # Round WB：板框标注 effects/font/justify
+    # 内部畸形完整性披露。合成证明改前 WA 只
+    # 核子节点名，font 内部与 justify token
+    # 整段静默零计数。现逐项计
+    # board_edge_unknown_count，条数不变，合
+    # 法全形态零计数，非 Edge.Cuts 不计数。
+    head = _VW_HEAD
+    # 合法全形态：face/size/thickness/bold/
+    # italic/line_spacing/color + justify 三
+    # token + hide yes，dimension 嵌套同口径。
+    text = head + (
+        '(gr_text "EDGE" (at 0 0) '
+        '(layer "Edge.Cuts") '
+        '(effects (font (face "KiCad Font") '
+        '(size 1 1) (thickness 0.15) (bold yes) '
+        '(italic no) (line_spacing 1.0) '
+        '(color 0 0 0 0)) '
+        '(justify left top mirror) (hide yes))) '
+        '(dimension (type aligned) '
+        '(layer "Edge.Cuts") '
+        '(pts (xy 0 0) (xy 10 0)) '
+        '(gr_text "10" (at 5 2) '
+        '(layer "Edge.Cuts") '
+        '(effects (font (size 1 1) (bold)) '
+        '(justify right bottom)))) '
+        '(footprint "R" (layer "F.Cu") (at 0 0) '
+        '(fp_text user "EDGE" (at 0 0) '
+        '(layer "Edge.Cuts") '
+        '(effects (font (size 1 1) '
+        '(thickness 0))))))')
+    board, scan = _vw_parse(text)
+    assert board.board_edge_text_count == 2
+    assert board.board_edge_dimension_count == 1
+    assert board.board_edge_unknown_count == 0
+    assert "board_edge_unknown_count" not in scan
+    # font 内部畸形逐项：未知子节点/数值槽畸
+    # 形缺失多余/裸标量/重复声明；justify 未
+    # 知/重复/列表 token；hide 畸形值+多余。
+    text = head + (
+        '(gr_text "EDGE" (at 0 0) '
+        '(layer "Edge.Cuts") '
+        '(effects (font (bogus 1) (size x y) stray '
+        '(size 1) (thickness -1) (bold maybe)) '
+        '(justify bogus left left (top)) '
+        '(hide maybe extra))))')
+    board, scan = _vw_parse(text)
+    assert board.board_edge_text_count == 1
+    # font：bogus 一 + size 双畸形槽二 + 裸标
+    # 量一 + 重复 size 一 + 缺槽一 + thickness
+    # 负一 + bold 畸形一共八；justify 未知/
+    # 重复/列表三；hide 畸形+多余二。
+    assert board.board_edge_unknown_count == 13
+    assert scan["board_edge_unknown_count"] == 13
+    # 空 effects/font/justify 各计一；justify
+    # 对向并存逐项计；size 多余槽计一；重复
+    # font/justify 声明计一且内部照核。
+    text = head + (
+        '(gr_text "A" (at 0 0) '
+        '(layer "Edge.Cuts") (effects)) '
+        '(gr_text "B" (at 0 0) '
+        '(layer "Edge.Cuts") '
+        '(effects (font) (justify))) '
+        '(gr_text "C" (at 0 0) '
+        '(layer "Edge.Cuts") '
+        '(effects stray (font (size 1 1 1)) '
+        '(justify left right top bottom))) '
+        '(gr_text "D" (at 0 0) '
+        '(layer "Edge.Cuts") '
+        '(effects (font (size 1 1)) '
+        '(font (size 1 1)) (justify left) '
+        '(justify top))))')
+    board, _scan = _vw_parse(text)
+    assert board.board_edge_text_count == 4
+    # A 空 effects 一；B 空 font/justify 二；
+    # C 裸标量一 + size 多余一 + 对向二共四；
+    # D 重复 font/justify 二。
+    assert board.board_edge_unknown_count == 9
+    # 非 Edge.Cuts 标注 effects 内部畸形不计
+    # 数、条数不计。
+    text = head + (
+        '(gr_text "X" (at 0 0) (layer "F.SilkS") '
+        '(effects (font (bogus 1)) '
+        '(justify bogus))))')
+    board, _scan = _vw_parse(text)
+    assert board.board_edge_text_count == 0
+    assert board.board_edge_unknown_count == 0
+
+
+def test_wb_wa_cross_residuals():
+    # Round WB（WA 交叉验证窄残留四项）：重复
+    # drill/size 声明内部逐项计数；重复 size
+    # 无第二值计一；dimension 内嵌 gr_text 非
+    # Edge.Cuts layer 判断；diameter_oval 逐
+    # 轴跨层包络口径明示。
+    # 重复声明内部：重复计一，内部多余 token/
+    # 未知子节点/畸形值同首声明口径另行逐项
+    # 计，绑定值不变。
+    text = _VW_HEAD + (
+        '(via (at 0 0) (size 0.6) (drill 0.2) '
+        '(drill bogus extra (bogus 1)) '
+        '(layers "F.Cu") (net 1)) '
+        '(via (at 5 0) (size 0.6) (drill 0.2) '
+        '(drill) (layers "F.Cu") (net 1)) '
+        '(via (at 10 0) (size 0.6) (drill 0.2) '
+        '(drill -0.3) (layers "F.Cu") (net 1)) '
+        '(via (at 15 0) (size 0.6 0.2) (size 0.7) '
+        '(layers "F.Cu") (net 1)) '
+        '(via (at 20 0) (size 0.6 0.2) '
+        '(size 0.7 bogus extra (x)) '
+        '(layers "F.Cu") (net 1)) '
+        '(via (at 25 0) (drill 0.2) '
+        '(size 0.6 bogus extra) '
+        '(layers "F.Cu") (net 1)) '
+        '(via (at 30 0) (size 0.6) (drill 0.2) '
+        '(drill 0.5) (layers "F.Cu") (net 1)) '
+        '(via (at 35 0) (size 0.6 0.2) '
+        '(size 0.7 0.3) (layers "F.Cu") (net 1)))')
+    board, scan = _vw_parse(text)
+    assert [v.drill_mm for v in board.vias] == \
+        [0.2] * 8
+    # 逐 via：重复 drill 内部未知子节点+多余
+    # 标量共三（含重复一）；空重复 drill 二；
+    # 畸形重复 drill 二；重复 size 无第二值
+    # 一；重复 size 多余二 token+第二值畸形
+    # 共四（含重复一）；首 size 第二值重复与
+    # 畸形分账+多余 token 共三；干净重复
+    # drill/size 各一。
+    assert board.via_drill_unknown_count == 17
+    assert scan["via_drill_unknown_count"] == 17
+    # dimension 内嵌 gr_text layer 判断：显式
+    # 非 Edge.Cuts 整段不入板框账；无 layer
+    # 继承照核；空 layer 继承照核且空值计
+    # 数；Edge.Cuts 照核。dimension 条数不变。
+    text = _VW_HEAD + (
+        '(dimension (type aligned) '
+        '(layer "Edge.Cuts") '
+        '(pts (xy 0 0) (xy 10 0)) '
+        '(gr_text "10" (at 5 2) '
+        '(layer "F.SilkS") (bogus 1) '
+        '(effects (font (bogus 1))))) '
+        '(dimension (type aligned) '
+        '(layer "Edge.Cuts") '
+        '(pts (xy 0 0) (xy 10 0)) '
+        '(gr_text "10" (at 5 2) (bogus 1))) '
+        '(dimension (type aligned) '
+        '(layer "Edge.Cuts") '
+        '(pts (xy 0 0) (xy 10 0)) '
+        '(gr_text "10" (at 5 2) (layer) '
+        '(bogus 1))) '
+        '(dimension (type aligned) '
+        '(layer "Edge.Cuts") '
+        '(pts (xy 0 0) (xy 10 0)) '
+        '(gr_text "10" (at 5 2) '
+        '(layer "Edge.Cuts") (bogus 1))))')
+    board, scan = _vw_parse(text)
+    assert board.board_edge_dimension_count == 4
+    # 非 Edge.Cuts 嵌套零 + 无 layer bogus 一
+    # + 空 layer 与 bogus 二 + Edge.Cuts
+    # bogus 一。
+    assert board.board_edge_unknown_count == 4
+    assert scan["board_edge_unknown_count"] == 4
+    # diameter_oval 跨层包络：本体 2.0x1.0、
+    # F.Cu padstack 1.8x1.2、B.Cu 2.2x0.9，
+    # 逐轴最小 1.8/0.9 来自不同层，不对应任
+    # 一单层尺寸；逐轴环宽由包络精确复算。
+    head = _VW_HEAD + (
+        "(setup (min_annular_width 0.15)) ")
+    text = head + (
+        '(footprint "R" (layer "F.Cu") (at 0 0) '
+        '(pad "1" thru_hole oval (at 0 0) '
+        '(size 2.0 1.0) (drill oval 1.7 0.8) '
+        '(layers "*.Cu") (net 1 "GND") '
+        '(padstack (layer "F.Cu" (shape oval) '
+        '(size 1.8 1.2)) '
+        '(layer "B.Cu" (shape oval) '
+        '(size 2.2 0.9))))))')
+    board, _scan = _vw_parse(text)
+    annular = [f for f in kicad.check_board(board)
+               if f.kind == "ANNULAR_WIDTH_VIOLATION"]
+    assert len(annular) == 1
+    detail = annular[0].detail
+    mil = kicad.MIL_PER_MM
+    assert detail["diameter_oval"] == [
+        round(1.8 * mil, 3), round(0.9 * mil, 3)]
+    assert detail["drill_oval"] == [
+        round(1.7 * mil, 3), round(0.8 * mil, 3)]
+    assert detail["annular_width_axes"] == [
+        round(0.05 * mil, 3), round(0.05 * mil, 3)]
+    envelope_mm = tuple(
+        round(value / mil, 3)
+        for value in detail["diameter_oval"])
+    assert envelope_mm not in (
+        (2.0, 1.0), (1.8, 1.2), (2.2, 0.9))
+
+
 if __name__ == "__main__":
     _run_all()
