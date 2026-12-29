@@ -1089,6 +1089,21 @@ def test_tf_malformed_sizes_and_angles_not_crash_or_silent():
         assert kicad.parse_kicad_pcb(path).version == "1"
 
 
+def test_tg_size_bool_rejected_and_record_type_head_guard():
+    """Round TG（TF 交叉残留）：_size_mm 拒 bool、Record.type
+    head 非 dict 守卫。"""
+    from geotruth.kicad import _angle_deg, _size_mm
+    from geotruth.parse import Record
+    assert _size_mm(True) is None
+    assert _size_mm(False) is None
+    assert _size_mm(1.0) == 1.0
+    assert _angle_deg(True) == 0.0
+    for head in (["x"], "x", 42, None):
+        assert Record(head=head, body={}).type == ""
+    assert Record(head={"type": "PAD"}, body={}).type == "PAD"
+    assert Record(head={"type": ["PAD"]}, body={}).type == ""
+
+
 def _run_all():
     tests = sorted(name for name, value in globals().items()
                    if name.startswith("test_") and callable(value))
