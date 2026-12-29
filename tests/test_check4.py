@@ -11940,6 +11940,61 @@ def test_uc_macro_outline_degenerate_self_intersecting_ab():
     assert _aperture_size_mm(layer, 10) == ((2.0, 2.0), "")
 
 
+def test_ud_macro_expression_degenerate_ab_bounds():
+    # Round UD：%AM 宏变量表达式退化（除零/溢
+    # 出/自引用赋值）与 %AB bounds 组合。除零/
+    # 溢出/未定义自引用此前已降级，pin 锁定；
+    # 真洞为超长数字变量号/图元码 int() 裸崩整
+    # 层解析、$0 变量与下划线参数被当合法尺寸
+    # 判。现一律降级 unknown；已定义变量自引用
+    # 赋值按旧值求值照常判，%AB 模板引用退化
+    # 表达式宏整块 unknown。
+    from geotruth.check4 import _top_layer_summary
+    base = "%FSLAX46Y46*%\n%MOMM*%\n"
+
+    def size(text):
+        layer = parse_gerber(base + text, "top.gtl")
+        return _aperture_size_mm(layer, 10)
+
+    unknown = (None, "unknown_aperture_shape")
+    # 除零/溢出/未定义自引用/未用赋值除零降级。
+    assert size("%AMM*$1=1/0*1,1,$1,0,0,0*%\n"
+                "%ADD10M*%\n") == unknown
+    assert size("%AMM*$1=1e308x10*1,1,2,0,0,0*%\n"
+                "%ADD10M*%\n") == unknown
+    assert size("%AMM*$1=$1+1*1,1,$1,0,0,0*%\n"
+                "%ADD10M*%\n") == unknown
+    assert size("%AMM*$9=1/0*1,1,2,0,0,0*%\n"
+                "%ADD10M*%\n") == unknown
+    # 已定义参数自引用赋值按旧值求值：$1=2+1=3。
+    assert size("%AMM*$1=$1+1*1,1,$1,0,0,0*%\n"
+                "%ADD10M,2*%\n") == ((3.0, 3.0), "")
+    # 超长数字变量号/图元码不裸崩、降级。
+    assert size("%AMM*$" + "9" * 5000
+                + "=1*1,1,2,0,0,0*%\n%ADD10M*%\n") == unknown
+    assert size("%AMM*" + "9" * 5000
+                + ",1,2,0,0*%\n%ADD10M*%\n") == unknown
+    # $0 变量与下划线参数非法降级。
+    assert size("%AMM*$0=5*1,1,$0,0,0,0*%\n"
+                "%ADD10M*%\n") == unknown
+    assert size("%AMM*1,1,$1,0,0,0*%\n"
+                "%ADD10M,1_0*%\n") == unknown
+    # %AB 模板引用除零宏整块 unknown、bbox 只剩
+    # flash 中心；引用正常宏照常展开。
+    layer = parse_gerber(
+        base + "%AMM*$1=1/0*1,1,$1,0,0,0*%\n"
+        "%ADD11M*%\n%ABD10*%\nD11*\nX0Y0D03*\n%AB*%\n"
+        "D10*\nX0Y0D03*\n", "top.gtl")
+    assert _aperture_size_mm(layer, 10) == unknown
+    assert _top_layer_summary(layer)["bbox_mm"] == [
+        0.0, 0.0, 0.0, 0.0]
+    layer = parse_gerber(
+        base + "%AMM*$1=$1+1*1,1,$1,0,0,0*%\n"
+        "%ADD11M,2*%\n%ABD10*%\nD11*\nX0Y0D03*\n%AB*%\n"
+        "D10*\nX0Y0D03*\n", "top.gtl")
+    assert _aperture_size_mm(layer, 10) == ((3.0, 3.0), "")
+
+
 if __name__ == "__main__":
     _tests = [
         fn for name, fn in sorted(globals().items())
