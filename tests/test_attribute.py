@@ -520,6 +520,34 @@ def test_tj_attribution_malformed_sweep():
         assert tree.source == "deterministic-rule-layer", tree.source
 
 
+def test_tk_cause_id_falsy_non_string_rejected():
+    # Round TK（TJ 交叉残留）：cause_id falsy 非字符串
+    # （0/False/[]）此前被 or 跳过静默落默认 id；现拒绝。
+    # None/空串视为未设，落 id/默认不变。
+    finding = {"kind": "FOREIGN_NET_SHORT",
+               "detail": {"kind_a": "PAD", "clearance": 0.0,
+                          "net_a": "GND", "net_b": "VCC"}}
+    request = attribute.AttributionRequest(
+        "FOREIGN_NET_SHORT", attribute.build_evidence(finding))
+    base = {"claim": "a", "evidence_ids": ["ev-geometry"],
+            "action": "inspect_geometry"}
+    for bad in (0, False, [], {}, 0.0):
+        for key in ("cause_id", "id"):
+            proposal = {"candidates": [dict(base, **{key: bad})]}
+            try:
+                attribute.normalize_model_proposal(proposal, request)
+            except attribute.AttributionModelError:
+                pass
+            else:
+                raise AssertionError(
+                    f"should reject {key}={bad!r}")
+    for ok in (dict(base), dict(base, cause_id=None),
+               dict(base, cause_id=""), dict(base, cause_id="x")):
+        nodes = attribute.normalize_model_proposal(
+            {"candidates": [ok]}, request)
+        assert len(nodes) == 1 and nodes[0].cause_id, ok
+
+
 if __name__ == "__main__":
     import traceback
 
