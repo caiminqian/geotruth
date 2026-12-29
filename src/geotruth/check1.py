@@ -673,26 +673,47 @@ def check_connectivity(path: str | Path,
     # 变换为连接点（实测标号模板 (0,0) 口径不变），无模板
     # 回退原点；同时带位号的器件实例模板是器件引脚而非
     # 标号引脚，标号点仍取原点（Round TJ 语义不变）。
+    # 层次页端口（Round TR）：带位号的层次符号（sheet
+    # symbol）引脚在导线上、原点不在导线上时此前假报
+    # NET_FLAG_UNATTACHED；多引脚纯端口一脚附着另一脚
+    # 未附着同样假报。现标号按实例成组判附着：候选点为
+    # 原点+模板引脚点，任一附着即附着；原点附着时只取
+    # 原点分量（TJ 器件引脚异网不被标号命名），原点未
+    # 附着才取模板点分量。
     flag_points: list[tuple[Point, _Instance]] = []
+    flag_groups: list[tuple[_Instance, list[Point]]] = []
     for inst in instances:
         if not inst.net_name:
             continue
-        template = [] if inst.designator else pin_templates.get(
-            inst.part_id, [])
-        if template:
-            seen_flag_template_points: set[Point] = set()
-            for tp in template:
-                point = _transform(
-                    tp[0], tp[1], inst.rotation, inst.mirror,
-                    inst.x, inst.y)
-                if point in seen_flag_template_points:
-                    continue
-                seen_flag_template_points.add(point)
-                flag_points.append((point, inst))
+        # 纯标号连接点只取引脚模板（TN：导线只穿原点
+        # 假绿口径不变），无模板回退原点；带位号实例
+        # 原点为标号点、模板引脚点为附着后备（TR）。
+        template_points: list[Point] = []
+        for tp in pin_templates.get(inst.part_id, []):
+            point = _transform(
+                tp[0], tp[1], inst.rotation, inst.mirror,
+                inst.x, inst.y)
+            if point not in template_points:
+                template_points.append(point)
+        if inst.designator:
+            points = [(inst.x, inst.y)] + [
+                point for point in template_points
+                if point != (inst.x, inst.y)]
         else:
-            flag_points.append(((inst.x, inst.y), inst))
-    all_points = ([(p, inst.scope) for p, inst in pin_points]
-                  + [(p, inst.scope) for p, inst in flag_points])
+            points = template_points or [(inst.x, inst.y)]
+        flag_groups.append((inst, points))
+        flag_points.extend((point, inst) for point in points)
+    # 已附着标号组的候选点不作 near-miss 目标（Round
+    # TR）：层次符号引脚已附着时原点距导线端点近
+    # 此前假报 WIRE_ENDPOINT_NEAR_MISS。悬空判定
+    # 仍用全部候选点。
+    all_points = (
+        [(p, inst.scope, False) for p, inst in pin_points]
+        + [(point, inst.scope, any(
+            attached_seg_idx(candidate, inst.scope)
+            for candidate in points))
+           for inst, points in flag_groups
+           for point in points])
 
     # 1. 网络标号附着 + 3. 同名异岛 + 异名同岛
     # 网名分组 casefold 归一（Round TL，与 check2 位号/型号
@@ -704,11 +725,25 @@ def check_connectivity(path: str | Path,
     display_by_net: dict[str, str] = {}
     nets_by_root: dict[int, dict[str, str]] = {}
     seen_flag_points: set[tuple[int, str, Point]] = set()
-    for p, inst in flag_points:
+    for inst, points in flag_groups:
         name = inst.net_name or ""
         key = name.casefold()
         display_by_net.setdefault(key, name)
-        idxs = attached_seg_idx(p, inst.scope)
+        # 成组附着（Round TR）：首点（带位号为原点、
+        # 纯标号为首模板点）附着只取其分量；首点未
+        # 附着才取其余候选点的附着分量；全未附着只
+        # 报一条（报首点）。
+        if inst.designator:
+            idxs = attached_seg_idx(points[0], inst.scope)
+            if not idxs:
+                for point in points[1:]:
+                    idxs.extend(
+                        attached_seg_idx(point, inst.scope))
+        else:
+            idxs = []
+            for point in points:
+                idxs.extend(attached_seg_idx(point, inst.scope))
+        p = points[0]
         if not idxs:
             if (inst.scope, key, p) in seen_flag_points:
                 continue
@@ -775,8 +810,8 @@ def check_connectivity(path: str | Path,
                 continue
             seen_endpoints.add((s.scope, ep))
             best: tuple[float, Point] | None = None
-            for p, point_scope in all_points:
-                if point_scope != s.scope:
+            for p, point_scope, flag_attached in all_points:
+                if point_scope != s.scope or flag_attached:
                     continue
                 d = _dist(ep, p)
                 if EPS < d <= NEAR_MISS_TOL and not point_on_segment(p, s.a, s.b):
@@ -797,7 +832,7 @@ def check_connectivity(path: str | Path,
 
     # 5. 悬空导线分量
     attached_roots: set[int] = set()
-    for p, point_scope in all_points:
+    for p, point_scope, _flag_attached in all_points:
         attached_roots.update(
             dsu.find(i) for i in attached_seg_idx(p, point_scope))
     wires_by_root: dict[int, set[str]] = {}
