@@ -8248,7 +8248,26 @@ def _expanded_aperture_bounds_mm(
             & parsed.apertures.keys()):
         return None
 
+    # 操作 bounds 按编号记忆（Round UR）：嵌套
+    # %AB flash/draw 此前每操作重解析内层模板
+    # 并重物化其全部角点——外层 %SR 256 实例
+    # flash 内层（内层 8 flash x SR256 恰界
+    # 8192 角点）物化逾 200 万角点、解析逾
+    # 6 秒，各层单独均未超 8192 上限、组合绕
+    # 过。bounds 只依赖编号（seen 固定），同
+    # 编号只算一次，几何口径不变。
+    operation_bounds_cache: dict[
+        int | None,
+        tuple[float, float, float, float] | None] = {}
+
     def operation_bounds(op_code: int | None):
+        if op_code in operation_bounds_cache:
+            return operation_bounds_cache[op_code]
+        result = _operation_bounds(op_code)
+        operation_bounds_cache[op_code] = result
+        return result
+
+    def _operation_bounds(op_code: int | None):
         # 回退链（Round UJ）：本层表为模板体的父层，
         # 其上再接祖父层链；内层模板体引用只在最外
         # 层定义的光圈时逐层回退，不在中间层断裂。
