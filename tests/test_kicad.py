@@ -2756,7 +2756,9 @@ def test_ug_zone_filled_attr_clearance_disclosure():
         ('(attr)', 1, None),
         ('(attr (teardrop (type)))', 1, None),
         ('(attr (teardrop (type pth extra)))', 1, None),
-        ('(attr (teardrop)) (attr (teardrop))', 1, None),
+        # UH：空 teardrop 逐个计数（重复 attr 1
+        # + 空 teardrop 2），此前只计重复一项。
+        ('(attr (teardrop)) (attr (teardrop))', 3, None),
         ('(clearance 0.5)', 0, 0.5),
         ('(clearance abc)', 1, None),
         ('(clearance)', 1, None),
@@ -2840,6 +2842,128 @@ def test_ug_zone_filled_attr_clearance_disclosure():
         "zone_unknown_polygon_count") == 1
     assert max(point.x for point in
                board.zones[0].outline) == 10.0
+
+
+def test_uh_zone_priority_keepout_repeat_nested():
+    # Round UH：KiCad zone 未知 priority/keepout
+    # 子节点重复与嵌套形态披露。真洞：重复
+    # priority 静默首胜、空 priority/多余项静
+    # 默；重复 keepout 只取首个、后续限制整段
+    # 丢失（vias 限制不可见），空 keepout/限制
+    # 项多余项/同名限制重复静默。现逐项计数，
+    # keepout 限制取并集、priority 首声明胜。
+    # UG 交叉残留：connect clearance 畸形不回
+    # 退直挂值、冲突比较 1e-9 容差、attr 合法
+    # 形态集按规范核定 (teardrop (type pth|via))、
+    # filled_areas_thickness 组合畸形逐项计数。
+    head = ('(kicad_pcb (version 1) '
+            '(layers (0 "F.Cu" signal) (31 "B.Cu" signal)) '
+            '(net 0 "") (net 1 "GND") (net 2 "VCC") ')
+    outline = ('(polygon (pts (xy 0 0) (xy 10 0) '
+               '(xy 10 10) (xy 0 10)))')
+
+    def board_of(zone):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "b.kicad_pcb"
+            path.write_text(head + zone + ")",
+                            encoding="utf-8")
+            return kicad.parse_kicad_pcb(path)
+
+    for extra, count, priority in (
+            ('(priority 2)', 0, 2),
+            ('(priority 2) (priority 5)', 1, 2),
+            ('(priority)', 1, 0),
+            ('(priority 2 3)', 1, 2),
+            ('(priority -1) (priority 3)', 2, 0),
+            ('(priority 2) (priority abc)', 2, 2)):
+        board = board_of(
+            f'(zone (net 1) (layer "F.Cu") {extra} '
+            f'{outline})')
+        assert kicad.summarize_board(board).get(
+            "malformed_zone_priority_count", 0) \
+            == count, extra
+        assert board.zones[0].priority == priority, extra
+    for extra, count, keepout in (
+            ('(keepout (tracks not_allowed))',
+             0, {"tracks"}),
+            ('(keepout (tracks not_allowed)) '
+             '(keepout (vias not_allowed))',
+             1, {"tracks", "vias"}),
+            ('(keepout)', 1, set()),
+            ('(keepout (tracks not_allowed extra))',
+             1, {"tracks"}),
+            ('(keepout (tracks not_allowed) '
+             '(tracks allowed))', 1, {"tracks"}),
+            ('(keepout (tracks allowed) '
+             '(tracks not_allowed))', 1, {"tracks"}),
+            ('(keepout (tracks allowed))', 0, set())):
+        board = board_of(
+            f'(zone (net 1) (layer "F.Cu") {extra} '
+            f'{outline})')
+        assert kicad.summarize_board(board).get(
+            "keepout_unknown_restriction_count", 0) \
+            == count, extra
+        assert set(board.zones[0].keepout) == keepout, \
+            extra
+    # UG 残留：connect clearance 畸形不回退直
+    # 挂值（余量回全局口径）；未声明才回退。
+    board = board_of(
+        f'(zone (net 1) (layer "F.Cu") (clearance 0.5) '
+        f'(connect_pads yes (clearance abc)) {outline})')
+    assert board.zones[0].connect_pads_clearance_mm \
+        is None
+    assert kicad.summarize_board(board).get(
+        "zone_unknown_connect_pads_count") == 1
+    board = board_of(
+        f'(zone (net 1) (layer "F.Cu") (clearance 0.5) '
+        f'(connect_pads yes) {outline})')
+    assert board.zones[0].connect_pads_clearance_mm \
+        == 0.5
+    # 冲突比较容差：表述差 1e-10 不计冲突、
+    # 差 1e-6 计冲突 connect 优先。
+    board = board_of(
+        f'(zone (net 1) (layer "F.Cu") (clearance 0.5) '
+        f'(connect_pads yes (clearance 0.5000000001)) '
+        f'{outline})')
+    assert "zone_rule_conflict_count" not in \
+        kicad.summarize_board(board)
+    board = board_of(
+        f'(zone (net 1) (layer "F.Cu") (clearance 0.5) '
+        f'(connect_pads yes (clearance 0.500001)) '
+        f'{outline})')
+    assert kicad.summarize_board(board).get(
+        "zone_rule_conflict_count") == 1
+    # attr 合法形态集：pth/via 合法，未知 type/
+    # teardrop 与 type 重复逐项计数。
+    for extra, count in (
+            ('(attr (teardrop (type pth)))', 0),
+            ('(attr (teardrop (type via)))', 0),
+            ('(attr (teardrop (type bogus)))', 1),
+            ('(attr (teardrop (type pth) (type via)))',
+             1),
+            ('(attr (teardrop (type pth)) '
+             '(teardrop (type via)))', 1),
+            ('(attr (teardrop))', 1)):
+        board = board_of(
+            f'(zone (net 1) (layer "F.Cu") {extra} '
+            f'{outline})')
+        assert kicad.summarize_board(board).get(
+            "zone_unknown_attr_count", 0) == count, extra
+    # filled_areas_thickness 组合畸形：重复+
+    # 畸形值+多余项逐项计数。
+    board = board_of(
+        f'(zone (net 1) (layer "F.Cu") '
+        f'(filled_areas_thickness yes) '
+        f'(filled_areas_thickness maybe extra) '
+        f'{outline})')
+    assert kicad.summarize_board(board).get(
+        "zone_unknown_attr_count") == 3
+    board = board_of(
+        f'(zone (net 1) (layer "F.Cu") '
+        f'(filled_areas_thickness maybe) '
+        f'(filled_areas_thickness) {outline})')
+    assert kicad.summarize_board(board).get(
+        "zone_unknown_attr_count") == 3
 
 
 if __name__ == "__main__":
