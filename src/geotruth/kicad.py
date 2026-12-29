@@ -2785,6 +2785,14 @@ def check_board(
             if finding.kind != "FOREIGN_NET_SHORT" \
                     or margin is None:
                 continue
+            # priority 裁决不被余量重判覆写（Round
+            # UN）：zone-zone priority WARN 的
+            # margin 即使可算，fill 按优先级切低
+            # 优先级者，connect 余量口径不得把裁
+            # 决项翻 HARD 或改 tag。
+            if detail.get("tag") == \
+                    "zone-priority-resolved":
+                continue
             connect_required = None
             if detail.get("foreign_kind") == "PAD" and \
                     zone.connect_pads_clearance_mm is not None:
@@ -2887,6 +2895,48 @@ def check_board(
                     f"与 {detail.get('foreign_kind')} "
                     f"接触/重叠，包络余量 {margin:.3f} mil "
                     f"小于 {required_label}")
+    # zone priority 降级与 connect/thermal 声明
+    # 组合仲裁（Round UN）：UM 的裁决文案与声明
+    # 披露只在 netclass/pad/diff 在场分支内——
+    # 只有 connect_pads/thermal 声明（或无声明）
+    # 时 priority SPACING message 无裁决文案、
+    # detail 无声明值，fill 裁决须维持的间隙无
+    # 从归因。现独立 pass：SPACING 裁决项补文
+    # 案后缀（已带不重复），两 zone 的 connect/
+    # thermal 声明逐侧披露；level/threshold 口
+    # 径不变（connect/thermal 不管 zone-zone 间
+    # 距，只披露不改判）。
+    zone_by_primitive = {
+        f"zone:{zone_index + 1}": zone
+        for zone_index, zone in enumerate(board.zones)}
+    for finding in findings:
+        detail = finding.detail or {}
+        if detail.get("tag") != "zone-priority-resolved":
+            continue
+        for side in ("a", "b"):
+            zone = zone_by_primitive.get(
+                detail.get(f"primitive_id_{side}") or "")
+            if zone is None:
+                continue
+            if zone.connect_pads_clearance_mm is not None:
+                detail[f"connect_pads_clearance_{side}"] = (
+                    zone.connect_pads_clearance_mm
+                    * MIL_PER_MM)
+            if zone.thermal_gap_mm is not None:
+                detail[f"thermal_gap_{side}"] = (
+                    zone.thermal_gap_mm * MIL_PER_MM)
+            if zone.thermal_bridge_width_mm is not None:
+                detail[
+                    f"thermal_bridge_width_mm_{side}"] = (
+                    zone.thermal_bridge_width_mm)
+        if finding.kind == "SPACING_VIOLATION" and \
+                "fill 按优先级裁决" not in finding.message:
+            finding.message += (
+                f"；zone priority "
+                f"{detail.get('zone_priority_a')} 与 "
+                f"{detail.get('zone_priority_b')} "
+                f"不同，fill 按优先级裁决、"
+                f"低优先级被切，待人工复核")
     # netclass 线宽（Round TS）：走线（含 arc 采样段，
     # 同 identifier 前缀只报一条）窄于声明
     # track_width（差分对网另比 diff_pair_width 取
