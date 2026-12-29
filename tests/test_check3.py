@@ -7381,6 +7381,56 @@ def test_uc_annulus_pour_tongue_hole_margin():
         far, pour) is None
 
 
+def test_ud_annulus_line_tongue_envelope_margin():
+    # Round UD：环形圆与 LINE 舌形铜包络 margin
+    # 归因复核。合成探针全口径正确，pin 锁定：
+    # 线段舌形伸入钻孔按包络端帽距内边计间隙
+    # （宽包络压内边为负）、弦穿孔必穿铜环判
+    # 0、径向穿环判 0；POUR 内线段 margin 按
+    # 中心线到铜边（含洞环）距减半宽，包络跨
+    # 洞边负 margin、端点落洞内/穿洞 margin
+    # None 维持 HARD。
+    annulus = Circle("GND", (0.0, 0.0), 30.0, 1,
+                     "pad1", "PAD", (1,), hole_radius=20.0)
+    tongue = Segment("VCC", (10.0, 0.0), (0.0, 0.0), 1,
+                     "line1", "LINE", (1,), width=10.0)
+    assert check3_mod._distance(tongue, annulus) == 5.0
+    wide = Segment("VCC", (10.0, 0.0), (0.0, 0.0), 1,
+                   "line2", "LINE", (1,), width=24.0)
+    assert check3_mod._distance(wide, annulus) == -2.0
+    chord = Segment("VCC", (-40.0, 15.0), (40.0, 15.0),
+                    1, "line3", "LINE", (1,), width=0.0)
+    assert check3_mod._distance(chord, annulus) == 0.0
+    radial = Segment("VCC", (0.0, 0.0), (40.0, 0.0), 1,
+                     "line4", "LINE", (1,), width=0.0)
+    assert check3_mod._distance(radial, annulus) == 0.0
+    pour = Polygon(
+        "GND", ((-100., -100.), (100., -100.),
+                (100., 100.), (-100., 100.)), 1,
+        "pour1", "POUR", (1,),
+        holes=(((-10., -10.), (10., -10.),
+                (10., 10.), (-10., 10.)),))
+    inside = Segment("VCC", (20.0, 0.0), (60.0, 0.0), 1,
+                     "line5", "LINE", (1,), width=10.0)
+    assert check3_mod._pour_containment_margin(
+        inside, pour) == 5.0
+    crossing = Segment("VCC", (12.0, 0.0), (60.0, 0.0),
+                       1, "line6", "LINE", (1,),
+                       width=10.0)
+    assert check3_mod._pour_containment_margin(
+        crossing, pour) == -3.0
+    endpoint_hole = Segment(
+        "VCC", (0.0, 0.0), (60.0, 0.0), 1, "line7",
+        "LINE", (1,), width=0.0)
+    assert check3_mod._pour_containment_margin(
+        endpoint_hole, pour) is None
+    through_hole = Segment(
+        "VCC", (-60.0, 0.0), (60.0, 0.0), 1, "line8",
+        "LINE", (1,), width=0.0)
+    assert check3_mod._pour_containment_margin(
+        through_hole, pour) is None
+
+
 if __name__ == "__main__":
     test_clean_fixture_has_no_foreign_net_short()
     test_clean_fixture_models_expected_elements()
@@ -7457,4 +7507,5 @@ if __name__ == "__main__":
     test_ua_annulus_circle_distance_and_margin()
     test_ub_annulus_arc_segment_polygon_hole_attribution()
     test_uc_annulus_pour_tongue_hole_margin()
-    print("75 check3 tests passed")
+    test_ud_annulus_line_tongue_envelope_margin()
+    print("76 check3 tests passed")
