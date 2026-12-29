@@ -10854,12 +10854,18 @@ def test_tn_macro_aperture_primitive_expansion():
                 "-1,-0.5,0*%\n%ADD10OUT*%\n") == ((2.0, 1.0), "")
     assert size("%AMRECT*\n21,1,2.0,1.0,0,0,0*%\n"
                 "%ADD10RECT*%\n") == ((2.0, 1.0), "")
+    # %ADD 前向引用宏、其后 %AM 定义：Round UA
+    # 起 flash 回退宏表展开，Round UL 起尺寸判
+    # 定同回退宏终表，不再降级（旧降级期望同
+    # 步更新，见 test_ul_* pin）。
+    assert size("%ADD10RECT*%\n"
+                "%AMRECT*21,1,2.0,1.0,0,0,0*%\n") == (
+        (2.0, 1.0), "")
     for downgraded in (
             "%ADD10NOPE,2.0X1.0*%\n",
             "%AMRECT*21,1,2.0,1.0,0,0,45*%\n%ADD10RECT*%\n",
             "%AMRECT*21,1,2.0,1.0,0,0,0*1,0,0.5,0,0,0*%\n"
             "%ADD10RECT*%\n",
-            "%ADD10RECT*%\n%AMRECT*21,1,2.0,1.0,0,0,0*%\n",
             "%AMRECT*21,1,$9,1.0,0,0,0*%\n%ADD10RECT,2.0*%\n"):
         # 图元 5 正多边形 Round TP 起展开，不再降级
         # （旧降级期望同步更新，见 test_tp_* pin）。
@@ -12602,6 +12608,100 @@ def test_uk_sr_abd_definition_scope_ab_bounds():
         assert layer.unreconciled_counts.get(
             "malformed_format_commands", 0) == count, tail
         assert layer.decimal_places == dec, tail
+
+def test_ul_ab_template_sr_definition_scope_bounds_cache():
+    # Round UL：%AB 模板内 %SR 定义作用域与
+    # bounds 缓存失效组合复核。真洞一：模板体
+    # 子解析操作只记编号、展开按终表解析——
+    # 模板内（含 %SR 内）同号缩小重定义后先行
+    # flash 按新尺寸判，bounds 宽 21 对真 25.5
+    # 偏小假绿；引用父层光圈后模板内同号定义
+    # 遮蔽、先行引用后定义同理。现时序歧义整
+    # 块降级 unknown 不猜几何。真洞二：模板内
+    # %ADD 前向引用宏、其后 %AM 定义（含 %SR
+    # 内）此前回退只认父层快照整块降级，与主
+    # 层 UA 回退宏表分裂；现回退子解析宏终表。
+    # %SR 内顶层重定义缓存失效、模板内单次定
+    # 义后引用、宏快照不回溯口径不变 pin。
+    from geotruth.check4 import _top_layer_summary
+    base = "%FSLAX46Y46*%\n%MOMM*%\nG04 Pad Start*\n"
+    sr = "%SRX2Y1I20000000J0*%\n"
+    unknown = (None, "unknown_aperture_shape")
+    # 缩小重定义：%SR 内/模板内平直/draw 三形态
+    # 此前判宽 21，现整块降级。
+    for body in (
+            "%ADD11C,10*%\nD11*\nX0Y0D03*\n" + sr
+            + "%ADD11C,1*%\nD11*\nX0Y0D03*\n%SR*%\n",
+            "%ADD11C,10*%\nD11*\nX0Y0D03*\n"
+            "%ADD11C,1*%\nD11*\nX20000000Y0D03*\n",
+            "%ADD11C,10*%\nD11*\nX0Y0D02*\n"
+            "X10000000Y0D01*\n" + sr
+            + "%ADD11C,1*%\nD11*\nX0Y0D03*\n%SR*%\n"):
+        layer = parse_gerber(
+            base + "%ABD10*%\n" + body
+            + "%AB*%\nD10*\nX0Y0D03*\n", "top.gtl")
+        assert _aperture_size_mm(layer, 10) == unknown, body
+    # 父层 D11=9 先引用、%SR 内同号定义遮蔽：
+    # 先行 flash 时序不可判，整块降级；外层
+    # D11 本身不受影响。
+    layer = parse_gerber(
+        base + "%ADD11C,9*%\n%ABD10*%\nD11*\nX0Y0D03*\n"
+        + sr + "%ADD11C,1*%\nD11*\nX0Y0D03*\n%SR*%\n"
+        "%AB*%\nD10*\nX0Y0D03*\n", "top.gtl")
+    assert _aperture_size_mm(layer, 10) == unknown
+    assert _aperture_size_mm(layer, 11) == ((9.0, 9.0), "")
+    # 无父层先引用后定义同降级，不按后定义猜。
+    layer = parse_gerber(
+        base + "%ABD10*%\nD11*\nX0Y0D03*\n%ADD11C,1*%\n"
+        "%AB*%\nD10*\nX0Y0D03*\n", "top.gtl")
+    assert _aperture_size_mm(layer, 10) == unknown
+    # 宏前向定义：%SR 内/平直两形态现展开判
+    # 宽 22/2，与主层 UA 口径一致。
+    for body, want in (
+            ("%ADD11M1*%\n" + sr
+             + "%AMM1*1,1,2,0,0,0*%\nD11*\nX0Y0D03*\n"
+             "%SR*%\n", (22.0, 2.0)),
+            ("%ADD11M1*%\n%AMM1*1,1,2,0,0,0*%\n"
+             "D11*\nX0Y0D03*\n", (2.0, 2.0))):
+        layer = parse_gerber(
+            base + "%ABD10*%\n" + body
+            + "%AB*%\nD10*\nX0Y0D03*\n", "top.gtl")
+        assert _aperture_size_mm(layer, 10) == (
+            want, ""), body
+    # 主层宏前向无 flash 先行：尺寸判定同回退
+    # 宏终表，不依赖 bounds 缓存填充先后。
+    layer = parse_gerber(
+        base + "%ADD11M1*%\n%AMM1*1,1,2,0,0,0*%\n",
+        "top.gtl")
+    assert _aperture_size_mm(layer, 11) == ((2.0, 2.0), "")
+    # %SR 内顶层重定义被引用光圈/模板本身：
+    # bounds 缓存失效、其后 flash 按新几何判
+    # bbox，口径不变 pin。
+    layer = parse_gerber(
+        base + "%ADD11C,1*%\n%ABD10*%\nD11*\nX0Y0D03*\n"
+        "%AB*%\nD10*\nX0Y0D03*\n" + sr
+        + "%ADD11C,9*%\nD11*\nX100000000Y0D03*\n%SR*%\n"
+        "D10*\nX50000000Y0D03*\n", "top.gtl")
+    assert _aperture_size_mm(layer, 10) == ((9.0, 9.0), "")
+    assert _top_layer_summary(layer)["bbox_mm"] == [
+        -0.5, -4.5, 120.0, 4.5]
+    # 模板内单次定义后引用、宏重定义快照不回
+    # 溯、%SR 内定义后块外模板内引用：口径不
+    # 变 pin。
+    layer = parse_gerber(
+        base + "%ABD10*%\n%AMM1*1,1,2,0,0,0*%\n"
+        "%ADD11M1*%\nD11*\nX0Y0D03*\n"
+        "%AMM1*1,1,8,0,0,0*%\n%ADD12M1*%\n"
+        "D12*\nX20000000Y0D03*\n%AB*%\n"
+        "D10*\nX0Y0D03*\n", "top.gtl")
+    assert _aperture_size_mm(layer, 10) == ((25.0, 8.0), "")
+    layer = parse_gerber(
+        base + "%ABD10*%\n" + sr
+        + "%ADD11C,2*%\nD11*\nX0Y0D03*\n%SR*%\n"
+        "D11*\nX40000000Y0D03*\n%AB*%\n"
+        "D10*\nX0Y0D03*\n", "top.gtl")
+    assert _aperture_size_mm(layer, 10) == ((42.0, 2.0), "")
+
 
 if __name__ == "__main__":
     _tests = [
