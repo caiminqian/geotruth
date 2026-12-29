@@ -1955,12 +1955,24 @@ def _load_schematic(path: str | Path,
     # 归一）才赋网；异名冲突不猜（check1 异名同岛另报），
     # $ 自动网名不参与冲突、具名优先。
     def label_points(component: _SchematicComponent):
-        if not component.designator and component.pins:
-            return [_transform(
-                pin.x, pin.y, component.rotation,
-                component.mirror, component.x, component.y)
-                for pin in component.pins]
-        return [(component.x, component.y)]
+        # 层次页端口（Round TR，与 check1 同口径）：
+        # 纯标号取引脚模板点；带位号实例原点在导线上
+        # 只取原点（器件引脚异网不被标号命名），原点
+        # 未附着才取引脚模板点（层次符号引脚附着后备，
+        # 此前 pin.net 静默 None、错配漏检）。
+        pin_points = [_transform(
+            pin.x, pin.y, component.rotation,
+            component.mirror, component.x, component.y)
+            for pin in component.pins]
+        if not component.designator and pin_points:
+            return pin_points
+        origin = (component.x, component.y)
+        if pin_points and not any(
+                scope == component.doc_scope
+                and point_on_segment(origin, start, end)
+                for scope, start, end in segments):
+            return pin_points
+        return [origin]
 
     parent = list(range(len(segments)))
 
