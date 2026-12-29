@@ -73,6 +73,18 @@ def _size_mm(value: object) -> float | None:
     return number
 
 
+def _signed_mm(value: object) -> float | None:
+    if isinstance(value, bool):
+        return None
+    try:
+        number = float(value)  # type: ignore[arg-type]
+    except (TypeError, ValueError, OverflowError):
+        return None
+    if not math.isfinite(number) or abs(number) > _VALUE_BOUND:
+        return None
+    return number
+
+
 def _angle_deg(value: object) -> float:
     """角度只认有限界内数；畸形回退 0（双角相加防 inf）。
 
@@ -118,6 +130,17 @@ class KiCadLayer:
 
 
 @dataclass(frozen=True)
+class CustomPrimitive:
+    """custom 焊盘图元（坐标 mm，相对焊盘中心）。"""
+
+    kind: str
+    points: tuple[Point, ...] = ()
+    width_mm: float = 0.0
+    center: Point | None = None
+    radius_mm: float = 0.0
+
+
+@dataclass(frozen=True)
 class Pad:
     """``(pad ...)`` 记录。
 
@@ -140,6 +163,13 @@ class Pad:
     footprint_at: Point | None = None
     footprint_angle: float = 0.0
     pad_angle: float = 0.0
+    # 封装变体（Round TO）：B.Cu 镜像、roundrect 圆角
+    # 比、trapezoid rect_delta、custom 锚点与图元。
+    footprint_mirrored: bool = False
+    roundrect_ratio: float | None = None
+    rect_delta: tuple[float, float] | None = None
+    custom_anchor: str = "rect"
+    custom_primitives: tuple[CustomPrimitive, ...] = ()
 
     @property
     def number(self) -> str:
@@ -230,46 +260,224 @@ class KicadBoard:
         from .check3 import Segment as Check3Segment
 
         elements = []
+
+        def transform(pad, point):
+            x, y = point
+            if pad.footprint_mirrored:
+                y = -y
+            angle = pad.pad_angle + pad.footprint_angle
+            if abs(angle) > 1e-12:
+                rad = math.radians(angle)
+                cos_r, sin_r = math.cos(rad), math.sin(rad)
+                x, y = (x * cos_r - y * sin_r,
+                        x * sin_r + y * cos_r)
+            return (pad.at.x * MIL_PER_MM + x * MIL_PER_MM,
+                    pad.at.y * MIL_PER_MM + y * MIL_PER_MM)
+
+        def add_polygon(pad, points, primitive):
+            if len(points) < 3 or not all(
+                    math.isfinite(axis)
+                    for point in points for axis in point):
+                return
+            elements.append(Check3Polygon(
+                pad.net,
+                tuple(transform(pad, point) for point in points),
+                pad.copper_layer_ids[0], primitive, "PAD",
+                tuple(pad.copper_layer_ids)))
+
+        def add_circle(pad, center, radius, primitive):
+            if radius > 0 and math.isfinite(radius):
+                elements.append(Check3Circle(
+                    pad.net, transform(pad, center),
+                    radius * MIL_PER_MM,
+                    pad.copper_layer_ids[0], primitive, "PAD",
+                    tuple(pad.copper_layer_ids)))
+
+        def line_rectangle(start, end, width):
+            half = width / 2.0
+            dx, dy = end[0] - start[0], end[1] - start[1]
+            length = math.hypot(dx, dy)
+            if length == 0:
+                return [(start[0] - half, start[1] - half),
+                        (start[0] + half, start[1] - half),
+                        (start[0] + half, start[1] + half),
+                        (start[0] - half, start[1] + half)]
+            nx, ny = -dy / length * half, dx / length * half
+            return [(start[0] + nx, start[1] + ny),
+                    (end[0] + nx, end[1] + ny),
+                    (end[0] - nx, end[1] - ny),
+                    (start[0] - nx, start[1] - ny)]
+
         for pad in self.pads:
             if not pad.connected or not pad.copper_layer_ids:
                 continue
             shape = pad.shape.lower()
-            half_w = pad.size[0] / 2.0 * MIL_PER_MM
-            half_h = pad.size[1] / 2.0 * MIL_PER_MM
-            center = (pad.at.x * MIL_PER_MM, pad.at.y * MIL_PER_MM)
+            width_mm, height_mm = pad.size
+            if not all(math.isfinite(value) and value > 0
+                       for value in pad.size):
+                continue
+            half_w, half_h = width_mm / 2.0, height_mm / 2.0
             primitive = f"pad:{pad.footprint or ''}:{pad.id}"
-            layer_ids = tuple(pad.copper_layer_ids)
-            if shape == "rect" and half_w > 0.0 and half_h > 0.0:
-                corners = [
-                    (center[0] - half_w, center[1] - half_h),
-                    (center[0] + half_w, center[1] - half_h),
-                    (center[0] + half_w, center[1] + half_h),
-                    (center[0] - half_w, center[1] + half_h),
-                ]
-                if abs(pad.pad_angle) > 1e-12:
-                    rad = math.radians(pad.pad_angle)
-                    cos_r, sin_r = math.cos(rad), math.sin(rad)
-                    corners = tuple(
-                        (center[0] + x * cos_r - y * sin_r,
-                         center[1] + x * sin_r + y * cos_r)
-                        for x, y in ((cx - center[0], cy - center[1])
-                                     for cx, cy in corners)
-                    )
+            rect = [(-half_w, -half_h), (half_w, -half_h),
+                    (half_w, half_h), (-half_w, half_h)]
+            if shape == "rect":
+                add_polygon(pad, rect, primitive)
+            elif shape == "circle":
+                add_circle(pad, (0.0, 0.0),
+                           min(half_w, half_h), primitive)
+            elif shape == "oval":
+                if abs(width_mm - height_mm) <= 1e-9:
+                    add_circle(pad, (0.0, 0.0), half_w, primitive)
                 else:
-                    corners = tuple(corners)
-                elements.append(Check3Polygon(
-                    pad.net, corners, layer_ids[0], primitive, "PAD",
-                    layer_ids))
-            elif shape in ("circle", "oval") and abs(
-                    pad.size[0] - pad.size[1]) <= 1e-9:
-                radius = pad.size[0] / 2.0 * MIL_PER_MM
-                if radius > 0.0:
-                    elements.append(Check3Circle(
-                        pad.net, center, radius, layer_ids[0], primitive,
-                        "PAD", layer_ids))
-            # roundrect / trapezoid / custom 等未建模外形：不猜、不保留，
-            # 与 check3 对 NGON/POLY 的保守边界保持一致。
-
+                    points = []
+                    if width_mm > height_mm:
+                        radius = half_h
+                        offset = half_w - radius
+                        for i in range(9):
+                            angle = -math.pi / 2 + i * math.pi / 8
+                            points.append((
+                                offset + radius * math.cos(angle),
+                                radius * math.sin(angle)))
+                        for i in range(9):
+                            angle = math.pi / 2 + i * math.pi / 8
+                            points.append((
+                                -offset + radius * math.cos(angle),
+                                radius * math.sin(angle)))
+                    else:
+                        radius = half_w
+                        offset = half_h - radius
+                        for i in range(9):
+                            angle = i * math.pi / 8
+                            points.append((
+                                radius * math.cos(angle),
+                                offset + radius * math.sin(angle)))
+                        for i in range(9):
+                            angle = math.pi + i * math.pi / 8
+                            points.append((
+                                radius * math.cos(angle),
+                                -offset + radius * math.sin(angle)))
+                    add_polygon(pad, points, primitive)
+            elif shape == "roundrect":
+                ratio = 0.25 if pad.roundrect_ratio is None \
+                    else pad.roundrect_ratio
+                if math.isfinite(ratio) and 0 <= ratio <= 0.5:
+                    radius = min(width_mm, height_mm) * ratio
+                    if radius == 0:
+                        add_polygon(pad, rect, primitive)
+                    else:
+                        points = []
+                        for cx, cy, start in (
+                                (half_w - radius, -half_h + radius,
+                                 -math.pi / 2),
+                                (half_w - radius, half_h - radius, 0),
+                                (-half_w + radius, half_h - radius,
+                                 math.pi / 2),
+                                (-half_w + radius, -half_h + radius,
+                                 math.pi)):
+                            for i in range(5):
+                                angle = start + i * math.pi / 8
+                                points.append((
+                                    cx + radius * math.cos(angle),
+                                    cy + radius * math.sin(angle)))
+                        add_polygon(pad, points, primitive)
+            elif shape == "trapezoid":
+                dx, dy = pad.rect_delta or (0.0, 0.0)
+                if all(math.isfinite(value) for value in (dx, dy)):
+                    # rect_delta 口径（Round TO）：dx 使
+                    # 上边内收/下边外扩各 dx/2，dy 使
+                    # 右边内收/左边外扩各 dy/2；镜像与
+                    # 旋转在 transform 统一施加。
+                    add_polygon(pad, [
+                        (-half_w - dx / 2, -half_h - dy / 2),
+                        (half_w + dx / 2, -half_h + dy / 2),
+                        (half_w - dx / 2, half_h - dy / 2),
+                        (-half_w + dx / 2, half_h + dy / 2),
+                    ], primitive)
+            elif shape == "custom":
+                if pad.custom_anchor == "circle":
+                    add_circle(pad, (0.0, 0.0),
+                               min(half_w, half_h), primitive)
+                else:
+                    add_polygon(pad, rect, primitive)
+                for item in pad.custom_primitives:
+                    pts = [(point.x, point.y)
+                           for point in item.points]
+                    if item.kind == "gr_line" and len(pts) == 2 \
+                            and item.width_mm > 0:
+                        add_polygon(pad, line_rectangle(
+                            pts[0], pts[1], item.width_mm),
+                            primitive)
+                    elif item.kind == "gr_rect" and len(pts) == 2:
+                        grow = item.width_mm / 2.0
+                        x1, x2 = sorted((pts[0][0], pts[1][0]))
+                        y1, y2 = sorted((pts[0][1], pts[1][1]))
+                        add_polygon(pad, [
+                            (x1 - grow, y1 - grow),
+                            (x2 + grow, y1 - grow),
+                            (x2 + grow, y2 + grow),
+                            (x1 - grow, y2 + grow)], primitive)
+                    elif item.kind == "gr_circle" \
+                            and item.center is not None:
+                        add_circle(
+                            pad, (item.center.x, item.center.y),
+                            item.radius_mm + item.width_mm / 2.0,
+                            primitive)
+                    elif item.kind == "gr_poly" and len(pts) >= 3:
+                        add_polygon(pad, pts, primitive)
+                        if item.width_mm > 0:
+                            for i, start in enumerate(pts):
+                                add_polygon(pad, line_rectangle(
+                                    start, pts[(i + 1) % len(pts)],
+                                    item.width_mm), primitive)
+                    elif item.kind == "gr_arc" and len(pts) == 3 \
+                            and item.width_mm > 0:
+                        start, mid, end = pts
+                        d = 2 * (start[0] * (mid[1] - end[1])
+                                 + mid[0] * (end[1] - start[1])
+                                 + end[0] * (start[1] - mid[1]))
+                        if abs(d) > 1e-12:
+                            ux = ((start[0] ** 2 + start[1] ** 2)
+                                  * (mid[1] - end[1])
+                                  + (mid[0] ** 2 + mid[1] ** 2)
+                                  * (end[1] - start[1])
+                                  + (end[0] ** 2 + end[1] ** 2)
+                                  * (start[1] - mid[1])) / d
+                            uy = ((start[0] ** 2 + start[1] ** 2)
+                                  * (end[0] - mid[0])
+                                  + (mid[0] ** 2 + mid[1] ** 2)
+                                  * (start[0] - end[0])
+                                  + (end[0] ** 2 + end[1] ** 2)
+                                  * (mid[0] - start[0])) / d
+                            angles = [
+                                math.atan2(point[1] - uy,
+                                           point[0] - ux)
+                                for point in pts]
+                            sweep = angles[2] - angles[0]
+                            mid_sweep = angles[1] - angles[0]
+                            while sweep <= -math.pi:
+                                sweep += 2 * math.pi
+                            while sweep > math.pi:
+                                sweep -= 2 * math.pi
+                            while mid_sweep <= -math.pi:
+                                mid_sweep += 2 * math.pi
+                            while mid_sweep > math.pi:
+                                mid_sweep -= 2 * math.pi
+                            if (sweep > 0) != (mid_sweep > 0):
+                                sweep += 2 * math.pi \
+                                    if sweep < 0 else -2 * math.pi
+                            radius = math.hypot(
+                                start[0] - ux, start[1] - uy)
+                            samples = [(
+                                ux + radius * math.cos(
+                                    angles[0] + sweep * i / 16),
+                                uy + radius * math.sin(
+                                    angles[0] + sweep * i / 16))
+                                for i in range(17)]
+                            for first, second in zip(
+                                    samples, samples[1:]):
+                                add_polygon(pad, line_rectangle(
+                                    first, second, item.width_mm),
+                                    primitive)
         for via in self.vias:
             if (not via.net or via.diameter_mm <= 0.0
                     or not via.copper_layer_ids):
@@ -604,6 +812,10 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
             if origin is None:
                 origin = Point(0.0, 0.0)
             angle = _angle_deg(at[3]) if at is not None and len(at) > 3 else 0.0
+            layer_child = _first_child(child, "layer")
+            footprint_mirrored = bool(
+                layer_child and len(layer_child) > 1
+                and str(layer_child[1]) == "B.Cu")
             for pad_child in _children(child, "pad"):
                 if len(pad_child) < 4:
                     continue
@@ -642,6 +854,94 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
                     continue
                 pad_angle = _angle_deg(at_child[3]) \
                     if at_child is not None and len(at_child) > 3 else 0.0
+                ratio_child = _first_child(
+                    pad_child, "roundrect_rratio")
+                roundrect_ratio = _signed_mm(ratio_child[1]) \
+                    if ratio_child is not None \
+                    and len(ratio_child) > 1 else None
+                delta_child = _first_child(pad_child, "rect_delta")
+                rect_delta = None
+                if delta_child is not None \
+                        and len(delta_child) > 2:
+                    dx = _signed_mm(delta_child[1])
+                    dy = _signed_mm(delta_child[2])
+                    if dx is not None and dy is not None:
+                        rect_delta = (dx, dy)
+                custom_anchor = "rect"
+                options_child = _first_child(pad_child, "options")
+                if options_child is not None:
+                    anchor_child = _first_child(
+                        options_child, "anchor")
+                    if anchor_child is not None \
+                            and len(anchor_child) > 1 \
+                            and str(anchor_child[1]) in (
+                                "rect", "circle"):
+                        custom_anchor = str(anchor_child[1])
+                custom_primitives = []
+                primitives_child = _first_child(
+                    pad_child, "primitives")
+                if primitives_child is not None:
+                    for item in primitives_child[1:]:
+                        if not isinstance(item, list) or not item:
+                            continue
+                        kind = str(item[0])
+                        if kind not in (
+                                "gr_line", "gr_arc", "gr_circle",
+                                "gr_rect", "gr_poly"):
+                            continue
+                        width_child = _first_child(item, "width")
+                        if width_child is None:
+                            stroke_child = _first_child(
+                                item, "stroke")
+                            if stroke_child is not None:
+                                width_child = _first_child(
+                                    stroke_child, "width")
+                        prim_width = _size_mm(width_child[1]) \
+                            if width_child is not None \
+                            and len(width_child) > 1 else 0.0
+                        if prim_width is None:
+                            continue
+                        if kind == "gr_poly":
+                            pts_child = _first_child(item, "pts")
+                            points = []
+                            if pts_child is not None:
+                                for xy in _children(pts_child, "xy"):
+                                    point = _coord(
+                                        ["xy", xy[1], xy[2]]) \
+                                        if len(xy) > 2 else None
+                                    if point is not None:
+                                        points.append(point)
+                            if len(points) >= 3:
+                                custom_primitives.append(
+                                    CustomPrimitive(
+                                        kind, tuple(points),
+                                        prim_width))
+                            continue
+                        names = {
+                            "gr_line": ("start", "end"),
+                            "gr_rect": ("start", "end"),
+                            "gr_arc": ("start", "mid", "end"),
+                            "gr_circle": ("center", "end"),
+                        }[kind]
+                        points = []
+                        for name in names:
+                            point = _coord(_first_child(item, name))
+                            if point is None:
+                                break
+                            points.append(point)
+                        if len(points) != len(names):
+                            continue
+                        if kind == "gr_circle":
+                            custom_primitives.append(
+                                CustomPrimitive(
+                                    kind, (), prim_width, points[0],
+                                    math.hypot(
+                                        points[1].x - points[0].x,
+                                        points[1].y - points[0].y)))
+                        else:
+                            custom_primitives.append(
+                                CustomPrimitive(
+                                    kind, tuple(points), prim_width))
                 pads.append(Pad(
                     id=pad_id,
                     shape=shape,
@@ -657,6 +957,11 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
                     footprint_at=origin,
                     footprint_angle=angle,
                     pad_angle=pad_angle,
+                    footprint_mirrored=footprint_mirrored,
+                    roundrect_ratio=roundrect_ratio,
+                    rect_delta=rect_delta,
+                    custom_anchor=custom_anchor,
+                    custom_primitives=tuple(custom_primitives),
                 ))
 
     return KicadBoard(
