@@ -9911,6 +9911,149 @@ def test_ta_drill_third_slot_axis_and_pure_chain():
         assert layer.unreconciled_counts == counts, body
 
 
+def test_tb_drill_fourth_slot_axis_and_pure_chain():
+    # Round TB（step 125）之一：第三槽端点轴间段
+    # 与第四槽/尾段工具序组合此前已正确（TA 受保
+    # 护码口径泛化：第三槽轴间 G91/G93 不被第四
+    # 槽清掉，序末个为准，畸形段仍降级，尾段工
+    # 具序照常），pin 住。之二 G085 第三槽定义段
+    # E 链 R 槽同族与之三 E 参数空格指数链第三槽
+    # 端点同族复核此前已正确（合法链入表不切换、
+    # 链中畸形降级，裸槽/R 槽/Y 首同口径）。
+    base = "METRIC\nT1C0.5\nT2C0.9\nT3C1.3\nT1\n"
+    slot_r = [(10.0, 10.0, 0.5), (3.0, 3.0, 0.5),
+              (15.0, 10.0, 0.5), (8.0, 3.0, 0.5),
+              (20.0, 10.0, 0.5), (13.0, 3.0, 0.5)]
+    slot_1 = [(10.0, 10.0, 0.5), (3.0, 3.0, 0.5)]
+    for text, points in (
+        (base + "X10Y10G85X3Y3G85X4Y4"
+         "G85X5G91Y5G85X6T3Y6\nX1Y1\n",
+         slot_1 + [(4.0, 4.0, 1.3)]),
+        (base + "X10Y10G85X3Y3G85X4Y4"
+         "G85X5T2G91Y5G85X6T3Y6\nX1Y1\n",
+         slot_1 + [(4.0, 4.0, 1.3)]),
+        (base + "X10Y10G85X3Y3G85X4Y4"
+         "G85X5G93Y5T2G85X6T3Y6\nX20Y20\n",
+         slot_1 + [(17.0, 17.0, 1.3)]),
+        (base + "X10Y10R2X5Y0G85X3Y3G85X4Y4"
+         "G85X5G91Y5T2G85X6T3Y6\nX1Y1\n",
+         slot_r + [(14.0, 4.0, 1.3)]),
+        (base + "X10Y10G85X3Y3G85X4Y4"
+         "G85X5G91Y5G85X6G90Y6\nX1Y1\n",
+         slot_1 + [(1.0, 1.0, 0.5)]),
+        (base + "X10Y10G85X3Y3G85X4Y4"
+         "G85X5G90Y5G85X6G91Y6\nX1Y1\n",
+         slot_1 + [(4.0, 4.0, 0.5)]),
+        (base + "X10Y10G85X3Y3G85X4Y4"
+         "G85X5T2Y5G85X6T3Y6\nX20Y20\n",
+         slot_1 + [(20.0, 20.0, 1.3)]),
+        (base + "X10Y10G85X3Y3G85X4Y4"
+         "G85X5T3Y5G85X6T2Y6\nX20Y20\n",
+         slot_1 + [(20.0, 20.0, 0.9)]),
+        (base + "X10Y10G85X3Y3G85X4Y4"
+         "G85X5T2XYZY5G85X6T3Y6\nX20Y20\n",
+         slot_1 + [(20.0, 20.0, None)]),
+        (base + "X10Y10G85X3Y3G85X4Y4"
+         "G85X5Y5G85X6T2XYZY6\nX20Y20\n",
+         slot_1 + [(20.0, 20.0, None)]),
+        (base + "X10Y10G85X3Y3G85X4Y4"
+         "G85X5G91Y5T2\nX1Y1\n",
+         slot_1 + [(4.0, 4.0, 0.9)]),
+        (base + "X10Y10G85X3Y3G85X4Y4"
+         "G85X5T2Y5T3\nX20Y20\n",
+         slot_1 + [(20.0, 20.0, 1.3)]),
+        (base + "X10Y10R2X5Y0G085X3Y3G085X4Y4"
+         "G085X5T2C1.1E 2Y5\nX20Y20\nT2\nX21Y21\n",
+         slot_r + [(20.0, 20.0, 0.5),
+                   (21.0, 21.0, 1.1)]),
+        (base + "X10Y10G085X3Y3G085X4Y4"
+         "G085X5T2C1.1E 1e2E 3e -2Y5\nX20Y20\n",
+         slot_1 + [(20.0, 20.0, None)]),
+        (base + "X10Y10R2X5Y0G85X3Y3G85X4Y4"
+         "G85X5T2C1.1E 1e2E 3e -2Y5\nX20Y20\n",
+         slot_r + [(20.0, 20.0, None)]),
+        (base + "X10Y10G85X3Y3G85X4Y4"
+         "G85Y5T2C1.1E 2X5\nX20Y20\nT2\nX21Y21\n",
+         slot_1 + [(20.0, 20.0, 0.5),
+                   (21.0, 21.0, 1.1)]),
+    ):
+        parsed = _parse_drill_text(text, "tb.drl")
+        assert [(p.x, p.y, p.diameter) for p in parsed] \
+            == points, text
+
+    # 之四：%AM 纯 "0" 链后 %SR/%FS 嵌套救援计
+    # 数复核一洞——纯链未闭合同行 %SR/%FS 无
+    # "*%" 分隔（..*0*0%SR..*%）此前 % 命令自身
+    # "*%" 被当宏终结整吞，SR 不展开计 malformed、
+    # FS 不生效、未闭合零计数，与纯链后分行救援
+    # +计数、注释链同行救援（SL）均不一致。现纯
+    # "0" 段后 % 扩展命令作救援点计未闭合一并插
+    # 回（开行同行/体行/空格变体同，ADD/AB 同
+    # 族）；纯链真终结 *%SR 零计数不变。之五：%AB
+    # 余段纯链后 %ADD/%AB 嵌套与嵌套块纯链 SR
+    # 深度此前已正确 pin 住。
+    def via(body):
+        return parse_gerber(
+            "%FSLAX25Y25*%\nG04 Via Start*\n" + body
+            + "G04 Via End*\nM02*\n", "tb.gtl")
+
+    sr_counts = {"step_repeat_blocks": 1,
+                 "step_repeat_instances": 4,
+                 "step_repeat_expanded_via_points": 3}
+    sr_vias = ((1.0, 2.0), (1.0, 2.00001),
+               (1.00001, 2.0), (1.00001, 2.00001))
+    unclosed_sr = dict(sr_counts, unclosed_macro_blocks=1)
+    for body, vias, counts in (
+        ("%AMFOO*1,1,1,0,0,0*0*0*%SRX2Y2I1J1*%\n"
+         "X100000Y200000D03*\n%SR*%\n",
+         sr_vias, sr_counts),
+        ("%AMFOO*1,1,1,0,0,0*0*0%SRX2Y2I1J1*%\n"
+         "X100000Y200000D03*\n%SR*%\n",
+         sr_vias, unclosed_sr),
+        ("%AMFOO*1,1,1,0,0,0*\n0*0%SRX2Y2I1J1*%\n"
+         "X100000Y200000D03*\n%SR*%\n",
+         sr_vias, unclosed_sr),
+        ("%AMFOO*1,1,1,0,0,0*0 %SRX2Y2I1J1*%\n"
+         "X100000Y200000D03*\n%SR*%\n",
+         sr_vias, unclosed_sr),
+        ("%AMFOO*1,1,1,0,0,0*0*0%FSLAX24Y24*%\n"
+         "X10002Y20004D03*\n",
+         ((1.0002, 2.0004),),
+         {"unclosed_macro_blocks": 1}),
+        ("%AMFOO*1,1,1,0,0,0*\n0%FSLAX24Y24*%\n"
+         "X10002Y20004D03*\n",
+         ((1.0002, 2.0004),),
+         {"unclosed_macro_blocks": 1}),
+        ("%AMFOO*1,1,1,0,0,0*0*0\n%SRX2Y2I1J1*%\n"
+         "%ABD10*%\n%ADD12C,1.0*%\n"
+         "X300000Y400000D03*\n%AB*%\n"
+         "X100000Y200000D03*\n%SR*%\n",
+         sr_vias, unclosed_sr),
+        ("%AMFOO*1,1,1,0,0,0*0*0%ABD10*%\n"
+         "%ADD12C,1.0*%\nX300000Y400000D03*\n%AB*%\n"
+         "D12*\nX100000Y200000D03*\n",
+         ((1.0, 2.0),), {"unclosed_macro_blocks": 1}),
+        ("%ABD10*%\nX300000Y400000D03*\n"
+         "%AB*%0*0*%ADD12C,1.0*%\n"
+         "D12*\nX100000Y200000D03*\n",
+         ((1.0, 2.0),), {}),
+        ("%ABD10*%\nX300000Y400000D03*\n"
+         "%AB*%0*0*%ABD11*%\n0*0*%SRX2Y2I1J1*%\n"
+         "X500000Y600000D03*\n%SR*%\n%AB*%\n"
+         "X100000Y200000D03*\n",
+         ((1.0, 2.0),), {}),
+        ("%ABD10*%\n%ABD11*%\n"
+         "0*0*%SRX2Y2I1J1*%\nX300000Y400000D03*\n"
+         "%SR*%\n%AB*%\n0*0*%ADD12C,1.0*%\n"
+         "X100000Y200000D03*\n%AB*%\n"
+         "X100000Y200000D03*\n",
+         ((1.0, 2.0),), {}),
+    ):
+        layer = via(body)
+        assert layer.via_points == vias, body
+        assert layer.unreconciled_counts == counts, body
+
+
 if __name__ == "__main__":
     _tests = [
         fn for name, fn in sorted(globals().items())
