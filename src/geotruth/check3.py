@@ -1360,12 +1360,48 @@ def _polygon_circle_annulus_gap(
 
     完全落在钻孔内的多边形不接触铜；其余情况沿用原来的多边形—圆盘判定，
     避免在没有孔几何信息时把孔洞外推成更大的假铜。
+
+    凹多边形元素舌形归因（Round UH）：此前只有
+    整块落钻孔内按内边计间隙，其余退回圆盘判定
+    ——圆心落凹元素铜内恒返 -radius，舌形自外
+    伸入钻孔/凹口包环的负量级与真实穿环深度
+    无关，clearance 归因误导（等级不变）。现逐
+    铜边段（外环+洞环）按段到圆心距离区间计
+    净距，同 UC POUR margin 公式：段全在孔内
+    取内边距、全在外取外边距、穿铜环取负穿深
+    （量级同 UB 口径只判符号）；铜环取样点落
+    元素铜区而边净距为正（整环被包住）返负
+    半环宽。实心圆退回圆盘口径不变。
     """
-    if hole_radius > 0:
-        distances = [_dist(point, center) for point in poly]
-        if distances and max(distances) <= hole_radius + _TOUCH_EPS:
-            return max(0.0, hole_radius - max(distances))
-    return _polygon_circle_distance(poly, center, radius, holes)
+    if hole_radius <= 0:
+        return _polygon_circle_distance(
+            poly, center, radius, holes)
+    if not poly:
+        return float("inf")
+    mid = (hole_radius + radius) / 2.0
+    clearance = None
+    for a, b in _ring_edges(poly, holes):
+        dmin = _point_segment_closest(center, a, b)[1]
+        dmax = max(_dist(a, center), _dist(b, center))
+        if dmax < hole_radius:
+            value = hole_radius - dmax
+        elif dmin > radius:
+            value = dmin - radius
+        else:
+            lo = max(dmin, hole_radius)
+            hi = min(dmax, radius)
+            nearest_mid = min(max(mid, lo), hi)
+            value = -min(
+                nearest_mid - hole_radius,
+                radius - nearest_mid)
+        clearance = value if clearance is None \
+            else min(clearance, value)
+    if clearance is not None and clearance > 0 and \
+            _point_in_polygon_region(
+                (center[0] + mid, center[1]), poly, holes):
+        return -min(mid - hole_radius, radius - mid)
+    return clearance if clearance is not None \
+        else float("inf")
 
 
 # --------------------------------------------------------------------------
