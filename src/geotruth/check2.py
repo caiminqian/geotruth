@@ -2209,6 +2209,60 @@ def _detect_errors(sym: _SchematicComponent, pcb: _PcbComponent,
     pads = _pads_by_number(pcb.pads)
     label = sym.designator or pcb.designator or sym.component_id
 
+    # 同号引脚/焊盘此前在 _pin_by_number/_pads_by_number 里
+    # 静默后写覆盖：两支同号引脚（异名/异网）对一支焊盘时
+    # 编号集合仍相等、零 finding（Round TJ 合成证明）。重复
+    # 本身即映射歧义，显式报告；后续判定仍用后写条目，但
+    # 不再静默。
+    for kind, numbers, side in (
+            ("DUPLICATE_PIN_NUMBER",
+             [pin.number for pin in sym.pins if pin.number], "符号引脚"),
+            ("DUPLICATE_PAD_NUMBER",
+             [pad.number for pad in pcb.pads.values() if pad.number],
+             "焊盘")):
+        counts: dict[str, int] = {}
+        for number in numbers:
+            counts[number] = counts.get(number, 0) + 1
+        duplicates = {number: count for number, count in
+                      sorted(counts.items()) if count > 1}
+        if duplicates:
+            findings.append(Finding(
+                kind,
+                f"器件 {label}：{side}编号重复 {duplicates}，"
+                "同号条目无法唯一映射",
+                detail={
+                    "designator": sym.designator,
+                    "duplicate_numbers": duplicates,
+                },
+            ))
+
+    # 原理图引脚网络（标号线段推导）与 PCB 焊盘网络此前从不
+    # 对账：两端网络互换（pin1=GND/pad1=VCC、pin2=VCC/
+    # pad2=GND）零 finding（Round TJ 合成证明），只在 summary
+    # 并排展示。两侧都已知且不一致（casefold 口径同位号
+    # 配对）即报告；任一侧未知不猜。参照表标为对称的器件
+    # （电阻类）编号对调电气等价、视为不可检（既有裁决，
+    # 同功能名对照），跳过本判定不制造假阳性。
+    for number in sorted(set(pins) & set(pads)):
+        if reference is not None and reference.symmetric:
+            break
+        pin_net = _as_text(pins[number].net)
+        pad_net = _as_text(pads[number].net)
+        if (pin_net and pad_net
+                and pin_net.casefold() != pad_net.casefold()):
+            findings.append(Finding(
+                "PIN_PAD_NET_MISMATCH",
+                f"器件 {label}：引脚 {number} 原理图网络 {pin_net!r} "
+                f"与焊盘网络 {pad_net!r} 不一致",
+                net=pad_net,
+                detail={
+                    "designator": sym.designator,
+                    "number": number,
+                    "schematic_net": pin_net,
+                    "pcb_net": pad_net,
+                },
+            ))
+
     if set(pins) != set(pads):
         only_pins = sorted(set(pins) - set(pads))
         only_pads = sorted(set(pads) - set(pins))
@@ -2422,10 +2476,13 @@ def check_pin_mapping(schematic_path: str | Path, pcb_path: str | Path,
     matched_pcb_ids: set[str] = set()
     no_reference_count = 0
 
-    for key in sorted(set(symbol_by_designator) & set(pcb_by_designator)):
-        symbol_matches = symbol_by_designator[key]
-        pcb_matches = pcb_by_designator[key]
-        if len(symbol_matches) != 1 or len(pcb_matches) != 1:
+    for key in sorted(set(symbol_by_designator) | set(pcb_by_designator)):
+        symbol_matches = symbol_by_designator.get(key, [])
+        pcb_matches = pcb_by_designator.get(key, [])
+        if len(symbol_matches) > 1 or len(pcb_matches) > 1:
+            # 单侧重复位号此前只进 unmatched 列表、无 finding
+            # （Round TJ）：重复本身即缺陷，不因另一侧缺失而
+            # 静默。单侧单个仍是普通 unmatched，不报告。
             # 重复位号无法安全猜测一对一归属；必须显式报告，不能静默跳过。
             findings.append(Finding(
                 "DUPLICATE_DESIGNATOR",
@@ -2443,10 +2500,31 @@ def check_pin_mapping(schematic_path: str | Path, pcb_path: str | Path,
                 },
             ))
             continue
+        if len(symbol_matches) != 1 or len(pcb_matches) != 1:
+            continue
         sym = symbol_matches[0]
         pcb = pcb_matches[0]
         matched_symbol_ids.add(sym.component_id)
         matched_pcb_ids.add(pcb.component_id)
+
+        # 两侧型号都在参照表中且不一致：符号与封装指向两个
+        # 已知器件，此前静默取原理图侧参照（Round TJ）。一侧
+        # 不在参照表时型号形态差异（符号名 vs DeviceName）
+        # 不可判，不报告。
+        if (sym.model and pcb.model
+                and sym.model.casefold() != pcb.model.casefold()
+                and sym.model in references_by_model
+                and pcb.model in references_by_model):
+            findings.append(Finding(
+                "MODEL_MISMATCH",
+                f"器件 {sym.designator}：原理图型号 {sym.model!r} "
+                f"与 PCB 型号 {pcb.model!r} 不一致（两者均在参照表）",
+                detail={
+                    "designator": sym.designator,
+                    "schematic_model": sym.model,
+                    "pcb_model": pcb.model,
+                },
+            ))
 
         reference = references_by_model.get(sym.model or "")
         if reference is None:
