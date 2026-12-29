@@ -294,26 +294,39 @@ def _pour_containment_margin(element, pour) -> float | None:
     The latter is exact for the rectangles used here; for a general non-convex
     foreign polygon it still gives a conservative lower-bound-style margin.
     """
+    # 洞环（Round TT）：余量到最近铜边（外环或洞环）
+    # 计；整元素落洞内不在铜区、margin 为 None。
+    holes = getattr(pour, "holes", ()) or ()
+
+    def boundary_distance(point: Point) -> float:
+        return min(
+            _point_polygon_boundary_distance(point, ring)
+            for ring in (pour.points, *holes))
+
     if isinstance(element, Circle):
-        if not _point_in_polygon(element.center, pour.points):
+        if not _point_in_polygon_region(
+                element.center, pour.points, holes):
             return None
-        boundary = _point_polygon_boundary_distance(element.center,
-                                                    pour.points)
-        return boundary - element.radius
+        return boundary_distance(element.center) - element.radius
     if isinstance(element, Segment):
-        if not _point_in_polygon(element.a, pour.points) or not _point_in_polygon(element.b, pour.points):
+        if not _point_in_polygon_region(
+                element.a, pour.points, holes) or \
+                not _point_in_polygon_region(
+                    element.b, pour.points, holes):
             return None
-        boundary = min(_segment_segment_distance(element.a, element.b, a, b)
-                       for a, b in zip(pour.points,
-                                       pour.points[1:] + pour.points[:1]))
+        boundary = min(
+            _segment_segment_distance(element.a, element.b, a, b)
+            for ring in (pour.points, *holes)
+            for a, b in zip(ring, ring[1:] + ring[:1]))
         if boundary <= _TOUCH_EPS:
             return None
         # The line's copper envelope, not its centreline, is what must keep
         # the anti-pad inside the declared plane.
         return boundary - max(0.0, float(element.width)) / 2.0
     if isinstance(element, Polygon):
-        if all(_point_in_polygon(p, pour.points) for p in element.points):
-            return min(_point_polygon_boundary_distance(v, pour.points)
+        if all(_point_in_polygon_region(p, pour.points, holes)
+               for p in element.points):
+            return min(boundary_distance(v)
                        for v in element.points)
     return None
 
@@ -998,12 +1011,39 @@ def _point_in_polygon(p: Point, poly: Sequence[Point]) -> bool:
     return inside
 
 
-def _segment_polygon_distance(a: Point, b: Point, poly: Sequence[Point]) -> float:
-    """线段到多边形（封闭）的最小距离；相交返回 0。"""
-    if _point_in_polygon(a, poly) or _point_in_polygon(b, poly):
+def _point_in_polygon_region(
+        p: Point, poly: Sequence[Point],
+        holes: Sequence[Sequence[Point]] = ()) -> bool:
+    """点在多边形铜区内（Round TT）：外环内且不在
+    任一洞环严格内部；洞环边界是铜边、视为铜区。
+    此前多环 path 只取首环、洞环整段丢弃，落洞内
+    的异网焊盘被当落 POUR 实心假报。"""
+    if not _point_in_polygon(p, poly):
+        return False
+    for hole in holes:
+        if _point_in_polygon(p, hole) and not any(
+                _point_on_segment(p, a, b)
+                for a, b in zip(hole, hole[1:] + hole[:1])):
+            return False
+    return True
+
+
+def _ring_edges(poly: Sequence[Point],
+                holes: Sequence[Sequence[Point]] = ()):
+    for ring in (poly, *holes):
+        yield from zip(ring, ring[1:] + ring[:1])
+
+
+def _segment_polygon_distance(
+        a: Point, b: Point, poly: Sequence[Point],
+        holes: Sequence[Sequence[Point]] = ()) -> float:
+    """线段到多边形铜区（外环减洞环）的最小距离；
+    相交/落入铜区返回 0，整段在洞内按到洞边距。"""
+    if _point_in_polygon_region(a, poly, holes) or \
+            _point_in_polygon_region(b, poly, holes):
         return 0.0
     best = float("inf")
-    for p, q in zip(poly, poly[1:] + poly[:1]):
+    for p, q in _ring_edges(poly, holes):
         d = _segment_segment_distance(a, b, p, q)
         if d <= _TOUCH_EPS:
             return 0.0
@@ -1012,21 +1052,27 @@ def _segment_polygon_distance(a: Point, b: Point, poly: Sequence[Point]) -> floa
     return best
 
 
-def _polygon_polygon_distance(poly_a: Sequence[Point], poly_b: Sequence[Point]) -> float:
-    """两个简单多边形的无符号最小距离；交叉/包含返回 0。"""
-    # 边相交
-    for a, b in zip(poly_a, poly_a[1:] + poly_a[:1]):
-        for c, d in zip(poly_b, poly_b[1:] + poly_b[:1]):
+def _polygon_polygon_distance(
+        poly_a: Sequence[Point], poly_b: Sequence[Point],
+        holes_a: Sequence[Sequence[Point]] = (),
+        holes_b: Sequence[Sequence[Point]] = ()) -> float:
+    """两个多边形铜区（各减洞环）的无符号最小距离；
+    交叉/包含返回 0，整块落对方洞内按到洞边距。"""
+    # 边相交（外环与洞环边皆铜边）
+    for a, b in _ring_edges(poly_a, holes_a):
+        for c, d in _ring_edges(poly_b, holes_b):
             if _segments_touch(a, b, c, d):
                 return 0.0
-    # 任意顶点落入对方内部（含整块包含）
-    if any(_point_in_polygon(p, poly_b) for p in poly_a):
+    # 任意顶点落入对方铜区（含整块包含）
+    if any(_point_in_polygon_region(p, poly_b, holes_b)
+           for p in poly_a):
         return 0.0
-    if any(_point_in_polygon(p, poly_a) for p in poly_b):
+    if any(_point_in_polygon_region(p, poly_a, holes_a)
+           for p in poly_b):
         return 0.0
     best = float("inf")
-    for a, b in zip(poly_a, poly_a[1:] + poly_a[:1]):
-        for c, d in zip(poly_b, poly_b[1:] + poly_b[:1]):
+    for a, b in _ring_edges(poly_a, holes_a):
+        for c, d in _ring_edges(poly_b, holes_b):
             best = min(best, _segment_segment_distance(a, b, c, d))
     return best
 
@@ -1066,22 +1112,25 @@ def _circle_circle_distance(c1: Point, r1: float,
     return _dist(c1, c2) - r1 - r2
 
 
-def _polygon_circle_distance(poly: Sequence[Point], center: Point,
-                             radius: float) -> float:
+def _polygon_circle_distance(
+        poly: Sequence[Point], center: Point,
+        radius: float,
+        holes: Sequence[Sequence[Point]] = ()) -> float:
     if not poly:
         # 空多边形无铜：与 _segment_polygon_distance 的 inf
         # 口径一致，此前 min() 空序列裸崩（Round TI）。
         return float("inf")
-    if _point_in_polygon(center, poly):
+    if _point_in_polygon_region(center, poly, holes):
         return -radius
     best = min(_point_segment_closest(center, a, b)[1]
-               for a, b in zip(poly, poly[1:] + poly[:1]))
+               for a, b in _ring_edges(poly, holes))
     return best - radius
 
 
-def _polygon_circle_annulus_gap(poly: Sequence[Point], center: Point,
-                                radius: float, hole_radius: float = 0.0
-                                ) -> float:
+def _polygon_circle_annulus_gap(
+        poly: Sequence[Point], center: Point,
+        radius: float, hole_radius: float = 0.0,
+        holes: Sequence[Sequence[Point]] = ()) -> float:
     """多边形到圆座 PAD 铜环的间距。
 
     完全落在钻孔内的多边形不接触铜；其余情况沿用原来的多边形—圆盘判定，
@@ -1091,7 +1140,7 @@ def _polygon_circle_annulus_gap(poly: Sequence[Point], center: Point,
         distances = [_dist(point, center) for point in poly]
         if distances and max(distances) <= hole_radius + _TOUCH_EPS:
             return max(0.0, hole_radius - max(distances))
-    return _polygon_circle_distance(poly, center, radius)
+    return _polygon_circle_distance(poly, center, radius, holes)
 
 
 # --------------------------------------------------------------------------
@@ -1140,6 +1189,10 @@ class Polygon:
     kind: str = "PAD"
     # 背景/矩形、圆焊盘或 POUR 平面覆盖的铜层；同上，空值回退到 ``layer``。
     layers: tuple[int, ...] = ()
+    # 洞环（Round TT）：多环 path 中落外环内的环为
+    # 挖空，铜区 = 外环减洞环；此前只取首环、洞环
+    # 丢弃，落洞内异网元素假报。空表示实心。
+    holes: tuple[tuple[Point, ...], ...] = ()
 
     def center(self) -> Point:
         if not self.points:
@@ -2395,23 +2448,50 @@ def _arc_samples(start: Point, end: Point, sweep_deg: float) -> list[Point]:
     return points
 
 
+def _parse_polygon_rings(
+        raw: object,
+        stats: dict[str, int] | None = None) -> list[list[Point]]:
+    """解析 path 全部环（Round TT）。
+
+    V3 嵌套路径是多边形列表：此前只取首环，洞环
+    与并列岛环整段丢弃（落洞内假报、岛铜不可见
+    漏报）。现逐环解析，分类（外环/洞环/岛）由
+    调用方按包含深度判。单环平坦形态返回一环。
+    """
+    if not isinstance(raw, list) or not raw:
+        return []
+    if isinstance(raw[0], list):
+        rings = []
+        for item in raw:
+            ring = _parse_single_ring(item, stats)
+            if ring:
+                rings.append(ring)
+        return rings
+    ring = _parse_single_ring(raw, stats)
+    return [ring] if ring else []
+
+
 def _parse_polyline(raw: object,
                     stats: dict[str, int] | None = None) -> list[Point] | None:
-    """解析简单闭合多边形 path。
+    """解析简单闭合多边形 path（首环，兼容入口）。
 
-    V3 的 ``POUR`` / ``POLY`` 在复杂多边形时用“多边形列表”的嵌套路径；
-    这里只取第一条外环壳体，把常见的矩形/外框转换为闭合点序列。``ARC`` /
-    ``CARC`` 段按“起点、角度、端点”采样制成折线；``C`` 等其他曲线仍不
-    采样，因此该函数不会把未支持的曲线静默当成零长度直线。
-    ``stats`` 为可选 out-param：path/ARC 数值 token 的畸形值按 token
-    逐个计数披露（Round OL），畸形回退既有默认 0.0。
+    ``ARC`` / ``CARC`` 段按“起点、角度、端点”采样制成折线；``C``
+    等其他曲线仍不采样，因此该函数不会把未支持的曲线静默当成
+    零长度直线。``stats`` 为可选 out-param：path/ARC 数值 token
+    的畸形值按 token 逐个计数披露（Round OL），畸形回退既有
+    默认 0.0。多环全量入口见 ``_parse_polygon_rings``。
     """
+    rings = _parse_polygon_rings(raw, stats)
+    return rings[0] if rings else None
+
+
+def _parse_single_ring(raw: object,
+                       stats: dict[str, int] | None = None
+                       ) -> list[Point] | None:
     if not isinstance(raw, list) or not raw:
         return None
     if isinstance(raw[0], list):
-        if not raw[0]:
-            return None
-        raw = raw[0]
+        return None
     if len(raw) < 4:
         return None
     points: list[Point] = []
@@ -2647,7 +2727,10 @@ def _exact_element_key(element) -> tuple | None:
         for seq in (points, list(reversed(points))):
             variants.extend(tuple(seq[k:] + seq[:k])
                             for k in range(len(seq)))
-        geometry = min(variants) if variants else ()
+        geometry = (min(variants) if variants else (),
+                    tuple(sorted(
+                        tuple(sorted(hole))
+                        for hole in element.holes)))
     else:  # pragma: no cover - load only builds the three shapes above
         return None
     return (element.primitive_id, element.kind, element.net, element.layer,
@@ -2965,17 +3048,42 @@ def _load_elements(path: str | Path,
             # 才把它当作铜皮。空网名的 FILL（多落在焊盘描画层 50/51）不是网络图元。
             if layer_i not in copper_ids:
                 continue
-            poly = _parse_polyline(body.get("path"), stats)
-            if poly and len(poly) >= 3 and not _polygon_collinear(poly):
-                elements.append(Polygon(net, tuple(poly), layer_i,
-                                        _poly_id(rec.head.get("id"), stats),
-                                        kind,
-                                        (layer_i,)))
-            elif poly:
+            rings = _parse_polygon_rings(body.get("path"), stats)
+            valid = [ring for ring in rings
+                     if len(ring) >= 3
+                     and not _polygon_collinear(ring)]
+            if valid:
+                # 多环分类（Round TT）：包含深度偶数环
+                # 为外环（并列岛各自成元素）、奇数环为
+                # 其最近外环祖先的洞环；此前只取首环，
+                # 洞内异网假报、岛铜漏报。单环口径不变。
+                poly_id = _poly_id(rec.head.get("id"), stats)
+
+                def ring_depth(index: int) -> int:
+                    return sum(
+                        1 for other, ring in enumerate(valid)
+                        if other != index and all(
+                            _point_in_polygon(point, ring)
+                            for point in valid[index]))
+
+                depths = [ring_depth(i) for i in range(len(valid))]
+                for index, ring in enumerate(valid):
+                    if depths[index] % 2:
+                        continue
+                    holes = tuple(
+                        tuple(valid[hole_index])
+                        for hole_index in range(len(valid))
+                        if depths[hole_index] == depths[index] + 1
+                        and all(_point_in_polygon(point, ring)
+                                for point in valid[hole_index]))
+                    elements.append(Polygon(
+                        net, tuple(ring), layer_i, poly_id,
+                        kind, (layer_i,), holes=holes))
+            elif rings:
                 # 退化多边形（<3 点 / 全共线零面积）此前：<3 点
                 # 静默丢弃、共线按零宽线参与判定可假报 SHORT
                 # （Round TI）。现整条不进几何并计数披露；
-                # path 不可解析（poly=None）不计，token 畸形
+                # path 不可解析（无环）不计，token 畸形
                 # 已由 malformed_path_token_inputs 披露。
                 if stats is not None:
                     stats["malformed_degenerate_polygon_inputs"] = \
@@ -3136,19 +3244,22 @@ def _distance(a, b) -> float:
                                            a.hole_radius)
                 - _line_half_width(b))
     if isinstance(a, Polygon) and isinstance(b, Segment):
-        return (_segment_polygon_distance(b.a, b.b, a.points)
+        return (_segment_polygon_distance(b.a, b.b, a.points,
+                                          a.holes)
                 - _line_half_width(b))
     if isinstance(a, Segment) and isinstance(b, Polygon):
-        return (_segment_polygon_distance(a.a, a.b, b.points)
+        return (_segment_polygon_distance(a.a, a.b, b.points,
+                                          b.holes)
                 - _line_half_width(a))
     if isinstance(a, Polygon) and isinstance(b, Circle):
         return _polygon_circle_annulus_gap(a.points, b.center, b.radius,
-                                            b.hole_radius)
+                                            b.hole_radius, a.holes)
     if isinstance(a, Circle) and isinstance(b, Polygon):
         return _polygon_circle_annulus_gap(b.points, a.center, a.radius,
-                                            a.hole_radius)
+                                            a.hole_radius, b.holes)
     if isinstance(a, Polygon) and isinstance(b, Polygon):
-        return _polygon_polygon_distance(a.points, b.points)
+        return _polygon_polygon_distance(a.points, b.points,
+                                         a.holes, b.holes)
     return float("inf")
 
 
@@ -3220,7 +3331,9 @@ def _element_identity_key(element) -> tuple:
         geometry = (_point_key(element.center), _round3(element.radius),
                     _round3(element.hole_radius))
     elif isinstance(element, Polygon):
-        geometry = _polygon_key(element.points)
+        geometry = (_polygon_key(element.points),
+                    tuple(sorted(_polygon_key(hole)
+                                 for hole in element.holes)))
     else:  # pragma: no cover - scan only receives the three shapes above
         geometry = (repr(element),)
     return (element.kind, _net_identity(element.net), layers, geometry)
