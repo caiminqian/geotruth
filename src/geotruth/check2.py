@@ -2243,6 +2243,34 @@ def _detect_errors(sym: _SchematicComponent, pcb: _PcbComponent,
     # 配对）即报告；任一侧未知不猜。参照表标为对称的器件
     # （电阻类）编号对调电气等价、视为不可检（既有裁决，
     # 同功能名对照），跳过本判定不制造假阳性。
+    # 对称器件只豁免编号置换，不豁免任意网错配（Round TM）：
+    # 此前 symmetric 时整段 break，pin 网 {VCC,GND} 对 pad 网
+    # {SIGA,SIGB} 这类非置换错配零 finding。现两侧已知网名
+    # 多重集（casefold）不一致时报一条汇总 mismatch；任一侧
+    # 未知不猜，置换形态多重集相等零 finding 不变。
+    if reference is not None and reference.symmetric:
+        common = sorted(set(pins) & set(pads))
+        pin_nets = [_as_text(pins[number].net) for number in common]
+        pad_nets = [_as_text(pads[number].net) for number in common]
+        if (common and all(pin_nets) and all(pad_nets)
+                and sorted(net.casefold() for net in pin_nets)
+                != sorted(net.casefold() for net in pad_nets)):
+            auto_net = any(net.startswith("$")
+                           for net in pin_nets + pad_nets)
+            findings.append(Finding(
+                "PIN_PAD_NET_MISMATCH",
+                f"器件 {label}：对称器件原理图网络 {pin_nets} 与焊盘"
+                f"网络 {pad_nets} 不是编号置换关系",
+                severity="info" if auto_net else "error",
+                detail={
+                    "designator": sym.designator,
+                    "numbers": common,
+                    "schematic_nets": pin_nets,
+                    "pcb_nets": pad_nets,
+                    "symmetric": True,
+                    **({"auto_net_name": True} if auto_net else {}),
+                },
+            ))
     for number in sorted(set(pins) & set(pads)):
         if reference is not None and reference.symmetric:
             break
@@ -2295,8 +2323,12 @@ def _detect_errors(sym: _SchematicComponent, pcb: _PcbComponent,
         for number in sorted(set(pins) & set(pads))
     }
     network_values = [net for net in common_nets.values() if net]
+    # 大小写变体（GND/gnd）与 mismatch 的 casefold 口径一致
+    # （Round TM）：此前精确相等才报 collapse，变体同网旁路
+    # 漏报。_as_text 已 strip。
     if (len(common_nets) == 2 and len(network_values) == 2
-            and network_values[0] == network_values[1]):
+            and network_values[0].casefold()
+            == network_values[1].casefold()):
         findings.append(Finding(
             "PIN_NET_COLLAPSE",
             f"器件 {label}：焊盘 {sorted(common_nets)} 同接同一网络 "
@@ -2308,6 +2340,35 @@ def _detect_errors(sym: _SchematicComponent, pcb: _PcbComponent,
                 "net": network_values[0],
             },
         ))
+
+    # 对称器件功能名同理只豁免置换（Round TM）：符号名多重集
+    # 与参照名多重集（casefold）不一致（如两脚同名 "1" 对参照
+    # {1,2}）此前整段跳过零 finding，现报一条汇总 mismatch；
+    # 任一侧缺名不猜。
+    if reference is not None and reference.symmetric:
+        common_numbers = sorted(set(pins) & set(pads)
+                                & set(reference.pins))
+        symbol_names = [_as_text(pins[number].name)
+                        for number in common_numbers]
+        reference_names = [_as_text(reference.pins.get(number))
+                           for number in common_numbers]
+        if (common_numbers and all(symbol_names)
+                and all(reference_names)
+                and sorted(name.casefold() for name in symbol_names)
+                != sorted(name.casefold()
+                          for name in reference_names)):
+            findings.append(Finding(
+                "PIN_FUNCTION_MISMATCH",
+                f"器件 {label}：对称器件符号功能 {symbol_names} 与"
+                f"参考定义 {reference_names} 不是编号置换关系",
+                detail={
+                    "designator": sym.designator,
+                    "numbers": common_numbers,
+                    "symbol_names": symbol_names,
+                    "reference_names": reference_names,
+                    "symmetric": True,
+                },
+            ))
 
     # 功能名对照只适用于非对称器件。电阻这类对称两端把引脚号对调视为不可检，
     # 不是错误；不能在这里制造一个假阳性。
@@ -2332,8 +2393,12 @@ def _detect_errors(sym: _SchematicComponent, pcb: _PcbComponent,
                 ))
 
     # 极性只在参考表明确标为极性器件、且网络落在明确电源/地类时报告；
-    # 判据覆盖不到的网络（例如 $1N1）不猜。
-    if reference is not None and reference.polarity_sensitive:
+    # 判据覆盖不到的网络（例如 $1N1）不猜。参照同时标 symmetric
+    # 与 polarity_sensitive 是角色冲突（Round TM）：对称意味着
+    # 对调等价、极性判定无从落脚，此前仍按编号报两条 suspect；
+    # 现对称优先跳过极性判定，不制造假阳性。
+    if (reference is not None and reference.polarity_sensitive
+            and not reference.symmetric):
         for number in sorted(set(pins) & set(pads)):
             pad = pads[number]
             symbol_name = _as_text(pins[number].name)
@@ -2476,7 +2541,13 @@ def check_pin_mapping(schematic_path: str | Path, pcb_path: str | Path,
     # 有 KT-0603R 与 kt-0603r 时 fold 字典此前静默后写胜，
     # 大小写变体型号任意命中其一。现冲突计数披露，冲突组
     # fold 查找不猜（返回 None 走 NO_REFERENCE），精确命中
-    # 不受影响。
+    # 不受影响。计数语义（Round TM 文档化）：
+    # casefold_reference_model_conflicts 按"每冲突组超出
+    # 首个的不同型号数"计——同 fold 三型号计 2、两组各两
+    # 型号计 2；完全同名重复行先经 _reference_map 去重、
+    # 计 duplicate_reference_models，不进本计数；计数与
+    # 实际查没查到该组无关，参照表载入即全表统计，非零
+    # 才进 coverage。
     references_by_model_fold: dict[str, _Reference | None] = {}
     for model, reference in references_by_model.items():
         fold = model.casefold()
