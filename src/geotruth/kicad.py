@@ -1096,6 +1096,18 @@ class KicadBoard:
     # 一且内部逐项照核，缺节点计一且无合法
     # 坐标时整焊盘仍按 malformed 丢弃不猜。
     pad_at_unknown_count: int = 0
+    # pad size 声明畸形计数（Round WG）：
+    # (size w h) 此前只取首节点——重复节点静
+    # 默丢弃，畸形首节点阻断后续合法致整焊
+    # 盘铜消失（malformed pad 只计一、尺寸声
+    # 明偏差不可归因），多余 token/缺节点/缺
+    # 分量/负值零信号。现首合法双分量胜逐项
+    # 计数入披露白名单；畸形分量不绑定不阻
+    # 断后续合法，重复节点计一且内部逐项照
+    # 核，缺节点计一且无合法尺寸时整焊盘仍
+    # 按 malformed 丢弃不猜（零尺寸同既有
+    # _size_mm 非负口径合法绑定）。
+    pad_size_unknown_count: int = 0
     # 板框段 fill 非 none 计数（Round VY）：
     # Edge.Cuts 图元 (fill solid) 时切割轮廓
     # 与填充面口径含糊（KiCad 板框应为
@@ -2641,6 +2653,7 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
     footprint_layer_unknown_count = 0
     footprint_at_unknown_count = 0
     pad_at_unknown_count = 0
+    pad_size_unknown_count = 0
     board_edge_non_none_fill_count = 0
     pad_rect_delta_unknown_count = 0
     pad_rect_delta_out_of_range_count = 0
@@ -3072,6 +3085,14 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
         allowed = {
             "gr_text": {"at", "layer", "effects",
                         "uuid", "render_cache"},
+            # gr_text_box（Round WG）：板框层文
+            # 本框此前整段静默（条数/未知均零
+            # 信号），合法附属 start/end/layer/
+            # uuid/effects/render_cache，首裸标
+            # 量为文本同 gr_text 口径。
+            "gr_text_box": {"start", "end", "layer",
+                            "uuid", "effects",
+                            "render_cache"},
             "fp_text": {"at", "layer", "effects",
                         "uuid", "render_cache",
                         "hide"},
@@ -3084,6 +3105,7 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
         }.get(kind, set())
         inner_allowed = {"format", "style"}
         scalar_slots = {"gr_text": 1, "fp_text": 2,
+                        "gr_text_box": 1,
                         "dimension": 0}.get(kind, 0)
         unknown = 0
         seen = {}
@@ -3108,6 +3130,7 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
                 # 只计重复一、内部畸形整段跳过。
                 if name not in (
                         "layer", "uuid", "at",
+                        "start", "end",
                         "gr_text", "render_cache") and not (
                         kind == "dimension" and name in (
                             "type", "pts", "height",
@@ -3164,6 +3187,18 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
                         vals[2]) is None:
                     unknown += 1
                 unknown += max(0, len(vals) - 3)
+            elif name in ("start", "end"):
+                # gr_text_box 角点值槽深核（Round
+                # WG）：x/y 只认有限带符号数逐槽
+                # 计，多余逐个计，重复计一且内部
+                # 照核；角点缺失不计（不虚构必备
+                # 槽，同 WE at 口径）。
+                vals = sub[1:]
+                for i in (0, 1):
+                    if i >= len(vals) or _signed_mm(
+                            vals[i]) is None:
+                        unknown += 1
+                unknown += max(0, len(vals) - 2)
             elif name == "render_cache":
                 # render_cache 内部深核（Round
                 # WF）：文本/角度槽与 polygon/pts/
@@ -3286,7 +3321,8 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
                             sub, "gr_text")
                 else:
                     unknown += nested_non_str
-        if kind == "gr_text" and scalars == 0:
+        if kind in ("gr_text", "gr_text_box") \
+                and scalars == 0:
             unknown += 1
         return unknown
     # 内联网名空白形态逐处计数（Round VJ）：
@@ -4297,22 +4333,25 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
                     for i in range(steps + 1)]
                 board_edge_segments.extend(
                     _edge_sampled_segments(samples))
-        elif child[0] == "gr_text" and len(child) >= 2:
-            # Edge.Cuts 文字标注（Round VU）：板框
-            # 层上文字非板框几何，此前整段静默，
-            # 与板框段混写时完整性无从归因。逐
-            # 条计 board_edge_text_count 披露，
-            # 不入段表；非 Edge.Cuts 文字不计数。
+        elif child[0] in ("gr_text", "gr_text_box") \
+                and len(child) >= 2:
+            # Edge.Cuts 文字标注（Round VU，WG 扩
+            # gr_text_box）：板框层上文字/文本框
+            # 非板框几何，此前整段静默（文本框条
+            # 数/未知均零信号），与板框段混写时
+            # 完整性无从归因。逐条计
+            # board_edge_text_count 披露，不入段
+            # 表；非 Edge.Cuts 文字不计数。
             if any(
                     len(item) > 1 and str(item[1])
                     == "Edge.Cuts"
                     for item in _children(child, "layer")):
                 board_edge_text_count += 1
-                # 未知子节点披露（Round WA），
+                # 未知子节点披露（Round WA/WG），
                 # 同账。
                 board_edge_unknown_count += \
                     _edge_annotation_unknown_subnodes(
-                        child, "gr_text")
+                        child, str(child[0]))
         elif child[0] == "dimension" and len(child) >= 2:
             # Edge.Cuts dimension 标注（Round
             # VV）：尺寸标注非板框几何此前整段
@@ -6026,13 +6065,40 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
                     # anchor+gr_line 舌形铜静默消失。
                     malformed_footprint_pad_count += 1
                     continue
-                size_child = _first_child(pad_child, "size")
-                if size_child is None or len(size_child) < 2:
-                    malformed_footprint_pad_count += 1
-                    continue
-                width = _size_mm(size_child[1])
-                height = _size_mm(size_child[2]) \
-                    if len(size_child) > 2 else None
+                # pad size 声明仲裁（Round WG）：
+                # 此前只取首个 (size ...) 节点——
+                # 重复节点静默丢弃，畸形首节点阻
+                # 断后续合法致整焊盘铜消失，多余
+                # token/缺节点/缺分量/负值零信
+                # 号。现按文档序首合法双分量胜，
+                # 逐项计 pad_size_unknown_count：
+                # 分量缺失/畸形/负值/超界逐槽计
+                # 且不绑定不阻断后续合法，多余
+                # token 逐个计，重复节点计一且内
+                # 部逐项照核，缺节点计一；无合法
+                # 尺寸时整焊盘仍按 malformed 丢
+                # 弃不猜尺寸（同 WF at 口径，零尺
+                # 寸同 _size_mm 非负口径合法）。
+                width = None
+                height = None
+                size_nodes = _children(pad_child, "size")
+                if not size_nodes:
+                    pad_size_unknown_count += 1
+                for size_child in size_nodes:
+                    if width is not None:
+                        pad_size_unknown_count += 1
+                    vals = size_child[1:]
+                    dims = [
+                        _size_mm(vals[i])
+                        if i < len(vals) else None
+                        for i in (0, 1)]
+                    bad = sum(1 for d in dims
+                              if d is None)
+                    pad_size_unknown_count += bad
+                    pad_size_unknown_count += max(
+                        0, len(vals) - 2)
+                    if not bad and width is None:
+                        width, height = dims
                 if width is None or height is None:
                     malformed_footprint_pad_count += 1
                     continue
@@ -7094,6 +7160,7 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
         footprint_at_unknown_count=(
             footprint_at_unknown_count),
         pad_at_unknown_count=pad_at_unknown_count,
+        pad_size_unknown_count=pad_size_unknown_count,
         board_edge_non_none_fill_count=(
             board_edge_non_none_fill_count),
         pad_rect_delta_unknown_count=(
@@ -8702,6 +8769,7 @@ ZONE_DISCLOSURE_KEYS = (
     "footprint_layer_unknown_count",
     "footprint_at_unknown_count",
     "pad_at_unknown_count",
+    "pad_size_unknown_count",
     "board_edge_non_none_fill_count",
     "pad_rect_delta_unknown_count",
     "pad_rect_delta_out_of_range_count",
