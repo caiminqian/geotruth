@@ -2103,9 +2103,63 @@ def _model_from_device_name(value: object,
     return None
 
 
+def _load_kicad_pcb_components(path: str | Path
+                               ) -> list[_PcbComponent]:
+    """KiCad 源板 PCB 侧建模（Round UU）。
+
+    check2 PCB 侧此前对 .kicad_pcb 落入 .epcb2
+    记录解析：器件静默为零、matched=0、只带
+    malformed_record_lines 披露（合成证明：事故
+    板 U1/C1/J1 全不可见）。现走 kicad 直解建
+    同一 _PcbComponent：逐 footprint 一器件
+    （无焊盘/无位号亦入账，位号缺失不猜、进
+    unmatched），焊盘按 footprint_index 归属
+    实例（同位号多实例不并组，重复位号走既有
+    DUPLICATE_DESIGNATOR），焊盘号为 pad id
+    （空号回退 None，同 _pad_num 口径），网络
+    为 pad net，型号为 footprint value（封装名
+    不冒充）。坐标 mm（pad.at 为板面中心，同
+    check3/check4 KiCad 口径），local 为相对
+    footprint 原点。
+    """
+    from .kicad import parse_kicad_pcb
+
+    board = parse_kicad_pcb(path)
+    pads_by_footprint: dict[int, dict[str, _PcbPad]] = {}
+    for sequence, pad in enumerate(board.pads):
+        index = pad.footprint_index
+        if not 0 <= index < len(board.footprints):
+            continue
+        fp = board.footprints[index]
+        pad_key = f"kicad:{index}:{sequence}"
+        pads_by_footprint.setdefault(index, {})[pad_key] = _PcbPad(
+            pad_id=pad_key,
+            number=_as_text(pad.id),
+            net=_as_text(pad.net) if pad.net else None,
+            local_x=pad.at.x - fp.at.x,
+            local_y=pad.at.y - fp.at.y,
+            center=(pad.at.x, pad.at.y),
+        )
+    return [
+        _PcbComponent(
+            component_id=f"kicad:{index}",
+            designator=fp.reference,
+            model=fp.value,
+            x=fp.at.x,
+            y=fp.at.y,
+            angle=fp.angle,
+            mirror=fp.mirrored,
+            pads=pads_by_footprint.get(index, {}),
+        )
+        for index, fp in enumerate(board.footprints)
+    ]
+
+
 def _load_pcb_components(path: str | Path,
                          stats: dict[str, int] | None = None
                          ) -> list[_PcbComponent]:
+    if Path(path).suffix.lower() == ".kicad_pcb":
+        return _load_kicad_pcb_components(path)
     attrs: dict[str, dict[str, object]] = {}
     components: dict[str, dict] = {}
     pad_defs: dict[str, dict] = {}
