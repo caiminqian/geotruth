@@ -3727,6 +3727,11 @@ def scan_elements(elements: Sequence,
     # WARN+HARD 并存）。同记录同异网元素只留最
     # 强 level 一条（位置取首条）；异网元素以其
     # 中心区分，不同位置的同 id 实例不误吞。
+    # 跨 kind 同样去重（Round TX）：异网元素落一
+    # 环内（SHORT）又近另一环边（SPACING）此前
+    # 两条并存、同一物理接触重复归因；现按
+    # (level, kind) 强弱只留一条，SHORT 不被
+    # SPACING 吞、HARD 不被 WARN 吞。
     deduped_findings: list[Finding] = []
     record_pair_index: dict[tuple, int] = {}
     for finding in findings:
@@ -3755,21 +3760,26 @@ def scan_elements(elements: Sequence,
         # 层时，此前两层 finding 被吞成一条，
         # 另一层短路无披露。层对入键后同层相
         # 交环仍去重、跨层各报一条。
-        key = (finding.kind,
-               tuple(sorted((id_a, id_b))),
+        key = (tuple(sorted((id_a, id_b))),
                tuple(sorted((detail.get("net_a") or "",
                              detail.get("net_b") or ""))),
                tuple(sorted((
                    tuple(detail.get("layers_a") or ()),
                    tuple(detail.get("layers_b") or ())))),
                foreign_center)
+        def _strength(item) -> tuple[int, int]:
+            return (
+                2 if getattr(item, "level", "HARD") == "HARD"
+                else 1,
+                2 if item.kind == "FOREIGN_NET_SHORT" else 1,
+            )
+
         existing = record_pair_index.get(key)
         if existing is None:
             record_pair_index[key] = len(deduped_findings)
             deduped_findings.append(finding)
-        elif getattr(deduped_findings[existing], "level",
-                     "HARD") != "HARD" \
-                and getattr(finding, "level", "HARD") == "HARD":
+        elif _strength(finding) > _strength(
+                deduped_findings[existing]):
             deduped_findings[existing] = finding
     findings = deduped_findings
     if attach_dispositions and findings:
