@@ -482,7 +482,7 @@ def _main(argv: list[str] | None = None) -> int:
         return 0
     if argv and argv[0] == "check2":
         if len(argv) != 3:
-            print("usage: geotruth check2 <file.esch2> <file.epcb2>",
+            print("usage: geotruth check2 <file.esch2> <file.epcb2|file.kicad_pcb>",
                   file=sys.stderr)
             return 2
         print(json.dumps(check2(argv[1], argv[2]), ensure_ascii=False, indent=2))
