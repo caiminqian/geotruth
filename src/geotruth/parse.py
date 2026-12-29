@@ -16,7 +16,12 @@ head·body / 无 "||" 的非空行跳过并计数
 此前让首条记录静默丢失、UTF-16 整文件静默零记录，现嗅探编码
 救援（BOM / NUL 奇偶）；流式逐行读，不再整文件读入+splitlines
 双份内存。``stats`` 为可选 out-param，非零才由调用方带动态键，
-干净输入输出逐字节不变。
+干净输入输出逐字节不变。hook 计数行级回滚（Round TJ，TI 交叉
+残留）：一行最终判畸形时只计 ``malformed_record_lines``，该行
+已触发的重复键/非有限常量计数回滚，不双计。UTF-16 无 BOM 且
+首部中文为主时 NUL 奇偶嗅探失效（Round TJ）：含 NUL 的可疑
+UTF-8 文件零记录时二次尝试 UTF-16LE/BE，仍零记录则恢复原
+畸形计数披露。
 """
 
 from __future__ import annotations
@@ -82,12 +87,13 @@ def _sniff_encoding(path: Path) -> str:
     return "utf-8"
 
 
-def iter_records(path: str | Path,
-                 stats: dict[str, int] | None = None
-                 ) -> Iterator[Record]:
-    path = Path(path)
-    encoding = _sniff_encoding(path)
+_HOOK_KEYS = ("malformed_record_duplicate_keys",
+              "malformed_record_nonfinite_constants")
 
+
+def _iter_records_encoding(path: Path, encoding: str,
+                           stats: dict[str, int] | None
+                           ) -> Iterator[Record]:
     def pairs_hook(pairs: list) -> dict:
         obj: dict = {}
         for key, value in pairs:
@@ -111,6 +117,22 @@ def iter_records(path: str | Path,
                 continue
             head_s, body_s = line.split("||", 1)
             body_s = body_s.rstrip("|")
+            # hook 计数行级回滚（Round TJ）：head 已触发重复
+            # 键/非有限计数、body 却截断时，此前同行双计
+            # （duplicate + malformed lines）；现畸形行只计
+            # malformed_record_lines 一次，hook 计数回滚到
+            # 行首快照。成功行 hook 计数照常保留。
+            snapshot = ({key: stats.get(key) for key in _HOOK_KEYS}
+                        if stats is not None else None)
+
+            def rollback() -> None:
+                if stats is not None and snapshot is not None:
+                    for key, value in snapshot.items():
+                        if value is None:
+                            stats.pop(key, None)
+                        else:
+                            stats[key] = value
+
             try:
                 head = json.loads(head_s,
                                   object_pairs_hook=pairs_hook,
@@ -123,6 +145,7 @@ def iter_records(path: str | Path,
                 # JSONDecodeError（ValueError 子类）、超长整数
                 # 位数上限 ValueError、深嵌套 RecursionError
                 # 同口径：畸形行跳过计数，不裸崩整批。
+                rollback()
                 _count(stats, "malformed_record_lines")
                 continue
             # head 同 body 须为 dict（Round TF）：此前只验 body，
@@ -132,7 +155,45 @@ def iter_records(path: str | Path,
             if isinstance(head, dict) and isinstance(body, dict):
                 yield Record(head=head, body=body)
             else:
+                rollback()
                 _count(stats, "malformed_record_lines")
+
+
+def iter_records(path: str | Path,
+                 stats: dict[str, int] | None = None
+                 ) -> Iterator[Record]:
+    path = Path(path)
+    encoding = _sniff_encoding(path)
+    if encoding != "utf-8":
+        yield from _iter_records_encoding(path, encoding, stats)
+        return
+    # UTF-16 无 BOM 且首部中文为主：NUL 奇偶嗅探失效、按
+    # UTF-8 解码整文件零记录（Round TJ，TI 交叉残留）。
+    # 仅含 NUL 的可疑文件走缓冲二次尝试，正常 UTF-8 流式
+    # 不变；二次尝试零记录时恢复原畸形计数披露，不静默。
+    with path.open("rb") as handle:
+        suspicious = b"\x00" in handle.read(8192)
+    if not suspicious:
+        yield from _iter_records_encoding(path, encoding, stats)
+        return
+    snapshot = dict(stats) if stats is not None else None
+    records = list(_iter_records_encoding(path, encoding, stats))
+    if records:
+        yield from records
+        return
+    for fallback in ("utf-16-le", "utf-16-be"):
+        if stats is not None and snapshot is not None:
+            stats.clear()
+            stats.update(snapshot)
+        records = list(_iter_records_encoding(path, fallback, stats))
+        if records:
+            yield from records
+            return
+    # 两次尝试均零记录：重跑原编码恢复畸形行计数披露。
+    if stats is not None and snapshot is not None:
+        stats.clear()
+        stats.update(snapshot)
+    yield from _iter_records_encoding(path, encoding, stats)
 
 
 def inventory(path: str | Path,
