@@ -293,7 +293,8 @@ def _kicad_unit_style(node, bump):
 
 _KICAD_KNOWN_PROPERTIES = {
     "Reference", "Value", "Footprint", "Datasheet",
-    "Description", "ki_keywords"}
+    "Description", "ki_keywords", "ki_fp_filters",
+    "ki_locked", "ki_description"}
 
 
 def _kicad_symbol_properties(node, bump):
@@ -438,19 +439,25 @@ def _kicad_lib_pin_alternates(pin, bump):
 def _kicad_pin_alternate_selections(node, bump):
     """实例 pin alternate 选择（Round VM）。
 
-    返回 {引脚号: 选定功能名}。合法形态为
-    ``(pin "1" (uuid ...) (alternate "ADC1"))``；
-    无 alternate 的 pin 节点是普通实例引脚声明，
-    不计数。引脚号缺失/非标量/空、alternate
-    缺名/多 token/非标量/空名、同一引脚重复
-    选择、pin 内未知子节点或裸 token 逐项计
-    kicad_sch_malformed_pin_alternates，首个合
-    法选择胜。选定名是否在所选 unit/style 的
-    lib alternate 表内由调用方语义校验（不在
-    表内同样计数并忽略，不改基础名）。
+    返回 {引脚号: 候选功能名序列表}。合法形
+    态为 ``(pin "1" (uuid ...) (alternate
+    "ADC1"))``；无 alternate 的 pin 节点是普
+    通实例引脚声明本身不计数，但其内未知子
+    节点/裸 token 照常逐项计数（VN，VM 交叉
+    残留口径明示：未知子节点计数与有无
+    alternate 无关，同图元未知子节点口径）。
+    引脚号缺失/非标量/空、alternate 缺名/多
+    token/非标量/空名逐项计
+    kicad_sch_malformed_pin_alternates 并跳过
+    该候选。同一引脚多候选按声明序保留，语
+    义仲裁见 _kicad_resolve_pin_alternates：
+    首个在所选 unit/style lib alternate 表内
+    的候选胜（首选未知不阻断次选合法，VN
+    统一表述与行为），胜者前未知候选与胜者
+    后多余候选逐项计数。
     """
     from .kicad import _children
-    selections: dict[str, str] = {}
+    selections: dict[str, tuple[str, ...]] = {}
     for pin in _children(node, "pin"):
         number = pin[1].strip() if len(pin) >= 2 \
             and isinstance(pin[1], str) else ""
@@ -476,11 +483,37 @@ def _kicad_pin_alternate_selections(node, bump):
                 or not alt[1].strip():
             bump("kicad_sch_malformed_pin_alternates")
             continue
-        if number in selections:
-            bump("kicad_sch_malformed_pin_alternates")
-            continue
-        selections[number] = alt[1].strip()
+        selections[number] = selections.get(
+            number, ()) + (alt[1].strip(),)
     return selections
+
+
+def _kicad_resolve_pin_alternates(selections,
+                                  selected_alternates,
+                                  bump):
+    """alternate 候选语义仲裁（Round VN）。
+
+    每引脚候选按声明序逐个试：首个在所选
+    unit/style lib alternate 表内的候选胜并
+    替代基础名；胜者前未知候选逐项计
+    kicad_sch_malformed_pin_alternates（首选
+    未知不阻断次选合法，同首畸形不阻断后续
+    合法口径），胜者后多余候选逐项计数；无
+    候选在表内则全计、基础名不变。返回
+    {引脚号: 胜者功能名}。check1/check2 同账。
+    """
+    winners: dict[str, str] = {}
+    for number, candidates in selections.items():
+        table = selected_alternates.get(number, ())
+        for index, name in enumerate(candidates):
+            if name in table:
+                winners[number] = name
+                for _extra in candidates[index + 1:]:
+                    bump(
+                        "kicad_sch_malformed_pin_alternates")
+                break
+            bump("kicad_sch_malformed_pin_alternates")
+    return winners
 
 
 def _kicad_symbol_placement(node, bump):
@@ -1852,13 +1885,16 @@ def _load_kicad_sch(path: str | Path,
                 continue
             lib_id, cx, cy, angle, mirror_tokens = placement
             unit, style = _kicad_unit_style(node, bump)
-            if lib_id and lib_id not in lib_pins:
+            if lib_id not in lib_pins:
                 # lib_id 未注册回退披露（VM，VL 交叉
                 # 残留）：实例引用 lib_symbols 未声明
                 # 的符号时此前原点回退/无引脚静默，
                 # 与空 lib/选脚落空无从区分。逐实例
                 # 计 kicad_sch_unregistered_lib_ids，
-                # 回退几何口径不变。
+                # 回退几何口径不变。空/缺失 lib_id
+                # 同计（VN，VM 交叉残留：此前
+                # lib_id 为空时守卫短路、回退零信
+                # 号，与未注册无从区分）。
                 bump("kicad_sch_unregistered_lib_ids")
             selections = _kicad_pin_alternate_selections(
                 node, bump)
@@ -1899,11 +1935,8 @@ def _load_kicad_sch(path: str | Path,
                 points.append((
                     cx + px * cosr - py * sinr,
                     cy - px * sinr - py * cosr))
-            for sel_number, sel_name in selections.items():
-                if sel_name not in selected_alternates.get(
-                        sel_number, ()):
-                    bump(
-                        "kicad_sch_malformed_pin_alternates")
+            _kicad_resolve_pin_alternates(
+                selections, selected_alternates, bump)
             if lib_id in lib_pins and not points:
                 # 选脚落空（Round VH）/空 lib 分账
                 # （Round VI，VH 交叉残留）：lib 无
