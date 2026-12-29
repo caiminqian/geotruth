@@ -11219,6 +11219,87 @@ def test_tt_sr_modal_scope_and_segment_via_clear():
     assert by_xy[(5.0, 0.0)].segment_via == (), points
     assert by_xy[(0.0, 0.0)].segment_via, points
 
+def test_tu_region_modal_polarity_scope():
+    # Round TU：region 语句内 %LP/Dnn 此前照常生效
+    # ——dark region 内 %LPC 截断环集且极性泄漏
+    # region 后 flash、Dnn 选择泄漏判尺寸；嵌套
+    # G36 静默放弃旧环、孤立 G37 静默、同行多块
+    # G36*..*G37* 环点成单点环且永不收尾。现
+    # region 内 LP/Dnn 计数不应用（极性以 G36 时
+    # 为准）、嵌套旧环按 unclosed 入列、孤立
+    # G37 计数、同行块拆行与分行等价。插补 modal
+    # 在 region 内合法且跨 region 保持（modal 语
+    # 义），pin 锁定不误伤。
+    base = ("%FSLAX46Y46*%\n%MOMM*%\n%ADD10C,1.0*%\n"
+            "%ADD11C,2.0*%\n")
+    square = ("X0Y0D02*\nX10000000Y0D01*\n"
+              "X10000000Y10000000D01*\nX0Y10000000D01*\n"
+              "X0Y0D01*\n")
+    layer = parse_gerber(
+        base + "G36*\n" + square + "%LPC*%\n"
+        "X20000000Y0D02*\nX30000000Y0D01*\nG37*\n"
+        "D10*\nX40000000Y0D03*\nM02*\n", "top.gtl")
+    assert len(layer.regions) == 1
+    assert len(layer.regions[0].rings) == 2, layer.regions
+    assert layer.flash_operations == (
+        ((40.0, 0.0), 10, False),), layer.flash_operations
+    assert layer.unreconciled_counts[
+        "malformed_region_commands"] == 1
+    # clear region 内 %LPD 同样不应用，region 后
+    # 极性仍为 clear（G36 时口径）。
+    layer = parse_gerber(
+        base + "%LPC*%\nG36*\n" + square + "%LPD*%\n"
+        "G37*\nD10*\nX40000000Y0D03*\nM02*\n", "top.gtl")
+    assert len(layer.clear_regions) == 1
+    assert layer.flash_operations[0][2] is True
+    assert layer.unreconciled_counts[
+        "malformed_region_commands"] == 1
+    # region 内 Dnn 选择不泄漏。
+    layer = parse_gerber(
+        base + "D10*\nG36*\n" + square + "D11*\nG37*\n"
+        "X40000000Y0D03*\nM02*\n", "top.gtl")
+    assert layer.flash_operations == (
+        ((40.0, 0.0), 10, False),), layer.flash_operations
+    assert layer.unreconciled_counts[
+        "malformed_region_commands"] == 1
+    # 嵌套 G36：旧环 unclosed 入列不消失。
+    layer = parse_gerber(
+        base + "G36*\n" + square + "G36*\n"
+        "X20000000Y0D02*\nX30000000Y0D01*\n"
+        "X30000000Y10000000D01*\nX20000000Y0D01*\n"
+        "G37*\nM02*\n", "top.gtl")
+    assert layer.region_count == 2
+    assert [region.unclosed for region in layer.regions] == \
+        [True, False], layer.regions
+    assert layer.unreconciled_counts[
+        "malformed_region_commands"] == 1
+    # 孤立 G37 计数披露。
+    layer = parse_gerber(
+        base + "G37*\nD10*\nX0Y0D03*\nM02*\n", "top.gtl")
+    assert layer.unreconciled_counts[
+        "malformed_region_commands"] == 1
+    # 同行多块与分行等价。
+    layer = parse_gerber(
+        base + "G36*X0Y0D02*X10000000Y0D01*"
+        "X10000000Y10000000D01*X0Y0D01*G37*\n"
+        "D10*\nX40000000Y0D03*\nM02*\n", "top.gtl")
+    assert len(layer.regions) == 1
+    assert layer.regions[0].unclosed is False
+    assert layer.regions[0].rings == (
+        ((0.0, 0.0), (10.0, 0.0), (10.0, 10.0),
+         (0.0, 0.0)),), layer.regions
+    assert "malformed_region_commands" not in \
+        layer.unreconciled_counts
+    # 插补 modal 合法跨 region 保持。
+    layer = parse_gerber(
+        base + "D10*\nG01*\nG36*\nX0Y0D02*\n"
+        "G02X10000000Y0I5000000J0D01*\nX0Y0D01*\nG37*\n"
+        "X20000000Y0D02*\nX30000000Y0D01*\nM02*\n",
+        "top.gtl")
+    assert [op[4] for op in layer.draw_operations] == [True]
+    assert layer.regions[0].arc is True
+
+
 if __name__ == "__main__":
     _tests = [
         fn for name, fn in sorted(globals().items())
