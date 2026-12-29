@@ -12703,6 +12703,118 @@ def test_ul_ab_template_sr_definition_scope_bounds_cache():
     assert _aperture_size_mm(layer, 10) == ((42.0, 2.0), "")
 
 
+def test_um_sr_new_definition_persistence_temporal_boundary():
+    # Round UM：Gerber %SR 内新定义光圈/模板块
+    # 外持久作用域与时序降级边界复核。合成探
+    # 针全口径正确 pin 锁定：SR 内新定义
+    # ADD/AM/ABD 闭块后持久可引用（UK 口径延
+    # 伸），选择 modal 闭块恢复不随定义持久；
+    # SR 内先 flash 后同号缩小重定义，展开实例
+    # bounds 按 flash 时几何（pitch 200 展开端
+    # 达 205 对终表 200.5），与 UL 模板内时序
+    # 降级分界——主层 flash bounds 逐时入账、
+    # 不降级；嵌套/畸形/未闭合 SR 内定义同持
+    # 久、展开降级计数不变。
+    from geotruth.check4 import _top_layer_summary
+    base = "%FSLAX46Y46*%\n%MOMM*%\nG04 Pad Start*\n"
+    sr = "%SRX2Y1I20000000J0*%\n"
+    srbig = "%SRX2Y1I200000000J0*%\n"
+    # SR 内新定义 ADD/AM/ABD 块外引用照常判。
+    layer = parse_gerber(
+        base + sr + "%ADD11C,2*%\nD11*\nX0Y0D03*\n"
+        "%SR*%\nD11*\nX50000000Y0D03*\n", "top.gtl")
+    assert _aperture_size_mm(layer, 11) == ((2.0, 2.0), "")
+    assert layer.step_repeat_expanded_endpoints == (
+        (20.0, 0.0),)
+    layer = parse_gerber(
+        base + sr + "%AMM1*1,1,2,0,0,0*%\n%SR*%\n"
+        "%ADD11M1*%\nD11*\nX0Y0D03*\n", "top.gtl")
+    assert _aperture_size_mm(layer, 11) == ((2.0, 2.0), "")
+    layer = parse_gerber(
+        base + "%ADD11C,2*%\n" + sr
+        + "%ABD10*%\nD11*\nX0Y0D03*\n%AB*%\n"
+        "D10*\nX0Y0D03*\n%SR*%\n"
+        "D10*\nX100000000Y0D03*\n", "top.gtl")
+    assert _aperture_size_mm(layer, 10) == ((2.0, 2.0), "")
+    assert _top_layer_summary(layer)["bbox_mm"] == [
+        -1.0, -1.0, 101.0, 1.0]
+    # 时序边界：SR 内 AB/macro flash 后同号缩
+    # 小重定义，展开实例 bounds 按 flash 时几
+    # 何入账（205），尺寸判定按终表（1.0）。
+    for body in (
+            "%ADD11C,10*%\n%ABD10*%\nD11*\nX0Y0D03*\n"
+            "%AB*%\n" + srbig
+            + "D10*\nX0Y0D03*\n%ADD11C,1*%\n%SR*%\n",
+            "%AMM1*1,1,10,0,0,0*%\n%ADD11M1*%\n"
+            + srbig
+            + "D11*\nX0Y0D03*\n%AMM1*1,1,1,0,0,0*%\n"
+            "%ADD11M1*%\n%SR*%\n"):
+        layer = parse_gerber(base + body, "top.gtl")
+        assert _top_layer_summary(layer)["bbox_mm"] == [
+            -5.0, -5.0, 205.0, 5.0], body
+    # 先引用未定义后定义：端点照常展开、尺寸
+    # 按终表（主层容忍口径，与 UL 模板降级分
+    # 界 pin）。
+    layer = parse_gerber(
+        base + sr + "D11*\nX0Y0D03*\n%ADD11C,2*%\n"
+        "D11*\nX10000000Y0D03*\n%SR*%\n"
+        "D11*\nX50000000Y0D03*\n", "top.gtl")
+    assert _aperture_size_mm(layer, 11) == ((2.0, 2.0), "")
+    assert layer.step_repeat_expanded_endpoints == (
+        (20.0, 0.0), (30.0, 0.0))
+    # 定义持久但选择不持久：SR 内新定义并选择
+    # D11，闭块后裸坐标仍按块前 D10。
+    layer = parse_gerber(
+        base + "%ADD10C,2*%\nD10*\n" + sr
+        + "%ADD11C,10*%\nD11*\nX0Y0D03*\n%SR*%\n"
+        "X100000000Y0D03*\n", "top.gtl")
+    assert _aperture_size_mm(layer, 11) == ((10.0, 10.0), "")
+    assert layer.step_repeat_expanded_endpoints == (
+        (20.0, 0.0),)
+    # 嵌套/畸形/未闭合 SR 内定义持久，展开降
+    # 级计数不变。
+    for body, malformed in (
+            (sr + "%SRX2Y1I10000000J0*%\n"
+             "%ADD11C,2*%\nD11*\nX0Y0D03*\n"
+             "%SR*%\n%SR*%\n", 2),
+            ("%SRX0Y1I20000000J0*%\n"
+             "%ADD11C,2*%\nD11*\nX0Y0D03*\n%SR*%\n", 1),
+            (sr + "%ADD11C,2*%\nD11*\nX0Y0D03*\n", 1)):
+        layer = parse_gerber(
+            base + body
+            + "D11*\nX50000000Y0D03*\n", "top.gtl")
+        assert _aperture_size_mm(layer, 11) == (
+            (2.0, 2.0), ""), body
+        counts = _top_layer_summary(layer)[
+            "unreconciled_counts"]
+        assert counts["step_repeat_malformed_blocks"] \
+            == malformed, counts
+    # UL 交叉残留：宏前向定义后又重定义——首
+    # 定义快照优先（模板/主层同口径），先行
+    # flash 不按终表改判；新 %ADD 快照当时宏
+    # 体口径不变。
+    for body, want in (
+            ("%ADD11M1*%\n%AMM1*1,1,2,0,0,0*%\n"
+             "%AMM1*1,1,8,0,0,0*%\nD11*\nX0Y0D03*\n",
+             (2.0, 2.0)),
+            ("%ADD11M1*%\n%AMM1*1,1,8,0,0,0*%\n"
+             "D11*\nX0Y0D03*\n%AMM1*1,1,2,0,0,0*%\n"
+             "D11*\nX20000000Y0D03*\n",
+             (28.0, 8.0))):
+        layer = parse_gerber(
+            base + "%ABD10*%\n" + body
+            + "%AB*%\nD10*\nX0Y0D03*\n", "top.gtl")
+        assert _aperture_size_mm(layer, 10) == (
+            want, ""), body
+    layer = parse_gerber(
+        base + "%ADD11M1*%\n%AMM1*1,1,2,0,0,0*%\n"
+        "%AMM1*1,1,8,0,0,0*%\nD11*\nX0Y0D03*\n"
+        "%ADD12M1*%\nD12*\nX20000000Y0D03*\n",
+        "top.gtl")
+    assert _aperture_size_mm(layer, 11) == ((2.0, 2.0), "")
+    assert _aperture_size_mm(layer, 12) == ((8.0, 8.0), "")
+
+
 if __name__ == "__main__":
     _tests = [
         fn for name, fn in sorted(globals().items())
