@@ -2665,8 +2665,9 @@ def test_uf_zone_meta_unknown_disclosure():
     # 多余项、locked 未知值、min_thickness 畸形回
     # 退 None 全静默。现逐项计 zone_unknown_meta_
     # count 入 summary，判定口径不变；(locked)/
-    # (locked yes)/(locked no)、空 name、min_
-    # thickness 0 为合法形态不计数。
+    # (locked yes)/(locked no)、min_thickness 0
+    # 为合法形态不计数。空 name 自 Round US 起与
+    # 空 uuid 同口径计畸形（旧 pin 期望随之更新）。
     head = ('(kicad_pcb (version 1) '
             '(layers (0 "F.Cu" signal) (31 "B.Cu" signal)) '
             '(net 0 "") (net 1 "GND") (net 2 "VCC") ')
@@ -2686,7 +2687,7 @@ def test_uf_zone_meta_unknown_disclosure():
          '(min_thickness 0.25)', 0, 0.25),
         ('(locked)', 0, None),
         ('(locked no) (name "") (min_thickness 0)',
-         0, 0.0),
+         1, 0.0),
         ('(name) (uuid) (locked) (min_thickness)',
          3, None),
         ('(name "a" "b") (uuid "a" "b") '
@@ -4031,6 +4032,84 @@ def test_ur_zone_priority_name_locked_meta_combination_arbitration():
         assert "teardrop_type_a" not in detail
         summary = kicad.summarize_board(board)
         assert summary["zone_unknown_attr_count"] >= 1
+
+
+def test_us_zone_priority_net_layer_combination_arbitration():
+    # Round US：KiCad zone priority 降级与
+    # net/net_name/layer 声明组合仲裁复核。真洞在
+    # 披露：priority detail 此前只有元素级
+    # net_a/layer_a（单层 id），zone 声明的多层/
+    # 通配层集与 net 编号无从归因。现逐侧披露
+    # zone_net/zone_net_number/zone_layers，判定
+    # 不变；net_name 与编号冲突时编号胜、冲突计数。
+    head = ('(kicad_pcb (version 20240108) '
+            '(layers (0 "F.Cu" signal) (31 "B.Cu" signal)) '
+            '(net 0 "") (net 1 "GND") (net 2 "VCC") ')
+
+    def check(text):
+        handle = _tracked_named_temporary_file(
+            "w", suffix=".kicad_pcb", delete=False)
+        handle.write(head + text)
+        handle.close()
+        try:
+            board = kicad.parse_kicad_pcb(handle.name)
+        finally:
+            _cleanup_temp_file(handle.name)
+        assert handle.name not in _TEMP_PATHS
+        return kicad.check_board(board), board
+
+    def poly(x0, x1):
+        return (f'(polygon (pts (xy {x0} 0) (xy {x1} 0) '
+                f'(xy {x1} 10) (xy {x0} 10))))')
+
+    # 多层 zone：声明层集逐侧披露，元素层仍单层。
+    findings, _board = check(
+        '(zone (net 1) (net_name "GND") '
+        '(layers "F.Cu" "B.Cu") (priority 1) ' + poly(0, 10)
+        + '(zone (net 2) (net_name "VCC") (layer "F.Cu") '
+        '(priority 2) ' + poly(5, 15) + ")")
+    assert [(f.kind, f.level) for f in findings] == [
+        ("FOREIGN_NET_SHORT", "WARN")], findings
+    detail = findings[0].detail
+    assert detail["zone_net_a"] == "GND"
+    assert detail["zone_net_number_a"] == 1
+    assert detail["zone_layers_a"] == ["F.Cu", "B.Cu"]
+    assert detail["zone_net_b"] == "VCC"
+    assert detail["zone_net_number_b"] == 2
+    assert detail["zone_layers_b"] == ["F.Cu"]
+    # 通配层集原样披露，不展开成元素层。
+    findings, _board = check(
+        '(zone (net 1) (net_name "GND") (layers "*.Cu") '
+        '(priority 1) ' + poly(0, 10)
+        + '(zone (net 2) (net_name "VCC") (layer "B.Cu") '
+        '(priority 2) ' + poly(5, 15) + ")")
+    detail = findings[0].detail
+    assert detail["zone_layers_a"] == ["*.Cu"]
+    assert detail["zone_layers_b"] == ["B.Cu"]
+    # net_name 与编号冲突：编号胜（GND），冲突计数，
+    # 披露以生效 net 为准，判定不变。
+    findings, board = check(
+        '(zone (net 1) (net_name "VCC") (layer "F.Cu") '
+        '(priority 1) ' + poly(0, 10)
+        + '(zone (net 2) (net_name "VCC") (layer "F.Cu") '
+        '(priority 2) ' + poly(5, 15) + ")")
+    assert board.zone_unknown_net_layer_count == 1
+    assert findings[0].detail["zone_net_a"] == "GND"
+    assert findings[0].level == "WARN"
+    # 空 name 与空 uuid 同口径计畸形不入表（UR
+    # 交叉残留）：不披露空标识，后续合法重复不补位。
+    findings, board = check(
+        '(zone (net 1) (net_name "GND") (layer "F.Cu") '
+        '(priority 1) (name "") (name "late") '
+        '(uuid "") ' + poly(0, 10)
+        + '(zone (net 2) (net_name "VCC") (layer "F.Cu") '
+        '(priority 2) ' + poly(5, 15) + ")")
+    assert board.zones[0].name is None
+    assert board.zones[0].uuid is None
+    assert board.zone_unknown_meta_count >= 2
+    assert "zone_name_a" not in findings[0].detail
+    assert "zone_uuid_a" not in findings[0].detail
+
 
 if __name__ == "__main__":
     _run_all()
