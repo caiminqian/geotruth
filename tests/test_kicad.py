@@ -1865,5 +1865,76 @@ def test_tv_stale_zone_fill_disclosure_and_fallback():
     assert board.malformed_zone_priority_count == 0
 
 
+def test_tw_zone_fill_area_ratio_mismatch():
+    # Round TW：filled/outline 面积比不一致披露。
+    # 点包含/层一致时此前零信号：outline 100mm²
+    # 只填 1mm²、声明两层只填一层、重复 filled
+    # 岛面积和超 outline，现逐 zone 计
+    # zone_fill_area_mismatch_count（任一声明层
+    # 净面积比 <0.5 或 >1）；正常内缩填充不计，
+    # 判定口径不变（仅披露）。
+    head = ('(kicad_pcb (version 1) '
+            '(layers (0 "F.Cu" signal) (31 "B.Cu" signal)) '
+            '(net 1 "GND") (net 2 "VCC") ')
+
+    def board_of(text):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "b.kicad_pcb"
+            path.write_text(head + text, encoding="utf-8")
+            board = kicad.parse_kicad_pcb(path)
+            kicad.check_board(board)
+            return board
+
+    outline = ('(polygon (pts (xy 0 0) (xy 10 0) '
+               '(xy 10 10) (xy 0 10))) ')
+    # 小填充：比值 0.01，计一；stale 不计（层/
+    # 点包含一致），两计数正交。
+    board = board_of(
+        '(zone (net 1) (net_name "GND") (layer "F.Cu") '
+        + outline
+        + '(filled_polygon (layer "F.Cu") (pts (xy 0 0) '
+          '(xy 1 0) (xy 1 1) (xy 0 1)))))')
+    assert board.zone_fill_area_mismatch_count == 1, board
+    assert board.stale_zone_fill_count == 0, board
+    # 声明两层只填一层：B.Cu 比值 0，计一。
+    board = board_of(
+        '(zone (net 1) (net_name "GND") '
+        '(layers "F.Cu" "B.Cu") ' + outline
+        + '(filled_polygon (layer "F.Cu") (pts (xy 0 0) '
+          '(xy 10 0) (xy 10 10) (xy 0 10)))))')
+    assert board.zone_fill_area_mismatch_count == 1, board
+    # 重复 filled 岛：面积和 200 > outline 100。
+    board = board_of(
+        '(zone (net 1) (net_name "GND") (layer "F.Cu") '
+        + outline
+        + '(filled_polygon (layer "F.Cu") (pts (xy 0 0) '
+          '(xy 10 0) (xy 10 10) (xy 0 10))) '
+          '(filled_polygon (layer "F.Cu") (pts (xy 0 0) '
+          '(xy 10 0) (xy 10 10) (xy 0 10)))))')
+    assert board.zone_fill_area_mismatch_count == 1, board
+    # 正常内缩填充（比值 0.81）与带洞填充（净
+    # 面积比 0.75）不计。
+    board = board_of(
+        '(zone (net 1) (net_name "GND") (layer "F.Cu") '
+        + outline
+        + '(filled_polygon (layer "F.Cu") (pts (xy 0.5 0.5) '
+          '(xy 9.5 0.5) (xy 9.5 9.5) (xy 0.5 9.5)))))')
+    assert board.zone_fill_area_mismatch_count == 0, board
+    board = board_of(
+        '(zone (net 1) (net_name "GND") (layer "F.Cu") '
+        '(polygon (pts (xy 0 0) (xy 20 0) (xy 20 20) '
+        '(xy 0 20))) '
+        '(filled_polygon (layer "F.Cu") (pts (xy 0 0) '
+        '(xy 20 0) (xy 20 20) (xy 0 20) (xy 0 0) '
+        '(xy 5 5) (xy 15 5) (xy 15 15) (xy 5 15) '
+        '(xy 5 5)))))')
+    assert board.zone_fill_area_mismatch_count == 0, board
+    # 无 filled（POUR 意图）不计面积比。
+    board = board_of(
+        '(zone (net 1) (net_name "GND") (layer "F.Cu") '
+        + outline + '))')
+    assert board.zone_fill_area_mismatch_count == 0, board
+
+
 if __name__ == "__main__":
     _run_all()
