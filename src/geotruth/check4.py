@@ -216,6 +216,11 @@ _STEP_REPEAT_EXPANSION_MAX_ENDPOINTS = 8192
 class _Stroke:
     points: tuple[float, ...]  # flattened x/y pairs
     aperture: int | None
+    # 本 stroke 点所属 dark region 语句 id 集（Round
+    # TV）：跨 SR 边界 region 的环点 stroke 不得随
+    # SR 展开复制端点（region 本身未展开，端点副本
+    # 是幻影焊盘候选）。
+    region_ids: tuple[int, ...] = ()
 
     @property
     def n(self) -> int:
@@ -249,6 +254,10 @@ class DrawnTrackSegment:
     # G75 多象限（未声明时按既有 G75 口径）；非弧段为 None。
     # 只钉住形态，弧段仍不参与段匹配。
     single_quadrant: bool | None = None
+    # 所属 dark region 语句 id（Round TV）：跨 SR
+    # 边界 region 的绘制段不随 SR 展开复制，与
+    # region 环集未展开口径一致；非 region 段 None。
+    region_id: int | None = None
 
 
 @dataclass(frozen=True)
@@ -2838,6 +2847,16 @@ def parse_gerber(text: str, path: str,
     # 块内新 G36 放弃旧环集时 pending 清除。
     dark_region_crossing_pending = False
     dark_region_crossing_indices: set[int] = set()
+    # dark region 语句 id（Round TV）：G36 逐个编号，
+    # 派生对象（pad stroke/via 点/drawn 段）带归属，
+    # SR 闭块时跨边界 region（开块时已开/闭块时未
+    # 收尾）的派生对象不展开复制。此前 region 环集
+    # 计未展开，环点却经 via/drawn/pad 端点三通道
+    # 复制成幻影实例（可假绿匹配源 via/焊盘）。
+    region_seq = 0
+    current_region_id: int | None = None
+    current_point_region_ids: list[int | None] = []
+    via_point_region_ids: list[int | None] = []
     # SR 边界后首个 track 操作的续画监视（Round NQ）：边界重置
     # drawn_previous，若紧接着的 track 操作是 D01/modal 续画
     # （无 D02/D03 起点），该腿起点在块外、未被记录，实例腿
@@ -2854,7 +2873,7 @@ def parse_gerber(text: str, path: str,
         tuple[
             tuple[int, int, float, float] | None,
             bool, int, int, int, int, int, bool, int, bool,
-            int | None, int, bool,
+            int | None, int, bool, int | None,
         ]
     ] = []
     polarity_clear = False
@@ -2898,17 +2917,26 @@ def parse_gerber(text: str, path: str,
 
     def flush_stroke() -> None:
         nonlocal current_points, current_aperture
+        nonlocal current_point_region_ids
         if current_points:
             if current_section == "pad":
                 pad_strokes.append(
                     _Stroke(
                         tuple(coordinate for point in current_points for coordinate in point),
                         current_aperture,
+                        tuple(sorted({
+                            region_id
+                            for region_id
+                            in current_point_region_ids
+                            if region_id is not None})),
                     )
                 )
             elif current_section == "via":
                 via_points.extend(current_points)
+                via_point_region_ids.extend(
+                    current_point_region_ids)
         current_points = []
+        current_point_region_ids = []
         current_aperture = None
 
     def flush_at_step_repeat_boundary() -> None:
@@ -3730,6 +3758,7 @@ def parse_gerber(text: str, path: str,
                         aperture_at_open,
                         interpolation_at_open,
                         single_quadrant_at_open,
+                        region_id_at_open,
                     ) = step_repeat_open.pop()
                     # 块内极性不泄漏（Round TR）：%SR 块
                     # 内 %LPC 未配 %LPD 时此前块后 dark
@@ -3756,11 +3785,50 @@ def parse_gerber(text: str, path: str,
                         instances = repeats_x * repeats_y
                         step_repeat_instance_count += instances
                         step_repeat_pitches_mm.append((step_i, step_j))
+                        # 跨 SR 边界 region 派生对象不展开
+                        # （Round TV）：开块时已开或闭块时
+                        # 未收尾的 dark region 环集计未展
+                        # 开，其环点此前仍经 pad 端点/via
+                        # 点/drawn 段三通道复制成幻影实
+                        # 例。完全位于块内的 region 派生
+                        # 对象照常展开（与环集实例一致）；
+                        # 嵌套 G36 放弃的跨界旧 region 归
+                        # 属旧 id、块内新 region 不受牵连。
+                        crossing_region_ids = {
+                            region_id
+                            for region_id in (
+                                region_id_at_open,
+                                current_region_id
+                                if region_rings is not None
+                                else None,
+                            )
+                            if region_id is not None
+                        }
                         base_endpoints = GerberLayer._stroke_endpoints(
-                            pad_strokes[stroke_start:]
+                            [
+                                stroke
+                                for stroke
+                                in pad_strokes[stroke_start:]
+                                if not crossing_region_ids.intersection(
+                                    stroke.region_ids)
+                            ]
                         )
-                        base_via_points = via_points[via_start:]
-                        base_drawn = drawn_track_segments[drawn_start:]
+                        base_via_points = [
+                            point
+                            for point, region_id in zip(
+                                via_points[via_start:],
+                                via_point_region_ids[via_start:],
+                            )
+                            if region_id
+                            not in crossing_region_ids
+                        ]
+                        base_drawn = [
+                            seg
+                            for seg
+                            in drawn_track_segments[drawn_start:]
+                            if seg.region_id
+                            not in crossing_region_ids
+                        ]
                         # 完全位于块内的 dark region 环集才展开
                         # （Round NR）：跨边界入列者（G36 在块外）
                         # 排除并计未展开；闭块时仍未收尾者
@@ -3879,6 +3947,7 @@ def parse_gerber(text: str, path: str,
                                             single_quadrant=(
                                                 seg.single_quadrant
                                             ),
+                                            region_id=seg.region_id,
                                         )
                                         for seg in base_drawn
                                         # 任一端点展开溢出 inf/nan
@@ -4007,6 +4076,7 @@ def parse_gerber(text: str, path: str,
                             aperture_at_open,
                             interpolation_at_open,
                             single_quadrant_at_open,
+                            region_id_at_open,
                         )
                         for (
                             params,
@@ -4022,6 +4092,7 @@ def parse_gerber(text: str, path: str,
                             aperture_at_open,
                             interpolation_at_open,
                             single_quadrant_at_open,
+                            region_id_at_open,
                         ) in step_repeat_open
                     ]
                 step_repeat_open.append(
@@ -4039,6 +4110,8 @@ def parse_gerber(text: str, path: str,
                         current_aperture,
                         interpolation,
                         single_quadrant,
+                        current_region_id
+                        if region_rings is not None else None,
                     )
                 )
             elif _deprecated_command_unapplied(line):
@@ -4179,6 +4252,8 @@ def parse_gerber(text: str, path: str,
                         unclosed=True))
             region_count += 1
             in_region = True
+            region_seq += 1
+            current_region_id = region_seq
             # 新 G36 放弃此前未收尾环集（既有口径）：跨边界
             # pending 随之清除，新 region 按自身位置判展开。
             dark_region_crossing_pending = False
@@ -4202,6 +4277,7 @@ def parse_gerber(text: str, path: str,
                 # 此前静默无披露。计数、不猜配对。
                 malformed_region_command_count += 1
             in_region = False
+            current_region_id = None
             if region_rings is not None:
                 regions.append(
                     GerberRegion(
@@ -4310,7 +4386,21 @@ def parse_gerber(text: str, path: str,
         def record_point(point: Point) -> None:
             nonlocal previous, drawn_previous, region_arc
             nonlocal clear_region_arc, expanded_aperture_flash_count
+            nonlocal malformed_region_command_count
             recorded_points.append(point)
+            if operation == 3 and in_region:
+                # region 内 D03 flash（Round TV）：region
+                # 语句只许 D01/D02 轮廓，D03 此前照常
+                # 入 flash 对账（幻影焊盘可假绿）且环
+                # 点 stroke 端点同入候选。现与 region
+                # 内 LP/Dnn 同口径计数披露、不入账；
+                # modal 当前点照常更新。
+                malformed_region_command_count += 1
+                previous = point
+                drawn_previous = (
+                    point if current_section == "track"
+                    else None)
+                return
             # 操作钉住（Round TO）：%AB 模板展开逐 flash/
             # draw 取光圈 bounds，不依赖区段归类；region
             # 边由环集单独展开，不重复记 draw。
@@ -4449,6 +4539,10 @@ def parse_gerber(text: str, path: str,
                                 single_quadrant=(
                                     single_quadrant if is_arc else None
                                 ),
+                                region_id=(
+                                    current_region_id
+                                    if in_region else None
+                                ),
                             )
                         )
                     drawn_previous = point
@@ -4456,6 +4550,10 @@ def parse_gerber(text: str, path: str,
                 drawn_previous = None
             previous = point
             current_points.append(point)
+            current_point_region_ids.append(
+                current_region_id
+                if in_region and region_rings is not None
+                else None)
 
         # 整行先校验后记录（Round RQ）：此前边解码边记录，
         # 同行重复轴先出现有效对、后出现非有限轴时有效点已
