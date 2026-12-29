@@ -12294,6 +12294,113 @@ def test_uh_format_command_zero_omission_scope():
     assert _aperture_size_mm(layer, 10) == ((1.0, 1.0), "")
 
 
+def test_ui_add_fs_unit_scope_and_region_definitions():
+    # Round UI：%ADD 光圈定义与 %FS 尾零省略/单
+    # 位切换作用域 bounds 组合复核。真洞：region
+    # 语句内 %ADD/%AM/%ABD 定义命令此前照常注册
+    # 泄漏 region 后（其后 flash 按区域内定义判
+    # 尺寸）零披露，与 region 内 %MO/%FS/%LP 计
+    # 畸形 region 命令不应用口径不一致。现三类
+    # 定义在 region 内逐条计 malformed_region_
+    # commands、不注册，宏/块体仍吞噬不污染环
+    # 点。%AB 模板定义时 %FS 尾零/%MO 单位快照
+    # 在其后切换格式/单位时 bounds 不漂移，pin
+    # 锁定。
+    from geotruth.check4 import _top_layer_summary
+    region = ("%FSLAX46Y46*%\n%MOMM*%\nG36*\n"
+              "X0Y0D02*\n{defn}"
+              "X1000000Y0D01*\nX1000000Y1000000D01*\n"
+              "X0Y0D01*\nG37*\n")
+    layer = parse_gerber(
+        region.format(defn="%ADD10C,5*%\n")
+        + "D10*\nX2000000Y0D03*\n", "top.gtl")
+    assert layer.unreconciled_counts.get(
+        "malformed_region_commands") == 1
+    assert 10 not in layer.apertures
+    assert layer.regions[0].rings[0][1] == (1.0, 0.0)
+    layer = parse_gerber(
+        region.format(defn="%AMM1*1,1,2,0,0,0*%\n")
+        + "%ADD10M1*%\nD10*\nX2000000Y0D03*\n",
+        "top.gtl")
+    assert layer.unreconciled_counts.get(
+        "malformed_region_commands") == 1
+    assert _aperture_size_mm(layer, 10) == (
+        None, "unknown_aperture_shape")
+    # 多行 %AM 在 region 内同口径，宏体不污染环。
+    layer = parse_gerber(
+        region.format(
+            defn="%AMM1*\n1,1,2,0,0,0*%\n")
+        + "%ADD10M1*%\nD10*\nX2000000Y0D03*\n",
+        "top.gtl")
+    assert layer.unreconciled_counts.get(
+        "malformed_region_commands") == 1
+    assert _aperture_size_mm(layer, 10) == (
+        None, "unknown_aperture_shape")
+    assert layer.regions[0].rings[0][1] == (1.0, 0.0)
+    layer = parse_gerber(
+        region.format(
+            defn="%ABD10*%\n%ADD11C,1*%\nD11*\n"
+                 "X0Y0D03*\n%AB*%\n")
+        + "D10*\nX2000000Y0D03*\n", "top.gtl")
+    assert layer.unreconciled_counts.get(
+        "malformed_region_commands") == 1
+    assert 10 not in layer.apertures
+    assert layer.regions[0].rings[0][1] == (1.0, 0.0)
+    # %AB 定义时尾零快照：其后切首零 flash，模板
+    # 内 X0001 仍按尾零判 1.0 入 bounds。
+    layer = parse_gerber(
+        "%FSTAX46Y46*%\n%MOMM*%\n%ABD10*%\n"
+        "%ADD11C,1*%\nD11*\nX0001Y0D03*\n%AB*%\n"
+        "%FSLAX46Y46*%\nD10*\nX0Y0D03*\n",
+        "top.gtl")
+    assert _top_layer_summary(layer)["bbox_mm"] == [
+        0.0, -0.5, 1.5, 0.5]
+    assert "malformed_region_commands" not in \
+        layer.unreconciled_counts
+    # %AB 定义时英制快照：其后切毫米 flash，模板
+    # 尺寸/坐标仍按英制判（0.1in=2.54mm）。
+    layer = parse_gerber(
+        "%FSLAX46Y46*%\n%MOIN*%\n%ABD10*%\n"
+        "%ADD11C,0.1*%\nD11*\nX1000000Y0D03*\n"
+        "%AB*%\n%MOMM*%\nD10*\nX0Y0D03*\n",
+        "top.gtl")
+    assert abs(_aperture_size_mm(layer, 10)[0][0]
+               - 2.54) < 1e-9
+    assert abs(_top_layer_summary(layer)["bbox_mm"][2]
+               - 26.67) < 1e-9
+    # %SR 内英制定义光圈单位快照不随闭块单位恢
+    # 复漂移，块后毫米 flash 按 2.54mm 判。
+    layer = parse_gerber(
+        "%FSLAX46Y46*%\n%MOMM*%\n%ADD10C,1*%\n"
+        "D10*\n%SRX2Y1I2000000J0*%\n%MOIN*%\n"
+        "%ADD11C,0.1*%\nD11*\nX0Y0D03*\n%SR*%\n"
+        "D11*\nX1000000Y0D03*\n", "top.gtl")
+    assert layer.units == "mm"
+    assert abs(_aperture_size_mm(layer, 11)[0][0]
+               - 2.54) < 1e-9
+    # UH 交叉残留：无终止符 %FS 行计数不应用，
+    # 坐标维持默认 5 位口径。
+    for fs in ("%FSLAX46Y46", "%FSLAX46Y46*",
+               "%FSLAX46Y46%", "%FS"):
+        layer = parse_gerber(
+            fs + "\n%MOMM*%\n%ADD10C,1*%\nD10*\n"
+            "X1000000Y0D03*\n", "top.gtl")
+        assert layer.unreconciled_counts.get(
+            "malformed_format_commands") == 1, fs
+        assert _top_layer_summary(layer)["bbox_mm"] == [
+            10.0, 0.0, 10.0, 0.0], fs
+    # decimal_places 仅 X 位字段语义：X46Y45 时
+    # 字段为 6，Y 仍按 5 位解码判 1.0。
+    layer = parse_gerber(
+        "%FSLAX46Y45*%\n%MOMM*%\n%ADD10C,1*%\n"
+        "D10*\nX1000000Y100000D03*\n", "top.gtl")
+    assert layer.decimal_places == 6
+    assert _top_layer_summary(layer)[
+        "decimal_places"] == 6
+    assert _top_layer_summary(layer)["bbox_mm"] == [
+        1.0, 1.0, 1.0, 1.0]
+
+
 if __name__ == "__main__":
     _tests = [
         fn for name, fn in sorted(globals().items())
