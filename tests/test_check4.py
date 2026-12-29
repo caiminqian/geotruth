@@ -5331,8 +5331,10 @@ def test_drill_and_aperture_numeric_sites_reject_non_finite_and_overflow():
     assert [(p.x, p.y, p.diameter) for p in points] == [
         (1.0, 2.0, None), (3.0, 4.0, 0.6)], points
     # aperture：必需参数 inf/nan/超长串已有守卫（pin 不改）；
-    # 额外参数 inf 忽略（既有口径）；inch 缩放溢出降级；
-    # 正常 mm/inch 值不变。
+    # 孔径位 inf 自 Round UF 起降级（此前忽略照常判，
+    # 旧 pin 随真洞修复更新），合法位外多余参数 inf
+    # 仍 extra 披露忽略；inch 缩放溢出降级；正常
+    # mm/inch 值不变。
     def _size(raw, shape="C", units="MM"):
         layer = parse_gerber(
             f"%MO{units}*%\n%ADD10{shape},{raw}*%\n", "t.gbr")
@@ -5341,7 +5343,9 @@ def test_drill_and_aperture_numeric_sites_reject_non_finite_and_overflow():
     for raw in ("inf", "nan", huge, "-1", "True"):
         assert _size(raw) == (None, "unparsable_aperture_params"), raw
     assert _size("0.5Xinf", "R") == (None, "unparsable_aperture_params")
-    assert _size("0.5X0.5Xinf", "R") == ((0.5, 0.5), "")
+    assert _size("0.5X0.5Xinf", "R") == (
+        None, "unparsable_aperture_params")
+    assert _size("0.5X0.5X0.25Xinf", "R") == ((0.5, 0.5), "")
     assert _size("1e308", "C", "IN") == (
         None, "unparsable_aperture_params")
     assert _size("1e308X0.5", "R", "IN") == (
@@ -12068,6 +12072,64 @@ def test_ue_macro_primitive_param_count_exposure_ab():
         base + "%AMM*21,1,2,1,0,0*%\n"
         "%ADD11M*%\n%ABD10*%\nD11*\nX0Y0D03*\n%AB*%\n"
         "D10*\nX0Y0D03*\n", "top.gtl")
+    assert _aperture_size_mm(layer, 10) == ((2.0, 1.0), "")
+
+
+def test_uf_standard_aperture_param_hole_degenerate_ab():
+    # Round UF：标准光圈 R/C/O/P 参数个数/孔径退化
+    # 与 %AB bounds 组合复核。真洞：此前只解析到首
+    # 个畸形段即截断——孔径位/旋转位畸形被静默忽
+    # 略（P 旋转按缺省 0 猜几何）、孔径吞全铜照常
+    # 判外尺寸，%AB 模板引用时 bounds 幻影展开。现
+    # 合法位严格十进制校验、孔径非负且不吞全铜，
+    # 畸形整光圈降级；多余参数维持 extra 披露照常
+    # 判、尾部空段维持 TR 口径。
+    from geotruth.check4 import _top_layer_summary
+    base = "%FSLAX46Y46*%\n%MOMM*%\n"
+
+    def layer_of(add):
+        return parse_gerber(
+            base + add + "\nD10*\nX0Y0D03*\n", "top.gtl")
+
+    for add in (
+            "%ADD10C,1X2*%", "%ADD10C,1X1*%",
+            "%ADD10C,1Xabc*%", "%ADD10C,1X-0.5*%",
+            "%ADD10C,1Xinf*%", "%ADD10C,1_0*%",
+            "%ADD10R,2X1X5*%", "%ADD10R,2X1Xabc*%",
+            "%ADD10O,2X1X2*%", "%ADD10O,2X1Xabc*%",
+            "%ADD10P,2X6Xabc*%", "%ADD10P,2X6X30X5*%",
+            "%ADD10P,2X6X30Xabc*%", "%ADD10P,2X6XX0.5*%"):
+        layer = layer_of(add)
+        assert _aperture_size_mm(layer, 10) == (
+            None, "unparsable_aperture_params"), add
+    # 合法孔径/旋转、孔径等于短边（铜瓣仍在）、
+    # 孔径 0、尾部空段照常判外尺寸。
+    for add, size in (
+            ("%ADD10C,1X0.5*%", (1.0, 1.0)),
+            ("%ADD10C,1X0*%", (1.0, 1.0)),
+            ("%ADD10C,1X*%", (1.0, 1.0)),
+            ("%ADD10R,2X1X1*%", (2.0, 1.0)),
+            ("%ADD10O,2X1X1*%", (2.0, 1.0)),
+            ("%ADD10P,2X6X30X0.5*%",
+             (1.7320508075688774, 2.0))):
+        assert _aperture_size_mm(layer_of(add), 10) == (
+            size, ""), add
+    # 合法位外多余参数维持 extra 披露、尺寸照常判。
+    layer = layer_of("%ADD10R,2X1X0.5X0.25*%")
+    assert _aperture_size_mm(layer, 10) == ((2.0, 1.0), "")
+    assert layer.extra_aperture_parameter_count == 1
+    # %AB 模板引用吞铜孔径光圈整块 unknown、bbox
+    # 只剩 flash 中心；引用合法孔径照常展开。
+    layer = parse_gerber(
+        base + "%ADD11C,1X2*%\n%ABD10*%\nD11*\n"
+        "X0Y0D03*\n%AB*%\nD10*\nX0Y0D03*\n", "top.gtl")
+    assert _aperture_size_mm(layer, 10) == (
+        None, "unknown_aperture_shape")
+    assert _top_layer_summary(layer)["bbox_mm"] == [
+        0.0, 0.0, 0.0, 0.0]
+    layer = parse_gerber(
+        base + "%ADD11R,2X1X0.5*%\n%ABD10*%\nD11*\n"
+        "X0Y0D03*\n%AB*%\nD10*\nX0Y0D03*\n", "top.gtl")
     assert _aperture_size_mm(layer, 10) == ((2.0, 1.0), "")
 
 
