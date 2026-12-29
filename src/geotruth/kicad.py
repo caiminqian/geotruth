@@ -3492,12 +3492,21 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
                 # 0..9（X..X_XXXXX/V_VV..
                 # V_VVVVV），越界计一入同账；
                 # 整值小数形态（2.0）合法口径
-                # 不变，style text_position_
-                # mode 不在此面不收紧。
+                # 不变。style text_position_
+                # mode 枚举范围（Round XD）：
+                # 此前只认非负整数，(text_
+                # position_mode 3/99) 越界与
+                # 合法值同零计数静默。现按
+                # KiCad 枚举集核 0..2（outside/
+                # inline/manual），越界计一
+                # 入同账；arrow_direction 已
+                # 只认 inward/outward 枚举
+                # （WC），本轮 pin 锁定不收紧。
                 enum_max = {
                     "units": 3,
                     "units_format": 2,
                     "precision": 9,
+                    "text_position_mode": 2,
                 }.get(inner_name)
                 if parsed is None \
                         or parsed != int(parsed) \
@@ -5631,7 +5640,8 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
             "fp_line", "fp_arc", "fp_rect",
             "fp_circle", "fp_poly", "fp_curve",
             "pad", "model", "attr", "uuid",
-            "locked", "tstamp", "path",
+            "locked", "placed", "tstamp", "tedit",
+            "path",
             "sheetname", "sheetfile",
             "autoplace_cost90", "autoplace_cost180",
             "solder_mask_margin",
@@ -5660,6 +5670,22 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
                 child[1], list):
             unknown += 1
         for sub in child[2:]:
+            # footprint 裸旗标完整性（Round
+            # XD）：KiCad 官方形态 locked/
+            # placed 为裸 token（非节点），
+            # 此前裸标量一律计未知，合法声明
+            # 反计一、重复同计无归因。现裸
+            # locked/placed 首声明合法零计
+            # 数，重复逐个计一（与节点形态
+            # 共用 seen 账，跨形态重复同计，
+            # 内部照核）；其余裸标量/空节点
+            # 既有口径不变。
+            if isinstance(sub, str) and sub in (
+                    "locked", "placed"):
+                seen[sub] = seen.get(sub, 0) + 1
+                if seen[sub] > 1:
+                    unknown += 1
+                continue
             if not isinstance(sub, list) or not sub:
                 unknown += 1
                 continue
@@ -5673,6 +5699,7 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
                 unknown += 1
                 continue
             if name not in ("uuid", "locked",
+                            "placed", "tedit",
                             "tstamp", "descr",
                             "tags", "model",
                             "property",
@@ -5878,14 +5905,32 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
                         or _signed_mm(vals[0]) is not None:
                     unknown += 1
                 unknown += max(0, len(vals) - 1)
-            elif name == "locked":
+            elif name in ("locked", "placed"):
                 # locked 裸声明合法口径明示
                 # （Round WP）：(locked) 无值槽
                 # 为旧式裸声明合法不计数，
                 # (locked yes/no) 同合法；其余
                 # 首值计畸形一、多余逐个计。
+                # placed 同口径（Round XD）：
+                # 此前不在白名单，合法/畸形同
+                # 计未知一无槽级归因。
                 if vals and str(vals[0]) not in (
                         "yes", "no"):
+                    unknown += 1
+                unknown += max(0, len(vals) - 1)
+            elif name == "tedit":
+                # tedit 值槽完整性（Round XD）：
+                # 此前不在白名单，合法
+                # (tedit HEX) 反计未知一、畸形
+                # 同计一无归因。现只认单十六
+                # 进制时间戳 token（KiCad 写
+                # 出形态），缺槽/列表/非十六
+                # 进制计一、多余逐个计，重复
+                # 计一且内部照核（通用 seen
+                # 账）。
+                if not vals or not isinstance(
+                        vals[0], str) or not re.fullmatch(
+                        r"[0-9A-Fa-f]+", vals[0]):
                     unknown += 1
                 unknown += max(0, len(vals) - 1)
             else:
@@ -7930,7 +7975,11 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
                     # 无属性时整节点省略）。现逐空
                     # 节点计一入同账，重复空节点
                     # 另计重复一不合并；绑定不变。
+                    # 空节点无 token 可核，显式
+                    # continue 跳过 token 循环
+                    # （Round XD，XC 交叉残留）。
                     footprint_unknown_attr_count += 1
+                    continue
                 for token in attr_child[1:]:
                     if attr_index > 0 and isinstance(
                             token, str) and token in \
