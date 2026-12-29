@@ -469,7 +469,9 @@ from typing import Mapping, Sequence
 
 from .check1 import _kicad_at_entry_point, \
     _kicad_bus_prescan, _kicad_bus_virtual_segments, \
-    _kicad_label_kind, _kicad_net_point_route, \
+    _kicad_label_kind, _kicad_lib_pin_alternates, \
+    _kicad_net_point_route, \
+    _kicad_pin_alternate_selections, \
     _kicad_property_fallback, \
     _kicad_symbol_placement, _kicad_symbol_properties, \
     _kicad_unit_style, \
@@ -551,6 +553,11 @@ class _SchematicComponent:
     # Description（Round VL）：实例/lib 回退后
     # 入摘要动态披露，此前解析入表无出口。
     description: str | None = None
+    # ki_keywords（Round VM）：KiCad 保留搜索
+    # 关键词 property，此前解析入表无出口、实
+    # 例省略时 lib 默认不回退。实例非空胜、空/
+    # 缺失回退 lib，摘要动态披露。
+    ki_keywords: str | None = None
 
 
 @dataclass
@@ -1781,7 +1788,8 @@ def _load_kicad_sch_components(
             if len(node) > 3 else 0.0
         return (x, y), (angle if angle is not None else 0.0)
 
-    # lib_symbols: name -> [(unit, style, x, y, number, name)]
+    # lib_symbols: name -> [(unit, style, x, y,
+    # number, name, alternates)]（VM）
     lib_pins: dict[str, list[tuple]] = {}
     lib_pin_nodes: dict[str, int] = {}
     # lib 模板 property 默认（Round VL，同
@@ -1803,6 +1811,8 @@ def _load_kicad_sch_components(
                 for pin in _children(node, "pin"):
                     lib_pin_nodes[symbol[1]] = \
                         lib_pin_nodes.get(symbol[1], 0) + 1
+                    alternates = _kicad_lib_pin_alternates(
+                        pin, bump)
                     got = at_point(_first_child(pin, "at"))
                     if got is None:
                         bump("kicad_sch_malformed_lib_pins")
@@ -1817,7 +1827,8 @@ def _load_kicad_sch_components(
                                 number = child[1].strip() or None
                             else:
                                 name = child[1].strip() or None
-                    pins.append((unit, style, px, py, number, name))
+                    pins.append((unit, style, px, py,
+                                 number, name, alternates))
                 for sub in _children(node, "symbol"):
                     sub_unit, sub_style = unit, style
                     if len(sub) >= 2 and isinstance(sub[1], str):
@@ -2006,6 +2017,13 @@ def _load_kicad_sch_components(
                 continue
             lib_id, cx, cy, angle, mirror_tokens = placement
             unit, style = _kicad_unit_style(node, bump)
+            if lib_id and lib_id not in lib_pins:
+                # lib_id 未注册回退披露（VM，同
+                # check1）：逐实例计数，无引脚组件
+                # 不再静默。
+                bump("kicad_sch_unregistered_lib_ids")
+            selections = _kicad_pin_alternate_selections(
+                node, bump)
             # property 重复畸形仲裁共享口径
             # （Round VJ，同 check1）：见
             # _kicad_symbol_properties。
@@ -2023,12 +2041,25 @@ def _load_kicad_sch_components(
             cosr, sinr = math.cos(rad), math.sin(rad)
             pins: list[_SchematicPin] = []
             abs_points: list[tuple[float, float]] = []
-            for pin_unit, pin_style, px, py, number, pname in \
+            selected_alternates: dict[str, tuple] = {}
+            for pin_unit, pin_style, px, py, number, \
+                    pname, pin_alternates in \
                     lib_pins.get(lib_id, []):
                 if unit is None or style is None \
                         or pin_unit not in (0, unit) \
                         or pin_style not in (0, style):
                     continue
+                if number:
+                    selected_alternates[number] = \
+                        selected_alternates.get(
+                            number, ()) + pin_alternates
+                # alternate 功能选择（Round VM）：
+                # 实例选定名在所选 unit/style 的
+                # lib alternate 表内时替代基础名入
+                # 功能对账；不在表内下方计数忽略。
+                if number in selections and \
+                        selections[number] in pin_alternates:
+                    pname = selections[number]
                 for token in mirror_tokens:
                     if token == "x":
                         py = -py
@@ -2041,6 +2072,11 @@ def _load_kicad_sch_components(
                     pin_id=f"kicad:{len(components)}:{len(pins)}",
                     part_id=lib_id, number=number, name=pname,
                     x=ax - cx, y=ay - cy, rotation=0.0))
+            for sel_number, sel_name in selections.items():
+                if sel_name not in selected_alternates.get(
+                        sel_number, ()):
+                    bump(
+                        "kicad_sch_malformed_pin_alternates")
             if lib_id in lib_pins and not pins:
                 # 空 lib 与选脚落空分账（Round VI，
                 # 同 check1）。
@@ -2102,7 +2138,10 @@ def _load_kicad_sch_components(
                         "Datasheet") or None,
                     description=_kicad_property_fallback(
                         props, lib_properties.get(lib_id),
-                        "Description") or None))
+                        "Description") or None,
+                    ki_keywords=_kicad_property_fallback(
+                        props, lib_properties.get(lib_id),
+                        "ki_keywords") or None))
 
     # 同名标号经 bus 虚拟连接（Round UZ，同
     # check1）：虚拟段入 segments 后再算连通
@@ -3261,6 +3300,8 @@ def _component_summary(sym: _SchematicComponent, pcb: _PcbComponent,
         summary["datasheet"] = sym.datasheet
     if sym.description:
         summary["description"] = sym.description
+    if sym.ki_keywords:
+        summary["ki_keywords"] = sym.ki_keywords
     return summary
 
 
