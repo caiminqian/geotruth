@@ -2839,6 +2839,7 @@ def parse_gerber(text: str, path: str,
         tuple[
             tuple[int, int, float, float] | None,
             bool, int, int, int, int, int, bool, int, bool,
+            int | None,
         ]
     ] = []
     polarity_clear = False
@@ -3685,12 +3686,19 @@ def parse_gerber(text: str, path: str,
                         clear_open_at_open,
                         geometry_start,
                         polarity_at_open,
+                        aperture_at_open,
                     ) = step_repeat_open.pop()
                     # 块内极性不泄漏（Round TR）：%SR 块
                     # 内 %LPC 未配 %LPD 时此前块后 dark
                     # 图元全被当 clear 吞掉；闭块恢复开
                     # 块时极性（与 %AB 捕获不泄漏同口径）。
                     polarity_clear = polarity_at_open
+                    # 块内光圈选择不泄漏（Round TS）：%SR
+                    # 内 Dnn 选光圈此前泄漏块后，未重选
+                    # 的 flash 按块内光圈判尺寸/bbox；
+                    # 闭块恢复开块时选择（嵌套/畸形同一
+                    # pop 路径）。块前选择块内可用不变。
+                    current_aperture = aperture_at_open
                     if params is not None and not tainted:
                         repeats_x, repeats_y, step_i, step_j = params
                         instances = repeats_x * repeats_y
@@ -3944,6 +3952,7 @@ def parse_gerber(text: str, path: str,
                             drawn_start, region_start,
                             clear_primitive_start, clear_open_at_open,
                             geometry_start, polarity_at_open,
+                            aperture_at_open,
                         )
                         for (
                             params,
@@ -3956,6 +3965,7 @@ def parse_gerber(text: str, path: str,
                             clear_open_at_open,
                             geometry_start,
                             polarity_at_open,
+                            aperture_at_open,
                         ) in step_repeat_open
                     ]
                 step_repeat_open.append(
@@ -3970,6 +3980,7 @@ def parse_gerber(text: str, path: str,
                         clear_region_rings is not None,
                         len(aperture_geometry_bbox_points),
                         polarity_clear,
+                        current_aperture,
                     )
                 )
             elif _deprecated_command_unapplied(line):
