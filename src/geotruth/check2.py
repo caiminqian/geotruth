@@ -568,6 +568,10 @@ class _Reference:
 def _as_text(value: object) -> str | None:
     if value is None or isinstance(value, bool):
         return None
+    if isinstance(value, float) and not math.isfinite(value):
+        # NaN/Infinity 此前 str() 成 "nan"/"inf" 当型号/功能名入账
+        # （Round TH）；非有限数不是文本标识，按缺失降级计数。
+        return None
     text = value if isinstance(value, str) else str(value)
     text = text.strip()
     return text or None
@@ -2123,7 +2127,38 @@ def _reference_from_row(row: Mapping,
 def _load_references(path: str | Path = DEFAULT_REFERENCE_PATH,
                      stats: dict[str, int] | None = None
                      ) -> list[_Reference]:
-    raw = json.loads(Path(path).read_text(encoding="utf-8"))
+    # 参照表本身畸形降级口径（Round TH）：UTF-8 BOM/UTF-16 BOM
+    # 正常解码；重复 JSON 键后写为准但计数披露（此前 "parts"/
+    # 引脚号重复键静默覆盖）；NaN/Infinity 常量、语法错误、超深
+    # 嵌套、超长整数统一 ValueError 带路径，不裸抛解码/递归异常。
+    data = Path(path).read_bytes()
+    try:
+        if data.startswith((b"\xff\xfe", b"\xfe\xff")):
+            text = data.decode("utf-16")
+        else:
+            text = data.decode("utf-8-sig")
+    except UnicodeDecodeError as exc:
+        raise ValueError(f"{path}: 参照表不是 UTF-8/UTF-16 文本") from exc
+
+    def _pairs(pairs: list[tuple[str, object]]) -> dict:
+        obj: dict[str, object] = {}
+        for key, value in pairs:
+            if key in obj and stats is not None:
+                stats["reference_duplicate_keys"] = \
+                    stats.get("reference_duplicate_keys", 0) + 1
+            obj[key] = value
+        return obj
+
+    def _constant(name: str) -> object:
+        raise ValueError(f"{path}: 参照表含非有限常量 {name}")
+
+    try:
+        raw = json.loads(text, object_pairs_hook=_pairs,
+                         parse_constant=_constant)
+    except (json.JSONDecodeError, RecursionError, ValueError) as exc:
+        if isinstance(exc, ValueError) and str(path) in str(exc):
+            raise
+        raise ValueError(f"{path}: 参照表 JSON 畸形：{exc}") from exc
     rows = raw.get("parts") if isinstance(raw, dict) else None
     if not isinstance(rows, list):
         raise ValueError(f"{path}: 参照表必须是带 'parts' 数组的 JSON")
@@ -2320,6 +2355,7 @@ def check_pin_mapping(schematic_path: str | Path, pcb_path: str | Path,
     reference_stats = {
         "reference_rows_rejected": 0,
         "reference_pins_dropped": 0,
+        "reference_duplicate_keys": 0,
         "duplicate_reference_models": 0,
         "reference_pins_unmatched": 0,
         "symbol_pins_without_reference": 0,
