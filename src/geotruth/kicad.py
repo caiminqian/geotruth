@@ -4071,8 +4071,18 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
             # 同 WL 空槽口径）；margins 可选
             # 不虚构（WM 明示），非 Edge.Cuts
             # 不计数（调用方先筛 layer）。
+            # uuid 必备性（Round XO）：XN
+            # 只扩 gr_text/fp_text，text_box
+            # 缺 uuid 此前整段静默——标注身
+            # 份声明缺失无从归因（KiCad 写
+            # 出形态恒含 uuid，同 XN 口径）。
+            # 现缺失计一入同账（空/畸形
+            # uuid 在场只计值槽畸形不叠加
+            # 缺失、重复计一且内部照核）；
+            # 旧版/第三方缺 uuid 只计披露
+            # unknown、非 finding。
             for required in ("start", "end",
-                             "effects"):
+                             "effects", "uuid"):
                 if not seen.get(required):
                     unknown += 1
         if kind in ("gr_text", "fp_text"):
@@ -4100,8 +4110,7 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
             # 缺失，重复内部照核）；旧版/第
             # 三方缺 uuid 只计披露 unknown、
             # 非 finding。text_box uuid 必备
-            # 性不在本轮（WS 三节点口径不
-            # 变）。
+            # 性 Round XO 已扩（见 WS 段）。
             for required in ("at", "effects",
                              "uuid"):
                 if not seen.get(required):
@@ -5642,11 +5651,36 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
             # XM 空白账计。与扩展名/变量/
             # 目录/协议账逐项叠加不合并。
             # 只入披露账、非 finding。
+            # model 路径私有区/未分配码点
+            # 形态（Round XO）：XN 只计
+            # Cc/Cf，私有区字符（类别 Co，
+            # U+E000..U+F8FF 及补充私有区
+            # 平面）与未分配码点/非字符
+            # （类别 Cn，如 U+0378/U+FFFF/
+            # U+FDD0）此前与字面路径同零计
+            # 数静默——无标准字形/语义的路
+            # 径声明跨机不可复现、偏差无从
+            # 归因。现同账逐字计（Cn 按本
+            # 机 Unicode 版本判定，新版新分
+            # 配字符只计披露不误判非法）；
+            # 可打印已分配非 ASCII 仍合法不
+            # 收紧。与既有各账逐项叠加。
+            # 覆盖边界与 isspace 耦合（XN
+            # 交叉残留）：非空白门控只为避
+            # 免与 XM 空白账双计——空白类
+            # Cc（制表/换行/U+0085）与
+            # Zs/Zl/Zp 空白已由 XM 逐字计，
+            # 此处只补非空白 Cc/Cf/Co/Cn；
+            # Cs 代理项经 UTF-8 解码不可达
+            # （替换为 U+FFFD，类别 So 不
+            # 计）。ZWJ（U+200D，Cf）emoji
+            # 序列文件名不豁免：连接符逐个
+            # 计披露，emoji 本体合法零计。
             unknown += sum(
                 1 for char in path
                 if not char.isspace()
                 and unicodedata.category(char)
-                in ("Cc", "Cf"))
+                in ("Cc", "Cf", "Co", "Cn"))
             base = re.split(r"[/\\]", path)[-1]
             stem, dot, ext = base.rpartition(".")
             # 扩展名白名单口径（XK，XJ 交叉
