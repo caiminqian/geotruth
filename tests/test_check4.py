@@ -10855,6 +10855,78 @@ def test_tn_macro_aperture_primitive_expansion():
             None, "unknown_aperture_shape"), downgraded
 
 
+def test_to_macro_block_flash_geometry_and_tn_residuals():
+    # Round TO：宏图元偏移铜皮与 %AB 块光圈几何展开进
+    # flash bbox 与尺寸判定；TN 残留：图元 2/20 斜线
+    # 法向精确 AABB、rotation 省略缺省 0、多余 ADD
+    # 参数计数披露。
+    from geotruth.check4 import _top_layer_summary
+    base = "%FSLAX46Y46*%\n%MOMM*%\nG04 Pad Start*\n"
+
+    def summary(text):
+        layer = parse_gerber(base + text, "top.gtl")
+        return layer, _top_layer_summary(layer)
+
+    layer, got = summary(
+        "%AMOFF*21,1,2,2,10,0*%\n%ADD10OFF*%\n"
+        "D10*\nX0Y0D03*\n")
+    assert got["bbox_mm"] == [0.0, -1.0, 11.0, 1.0], got
+    assert got["counts"]["expanded_aperture_geometry_flashes"] == 1
+    assert _aperture_size_mm(layer, 10) == ((2.0, 2.0), "")
+
+    layer, got = summary(
+        "%ABD10*%\n%ADD11R,2X2*%\nD11*\nX10000000Y0D03*\n"
+        "%AB*%\nD10*\nX0Y0D03*\n")
+    assert got["bbox_mm"] == [0.0, -1.0, 11.0, 1.0], got
+    assert _aperture_size_mm(layer, 10) == ((2.0, 2.0), "")
+
+    layer, got = summary(
+        "%ADD11C,1*%\n%ABD10*%\nD11*\nX0Y0D02*\n"
+        "X10000000Y0D01*\n%AB*%\nD10*\nX0Y0D03*\n")
+    assert got["bbox_mm"] == [-0.5, -0.5, 10.5, 0.5], got
+    assert _aperture_size_mm(layer, 10) == ((11.0, 1.0), "")
+
+    layer, got = summary(
+        "%ABD11*%\n%ADD12R,2X2*%\nD12*\nX0Y0D03*\n%AB*%\n"
+        "%ABD10*%\nD11*\nX5000000Y0D03*\n%AB*%\n"
+        "D10*\nX0Y0D03*\n")
+    assert got["bbox_mm"] == [0.0, -1.0, 6.0, 1.0], got
+
+    layer, got = summary(
+        "%AMOFF*21,1,2,2,10,0,0*%\n%ADD10OFF*%\n"
+        "%SRX2Y1I20000000J0*%\nD10*\nX0Y0D03*\n%SR*%\n")
+    assert got["bbox_mm"] == [0.0, -1.0, 31.0, 1.0], got
+
+    # 斜线 (0,0)-(3,4) 宽 2：法向 (-0.8,0.6)，
+    # AABB x[-0.8,3.8] y[-0.6,4.6]；rotation 省略；
+    # ADD 两参数均多余（宏无 $n 引用）计数 2。
+    layer, got = summary(
+        "%AMLINE*20,1,2,0,0,3,4*%\n%ADD10LINE,9X9*%\n"
+        "D10*\nX0Y0D03*\n")
+    assert got["bbox_mm"] == [-0.8, -0.6, 3.8, 4.6], got
+    size, _ = _aperture_size_mm(layer, 10)
+    assert abs(size[0] - 4.6) < 1e-9
+    assert abs(size[1] - 5.2) < 1e-9
+    assert got["unreconciled_counts"][
+        "extra_aperture_parameters"] == 2, got
+
+    # R 多余参数（宽/高/孔后）计数；自引用 %AB 与
+    # clear 模板降级不猜。
+    layer, got = summary("%ADD10R,2X2X0.5X9*%\n")
+    assert got["unreconciled_counts"][
+        "extra_aperture_parameters"] == 1, got
+    for downgraded in (
+            "%ABD10*%\nD10*\nX0Y0D03*\n%AB*%\nD10*\nX0Y0D03*\n",
+            "%ABD10*%\n%ADD11R,2X2*%\n%LPC*%\nD11*\n"
+            "X0Y0D03*\n%LPD*%\n%AB*%\nD10*\nX0Y0D03*\n",
+            "%ABD10*%\n%ADD11R,2X2*%\nD11*\nX0Y0D03*\n"):
+        layer, got = summary(downgraded)
+        assert _aperture_size_mm(layer, 10) == (
+            None, "unknown_aperture_shape"), downgraded
+        assert "expanded_aperture_geometry_flashes" not in \
+            got["counts"], got
+
+
 if __name__ == "__main__":
     _tests = [
         fn for name, fn in sorted(globals().items())
