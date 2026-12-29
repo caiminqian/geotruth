@@ -7835,6 +7835,132 @@ def test_uk_annulus_polygon_element_concave_tongue_sample_boundary():
 
 
 
+def test_ul_annulus_arc_sampled_tongue_margin_sample_boundary():
+    # Round UL：环形圆与弧采样元素凹舌 margin
+    # 取样边界复核。合成探针全口径正确 pin 锁
+    # 定：弧采样凹舌（舌尖入钻孔）/恰半扇形/
+    # 弧采样洞环与外框在粗细采样与旋转下判定
+    # 一致；弧采样段链舌形穿环带判负、孔内弧
+    # 段间隙按内边计。取样短路优化（UK 交叉残
+    # 留）：72 点计数提前结束与全量逐值一致。
+    import math as _math
+    annulus = Circle("VCC", (0.0, 0.0), 30.0, 1,
+                     "pad1", "PAD", (1,), hole_radius=20.0)
+    big = ((-100., -100.), (100., -100.),
+           (100., 100.), (-100., 100.))
+
+    def gap(poly, holes=()):
+        return check3_mod._polygon_circle_annulus_gap(
+            poly, (0., 0.), 30., 20., holes)
+
+    def rot(pts, deg):
+        a = _math.radians(deg)
+        return tuple(
+            (x * _math.cos(a) - y * _math.sin(a),
+             x * _math.sin(a) + y * _math.cos(a))
+            for x, y in pts)
+
+    # 弧采样凹舌：圆心 (40,0) 半径 25 弧边舌尖
+    # x=15 入钻孔，粗细采样/旋转恒负半环宽。
+    def tongue(step_deg):
+        pts = []
+        angle = -90.0
+        while angle <= 90.0:
+            pts.append((
+                40 + 25 * _math.cos(
+                    _math.radians(angle + 180)),
+                25 * _math.sin(
+                    _math.radians(angle + 180))))
+            angle += step_deg
+        return tuple(pts + [(100., 25.), (100., -25.)])
+
+    for step in (5.0, 15.0, 45.0):
+        for deg in (0, 2.5, 5, 45, 90):
+            assert gap(rot(tongue(step), deg)) == -5.0, (
+                step, deg)
+    # 恰半扇形弧采样外边：元素侧恒负半环宽，
+    # POUR 侧恰半环 margin 恒 None（未包住）。
+    def sector(a0, a1, n):
+        return tuple(
+            [(0.0, 0.0)] + [
+                (100.0 * _math.cos(_math.radians(a)),
+                 100.0 * _math.sin(_math.radians(a)))
+                for a in (a0 + i * (a1 - a0) / n
+                          for i in range(n + 1))])
+
+    for n in (8, 36, 72):
+        for deg in (0, 1, 2.5, 4, 5):
+            assert gap(sector(deg, deg + 180, n)) == -5.0
+            pour = Polygon(
+                "GND", sector(deg, deg + 180, n), 1,
+                "pour1", "POUR", (1,))
+            assert check3_mod._pour_containment_margin(
+                annulus, pour) is None
+    # 弧采样洞环 r=19：POUR margin 恒 1、元素侧
+    # 整环包住负半环宽，旋转一致。
+    for n in (8, 12, 72):
+        hole = tuple(
+            (19 * _math.cos(2 * _math.pi * i / n),
+             19 * _math.sin(2 * _math.pi * i / n))
+            for i in range(n))
+        for deg in (0, 2.5, 5):
+            pour = Polygon(
+                "GND", rot(big, deg), 1, "pour1", "POUR",
+                (1,), holes=(rot(hole, deg),))
+            margin = check3_mod._pour_containment_margin(
+                annulus, pour)
+            assert abs(margin - 1.0) < 1e-9, (n, deg, margin)
+        assert gap(big, (hole,)) == -5.0
+    # 弧采样段链舌形：穿环带段判负、孔内弧段
+    # 间隙按内边距计，粗细采样同判 SHORT。
+    for step in (5.0, 30.0, 90.0):
+        pts = tongue(step)[:-2]
+        segments = [
+            Segment("GND", pts[i], pts[i + 1], 1,
+                    f"s{i}", "LINE", (1,), width=4.0)
+            for i in range(len(pts) - 1)]
+        assert min(
+            check3_mod._distance(segment, annulus)
+            for segment in segments) < 0, step
+    for step in (90.0, 45.0, 10.0):
+        pts = [
+            (19 * _math.cos(_math.radians(a)),
+             19 * _math.sin(_math.radians(a)))
+            for a in range(0, 361, int(step))]
+        segments = [
+            Segment("GND", pts[i], pts[i + 1], 1,
+                    f"s{i}", "LINE", (1,), width=0.0)
+            for i in range(len(pts) - 1)]
+        assert abs(min(
+            check3_mod._distance(segment, annulus)
+            for segment in segments) - 1.0) < 1e-9, step
+    # 取样短路与全量决策一致：全内/全外/恰半/
+    # 边界点四形态过半判定不变（过半提前结束
+    # 时计数为部分值，只判决策等价）。
+    def brute(boundary, inside_fn):
+        total = 0.0
+        for step in range(72):
+            sample = (
+                25 * _math.cos(step * _math.pi / 36.0),
+                25 * _math.sin(step * _math.pi / 36.0))
+            if boundary(sample) <= check3_mod._TOUCH_EPS:
+                total += 0.5
+            elif inside_fn(sample):
+                total += 1.0
+        return total
+
+    for boundary, inside_fn in (
+            (lambda p: 1.0, lambda p: True),
+            (lambda p: 1.0, lambda p: False),
+            (lambda p: 1.0, lambda p: p[0] > 0),
+            (lambda p: 0.0 if abs(p[0]) < 1e-9 else 1.0,
+             lambda p: p[0] > 0)):
+        sampled = check3_mod._annulus_sample_inside(
+            (0.0, 0.0), 25.0, boundary, inside_fn)
+        assert (sampled > 36) == (
+            brute(boundary, inside_fn) > 36)
+
+
 if __name__ == "__main__":
     test_clean_fixture_has_no_foreign_net_short()
     test_clean_fixture_models_expected_elements()
@@ -7919,4 +8045,5 @@ if __name__ == "__main__":
     test_ui_annulus_concave_hole_tongue_margin()
     test_uj_annulus_concave_outer_tongue_sample_boundary()
     test_uk_annulus_polygon_element_concave_tongue_sample_boundary()
-    print("83 check3 tests passed")
+    test_ul_annulus_arc_sampled_tongue_margin_sample_boundary()
+    print("84 check3 tests passed")
