@@ -400,6 +400,60 @@ def _kicad_property_fallback(props, lib_props, name):
     return (lib_props or {}).get(name, "").strip()
 
 
+# KiCad 符号标志节点默认值（Round VP）：
+# (in_bom yes) (on_board yes) (exclude_from_sim
+# no) (dnp no) 是 symbol 实例/lib 直挂标志，
+# 不是 property。此前整段忽略：on_board no
+# （不上板）器件仍报 FOOTPRINT_MISSING/封装
+# 对账误报，in_bom/exclude_from_sim/dnp 无任
+# 何出口，畸形值（maybe/缺值/额外 token/重
+# 复冲突）全静默。现共享仲裁：合法 yes/no
+# 绑定（大小写异写绑定但计数，同 property
+# 名口径），畸形逐项计
+# kicad_sch_malformed_symbol_flags，重复首
+# 合法胜；实例缺失回退 lib、再缺失取默认。
+# 披露只带非默认值（动态键，零案例不变）；
+# on_board no 时 check2 封装三项对账不报
+# （不上板无封装依据），引脚/焊盘对账照常
+# （PCB 侧同位号在场本身即不一致信号）。
+_KICAD_SYMBOL_FLAG_DEFAULTS = {
+    "in_bom": True, "on_board": True,
+    "exclude_from_sim": False, "dnp": False}
+
+
+def _kicad_symbol_flags(node, bump):
+    """symbol 标志节点仲裁（Round VP，见上）。"""
+    from .kicad import _children
+    flags: dict[str, bool] = {}
+    for name in _KICAD_SYMBOL_FLAG_DEFAULTS:
+        for flag in _children(node, name):
+            raw = flag[1] if len(flag) >= 2 else None
+            value = None
+            if isinstance(raw, str) \
+                    and raw.casefold() in ("yes", "no"):
+                value = raw.casefold() == "yes"
+                if raw not in ("yes", "no"):
+                    bump("kicad_sch_malformed_symbol_flags")
+            else:
+                bump("kicad_sch_malformed_symbol_flags")
+            for _extra in flag[2:]:
+                bump("kicad_sch_malformed_symbol_flags")
+            if name in flags:
+                bump("kicad_sch_malformed_symbol_flags")
+            elif value is not None:
+                flags[name] = value
+    return flags
+
+
+def _kicad_flag_fallback(inst_flags, lib_flags, name):
+    """实例标志缺失回退 lib、再缺失取默认（VP）。"""
+    if name in (inst_flags or {}):
+        return inst_flags[name]
+    if name in (lib_flags or {}):
+        return lib_flags[name]
+    return _KICAD_SYMBOL_FLAG_DEFAULTS[name]
+
+
 def _kicad_lib_pin_alternates(pin, bump):
     """lib pin alternate 功能名（Round VM）。
 
@@ -1610,6 +1664,9 @@ def _load_kicad_sch(path: str | Path,
     # 同实例仲裁口径解析（首声明胜），供实例
     # 空/缺失回退；重复 lib 首胜不重复计。
     lib_properties: dict[str, dict[str, str]] = {}
+    # lib 标志默认（Round VP）：同 lib_properties
+    # 首声明胜，实例标志缺失时回退。
+    lib_flags: dict[str, dict[str, bool]] = {}
     for lib in _children(root, "lib_symbols"):
         for symbol in _children(lib, "symbol"):
             if len(symbol) < 2 or not isinstance(symbol[1], str):
@@ -1661,6 +1718,8 @@ def _load_kicad_sch(path: str | Path,
             lib_pins[name] = pins
             lib_properties[name] = \
                 _kicad_symbol_properties(symbol, bump)
+            lib_flags[name] = \
+                _kicad_symbol_flags(symbol, bump)
 
     instances: list[_Instance] = []
     segments: list[_Segment] = []
@@ -1902,6 +1961,11 @@ def _load_kicad_sch(path: str | Path,
             # （Round VJ）：见
             # _kicad_symbol_properties。
             props = _kicad_symbol_properties(node, bump)
+            # 标志畸形计数同账（Round VP）：check1
+            # 连通判定不因标志改变（on_board no
+            # 电源/器件网名照常传播），只计数披露
+            # 与 check2/scan 同键。
+            _kicad_symbol_flags(node, bump)
             reference = props.get("Reference", "").strip()
             # Value 回退 lib 默认（Round VL）：电源
             # 实例省略 Value 时 lib Value 即网名，
