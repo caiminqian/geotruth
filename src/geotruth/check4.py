@@ -2294,14 +2294,28 @@ def _load_kicad_pcb(path: str | Path) -> PcbModel:
                 width_mm=pad.size[0],
                 height_mm=pad.size[1],
                 hole_diameter_mm=pad.drill,
-                pad_id=f"pad:{pad.footprint or ''}:{pad.id}",
+                # pad_id 唯一化（Round UU，UT 交叉残
+                # 留）：此前 pad:<封装名>:<焊盘号>，
+                # 同封装多实例同号焊盘尺寸核查去重
+                # 键碰撞、后实例漏检。现纳入位号/
+                # 实例序号/层，逐焊盘逐层唯一。
+                pad_id=(
+                    f"pad:{pad.reference or ''}:"
+                    f"{pad.footprint_index}:"
+                    f"{pad.footprint or ''}:{pad.id}:"
+                    f"{layer_id}"),
                 layer_id=str(layer_id),
             ))
         if pad.drill is not None and pad.drill > 0:
             holes.append((pad.reference or "", pad.id,
                           (pad.at.x, -pad.at.y), pad.drill))
+    # drill=0 与缺失区分（Round UU，UT 交叉残
+    # 留）：显式 (drill 0) 此前 `or` 回退外径，
+    # 孔径按外径对账；现 0 原样入账，缺失
+    # （None）才回退外径口径不变。
     vias = [((via.center.x, -via.center.y),
-             via.drill_mm or via.diameter_mm)
+             via.drill_mm if via.drill_mm is not None
+             else via.diameter_mm)
             for via in board.vias]
     for center, diameter in vias:
         holes.append(("", "", center, diameter))
@@ -7595,10 +7609,16 @@ def _map_copper_layer(
             # 仅源层名确为 KiCad F.Cu/B.Cu 时类型
             # 映射：畸形 layerName 已计数置空者不
             # 得借类型映射复活（既有 pin 口径）。
+            # 类型与层名绑定（Round UU，UT 交叉
+            # 残留）：top 只绑 fcu、bottom 只绑
+            # bcu，此前任一 KiCad 层名皆可借对方
+            # 类型映射（B.Cu 标 top 时 TopLayer
+            # 头误映射到底层）。
             if info.get("layerType", "").casefold() == header_type \
                     and _normalize_layer_name(
-                        info.get("layerName", "")) in (
-                        "fcu", "bcu"):
+                        info.get("layerName", "")) == (
+                        "fcu" if header_type == "top"
+                        else "bcu"):
                 return (
                     layer_id,
                     info,
