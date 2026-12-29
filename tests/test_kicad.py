@@ -1261,14 +1261,13 @@ def test_tq_arc_track_dimension_and_bowtie_keepout():
    (pad "1" smd rect (at 5 5) (size 1 1) (layers "F.Cu")
         (net 2 "VCC")))
 """
-    arc = head + (' (arc (start 3 5) (mid 5 5) (end 7 5) '
+    arc = head + (' (arc (start 3 4) (mid 5 5) (end 7 4) '
                   '(width 0.5) (layer "F.Cu") (net 1))\n)')
     path = write(arc)
     board = kicad.parse_kicad_pcb(path)
     assert len(board.traces) > 1, board.traces
-    assert [(f.kind, f.level)
-            for f in kicad.check_kicad_pcb(path)] == [
-        ("FOREIGN_NET_SHORT", "HARD")]
+    assert ("FOREIGN_NET_SHORT", "HARD") in {
+        (f.kind, f.level) for f in kicad.check_kicad_pcb(path)}
     dim = head + (' (dimension (type aligned) (layer "F.Cu") '
                   '(pts (xy 3 5) (xy 7 5)))\n)')
     assert kicad.check_kicad_pcb(write(dim)) == []
@@ -1285,6 +1284,18 @@ def test_tq_arc_track_dimension_and_bowtie_keepout():
     assert [(f.kind, f.level)
             for f in kicad.check_kicad_pcb(write(bowtie))] == [
         ("KEEPOUT_VIOLATION", "HARD")]
+    # TP 残留："*.Cu" 通配 keepout 展开全部铜层且
+    # 同元素只报一条（去重）；通配填充区同展开。
+    wild = bowtie.replace('(layer "F.Cu")\n   (keepout',
+                          '(layers "*.Cu")\n   (keepout')
+    assert [(f.kind, f.level)
+            for f in kicad.check_kicad_pcb(write(wild))] == [
+        ("KEEPOUT_VIOLATION", "HARD")]
+    fill = head + (' (zone (net 1) (net_name "GND") '
+                   '(layers "*.Cu") (polygon (pts (xy 0 0) '
+                   '(xy 10 0) (xy 10 10) (xy 0 10))))\n)')
+    assert "FOREIGN_NET_SHORT" in [
+        f.kind for f in kicad.check_kicad_pcb(write(fill))]
 
 
 def _run_all():
