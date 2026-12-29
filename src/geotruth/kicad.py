@@ -3407,8 +3407,8 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
         # keep_text_aligned 只认 yes/no；style
         # thickness/arrow_length/
         # extension_height/extension_offset 只
-        # 认单非负数（extension 两槽零值计
-        # 一，Round XF），text_position_mode 只认
+        # 认单正数（四槽零值计一，Round
+        # XF/XG），text_position_mode 只认
         # 单非负整数，arrow_direction 只认
         # inward/outward。缺槽/畸形/多余逐槽计。
         if len(item) <= 1:
@@ -3517,24 +3517,28 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
             else:
                 parsed = _size_mm(vals[0]) \
                     if vals else None
-                if parsed is None or (
-                        inner_name in (
-                            "extension_height",
-                            "extension_offset")
-                        and not parsed):
-                    # extension 两槽零值披露
-                    # （Round XF）：此前只认单非
-                    # 负数，(extension_height 0)/
-                    # (extension_offset 0) 零值与
-                    # 合法值同零计数静默，延伸线
-                    # 高/偏移为零时标注几何退化
-                    # 无从归因（同 XE height/
+                if parsed is None \
+                        or parsed == 0:
+                    # style 四槽零值披露（Round
+                    # XF extension 两槽、XG
+                    # thickness/arrow_length）：
+                    # 此前只认单非负数，
+                    # (extension_height 0)/
+                    # (thickness 0)/
+                    # (arrow_length 0) 零值与合
+                    # 法值同零计数静默，延伸线
+                    # 高/偏移、标注线宽/箭头长
+                    # 为零时标注几何退化无从归
+                    # 因（同 XE height/
                     # leader_length 零值口径）。
                     # 现零值计一入同账，重复零
                     # 值逐节点计（重复账另计）；
                     # 负值既有 _size_mm 拒计不
-                    # 变，thickness/arrow_length
-                    # 零值口径不在本轮收紧。
+                    # 变。只入披露账、非
+                    # finding，段表不变。注
+                    # font thickness 零合法
+                    # （WB）与 dimension style
+                    # thickness 零退化分账。
                     unknown += 1
             unknown += max(0, len(vals) - 1)
         # format/style 内部必备槽（Round
@@ -5474,7 +5478,8 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
         # model 值槽深核（Round WR）：路径
         # 只认单非空非纯数值字符串；附属
         # offset/scale/rotate 只认单
-        # (xyz x y z) 有限带符号三槽，
+        # (xyz x y z) 有限带符号三槽
+        # （scale 分量只认正数，XG），
         # hide 只认裸声明或 yes/no，
         # opacity 只认单 [0,1] 数（WS 收紧
         # 上限）；未知附属/
@@ -5490,7 +5495,13 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
         # 账；路径缺失/畸形只计路径一不
         # 叠加必备性（同 XB property 名/值
         # 在场门控），hide/opacity 可选不
-        # 虚构。
+        # 虚构。口径明示（XG，XF 交叉残
+        # 留）：三附属格式上可选（缺省
+        # offset 零/scale 一/rotate 零），
+        # KiCad 写出恒全形态，故缺失只计
+        # 披露 unknown、非非法/finding，
+        # 旧版/第三方省略留信号（同 WU
+        # format/style 必备槽口径）。
         unknown = 0
         vals = sub[1:]
         path_ok = bool(vals) and isinstance(
@@ -5546,9 +5557,29 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
                     if index:
                         unknown += 1
                     for i in (1, 2, 3):
-                        if i >= len(node) \
-                                or _signed_mm(
-                                    node[i]) is None:
+                        parsed = _signed_mm(
+                            node[i]) \
+                            if i < len(node) \
+                            else None
+                        if parsed is None or (
+                                name == "scale"
+                                and parsed <= 0):
+                            # scale xyz 值域披露
+                            # （Round XG）：此前
+                            # offset/scale/rotate
+                            # 共用带符号三槽核，
+                            # (scale (xyz 0 1 1))/
+                            # (xyz 1 -1 1) 零/负
+                            # 分量与合法缩放同零
+                            # 计数静默，模型压扁/
+                            # 镜像声明无从归因。
+                            # 现 scale 分量只认正
+                            # 数、零/负逐槽计一入
+                            # 同账（重复 scale 内
+                            # 部照核）；offset/
+                            # rotate 零/负合法不
+                            # 变。只入披露账、非
+                            # finding。
                             unknown += 1
                     unknown += max(
                         0, len(node) - 4)
