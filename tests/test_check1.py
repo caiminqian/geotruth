@@ -1511,6 +1511,79 @@ def test_tl_rotation_normalize_edge():
     assert [item.rotation for item in placed] == [0.0, 90.0], placed
 
 
+def test_tn_hierarchy_port_and_package_variant_sweep():
+    # Round TN：标号连接点取引脚模板（偏移引脚不再假报/
+    # 假绿）；有位号无模板、重复 head id、标签 ATTR 异值
+    # 覆盖计数披露；退化线计数接 cli；extract 去重键纳入
+    # 位号/封装、yAxisDirection 非 up 披露。
+    def flag_records(wire_x):
+        return [
+            ({"type": "PIN", "id": "p1"},
+             {"partId": "FLAG", "x": 10, "y": 0}),
+            ({"type": "COMPONENT", "id": "c1"},
+             {"partId": "FLAG", "x": 100, "y": 100, "rotation": 0}),
+            ({"type": "ATTR", "id": "a1"},
+             {"parentId": "c1", "key": "Global Net Name",
+              "value": "VCC"}),
+            ({"type": "LINE", "id": "l1"},
+             {"lineGroup": "w1", "startX": wire_x, "startY": 90,
+              "endX": wire_x, "endY": 110}),
+        ]
+    assert check_connectivity(_write_records(flag_records(110))) == []
+    kinds = _kinds(check_connectivity(_write_records(flag_records(100))))
+    assert kinds == ["NET_FLAG_UNATTACHED", "FLOATING_WIRE"], kinds
+
+    st = {}
+    records = [
+        ({"type": "COMPONENT", "id": "c1"},
+         {"partId": "NOPINS", "x": 0, "y": 0}),
+        ({"type": "ATTR", "id": "a1"},
+         {"parentId": "c1", "key": "Designator", "value": "U1"}),
+        ({"type": "ATTR", "id": "a2"},
+         {"parentId": "c1", "key": "Designator", "value": "U2"}),
+        ({"type": "COMPONENT", "id": "c1"},
+         {"partId": "NOPINS", "x": 50, "y": 50}),
+    ]
+    assert check_connectivity(_write_records(records), st) == []
+    assert st == {"check1_instances_without_pin_template": 2,
+                  "duplicate_check1_component_head_id_inputs": 1,
+                  "duplicate_check1_attr_inputs": 1}, st
+
+    degenerate = [
+        ({"type": "PIN", "id": "p1"}, {"partId": "R", "x": 0, "y": 0}),
+        ({"type": "COMPONENT", "id": "c1"},
+         {"partId": "R", "x": 100, "y": 100}),
+        ({"type": "ATTR", "id": "a1"},
+         {"parentId": "c1", "key": "Designator", "value": "R1"}),
+        ({"type": "LINE", "id": "l1"},
+         {"lineGroup": "w1", "startX": 100, "startY": 100,
+          "endX": 100, "endY": 100}),
+    ]
+    result = cli.check1(str(_write_records(degenerate)))
+    assert result["malformed_check1_degenerate_line_inputs"] == 1, result
+
+    variant = [
+        ({"type": "COMPONENT", "id": "c1"},
+         {"partId": "R", "x": 100, "y": 100, "rotation": 0}),
+        ({"type": "COMPONENT", "id": "c2"},
+         {"partId": "R", "x": 100, "y": 100, "rotation": 0}),
+        ({"type": "ATTR", "id": "a1"},
+         {"parentId": "c1", "key": "Designator", "value": "R1"}),
+        ({"type": "ATTR", "id": "a2"},
+         {"parentId": "c2", "key": "Designator", "value": "R2"}),
+        ({"type": "ATTR", "id": "a3"},
+         {"parentId": "c1", "key": "Footprint", "value": "0603"}),
+        ({"type": "ATTR", "id": "a4"},
+         {"parentId": "c2", "key": "Footprint", "value": "0805"}),
+        ({"type": "COMPONENT", "id": "c3"},
+         {"partId": "R", "x": 200, "y": 200, "rotation": 0,
+          "yAxisDirection": "down"}),
+    ]
+    st = {}
+    assert len(placements(_write_records(variant), st)) == 3
+    assert st == {"unhandled_y_axis_direction_inputs": 1}, st
+
+
 if __name__ == "__main__":
     test_good_fixture_zero_findings()
     test_missing_vcc_stub_flag_unattached()
@@ -1545,4 +1618,5 @@ if __name__ == "__main__":
     test_tk_utf16_rescue_buffer_cap()
     test_tl_net_label_sweep()
     test_tl_rotation_normalize_edge()
-    print("33 check1 tests passed")
+    test_tn_hierarchy_port_and_package_variant_sweep()
+    print("34 check1 tests passed")
