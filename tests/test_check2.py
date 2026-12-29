@@ -7625,6 +7625,22 @@ def test_vp_symbol_flags_arbitration_disclosure():
         "kicad_sch_malformed_symbol_flags"] == 4
     assert scan[
         "kicad_sch_malformed_symbol_flags"] == 4
+    # 同值重复不计、仅冲突计；非法首值不阻断
+    # 合法次值绑定（VQ，VP 交叉残留 pin）：
+    # (dnp yes)(dnp yes) 零计数，(in_bom
+    # maybe)(in_bom no) 畸形计 1 且 no 绑定。
+    result, scan, check1 = run(
+        '', '(dnp yes) (dnp yes) (in_bom maybe) '
+        '(in_bom no)')
+    comp = result["components"][0]
+    assert comp["dnp"] is True
+    assert comp["in_bom"] is False
+    assert result["coverage"][
+        "kicad_sch_malformed_symbol_flags"] == 1
+    assert scan[
+        "kicad_sch_malformed_symbol_flags"] == 1
+    assert check1[
+        "kicad_sch_malformed_symbol_flags"] == 1
     # 默认形态：零标志键、零计数键。
     result, scan, check1 = run(
         '(in_bom yes) (on_board yes) '
