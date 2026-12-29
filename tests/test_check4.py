@@ -26,7 +26,8 @@ from geotruth.check4 import (
     _parse_step_repeat_params, parse_gerber, _layer_id, parse_bom,
     _parse_drill_text, _aperture_size_mm, parse_pick_and_place,
     _gerber_multi_ring_arc_region_metrics,
-    _component_position, _line_endpoint,
+    _component_position, _line_endpoint, _match_designators,
+    _designator_casefold_conflicts,
 )
 from geotruth import cli
 from geotruth.report_html import normalize_level
@@ -10795,6 +10796,24 @@ def test_tl_designator_case_space_and_duplicate_layer():
     result = check_production(str(pack), str(PCB))
     assert result["coverage"]["duplicate_copper_layer_count"] == 1, \
         result["coverage"]
+
+
+def test_tm_source_designator_casefold_conflict_not_guessed():
+    # Round TM（TL 交叉残留）：源位号 AB1/ab1 并存时外部
+    # Ab1 此前静默命中排序首个；现冲突组 fold 不猜（EXTRA+
+    # 双 MISSING 披露），精确命中不变，冲突计数语义为每组
+    # 超出首个的变体数。
+    matched, extra, missing = _match_designators(
+        ["Ab1"], {"AB1", "ab1"})
+    assert matched == {} and extra == ["Ab1"], (matched, extra)
+    assert missing == ["AB1", "ab1"], missing
+    matched, extra, missing = _match_designators(
+        ["AB1", "ab1"], {"AB1", "ab1"})
+    assert matched == {"AB1": "AB1", "ab1": "ab1"}, matched
+    assert extra == [] and missing == [], (extra, missing)
+    assert _designator_casefold_conflicts({"AB1", "ab1", "Ab1"}) == 2
+    assert _designator_casefold_conflicts({"AB1", "ab1", "CD2", "cd2"}) == 2
+    assert _designator_casefold_conflicts({"AB1", "CD2"}) == 0
 
 
 if __name__ == "__main__":
