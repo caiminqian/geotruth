@@ -2158,6 +2158,23 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
                             zone_unknown_fill_count += _bad
                         else:
                             zone_unknown_attr_count += _bad
+            # connect clearance 重复声明冲突计数
+            # （Round UJ）：重复 connect 父节点/同
+            # 父重复 clearance 的合法冲突值此前
+            # 只计重复未知数、不计规则冲突，与
+            # thermal 多处声明口径不一致。取值仍
+            # 首 connect 首声明胜。
+            _clearance_values = []
+            for _parent in _children(child, "connect_pads"):
+                for _rule in _children(_parent, "clearance"):
+                    if len(_rule) > 1:
+                        _value = _size_mm(_rule[1])
+                        if _value is not None:
+                            _clearance_values.append(_value)
+            if _clearance_values and max(
+                    _clearance_values) - min(
+                    _clearance_values) > 1e-9:
+                zone_rule_conflict_count += 1
             # 直挂 clearance 回退（Round UG）：旧形态
             # zone 直挂 (clearance ..) 此前整段忽略，
             # anti-pad 余量恒按全局口径假降 WARN；
@@ -2186,16 +2203,25 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
                 # 则在多父节点声明且值不一致时逐规则
                 # 计披露，取值优先级不变。
                 nonlocal zone_rule_conflict_count
+                # 重复父节点/同父重复声明的冲突值同
+                # 计冲突（Round UJ）：此前只取每类父
+                # 节点首个、其首声明，重复 fill/
+                # connect 内的合法冲突值只计重复父
+                # 节点未知数、不计规则冲突，冲突披露
+                # 与单父多处声明口径不一致。现全部
+                # fill/connect 父节点全部声明入值集，
+                # 首声明合法值胜（fill > connect >
+                # 直挂）不变。
                 values = []
-                for parent in (fill_child, connect_child,
-                               child):
-                    if parent is None:
-                        continue
-                    rule = _first_child(parent, name)
-                    if rule is not None and len(rule) > 1:
-                        value = _size_mm(rule[1])
-                        if value is not None:
-                            values.append(value)
+                for parent in (
+                        *_children(child, "fill"),
+                        *_children(child, "connect_pads"),
+                        child):
+                    for rule in _children(parent, name):
+                        if len(rule) > 1:
+                            value = _size_mm(rule[1])
+                            if value is not None:
+                                values.append(value)
                 if values and max(values) \
                         - min(values) > 1e-9:
                     zone_rule_conflict_count += 1
@@ -2206,20 +2232,32 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
                 "thermal_bridge_width")
             # min_thickness 取值仍 zone 直挂为准，多
             # 处冲突声明同计数披露（Round TU）。
+            # 直挂缺席时 fill/connect 声明作回退
+            # （Round UJ）：此前合法形态声明在
+            # fill/connect 内整段静默忽略、bridge
+            # 宽度违规不判零披露；直挂已声明但
+            # 畸形时不回退（同 UH connect
+            # clearance 口径）。冲突值集含全部父
+            # 节点全部声明（同 zone_rule_mm）。
             min_thickness_child = _first_child(
                 child, "min_thickness")
             min_thickness = _size_mm(min_thickness_child[1]) \
                 if min_thickness_child is not None \
                 and len(min_thickness_child) > 1 else None
             _thickness_values = []
-            for _parent in (fill_child, connect_child, child):
-                if _parent is None:
-                    continue
-                _rule = _first_child(_parent, "min_thickness")
-                if _rule is not None and len(_rule) > 1:
-                    _value = _size_mm(_rule[1])
-                    if _value is not None:
-                        _thickness_values.append(_value)
+            for _parent in (
+                    *_children(child, "fill"),
+                    *_children(child, "connect_pads"),
+                    child):
+                for _rule in _children(
+                        _parent, "min_thickness"):
+                    if len(_rule) > 1:
+                        _value = _size_mm(_rule[1])
+                        if _value is not None:
+                            _thickness_values.append(_value)
+            if min_thickness_child is None \
+                    and _thickness_values:
+                min_thickness = _thickness_values[0]
             if _thickness_values and max(
                     _thickness_values) - min(
                     _thickness_values) > 1e-9:
