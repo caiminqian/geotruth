@@ -81,7 +81,7 @@ AI/Agent 画出的板子，网表可以自洽、DRC 可以全过，但几何层�
 - **短路口径（必须带限定词）**：异网类 `foreign_net_hard` 内 `FOREIGN_NET_SHORT = 0`（最小 clearance 0.001 mil）；这不是「几何上没有铜包络接触」的全局断言。全 finding 的 `FOREIGN_NET_SHORT` 合计 25,046 条，其中 HARD 级 **8,170 条**、WARN 级 16,876 条；这 8,170 条 HARD 全部来自多标签岛/POUR 未解析类，不属于 `foreign_net_hard`。「异网 0」与「全类 8,170」是两件事，不可互相替代。
 - **HARD 分类**：`foreign_net_hard` 2,333（10.0%）+ `multi_label_island_review` 19,149 + `multi_label_island__pour_outline_review` 1,867 = 23,349；另有 16,876 条 `pour-clearance-assumed` WARN，不计入 HARD 分母。四类账本互斥且可复算；已裁决确认短路仍为 **0**。
 - **注入召回**：T4 固定合成集 **25/25（五类各 5/5）**；单类阈值 ≥80%、整体 ≥90% 均通过。该数字不外推为真实事故督检率。
-- **测试**：20 个测试脚本、620 个测试函数（分项仅列 check1~check4：check1 48 / check2 62 / check3 105 / check4 131，其余脚本含 kicad 62 等计入总数，2026-12-29 逐脚本实测全绿）。
+- **测试**：20 个测试脚本、629 个测试函数（分项仅列 check1~check4：check1 51 / check2 62 / check3 108 / check4 131，其余脚本含 kicad 65 等计入总数，2026-12-29 逐脚本实测全绿）。
 - **畸形输入披露**：四项检查与 placements/report 层已逐站点把畸形字段（坐标、id、netName、transform 等）从静默吞没/崩溃改为严格校验+计数披露，干净输入输出逐字节不变、无 malformed 键泄漏。
 
 局限同样写在这里：十五块板出现的 HARD 是候选几何负载，不是已确认制造缺陷；包络口径相对中心线口径抬高的 finding 属几何模型变化，不是阈值调优；公开板缺少编辑器/DRC 独立真值，因此不报告「零误报」；T1 的几何短路已检出，但「引脚对调」与盲测不属于本次几何判定范围。旧中心线口径的 10,811 / 501 / 0 与本次 23,349 / 2,333 的 foreign SHORT=0 不是同一把尺子，不能当作缺陷率增长或下降。
