@@ -8387,9 +8387,16 @@ def test_ut_cli_scan_report_kicad_routing_and_custom_caps_gap():
     assert cli.check1(str(accident))[
         "malformed_record_lines"] == 92
     demo = Path(__file__).parent / "fixtures" / "demo"
-    assert cli.check2(str(demo / "P1.esch2"),
-                      str(accident))["coverage"][
-        "malformed_record_lines"] == 92
+    # check2 PCB 侧 KiCad 路由（Round UU）：不再
+    # malformed_record_lines 披露零器件，事故板
+    # U1/C1/J1 入 unmatched_pcb（demo 位号不重合）。
+    check2_result = cli.check2(str(demo / "P1.esch2"),
+                               str(accident))
+    assert "malformed_record_lines" not in \
+        check2_result["coverage"]
+    assert {u["designator"]
+            for u in check2_result["unmatched_pcb"]} == {
+                "U1", "C1", "J1"}
     # custom gr_line 圆端帽 / gr_poly 圆拐角：平头
     # 矩形舌尖 gap 偏大半宽量级，现端点/顶点补
     # 半宽圆盘。线段 x 38..60mil 宽 10mil 指向环
@@ -8476,6 +8483,85 @@ def test_ut_cli_scan_report_kicad_routing_and_custom_caps_gap():
                  "copper_layers"}
                 & set(kicad.ZONE_DISCLOSURE_KEYS))
 
+
+
+def test_uu_annulus_custom_gr_rect_gr_circle_tongue_gap():
+    # Round UU：check3 环形圆与 custom gr_rect/
+    # gr_circle 舌形 gap 取样边界。gr_rect 半宽外
+    # 扩此前方角，角点距真铜圆 join 达
+    # grow·(√2−1)——舌尖角对环带 gap 低估同量
+    # 级。现四角圆弧采样（弦高 ≤0.02mil）；退化
+    # 线/点矩形成胶囊/圆盘；gr_circle 精确圆盘
+    # pin；零宽 gr_rect 方框口径不变。
+    import math
+    from geotruth import kicad
+    mil = kicad.MIL_PER_MM
+
+    def elements(prim):
+        pad = kicad.Pad(
+            "1", "custom", kicad.Point(0.0, 0.0),
+            (0.01, 0.01), net="GND", copper_layer_ids=(0,),
+            custom_primitives=(prim,))
+        return kicad.KicadBoard(
+            pads=(pad,)).to_check3_elements()
+
+    # gr_rect 角舌：矩形 (43,43)..(60,60)mil 描边
+    # 宽 10mil（grow 5mil），左下圆角圆心 (43,43)
+    # 对环带外半径 30mil：真 gap 为
+    # hypot(43,43)-5-30≈25.81；方角 (38,38) gap
+    # hypot(38,38)-30≈23.74 低估。采样 gap 与真
+    # 值差 ≤0.02mil 量级且不低于真值（弦内切）。
+    rect = kicad.CustomPrimitive(
+        "gr_rect",
+        (kicad.Point(43.0 / mil, 43.0 / mil),
+         kicad.Point(60.0 / mil, 60.0 / mil)),
+        10.0 / mil)
+    els = elements(rect)
+    polys = [el for el in els if hasattr(el, "points")]
+    assert len(els) == 2  # 锚点 + 圆角外框
+    gap = check3_mod._polygon_circle_annulus_gap(
+        polys[-1].points, (0.0, 0.0), 30.0, 20.0)
+    true_gap = math.hypot(43.0, 43.0) - 5.0 - 30.0
+    assert true_gap - 1e-9 <= gap <= true_gap + 0.03, gap
+    # 角点不再方角外扩：全部点距矩形 (43..60,
+    # 43..60) 不超过 grow+弦高容差。
+    for x, y in polys[-1].points:
+        dx = max(43.0 - x, 0.0, x - 60.0)
+        dy = max(43.0 - y, 0.0, y - 60.0)
+        assert math.hypot(dx, dy) <= 5.0 + 1e-9, (x, y)
+    # 退化点矩形：圆盘采样，gap=43-5-30=8。
+    point_rect = kicad.CustomPrimitive(
+        "gr_rect",
+        (kicad.Point(43.0 / mil, 0.0),
+         kicad.Point(43.0 / mil, 0.0)),
+        10.0 / mil)
+    els = elements(point_rect)
+    polys = [el for el in els if hasattr(el, "points")]
+    gap = check3_mod._polygon_circle_annulus_gap(
+        polys[-1].points, (0.0, 0.0), 30.0, 20.0)
+    assert 8.0 - 1e-9 <= gap <= 8.0 + 0.03, gap
+    # gr_circle 精确圆盘：圆心 (43,0) 半径 5mil +
+    # 半宽 5mil，gap=43-10-30=3，无采样误差。
+    circle = kicad.CustomPrimitive(
+        "gr_circle", (), 10.0 / mil,
+        kicad.Point(43.0 / mil, 0.0), 5.0 / mil)
+    els = elements(circle)
+    circles = [el for el in els if hasattr(el, "radius")]
+    assert len(circles) == 1
+    assert abs(check3_mod._circle_circle_annulus_gap(
+        circles[0].center, circles[0].radius, 0.0,
+        (0.0, 0.0), 30.0, 20.0) - 3.0) < 1e-9
+    # 零宽 gr_rect 方框不变：4 点、gap=43-30=13。
+    flat = kicad.CustomPrimitive(
+        "gr_rect",
+        (kicad.Point(43.0 / mil, -5.0 / mil),
+         kicad.Point(60.0 / mil, 5.0 / mil)), 0.0)
+    els = elements(flat)
+    polys = [el for el in els if hasattr(el, "points")]
+    assert len(polys[-1].points) == 4
+    assert abs(check3_mod._polygon_circle_annulus_gap(
+        polys[-1].points, (0.0, 0.0), 30.0, 20.0)
+        - 13.0) < 1e-9
 
 if __name__ == "__main__":
     test_clean_fixture_has_no_foreign_net_short()
@@ -8570,4 +8656,5 @@ if __name__ == "__main__":
     test_ur_annulus_oval_sampled_element_tongue_gap_sampling()
     test_us_cli_kicad_routing_and_trapezoid_custom_tongue_gap()
     test_ut_cli_scan_report_kicad_routing_and_custom_caps_gap()
-    print("92 check3 tests passed")
+    test_uu_annulus_custom_gr_rect_gr_circle_tongue_gap()
+    print("93 check3 tests passed")
