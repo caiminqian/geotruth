@@ -4419,12 +4419,22 @@ def _parse_drill_text(text: str, source: str) -> list[DrillPoint]:
                       if repeat_match else value)
         coord_specs: list[dict[str, str]] = []
         coord_start = coord_end = -1
+        # 槽孔分隔前段（Round SS）：基点与 G85 之间
+        # 工具段此前被坐标扫描吞没——合法选择
+        # X10Y10T2G85X3Y3 的 T2 pending 静默丢失、
+        # 次点沿用旧直径，畸形段 X10Y10T2XYZG85X3Y3
+        # 槽端点照常执行且不降级，与畸形段后内容
+        # 不猜（SR）不一致。现记录分隔前段，尾段
+        # 解析处合并（合法 pending/畸形清槽降级）。
+        slot_between = ""
         for token in axis_re.finditer(main_value):
             axis = token.group(1).upper()
             if coord_specs and axis in coord_specs[-1]:
                 if len(coord_specs) == 1 and re.search(
                         r"G85", value[:token.start()],
                         re.IGNORECASE):
+                    slot_between = main_value[
+                        coord_end:token.start()]
                     coord_specs.append({})
                 else:
                     break
@@ -4582,8 +4592,31 @@ def _parse_drill_text(text: str, source: str) -> list[DrillPoint]:
                     g_match = re.match(
                         r"G(\d+)", text[pos:], re.IGNORECASE)
                     if g_match:
-                        codes.append(int(g_match.group(1)))
                         pos += g_match.end()
+                        if int(g_match.group(1)) == 85:
+                            # 第二槽孔段不猜（Round SS）：
+                            # 此前第二 G85 落尾段后轴
+                            # token 使整尾不匹配，其后
+                            # 合法工具/G 码一并触发 SR
+                            # 畸形降级（..G85X4Y4T2 次
+                            # 点直径 None、G91 丢失），
+                            # 与第二槽单独出现不降级
+                            # （SR pin）不一致。现 G85+
+                            # 轴段整段跳过不入账，其后
+                            # 合法段照常 pending，畸形
+                            # 工具段仍降级；第二槽前已收
+                            # 集模式码维持 SR 口径不
+                            # pending（G91 在第二槽前不
+                            # 切换，工具段照常 pending）。
+                            codes.clear()
+                            axis_skip = re.match(
+                                r"(?:\s*[XY]\s*[+-]?"
+                                r"(?:\d+(?:\.\d*)?|\.\d+)"
+                                r"(?:[eE][+-]?\d*)?){0,2}",
+                                text[pos:], re.IGNORECASE)
+                            pos += axis_skip.end()
+                            continue
+                        codes.append(int(g_match.group(1)))
                         continue
                     t_match = segment_re.match(text, pos)
                     if t_match and t_match.end() > pos:
@@ -4655,12 +4688,29 @@ def _parse_drill_text(text: str, source: str) -> list[DrillPoint]:
                 tail_text)
             if not tail_text.strip():
                 tail_ok = True
-            tool_text = mid_tool + tool_text
+            # 槽孔分隔前段合并（Round SS，见 slot_between
+            # 注释）：G85 分隔符本身不入段，G 码已由
+            # coord_codes 扫描计入不重复；合法工具段
+            # pending 序在中段/尾段之前，畸形工具段
+            # 清槽孔第二端点与重复整组不猜并降级
+            # None（同 SR 畸形段口径）。
+            between_ok, between_tool = True, ""
+            if re.search(r"(?<![A-Za-z])T\d", slot_between,
+                         re.IGNORECASE):
+                between_ok, _between_codes, between_tool = \
+                    parse_tail_segments(re.sub(
+                        r"G85", "", slot_between,
+                        flags=re.IGNORECASE))
+                if not between_ok:
+                    coord_specs = coord_specs[:1]
+                    repeat_spec = None
+                    slot_spec = None
+            tool_text = between_tool + mid_tool + tool_text
             codes = mid_codes + codes
             valid, selected = (
                 parse_tool_sequence(tool_text)
                 if tool_text else (True, None))
-            if mid_ok and tail_ok and valid \
+            if between_ok and mid_ok and tail_ok and valid \
                     and (codes or tool_text):
                 tail_parsed = True
                 pending_codes = (
@@ -4670,9 +4720,17 @@ def _parse_drill_text(text: str, source: str) -> list[DrillPoint]:
                 if selected is not None:
                     pending_tool = selected
                     has_pending_tool = True
-            elif re.search(r"T\d", mid_tail + tail_text,
-                           re.IGNORECASE) and not (
-                    mid_ok and tail_ok and valid):
+            # 降级判定词界（Round SS，SR 交叉验证）：
+            # 垃圾尾内嵌 T+数字（X1Y1ABT2）此前误触
+            # 发畸形工具降级 None，内嵌 T 非工具段起
+            # 点；现 (?<![A-Za-z])T\d 才判工具段，
+            # 空格/行首 T 段畸形仍降级。
+            elif re.search(
+                    r"(?<![A-Za-z])T\d",
+                    slot_between + mid_tail
+                    + tail_text, re.IGNORECASE) and not (
+                    between_ok and mid_ok and tail_ok
+                    and valid):
                 # 中段/尾段畸形工具段降级（Round SR）：
                 # 此前尾段选择参数指数符号空格
                 # （X1Y1T2S 1e -2，SQ 同族）/垃圾尾
