@@ -403,6 +403,8 @@ class KicadBoard:
     # 值此前原样保留并参与优先级裁决（与 0
     # 不同而降 WARN，掩盖同优先级 HARD）；现
     # 负值/非整数回退 0 并逐 zone 计数披露。
+    # 重复/空/多余项形态（Round UH）此前静默
+    # 首胜或忽略，同逐项计数，判定仍首声明胜。
     malformed_zone_priority_count: int = 0
     # keepout 未知限制项/zone 未知层名计数（Round
     # UA）：限制项名不在 tracks/vias/pads/copperpour/
@@ -411,6 +413,10 @@ class KicadBoard:
     # finding 且无信号；zone 声明层名不在层表内
     # （非 "*.Cu"）同理整区不可见。现逐项计数披
     # 露，判定口径不变（不猜测未知项语义）。
+    # 重复 keepout 子节点（Round UH）此前只取
+    # 首个、后续限制整段丢失（vias 限制不可
+    # 见）；现限制取并集，重复子节点/空 keepout/
+    # 限制项多余项/同名限制重复逐项计数。
     keepout_unknown_restriction_count: int = 0
     zone_unknown_layer_count: int = 0
     # zone 未知 fill/connect_pads 形态计数（Round
@@ -1897,46 +1903,86 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
                         zone_unknown_attr_count += max(
                             0, len(node) - 2)
                     else:
+                        # attr 合法形态集（Round UH，UG
+                        # 交叉残留按 KiCad 规范核定）：
+                        # (attr (teardrop (type pth|via)))
+                        # 为唯一规范形态；type 未知取值、
+                        # teardrop/type 重复、teardrop
+                        # 空节点此前静默，现逐项计数。
                         if len(node) <= 1:
                             zone_unknown_attr_count += 1
+                        teardrops = [
+                            item for item in node[1:]
+                            if isinstance(item, list)
+                            and item and str(
+                                item[0]) == "teardrop"]
+                        zone_unknown_attr_count += max(
+                            0, len(teardrops) - 1)
                         for item in node[1:]:
                             if not isinstance(item, list) \
                                     or not item or str(
                                         item[0]) != "teardrop":
                                 zone_unknown_attr_count += 1
                                 continue
+                            if len(item) <= 1:
+                                zone_unknown_attr_count += 1
+                            types = [
+                                sub for sub in item[1:]
+                                if isinstance(sub, list)
+                                and sub and str(
+                                    sub[0]) == "type"]
+                            zone_unknown_attr_count += max(
+                                0, len(types) - 1)
                             for sub in item[1:]:
                                 if not isinstance(sub, list) \
                                         or not sub or str(
                                             sub[0]) != "type":
                                     zone_unknown_attr_count += 1
                                 elif len(sub) != 2 or isinstance(
-                                        sub[1], list) or not str(
-                                            sub[1]):
+                                        sub[1], list) or str(
+                                            sub[1]) not in (
+                                            "pth", "via"):
                                     zone_unknown_attr_count += 1
             keepout = frozenset()
-            keepout_child = _first_child(child, "keepout")
-            if keepout_child is not None:
+            keepout_children = _children(child, "keepout")
+            if keepout_children:
                 # 未知限制项名/取值逐项计数披露
                 # （Round UA），不猜测语义、不入限制
                 # 集；已知项 allowed/not_allowed 口径
-                # 不变。
+                # 不变。重复 keepout 子节点限制取并
+                # 集（Round UH）：此前只取首个，后续
+                # 限制整段丢失；重复子节点、空
+                # keepout、限制项多余项、同名限制
+                # 重复（冲突时 not_allowed 并集胜）
+                # 逐项计数。
                 known_restrictions = {
                     "tracks", "vias", "pads",
                     "copperpour", "footprints"}
-                for item in keepout_child[1:]:
-                    if not isinstance(item, list) \
-                            or len(item) <= 1 \
-                            or str(item[0]) \
-                            not in known_restrictions \
-                            or str(item[1]) not in (
-                                "allowed", "not_allowed"):
+                keepout_unknown_restriction_count += max(
+                    0, len(keepout_children) - 1)
+                seen_restrictions: set[str] = set()
+                restrictions: set[str] = set()
+                for keepout_child in keepout_children:
+                    if len(keepout_child) <= 1:
                         keepout_unknown_restriction_count += 1
-                keepout = frozenset(
-                    str(item[0]) for item in keepout_child[1:]
-                    if isinstance(item, list) and len(item) > 1
-                    and str(item[0]) in known_restrictions
-                    and str(item[1]) == "not_allowed")
+                    for item in keepout_child[1:]:
+                        if not isinstance(item, list) \
+                                or len(item) <= 1 \
+                                or str(item[0]) \
+                                not in known_restrictions \
+                                or str(item[1]) not in (
+                                    "allowed", "not_allowed"):
+                            keepout_unknown_restriction_count += 1
+                            continue
+                        if len(item) > 2:
+                            keepout_unknown_restriction_count += 1
+                        name = str(item[0])
+                        if name in seen_restrictions:
+                            keepout_unknown_restriction_count += 1
+                        seen_restrictions.add(name)
+                        if str(item[1]) == "not_allowed":
+                            restrictions.add(name)
+                keepout = frozenset(restrictions)
             fill_child = _first_child(child, "fill")
             fill = not (fill_child is not None
                         and len(fill_child) > 1
@@ -2019,6 +2065,7 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
             connect_child = _first_child(
                 child, "connect_pads")
             connect_clearance = None
+            connect_clearance_declared = False
             zone_unknown_connect_pads_count += max(
                 0, len(_children(child, "connect_pads")) - 1)
             if connect_child is not None:
@@ -2058,6 +2105,7 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
                 connect_rule = _first_child(
                     connect_child, "clearance")
                 if connect_rule is not None:
+                    connect_clearance_declared = True
                     if len(connect_rule) > 1:
                         connect_clearance = _size_mm(
                             connect_rule[1])
@@ -2066,12 +2114,20 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
             # 直挂 clearance 回退（Round UG）：旧形态
             # zone 直挂 (clearance ..) 此前整段忽略，
             # anti-pad 余量恒按全局口径假降 WARN；
-            # connect_pads 未声明有效值时作回退，
-            # 两处声明冲突计数、connect 口径优先。
+            # connect_pads 未声明时作回退，两处声
+            # 明冲突计数、connect 口径优先。connect
+            # clearance 已声明但畸形时不回退直挂
+            # 值（Round UH，UG 交叉残留）：畸形已
+            # 计数披露，余量回全局口径，不以旧形
+            # 态值冒充 connect 声明。冲突比较带
+            # 1e-9mm 容差，浮点表述差不计冲突。
             if zone_direct_clearance is not None:
                 if connect_clearance is None:
-                    connect_clearance = zone_direct_clearance
-                elif connect_clearance != zone_direct_clearance:
+                    if not connect_clearance_declared:
+                        connect_clearance = \
+                            zone_direct_clearance
+                elif abs(connect_clearance
+                         - zone_direct_clearance) > 1e-9:
                     zone_rule_conflict_count += 1
 
             def zone_rule_mm(name: str) -> float | None:
@@ -2093,7 +2149,8 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
                         value = _size_mm(rule[1])
                         if value is not None:
                             values.append(value)
-                if len(set(values)) > 1:
+                if values and max(values) \
+                        - min(values) > 1e-9:
                     zone_rule_conflict_count += 1
                 return values[0] if values else None
 
@@ -2116,7 +2173,9 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
                     _value = _size_mm(_rule[1])
                     if _value is not None:
                         _thickness_values.append(_value)
-            if len(set(_thickness_values)) > 1:
+            if _thickness_values and max(
+                    _thickness_values) - min(
+                    _thickness_values) > 1e-9:
                 zone_rule_conflict_count += 1
             filled = []
             for filled_child in _children(child, "filled_polygon"):
@@ -2143,27 +2202,40 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
                         and len(filled_layer) > 1
                         else (layer_names[0] if layer_names else ""),
                         ring))
-            priority_child = _first_child(child, "priority")
+            priority_children = _children(child, "priority")
             priority = 0
-            if priority_child is not None \
-                    and len(priority_child) > 1:
+            # 重复/空/多余项逐项计数（Round UH）：
+            # 此前重复声明静默首胜、(priority) 空
+            # 节点与多余项静默忽略；现每个声明逐
+            # 个验形态，判定仍首声明胜（负值/非
+            # 整数回退 0，Round TV）。
+            malformed_zone_priority_count += max(
+                0, len(priority_children) - 1)
+            for index, priority_child in enumerate(
+                    priority_children):
+                if len(priority_child) <= 1:
+                    malformed_zone_priority_count += 1
+                    continue
+                if len(priority_child) > 2:
+                    malformed_zone_priority_count += 1
                 raw_priority = priority_child[1]
+                value = 0
                 if isinstance(raw_priority, bool):
                     malformed_zone_priority_count += 1
                 elif isinstance(raw_priority, int):
-                    priority = raw_priority
+                    value = raw_priority
                 elif isinstance(raw_priority, str):
                     try:
-                        priority = int(raw_priority)
+                        value = int(raw_priority)
                     except ValueError:
                         malformed_zone_priority_count += 1
                 else:
                     malformed_zone_priority_count += 1
-                if priority < 0:
-                    # 负 priority 回退 0 并披露
-                    # （Round TV，TU 交叉残留）。
-                    priority = 0
+                if value < 0:
+                    value = 0
                     malformed_zone_priority_count += 1
+                if index == 0:
+                    priority = value
             # polygon 未知形态计数（Round UD）：重
             # 复 polygon 首胜、pts 外多余子节点、畸
             # 形点、环 <3 点此前全静默，外框整区消
