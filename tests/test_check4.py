@@ -10519,6 +10519,49 @@ def test_te_drill_seventh_slot_axis_and_pure_chain():
         assert layer.unreconciled_counts == counts, body
 
 
+def test_tf_inch_full_geometry_equivalence():
+    # Round TF inch 评估：坐标/IJ（RV）、光圈（RW/RT）、
+    # SR 步距（RU/RV）、钻孔（RT）均已缩放进 mm；同板
+    # mm/inch 两版 region 环、光圈尺寸、SR 步距应等价，
+    # 残留未应用面仅弃用命令（SB 计数披露）与宏光圈
+    # unknown shape 降级，不再有未缩放几何混口径。
+    def board(units, scale):
+        def c(mm):
+            return f"{mm / scale:.10f}"
+        return f"""%FSLAX46Y46*%
+%MO{units}*%
+%ADD10C,{1.0 / scale:.10f}*%
+%ADD11R,{2.0 / scale:.10f}X{1.0 / scale:.10f}*%
+D10*
+G36*
+G01X{c(0)}Y{c(0)}D02*
+G01X{c(25.4)}Y{c(0)}D01*
+G01X{c(25.4)}Y{c(25.4)}D01*
+G37*
+%SRX2Y1I{c(25.4)}J0*%
+G01X{c(0)}Y{c(50.8)}D02*
+G01X{c(25.4)}Y{c(50.8)}D01*
+%SR*%
+M02*
+"""
+    from geotruth.check4 import _aperture_size_mm
+    layers = {}
+    for name, units, scale in (("mm", "MM", 1.0),
+                               ("inch", "IN", 25.4)):
+        layer = parse_gerber(board(units, scale), "x.gbr")
+        layers[name] = layer
+        assert [r.rings for r in layer.regions] == [
+            (((0.0, 0.0), (25.4, 0.0), (25.4, 25.4)),)], name
+        assert layer.step_repeat_pitches_mm == ((25.4, 0.0),), name
+        for code, want in ((10, (1.0, 1.0)), (11, (2.0, 1.0))):
+            size, reason = _aperture_size_mm(layer, code)
+            assert reason == "" and size is not None, (name, code)
+            assert all(abs(a - b) < 1e-6
+                       for a, b in zip(size, want)), (name, code, size)
+    assert layers["mm"].units == "mm"
+    assert layers["inch"].units == "inch"
+
+
 if __name__ == "__main__":
     _tests = [
         fn for name, fn in sorted(globals().items())
