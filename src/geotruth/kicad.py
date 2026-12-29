@@ -2680,14 +2680,36 @@ def check_board(
                     netclass_value > 0 and pad_value > 0:
                 detail["netclass_clearance"] = netclass_value
                 detail["pad_clearance"] = pad_value
+            # zone priority 降级与声明组合披露
+            # （Round UM）：priority WARN 此前 detail
+            # 无 netclass/diff 声明值、message 又被
+            # 下方间距文案覆写（见下），fill 裁决须
+            # 维持的声明间隙无从归因。现降级项逐项
+            # 披露声明值，level 仍 WARN（优先级裁决
+            # 口径不变）。
+            priority_resolved = detail.get("tag") == \
+                "zone-priority-resolved"
+            if priority_resolved:
+                if netclass_value > 0:
+                    detail["netclass_clearance"] = \
+                        netclass_value
+                if pair_gap > 0:
+                    detail["diff_pair_gap"] = pair_gap
             # threshold 只写 SPACING_VIOLATION（Round
             # TT，TR 交叉残留）：SHORT 的 detail
             # threshold 还原全局 min_spacing，不被
             # netclass 抬高的 scan_threshold 污染。
+            # message 仲裁（Round UM）：此前 SHORT
+            # 分支误把 message 覆写成间距文案——声
+            # 明在场时接触/重叠与 priority 裁决语
+            # 义全丢（实测 priority WARN 与 pad-pad
+            # SHORT 皆报「间距 0.000 小于阈值」）。
+            # 现 SHORT 保留原 message，SPACING 按对
+            # 阈值重写（scan_threshold 为全场最大
+            # 声明、非本对阈值），priority 降级项
+            # message 明示裁决。
             if finding.kind == "SPACING_VIOLATION":
                 detail["threshold"] = pair_threshold
-            elif "threshold" in detail:
-                detail["threshold"] = min_spacing
                 finding.message = (
                     f"异网间距 {detail.get('clearance', 0.0):.3f} "
                     f"mil 小于阈值 {pair_threshold:g} mil："
@@ -2695,6 +2717,15 @@ def check_board(
                     f"{detail.get('kind_a')} 与 "
                     f"{detail.get('net_b')!r} 的 "
                     f"{detail.get('kind_b')}")
+                if priority_resolved:
+                    finding.message += (
+                        f"；zone priority "
+                        f"{detail.get('zone_priority_a')} 与 "
+                        f"{detail.get('zone_priority_b')} "
+                        f"不同，fill 按优先级裁决、"
+                        f"低优先级被切，待人工复核")
+            elif "threshold" in detail:
+                detail["threshold"] = min_spacing
             kept.append(finding)
         findings = kept
     # zone connect_pads clearance（Round TS）：POUR
@@ -2807,6 +2838,14 @@ def check_board(
                 detail["pad_clearance"] = pad_required
             if diff_required > 0:
                 detail["diff_pair_gap"] = diff_required
+            # 占优标签相等口径（Round UM，UL 交叉
+            # 残留）：多声明相等同为 required 时
+            # message 标签按 pad > diff_pair_gap >
+            # netclass > connect_pads > 全局假设
+            # 优先序取一（netclass 与 connect 相等
+            # 时标签归 connect，因 netclass 须严格
+            # 大于 base 才占优）；detail 逐项披露
+            # 全部声明值，标签不承载唯一归因。
             if pad_required >= required and pad_required > 0:
                 required_label = (
                     f"pad clearance 间隙 {required:g} mil")
