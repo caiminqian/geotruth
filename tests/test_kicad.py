@@ -6908,9 +6908,11 @@ def test_vs_setup_microvia_edge_clearance_allow_flags():
     # gr_curve 1 + 畸形 start 1 + gr_arc 无
     # stroke/fill 必备性 2（Round WV）+
     # gr_line 两条无 stroke 各 1、gr_poly
-    # 无 stroke/fill 2（Round WW），共八。
-    assert board.board_edge_unknown_count == 8
-    assert scan["board_edge_unknown_count"] == 8
+    # 无 stroke/fill 2（Round WW）+
+    # gr_curve 无 stroke/fill 必备性 2
+    # （Round WX），共十。
+    assert board.board_edge_unknown_count == 10
+    assert scan["board_edge_unknown_count"] == 10
     assert not [f for f in kicad.check_board(board)
                 if f.kind ==
                 "COPPER_EDGE_CLEARANCE_VIOLATION"]
@@ -7148,11 +7150,13 @@ def test_vt_setup_hole_rules_fp_edge():
     assert len(board.board_edge_segments) > 5
     # fp_curve 1 + 畸形 start 1 + fp_arc 无
     # fill 一、畸形 fp_arc 无 stroke/fill
-    # 二（Round WV 必备性更新）；声明边距
-    # 有板框段不再叠加无板框 unknown，共五。
-    assert board.board_edge_unknown_count == 5, \
+    # 二（Round WV 必备性更新）+ fp_curve
+    # 无 stroke/fill 必备性二（Round WX）；
+    # 声明边距有板框段不再叠加无板框
+    # unknown，共七。
+    assert board.board_edge_unknown_count == 7, \
         board.board_edge_unknown_count
-    assert scan["board_edge_unknown_count"] == 5
+    assert scan["board_edge_unknown_count"] == 7
     kinds = [f.kind for f in kicad.check_board(board)]
     assert kinds.count(
         "COPPER_EDGE_CLEARANCE_VIOLATION") == 1, kinds
@@ -13103,6 +13107,117 @@ def test_ww_board_edge_rect_poly_line_stroke_fill_necessity():
         '(pad "1" smd rect (at 0 0) (size 1 1) '
         '(layers "F.Cu") (net 1 "GND"))))'))
     assert board.custom_primitive_unknown_count == 0
+
+
+def test_wx_pad_zone_thermal_slots():
+    # Round WX：pad zone_connect/
+    # thermal_width/thermal_gap 值槽完整
+    # 性披露。合成证明改前真洞：三节点
+    # 只在 pad 白名单、值槽畸形整段静默
+    # pad_unknown 为零（footprint 级 WT
+    # 已核、pad 级未扩）。现同 WT 口径：
+    # zone_connect 单 0-3 整数、thermal
+    # 两槽单非负有限数，缺槽/畸形计一、
+    # 多余逐个计，重复计一且内部照核。
+    def pad_board(extra):
+        return _vw_parse(_VW_HEAD + (
+            '(footprint "R" (layer "F.Cu") (at 0 0) '
+            '(pad "1" smd rect (at 0 0) (size 1 1) '
+            '(layers "F.Cu") (net 1 "GND") '
+            + extra + ')))'))
+    board, scan = pad_board(
+        '(zone_connect 1) (thermal_width 0.5) '
+        '(thermal_gap 0)')
+    assert len(board.pads) == 1
+    assert board.pad_unknown_count == 0
+    assert "pad_unknown_count" not in scan
+    # 边界合法：zone 0/3、整值形态 1.0。
+    for extra in ('(zone_connect 0)',
+                  '(zone_connect 3)',
+                  '(zone_connect 1.0)'):
+        board, _scan = pad_board(extra)
+        assert board.pad_unknown_count == 0, extra
+    # 畸形逐项：zone bogus 一 + 多余一、
+    # thermal_width 负一、thermal_gap 缺
+    # 槽一，共四；焊盘照绑。
+    board, scan = pad_board(
+        '(zone_connect bogus extra) '
+        '(thermal_width -1) (thermal_gap)')
+    assert len(board.pads) == 1
+    assert board.pad_unknown_count == 4
+    assert scan["pad_unknown_count"] == 4
+    # zone 越界一 + thermal_gap 列表槽一
+    # 共二（thermal_width 1.5 合法）；重
+    # 复 zone 计一且内部畸形一、重复
+    # thermal_gap 计一，共三。
+    board, _scan = pad_board(
+        '(zone_connect 4) (thermal_width 1.5) '
+        '(thermal_gap (0.5))')
+    assert board.pad_unknown_count == 2
+    board, _scan = pad_board(
+        '(zone_connect 1) (zone_connect bogus) '
+        '(thermal_gap 0.5) (thermal_gap 0.5)')
+    assert board.pad_unknown_count == 3
+
+
+def test_wx_board_edge_curve_stroke_fill_pts_necessity():
+    # Round WX：板框 gr_curve/fp_curve
+    # stroke/fill 与 pts 节点必备性披
+    # 露。合成证明改前真洞：裸 curve 与
+    # 合法形态同计几何不猜一，缺 stroke/
+    # fill/pts 无从归因。现无 width 计
+    # 一、无 fill 计一、pts 缺失或首 pts
+    # xy 数非四计一，几何不猜一不变，
+    # fp_ 同口径，非板框不计。
+    curve = ('(gr_curve (pts (xy 0 0) (xy 1 1) '
+             '(xy 2 1) (xy 3 0)) '
+             '(stroke (width 0.1)) (fill none) '
+             '(layer "Edge.Cuts"))')
+    board, scan = _vw_parse(_VW_HEAD + curve + ')')
+    assert board.board_edge_unknown_count == 1
+    assert scan["board_edge_unknown_count"] == 1
+    assert not board.board_edge_segments
+    # 裸 curve：不猜一 + 无 width 一 + 无
+    # fill 一共三；无 pts 再加一共四。
+    board, _scan = _vw_parse(_VW_HEAD + (
+        '(gr_curve (pts (xy 0 0) (xy 1 1) '
+        '(xy 2 1) (xy 3 0)) '
+        '(layer "Edge.Cuts")))'))
+    assert board.board_edge_unknown_count == 3
+    board, _scan = _vw_parse(_VW_HEAD + (
+        '(gr_curve (layer "Edge.Cuts")))'))
+    assert board.board_edge_unknown_count == 4
+    # 空 pts / 三 xy 各计必备性一（stroke/
+    # fill 合法时不猜一 + pts 一共二）；
+    # 重复 pts 另计未知一共二。
+    board, _scan = _vw_parse(_VW_HEAD + (
+        '(gr_curve (pts) (stroke (width 0.1)) '
+        '(fill none) (layer "Edge.Cuts")))'))
+    assert board.board_edge_unknown_count == 2
+    board, _scan = _vw_parse(_VW_HEAD + (
+        '(gr_curve (pts (xy 0 0) (xy 1 1) '
+        '(xy 2 1)) (stroke (width 0.1)) '
+        '(fill none) (layer "Edge.Cuts")))'))
+    assert board.board_edge_unknown_count == 2
+    board, _scan = _vw_parse(_VW_HEAD + (
+        '(gr_curve (pts (xy 0 0) (xy 1 1) '
+        '(xy 2 1) (xy 3 0)) '
+        '(pts (xy 0 0) (xy 1 1) (xy 2 1) '
+        '(xy 3 0)) (stroke (width 0.1)) '
+        '(fill none) (layer "Edge.Cuts")))'))
+    assert board.board_edge_unknown_count == 2
+    # fp_ 裸同三；非板框裸零计数。
+    board, _scan = _vw_parse(_VW_HEAD + (
+        '(footprint "R" (layer "F.Cu") (at 0 0) '
+        '(fp_curve (pts (xy 0 0) (xy 1 1) '
+        '(xy 2 1) (xy 3 0)) '
+        '(layer "Edge.Cuts"))))'))
+    assert board.board_edge_unknown_count == 3
+    board, _scan = _vw_parse(_VW_HEAD + (
+        '(gr_curve (pts (xy 0 0) (xy 1 1) '
+        '(xy 2 1) (xy 3 0)) '
+        '(layer "F.SilkS")))'))
+    assert board.board_edge_unknown_count == 0
 
 
 if __name__ == "__main__":
