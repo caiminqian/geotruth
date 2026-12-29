@@ -2765,6 +2765,32 @@ def parse_gerber(text: str, path: str) -> GerberLayer:
             # 现段首/"*"/"%" 后纯 "0" 段（0 后即 "*"
             # 分隔）同剥至分隔符，余段 % 命令照常；
             # "0.5" 等数值段 0 后非空白/"*" 不误剥。
+            # 纯 "0" 段无分隔直跟真命令救援（Round
+            # TC）：闭合余段 "%AB*%0*0%SR..*%/%FS../
+            # %LPC*%/%MOIN*%/%ABD11*%" 此前末个纯
+            # "0" 后即 "%" 非空白/"*" 不剥，余段
+            # "0%SR.." 链救援不认——SR 计 malformed
+            # 不展开、FS 不生效坐标错位十倍、LP/MO
+            # 静默丢失、嵌套 AB 模板几何泄漏，与纯
+            # 链带 "*" 分隔余段（SO）及 %AM 纯链同
+            # 行救援（TB）均不一致；直跟坐标
+            # "0X..D03*" 同整吞。现纯 "0" 直跟 %
+            # 扩展命令/真命令形态时只剥 "0" 本身、
+            # 命令照常；"0 %AB*% fake" 空格形态维持
+            # 注释口径不救援（假 token pin 不变）。
+            rescue = re.search(
+                r"(?:^[ \t]*|(?<=[*%])[ \t]*)0"
+                r"(?=%(?:ADD\d|LP[CD]\*|FS|MO(?:MM|IN)|SR"
+                r"|T[AFDO](?:\.|\*)|AM|AB(?:D\d|\*)"
+                r"|IR|IP|OF|MI|IN|LN)"
+                r"|[GDM](?!04)\d|[XYIJ][+-]?(?:\d|\.\d))",
+                segment)
+            if rescue and (index < 0
+                           or rescue.start() < index):
+                zero_at = segment.find("0", rescue.start())
+                segment = (segment[:zero_at]
+                           + segment[zero_at + 1:])
+                continue
             zero = re.search(
                 r"(?:^[ \t]*|(?<=[*%])[ \t]*)0(?:[ \t]|(?=\*))",
                 segment)
