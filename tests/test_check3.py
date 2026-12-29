@@ -6645,6 +6645,43 @@ def test_tm_spacing_band_same_net_arc_and_threshold_sweep():
     assert len(capped) <= check3_mod._ARC_MAX_STEPS + 1, len(capped)
 
 
+def test_tq_ellipse_pad_and_full_circle_arc():
+    # Round TQ：ELLIPSE 宽≠高此前整条丢弃铜皮不可见；
+    # 整圆 ARC 半径不可恢复计数披露不猜。
+    pad = check3_mod._PadDef(
+        center_x=0, center_y=0, width=200, height=50, angle=0,
+        layer=1, number="1", plated=True, hole_diameter=None,
+        shape="ELLIPSE")
+    comp = check3_mod._Component(x=0, y=0, angle=0, mirror=False)
+    element = check3_mod._pad_element("GND", pad, comp, (1,), "p1")
+    assert isinstance(element, Polygon), element
+    xs = [p[0] for p in element.points]
+    ys = [p[1] for p in element.points]
+    assert max(xs) == 100.0 and max(ys) == 25.0, element.points
+    # 异网线穿椭圆长轴端判 SHORT，远离短轴外不报。
+    hits = scan_elements([
+        element,
+        Segment("VCC", (90.0, 0.0), (110.0, 0.0), 1, "w1",
+                "LINE", (1,))])
+    assert _kinds(hits) == ["FOREIGN_NET_SHORT"], hits
+    # 孔两向吞全椭圆无铜；只吞一向仍有铜。
+    pad.hole_width, pad.hole_height = 200, 50
+    assert check3_mod._pad_element(
+        "GND", pad, comp, (1,), "p1") is None
+    pad.hole_height = 10
+    assert check3_mod._pad_element(
+        "GND", pad, comp, (1,), "p1") is not None
+    # 整圆 ARC 计数；270° 弧照常采样不计数。
+    stats = {}
+    assert check3_mod._parse_polyline(
+        [10, 0, "ARC", 360, 10, 0], stats) is None
+    assert stats == {"unsupported_full_circle_arc_inputs": 1}, stats
+    stats = {}
+    points = check3_mod._parse_polyline(
+        [10, 0, "ARC", 270, 0, -10, "L", 0, 0], stats)
+    assert points is not None and stats == {}, (points, stats)
+
+
 if __name__ == "__main__":
     test_clean_fixture_has_no_foreign_net_short()
     test_clean_fixture_models_expected_elements()
@@ -6710,4 +6747,5 @@ if __name__ == "__main__":
     test_tk_layer_table_order_and_stackup_sweep()
     test_tl_layer_before_dochead()
     test_tm_spacing_band_same_net_arc_and_threshold_sweep()
-    print("64 check3 tests passed")
+    test_tq_ellipse_pad_and_full_circle_arc()
+    print("65 check3 tests passed")
