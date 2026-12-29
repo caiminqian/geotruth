@@ -11510,6 +11510,95 @@ def test_vy_trapezoid_pad_rect_delta_tongue_gap():
     assert len(board.to_check3_elements()) == 1
 
 
+
+def test_vz_annulus_custom_anchor_rect_gr_poly_fill_solid_gap():
+    # Round VZ：check3 anchor rect 与 gr_poly
+    # fill solid 舌形 gap。合成复核几何 sound
+    # pin 锁定（VH 凹 L 形之外补凸矩形舌）：
+    # 锚点边/多边形边/角对角舌尖 gap 精确
+    # 0.5、宽描边外扩、零宽 solid 仍成面、
+    # 旋转随转、文件解析零 unknown 两元素。
+    from geotruth import kicad, cli
+    mil = kicad.MIL_PER_MM
+
+    def elements(pts, width=0.0, angle=0.0,
+                 size=(20.0, 10.0)):
+        prim = kicad.CustomPrimitive(
+            "gr_poly",
+            tuple(kicad.Point(x / mil, y / mil)
+                  for x, y in pts),
+            width / mil, fill=True)
+        pad = kicad.Pad(
+            "1", "custom", kicad.Point(0.0, 0.0),
+            (size[0] / mil, size[1] / mil),
+            net="GND", copper_layer_ids=(0,),
+            custom_anchor="rect",
+            custom_primitives=(prim,),
+            pad_angle=angle)
+        return kicad.KicadBoard(
+            pads=(pad,)).to_check3_elements()
+
+    def min_gap(els, center):
+        return min(
+            check3_mod._distance(
+                el, check3_mod.Circle(
+                    "VCC", center, 2.0, 0,
+                    "tongue", "VIA", (0,)))
+            for el in els)
+
+    # 锚点 20x10（半宽 10/5），实心矩形舌
+    # x 14..30、y -4..4 与锚点间隙带 10..14。
+    rect = ((14.0, -4.0), (30.0, -4.0),
+            (30.0, 4.0), (14.0, 4.0))
+    els = elements(rect)
+    assert len(els) == 2
+    # 间隙带舌尖与锚点边、舌边双相切 gap
+    # 0（舌心 x=12、半径 2）；舌外侧/上方 0.5；
+    # 舌内负 gap（实心不挖腔）。
+    assert abs(min_gap(els, (12.0, 0.0)) - 0.0) < 1e-9
+    assert abs(min_gap(els, (32.5, 0.0)) - 0.5) < 1e-9
+    assert abs(min_gap(els, (22.0, 6.5)) - 0.5) < 1e-9
+    assert min_gap(els, (22.0, 0.0)) < 0
+    # 角对角舌尖：舌角 (30,4) 外 45 度方向
+    # 距角 2.5、半径 2，gap 精确 0.5。
+    import math
+    diag = 2.5 / math.sqrt(2.0)
+    assert abs(min_gap(
+        els, (30.0 + diag, 4.0 + diag)) - 0.5) < 1e-9
+    # 宽描边 4 外扩 2：舌外侧 gap 仍 0.5
+    # （舌心外移），间隙带被描边吞没负 gap。
+    els = elements(rect, width=4.0)
+    assert abs(min_gap(els, (34.5, 0.0)) - 0.5) < 1e-9
+    assert min_gap(els, (12.0, 0.0)) < 0
+    # 旋转 90°：舌转上方 y 14..30，间隙带与
+    # 舌外侧 gap 口径随转。
+    els = elements(rect, angle=90.0)
+    assert abs(min_gap(els, (0.0, 32.5)) - 0.5) < 1e-9
+    assert min_gap(els, (0.0, 22.0)) < 0
+    # 文件解析：anchor rect + gr_poly fill
+    # solid 零 unknown，锚点+多边形两元素。
+    text = (
+        '(kicad_pcb (version 20240108) '
+        '(layers (0 "F.Cu" signal)) (net 0 "") '
+        '(net 1 "GND") (footprint "X" '
+        '(layer "F.Cu") (at 0 0) (pad "1" smd '
+        'custom (at 0 0) (size 2 1) '
+        '(layers "F.Cu") (net 1 "GND") '
+        '(options (anchor rect)) '
+        '(primitives (gr_poly (pts (xy 1.4 -0.4) '
+        '(xy 3 -0.4) (xy 3 0.4) (xy 1.4 0.4)) '
+        '(stroke (width 0)) (fill solid))))))')
+    with tempfile.TemporaryDirectory() as tmp:
+        path = Path(tmp) / "probe.kicad_pcb"
+        path.write_text(text, encoding="utf-8")
+        board = kicad.parse_kicad_pcb(str(path))
+        scan = cli.scan(str(path))
+    assert board.pads[0].custom_anchor == "rect"
+    assert board.custom_primitive_unknown_count == 0
+    assert "custom_primitive_unknown_count" not in scan
+    assert len(board.to_check3_elements()) == 2
+
+
 if __name__ == "__main__":
     test_clean_fixture_has_no_foreign_net_short()
     test_clean_fixture_models_expected_elements()
@@ -11635,4 +11724,5 @@ if __name__ == "__main__":
     test_vw_annulus_custom_anchor_oval_gr_rect_fill_solid_gap()
     test_vx_roundrect_pad_corner_tongue_gap()
     test_vy_trapezoid_pad_rect_delta_tongue_gap()
-    print("124 check3 tests passed")
+    test_vz_annulus_custom_anchor_rect_gr_poly_fill_solid_gap()
+    print("125 check3 tests passed")
