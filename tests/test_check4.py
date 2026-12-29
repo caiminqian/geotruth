@@ -11300,6 +11300,93 @@ def test_tu_region_modal_polarity_scope():
     assert layer.regions[0].arc is True
 
 
+
+def test_tv_sr_region_crossing_derived_objects():
+    # Round TV：%SR 与 G36/G37 交叉作用域。跨边界
+    # region 环集此前计未展开，但环点仍经 via 点/
+    # drawn 段/pad 端点三通道随 SR 复制成幻影实例
+    # （可假绿匹配源 via/焊盘）；完全位于块内的
+    # region 派生对象照常展开。region 内 D03 flash
+    # 此前照常入 flash 对账，现与 LP/Dnn 同口径
+    # 计数不入账。嵌套 G36 放弃的跨界旧 region
+    # 不牵连块内新 region 展开。
+    base = ("%FSLAX46Y46*%\n%MOMM*%\n%ADD10C,1.0*%\n")
+    square = ("X0Y0D02*\nX10000000Y0D01*\n"
+              "X10000000Y10000000D01*\nX0Y10000000D01*\n"
+              "X0Y0D01*\n")
+    sr_open = "%SRX2Y1I20000000J0*%\n"
+    # track 区段：开在块内、闭在块外与开在块外、
+    # 闭在块内，drawn region 段均不复制。
+    for text in (
+            sr_open + "G36*\n" + square + "%SR*%\nG37*\n",
+            "G36*\n" + square + sr_open + "G37*\n%SR*%\n"):
+        layer = parse_gerber(
+            base + "G04 Track Start*\nD10*\n" + text
+            + "M02*\n", "top.gtl")
+        assert layer.step_repeat_unexpanded_region_count == 1
+        assert layer.step_repeat_expanded_region_count == 0
+        assert layer.step_repeat_expanded_track_segment_count == 0
+        assert len(layer.drawn_track_segments) == 4, \
+            layer.drawn_track_segments
+    # via 区段跨界：环点不复制成幻影 via。
+    layer = parse_gerber(
+        base + "G04 Via Start*\nD10*\n" + sr_open
+        + "G36*\n" + square + "%SR*%\nG37*\nM02*\n",
+        "top.gtl")
+    assert layer.step_repeat_expanded_via_point_count == 0
+    assert len(layer.via_points) == 5, layer.via_points
+    # pad 区段 SR 在 region 内、环点分居块内外：
+    # 块内环点 stroke 端点不复制。
+    half1 = "X0Y0D02*\nX10000000Y0D01*\nX10000000Y10000000D01*\n"
+    half2 = "X0Y10000000D01*\nX0Y0D01*\n"
+    layer = parse_gerber(
+        base + "G04 Pad Start*\nD10*\nG36*\n" + half1
+        + sr_open + half2 + "%SR*%\nG37*\nM02*\n",
+        "top.gtl")
+    assert layer.step_repeat_unexpanded_region_count == 1
+    assert layer.step_repeat_expanded_endpoints == (), \
+        layer.step_repeat_expanded_endpoints
+    # 完全位于块内的 region：环集与 drawn 段照常
+    # 展开，口径不变。
+    layer = parse_gerber(
+        base + "G04 Track Start*\nD10*\n" + sr_open
+        + "G36*\n" + square + "G37*\n%SR*%\nM02*\n",
+        "top.gtl")
+    assert layer.step_repeat_expanded_region_count == 1
+    assert layer.step_repeat_expanded_track_segment_count == 4
+    assert len(layer.regions) == 2
+    # 嵌套 G36 在块内放弃跨界旧 region：旧环计
+    # 未展开，新 region 照常展开不牵连。
+    layer = parse_gerber(
+        base + "G04 Track Start*\nD10*\nG36*\n" + square
+        + sr_open + "G36*\n" + square + "G37*\n%SR*%\n"
+        "M02*\n", "top.gtl")
+    assert layer.step_repeat_unexpanded_region_count == 1
+    assert layer.step_repeat_expanded_region_count == 1
+    assert layer.step_repeat_expanded_track_segment_count == 4
+    # region 内 D03 flash 计数不入账；region 后
+    # flash 照常。
+    layer = parse_gerber(
+        base + "D10*\nG36*\n" + square
+        + "X5000000Y5000000D03*\nG37*\n"
+        "X40000000Y0D03*\nM02*\n", "top.gtl")
+    assert layer.flash_operations == (
+        ((40.0, 0.0), 10, False),), layer.flash_operations
+    assert layer.unreconciled_counts[
+        "malformed_region_commands"] == 1
+    # SR 内 region 内 LP/Dnn 计数口径不变，极性/
+    # 光圈不泄漏块后（TR/TS/TU 组合 pin）。
+    layer = parse_gerber(
+        base + "%ADD11C,2.0*%\nD10*\n" + sr_open
+        + "G36*\n" + square + "%LPC*%\nD11*\nG37*\n"
+        "%SR*%\nX40000000Y0D03*\nM02*\n", "top.gtl")
+    assert layer.flash_operations == (
+        ((40.0, 0.0), 10, False),), layer.flash_operations
+    assert layer.unreconciled_counts[
+        "malformed_region_commands"] == 2
+    assert layer.step_repeat_expanded_region_count == 1
+
+
 if __name__ == "__main__":
     _tests = [
         fn for name, fn in sorted(globals().items())
