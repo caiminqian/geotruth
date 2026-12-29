@@ -2111,6 +2111,53 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
                             connect_rule[1])
                     if connect_clearance is None:
                         zone_unknown_connect_pads_count += 1
+            # connect_pads thermal 子节点重复/嵌套形
+            # 态披露（Round UI）：thermal_gap/thermal_
+            # bridge_width/min_thickness 在 connect_
+            # pads/fill/zone 直挂三父节点此前只认名字
+            # 取首声明合法值——重复声明、缺值/多余
+            # 项/嵌套列表/非数值全静默，畸形值使规则
+            # 整段消失零披露。现逐声明验形态：connect
+            # 父计 zone_unknown_connect_pads_count、
+            # fill 父计 zone_unknown_fill_count（重复已
+            # 由 UC 段计数，此处只计畸形/多余）、直挂
+            # thermal 计 zone_unknown_attr_count（直挂
+            # min_thickness 畸形已由 UF meta 段计数，
+            # 此处只计重复）。判定仍首声明合法值胜、
+            # 冲突计数口径不变。重复 connect/fill 子
+            # 节点内的 thermal 同逐项验（重复父节点
+            # 本身已计数，畸形值不合并）。
+            for _parents, _counter in (
+                    (_children(child, "connect_pads"),
+                     "connect"),
+                    (_children(child, "fill"), "fill"),
+                    ([child], "direct")):
+                for _parent in _parents:
+                    for _name in ("thermal_gap",
+                                  "thermal_bridge_width",
+                                  "min_thickness"):
+                        _rules = _children(_parent, _name)
+                        _bad = 0
+                        if _counter == "connect":
+                            _bad += max(0, len(_rules) - 1)
+                        elif _counter == "direct" and \
+                                _name != "min_thickness":
+                            _bad += max(0, len(_rules) - 1)
+                        for _rule in _rules:
+                            if _counter == "direct" and \
+                                    _name == "min_thickness":
+                                continue
+                            if len(_rule) <= 1 or \
+                                    _size_mm(_rule[1]) is None:
+                                _bad += 1
+                            _bad += max(0, len(_rule) - 2)
+                        if _counter == "connect":
+                            zone_unknown_connect_pads_count \
+                                += _bad
+                        elif _counter == "fill":
+                            zone_unknown_fill_count += _bad
+                        else:
+                            zone_unknown_attr_count += _bad
             # 直挂 clearance 回退（Round UG）：旧形态
             # zone 直挂 (clearance ..) 此前整段忽略，
             # anti-pad 余量恒按全局口径假降 WARN；
