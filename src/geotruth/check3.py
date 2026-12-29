@@ -2609,7 +2609,12 @@ def _load_elements(path: str | Path,
         if _rec.type == "DOCHEAD":
             _scan_doc = _doc_type(_rec.body.get("docType"))
             continue
-        if _rec.type != "LAYER" or _scan_doc != "PCB":
+        # DOCHEAD 位置无关（Round TL，TK 交叉残留）：LAYER 在
+        # PCB DOCHEAD 之前此前被预扫跳过，丝印层经 layer 回退
+        # 按铜判定假报 SHORT。首个 DOCHEAD 之前的 LAYER 与
+        # PCB 文档内同收；显式非 PCB 文档（FOOTPRINT 等）内
+        # 的 LAYER 仍排除，不污染层表。
+        if _rec.type != "LAYER" or _scan_doc not in ("", "PCB"):
             continue
         _refs = _json_id(_rec.head.get("id"))
         try:
