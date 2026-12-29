@@ -334,10 +334,20 @@ def report(path: str, output: str,
         dir=str(out.parent), prefix=out.name + ".", suffix=".tmp")
     tmp = Path(tmp_name)
     try:
+        # mkstemp 恒 0600（Round TM，TL 交叉残留）：replace 后
+        # 报告权限被收紧，与普通新建文件（0666 & ~umask）
+        # 不一致。按当前 umask 恢复；fd 所有权移交 fdopen
+        # 前失败须显式关闭，不泄漏描述符。
+        current_umask = os.umask(0)
+        os.umask(current_umask)
+        os.fchmod(fd, 0o666 & ~current_umask)
         with os.fdopen(fd, "w", encoding="utf-8") as stream:
+            fd = None
             stream.write(text)
         tmp.replace(out)
-    except OSError:
+    except BaseException:
+        if fd is not None:
+            os.close(fd)
         tmp.unlink(missing_ok=True)
         raise
     counts = count_levels(result["findings"])
