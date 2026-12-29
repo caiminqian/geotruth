@@ -161,12 +161,17 @@ def placements(path: str | Path,
         # 同姿态，此前原样进放置表，下游按值比较/分组会把
         # 同姿态拆成两类；镜像组合口径不变（先镜像后旋转
         # 由消费方变换，extract 只给规范姿态）。
+        # -1e-16 % 360.0 == 360.0（浮点舍入，Round TL TK
+        # 交叉残留）：归一结果 >=360 置 0，守 [0, 360)。
+        rotation = _transform_angle(b.get("rotation", 0.0), stats) \
+            % 360.0
+        if rotation >= 360.0:
+            rotation = 0.0
         placement = Placement(
             part_id=_placement_part_id(b.get("partId", ""), stats),
             x=x,
             y=y,
-            rotation=_transform_angle(b.get("rotation", 0.0), stats)
-            % 360.0,
+            rotation=rotation,
             mirror=_transform_mirror(b.get("isMirror", False), stats),
         )
         # 完全重复放置行（同 partId/坐标/姿态）此前静默双记，
