@@ -6054,9 +6054,18 @@ def _match_designators(
     后到的大小写变体按 EXTRA 返回（重复已在 parse 计数
     披露）。返回 (外部→源映射, 未匹配外部, 未匹配源)。
     """
-    by_casefold: dict[str, str] = {}
+    # 源位号 casefold 冲突（Round TM，TL 交叉残留）：源工程
+    # 同时有 AB1 与 ab1 时，外部 Ab1 此前经 setdefault 静默
+    # 命中排序首个。与 check2 参照冲突同口径：冲突组 fold
+    # 查找不猜（外部变体按 EXTRA、源位号按 MISSING 披露），
+    # 精确命中不受影响；冲突计数进 coverage 动态键
+    # source_designator_casefold_conflicts（语义：每冲突组
+    # 超出首个的变体数，AB1/ab1/Ab1 计 2）。
+    by_casefold: dict[str, str | None] = {}
     for source_id in sorted(source_ids):
-        by_casefold.setdefault(source_id.casefold(), source_id)
+        fold = source_id.casefold()
+        by_casefold[fold] = source_id if fold not in by_casefold \
+            else None
     matched: dict[str, str] = {}
     consumed: set[str] = set()
     extra: list[str] = []
@@ -6070,6 +6079,18 @@ def _match_designators(
         matched[external_id] = source_id
     missing = sorted(source_ids - consumed)
     return matched, extra, missing
+
+
+def _designator_casefold_conflicts(source_ids: set[str]) -> int:
+    """源位号 casefold 冲突计数：每冲突组超出首个的变体数。"""
+    seen: set[str] = set()
+    conflicts = 0
+    for source_id in source_ids:
+        fold = source_id.casefold()
+        if fold in seen:
+            conflicts += 1
+        seen.add(fold)
+    return conflicts
 
 
 def _aperture_size_mm(
@@ -7796,7 +7817,8 @@ def _coverage(package: dict, bom_info: dict | None,
             malformed_check4_component_id_inputs: int = 0,
             malformed_record_lines: int = 0,
             malformed_record_duplicate_keys: int = 0,
-            malformed_record_nonfinite_constants: int = 0
+            malformed_record_nonfinite_constants: int = 0,
+            source_designator_casefold_conflicts: int = 0
             ) -> dict[str, object]:
     coverage: dict[str, object] = {
         "bom": "by Designator set" if bom_info is not None else "not present",
@@ -8225,6 +8247,10 @@ def _coverage(package: dict, bom_info: dict | None,
     if malformed_record_nonfinite_constants:
         coverage["malformed_record_nonfinite_constants"] = (
             malformed_record_nonfinite_constants)
+    # 源位号 casefold 冲突（Round TM）：同上，非零才出现。
+    if source_designator_casefold_conflicts:
+        coverage["source_designator_casefold_conflicts"] = (
+            source_designator_casefold_conflicts)
     return coverage
 
 
@@ -9009,6 +9035,8 @@ def check_production(
                 model.malformed_record_duplicate_keys),
             malformed_record_nonfinite_constants=(
                 model.malformed_record_nonfinite_constants),
+            source_designator_casefold_conflicts=(
+                _designator_casefold_conflicts(source_ids)),
         ),
         "not_covered": not_covered,
         "summary": summary,
