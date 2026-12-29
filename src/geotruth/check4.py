@@ -409,6 +409,18 @@ class GerberLayer:
     # 动态键、不应用极性（不猜 C/D）。零计数 schema
     # 不变。
     malformed_polarity_command_count: int = 0
+    # 畸形 region 内/边界命令计数（Round TU）：region
+    # 语句（G36..G37）内只许 D01/D02 与插补/象限
+    # modal，%LP 极性与 Dnn 光圈选择此前照常生效
+    # ——dark region 内 %LPC 使其后环点整段丢弃、
+    # 环集截断仍按 dark 判面积，极性还泄漏 region
+    # 后 flash；Dnn 选择同样泄漏。嵌套 G36 此前静默
+    # 放弃未收尾环集、孤立 G37 静默无披露。现逐条
+    # 计数进 unreconciled 动态键：region 内 LP/Dnn
+    # 不应用（region 极性以 G36 时为准），嵌套 G36
+    # 先把旧环集按 unclosed 入列再开新 region。
+    # 零计数 schema 不变。
+    malformed_region_command_count: int = 0
 
     @staticmethod
     def _is_outline_stroke(stroke: _Stroke) -> bool:
@@ -476,6 +488,9 @@ class GerberLayer:
             ),
             "malformed_polarity_commands": (
                 self.malformed_polarity_command_count
+            ),
+            "malformed_region_commands": (
+                self.malformed_region_command_count
             ),
         }
         return {key: value for key, value in counts.items() if value}
@@ -2844,6 +2859,7 @@ def parse_gerber(text: str, path: str,
     ] = []
     polarity_clear = False
     malformed_polarity_command_count = 0
+    malformed_region_command_count = 0
     unapplied_deprecated_command_count = 0
     unclosed_aperture_block_count = 0
     unclosed_macro_block_count = 0
@@ -2961,6 +2977,23 @@ def parse_gerber(text: str, path: str,
     # 不猜注释意图；节名注释拆后先切区段再解析余段，
     # 与分行等价。无 "*" 的 G04 行维持整行注释口径。
     logical_lines = text.splitlines()
+    # 同行多块 region 边界拆行（Round TU）：紧凑
+    # Gerber 一行多块（G36*X..D02*..*G37*）此前
+    # G36 分支命中后 elif G37 永不评估，环点逐块
+    # 被当单点环、region 永不收尾吞其后行。含
+    # G36/G37 块 token 且无 %/注释的行按 "*" 块
+    # 拆成逻辑行，与分行逐字等价；单块行不变。
+    _expanded_lines: list[str] = []
+    for _raw_line in logical_lines:
+        if (_raw_line.startswith("G04") or "%" in _raw_line
+                or not re.search(r"(?:^|\*)G0?(?:36|37)\*",
+                                 _raw_line)):
+            _expanded_lines.append(_raw_line)
+        else:
+            _expanded_lines.extend(
+                block + "*" for block in _raw_line.split("*")
+                if block.strip())
+    logical_lines = _expanded_lines
     line_index = 0
     # Round SA 吞噬状态：None / "AM"（多行宏体）/ "AB"
     # （光圈块），终结符分别为 "*%" 与 "%AB*%"。%AB 按
@@ -3653,12 +3686,20 @@ def parse_gerber(text: str, path: str,
             elif line == "%MOIN*%":
                 units = "inch"
             elif re.match(r"%LP[CD]\*%$", line):
-                # 极性切换是图元边界：先收尾当前 stroke，clear 图元
-                # 不与前后 dark 图元合并成同一 stroke。
-                flush_stroke()
-                previous = None
-                drawn_previous = None
-                polarity_clear = line[3] == "C"
+                if in_region:
+                    # region 内 %LP（Round TU）：region 是
+                    # 单一图元、极性以 G36 时为准，语句内
+                    # 切换此前使 dark 环其后点整段丢弃、
+                    # 环集截断仍判面积且极性泄漏 region
+                    # 后。现计数披露、不应用、不收尾环。
+                    malformed_region_command_count += 1
+                else:
+                    # 极性切换是图元边界：先收尾当前 stroke，clear 图元
+                    # 不与前后 dark 图元合并成同一 stroke。
+                    flush_stroke()
+                    previous = None
+                    drawn_previous = None
+                    polarity_clear = line[3] == "C"
             elif re.match(r"%[Ll][Pp][^*]*\*%$", line):
                 # 畸形 %LP 形态（Round TR）：%LP C*%/
                 # %lpc*% 等此前静默忽略、clear 图元按
@@ -4106,6 +4147,36 @@ def parse_gerber(text: str, path: str,
             # Region 计数并捕获环集做面积对账（Round NI）；clear
             # region 本身按 1 个 clear 图元计，其边界 D01 不再逐段
             # 重复计数，且不入浇铜环集（挖空非浇铜）。
+            if in_region:
+                # 嵌套 G36（Round TU）：此前静默放弃未
+                # 收尾环集（整块 region 铜皮消失零披
+                # 露）。现计数披露，旧环集按 unclosed
+                # 入列降级（与 EOF 未收尾同口径），
+                # 再开新 region。
+                malformed_region_command_count += 1
+                if region_rings is not None:
+                    regions.append(GerberRegion(
+                        rings=tuple(
+                            tuple(ring)
+                            for ring in region_rings if ring),
+                        section=region_section,
+                        arc=region_arc,
+                        arc_edges=tuple(region_arc_edges),
+                        unclosed=True))
+                    if dark_region_crossing_pending:
+                        dark_region_crossing_indices.add(
+                            len(regions) - 1)
+                if clear_region_rings is not None:
+                    clear_regions.append(GerberRegion(
+                        rings=tuple(
+                            tuple(ring)
+                            for ring in clear_region_rings
+                            if ring),
+                        section=clear_region_section,
+                        arc=clear_region_arc,
+                        arc_edges=tuple(
+                            clear_region_arc_edges),
+                        unclosed=True))
             region_count += 1
             in_region = True
             # 新 G36 放弃此前未收尾环集（既有口径）：跨边界
@@ -4126,6 +4197,10 @@ def parse_gerber(text: str, path: str,
                 region_arc_edges = []
                 clear_region_rings = None
         elif re.search(r"\bG0?37\b", line):
+            if not in_region:
+                # 孤立 G37（Round TU）：无对应 G36，
+                # 此前静默无披露。计数、不猜配对。
+                malformed_region_command_count += 1
             in_region = False
             if region_rings is not None:
                 regions.append(
@@ -4184,6 +4259,13 @@ def parse_gerber(text: str, path: str,
                 current_aperture = None
                 break
             if value >= 4:
+                if in_region:
+                    # region 内 Dnn 光圈选择（Round TU）：
+                    # region 语句内不许选光圈，此前照常
+                    # 生效并泄漏 region 后 flash 判尺寸。
+                    # 现计数披露、不应用选择。
+                    malformed_region_command_count += 1
+                    break
                 if current_section == "pad" and current_points and current_aperture != value:
                     flush_stroke()
                 current_aperture = value
@@ -4503,6 +4585,8 @@ def parse_gerber(text: str, path: str,
             extra_aperture_parameter_count),
         malformed_polarity_command_count=(
             malformed_polarity_command_count),
+        malformed_region_command_count=(
+            malformed_region_command_count),
         _aperture_bounds_cache=aperture_bounds_cache,
         pad_strokes=tuple(pad_strokes),
         pad_section_present=has_pad_section,
