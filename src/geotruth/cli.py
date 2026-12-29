@@ -91,6 +91,7 @@ def _add_malformed_transform_keys(result: dict,
                 "malformed_record_lines",
                 "malformed_record_duplicate_keys",
                 "malformed_record_nonfinite_constants",
+                "duplicate_placement_inputs",
                 "malformed_degenerate_polygon_inputs"):
         if stats.get(key):
             result[key] = stats[key]
@@ -285,12 +286,17 @@ def _parse_report_options(rest: list[str]) -> tuple[str | None, float | None, fl
     while i < len(rest):
         token = rest[i]
         if token in ("-o", "--output"):
-            if i + 1 >= len(rest):
+            # 重复 -o 此前静默后写胜、"-" 静默建名为 "-"
+            # 的文件（Round TK）：均归用法错误。
+            if i + 1 >= len(rest) or output is not None \
+                    or rest[i + 1] == "-":
                 return None, None, None
             output = rest[i + 1]
             i += 2
             continue
         if token.startswith("--output="):
+            if output is not None or token == "--output=-":
+                return None, None, None
             output = token.split("=", 1)[1]
             i += 1
             continue
@@ -306,11 +312,26 @@ def report(path: str, output: str,
            min_spacing: float = DEFAULT_MIN_SPACING,
            pour_clearance: float = DEFAULT_POUR_CLEARANCE) -> dict:
     """跑 check3 并写单文件 HTML 报告，返回摘要（供 CLI 打印）。"""
-    result, text = build_report(path, min_spacing, pour_clearance)
     out = Path(output)
+    # 输出与输入同文件此前 rc=0 直接覆盖源工程（Round TK
+    # 合成证明：-o 指向 .epcb2 本身源文件被 HTML 冲掉）；
+    # 符号链接/相对路径变体经 resolve 与 samefile 双判。
+    src = Path(path)
+    if out.resolve() == src.resolve() or (
+            out.exists() and src.exists() and out.samefile(src)):
+        raise OSError(f"report output would overwrite input: {output}")
+    result, text = build_report(path, min_spacing, pour_clearance)
     if out.parent and not out.parent.exists():
         out.parent.mkdir(parents=True, exist_ok=True)
-    out.write_text(text, encoding="utf-8")
+    # 原子写：同目录临时文件 + replace，中途失败不截断
+    # 既有报告；编码恒 UTF-8（与 report_html 声明一致）。
+    tmp = out.with_name(out.name + ".tmp")
+    try:
+        tmp.write_text(text, encoding="utf-8")
+        tmp.replace(out)
+    except OSError:
+        tmp.unlink(missing_ok=True)
+        raise
     counts = count_levels(result["findings"])
     return {
         "file": str(path),
