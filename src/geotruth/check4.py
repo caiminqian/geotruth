@@ -4110,9 +4110,18 @@ def _parse_drill_text(text: str, source: str) -> list[DrillPoint]:
         # 不一致。现参数字母后可带空白再接数值（工
         # 具表/选择序列/尾段同口径），字母后无数值
         # （T2F XYZC1.1/T2F T3C1.1）仍垃圾移除。
+        # 参数空格负值指数边界（Round SQ）：负值/
+        # 正号/完整指数空格形态（F -1/F +1/S 1e2/
+        # C 1e-1）此前已正确入表，符号空格（F - 1）
+        # 与不完整指数（S 1e/S 1e999）移除；唯指数
+        # 符号空格 S 1e -2/F 1e -2C1.1 被拆成参数
+        # S=1+E=-2 入表，与直径 C 1e -1 移除不一致。
+        # 现参数数值后紧跟 e/E 而非完整指数者整段
+        # 畸形移除（工具表/选择序列/尾段同口径），
+        # 空格分隔 E 参数（S 1 E-2）仍合法。
         r"(?<![A-Za-z])T(\d+)\s*"
         r"((?:[A-BD-SU-Z]\s*[+-]?(?:\d+(?:\.\d*)?|\.\d+)"
-        r"(?:[eE][+-]?\d+)?(?![0-9.])\s*)*)"
+        r"(?:[eE][+-]?\d+)?(?![eE](?![+-]?\d))(?![0-9.])\s*)*)"
         # C 后参数类排除 C（Round SF，SE 交叉验证）：
         # 此前 [A-SU-Z] 含 C，T1C0.5C0.6 第二直径被当
         # 参数吞、未降级；现 C 尾随进垃圾组移除。空格
@@ -4129,12 +4138,12 @@ def _parse_drill_text(text: str, source: str) -> list[DrillPoint]:
         r"(?:[eE][+-]?\d*)?)"
         r"|(?![+-]?(?:\d|\.\d)))"
         r"((?:\s*[A-BD-SU-Z]\s*[+-]?(?:\d+(?:\.\d*)?|\.\d+)"
-        r"(?:[eE][+-]?\d+)?(?![0-9.]))*)"
+        r"(?:[eE][+-]?\d+)?(?![eE](?![+-]?\d))(?![0-9.]))*)"
         r"((?:(?![Tt]\d)[^\s]+)?)"
         r"(?:\s+(?![Tt]\d)([^\s]+))?"
         r"|(?<![A-Za-z])T(\d+)"
         r"(?!(?:\s*[A-BD-SU-Z]\s*[+-]?(?:\d+(?:\.\d*)?|\.\d+)"
-        r"(?:[eE][+-]?\d+)?)*"
+        r"(?:[eE][+-]?\d+)?(?![eE](?![+-]?\d)))*"
         r"(?:\s*[XY][+-]?(?:\d+(?:\.\d*)?|\.\d+)"
         # 负前瞻终结符认下一 T 段（Round SO）：G 码
         # 整段剥除后多工具段相邻（T2F00T3C1.1），
@@ -4190,10 +4199,10 @@ def _parse_drill_text(text: str, source: str) -> list[DrillPoint]:
             if m.group(7) is not None and re.fullmatch(
                     r"T\d+(?:\s*[A-BD-SU-Z]\s*[+-]?"
                     r"(?:\d+(?:\.\d*)?|\.\d+)"
-                    r"(?:[eE][+-]?\d+)?)*\s*"
+                    r"(?:[eE][+-]?\d+)?(?![eE](?![+-]?\d)))*\s*"
                     r"(?:T\d+(?:\s*[A-BD-SU-Z]\s*[+-]?"
                     r"(?:\d+(?:\.\d*)?|\.\d+)"
-                    r"(?:[eE][+-]?\d+)?)*\s*)+",
+                    r"(?:[eE][+-]?\d+)?(?![eE](?![+-]?\d)))*\s*)+",
                     m.group(0), re.IGNORECASE):
                 # 合法多工具选择序列（Round SG）整段被
                 # 第二式误作畸形重定义时不移除条目，
@@ -4285,11 +4294,11 @@ def _parse_drill_text(text: str, source: str) -> list[DrillPoint]:
         # segment_re 排除 G 同口径。
         segment_re = re.compile(
             r"T(\d+)((?:\s*[A-BD-FH-SU-Z]\s*[+-]?"
-            r"(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?)*)"
+            r"(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?(?![eE](?![+-]?\d)))*)"
             r"(\s*C\s*[+-]?(?:\d+(?:\.\d*)?|\.\d+)"
             r"(?:[eE][+-]?\d+)?"
             r"(?:\s*[A-BD-FH-SU-Z]\s*[+-]?"
-            r"(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?)*)?"
+            r"(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?(?![eE](?![+-]?\d)))*)?"
             r"\s*",
             re.IGNORECASE)
         pos = 0
@@ -4371,12 +4380,20 @@ def _parse_drill_text(text: str, source: str) -> list[DrillPoint]:
             # 端点 Y 同丢。现轴 token 间可交错 G 码
             # （G85 槽分隔除外），模式码 pending 至下
             # 一点（见 segment_codes），其余忽略。
+            # 轴间多模式码序（Round SQ）：坐标段多码
+            # （X1G91G90Y1 末个为准、G93 与模式正交）
+            # 与槽孔基点/端点轴间 G93 此前已正确；唯
+            # R 偏移/槽端点轴 token 只许单个 G 前缀，
+            # R2X5G93G90Y0/R..G85X3G93G90Y3 多码使偏
+            # 移/端点段在第二码处截断落入尾段，Y 丢
+            # 失且模式/零点 pending 一并静默丢失。现
+            # 轴 token 前可连写多个 G 码，序同坐标段。
             r"(?<![A-Za-z])R(\d+)((?:\s*"
-            r"(?:G(?!85(?!\d))\d+\s*)?[XY]\s*"
+            r"(?:G(?!85(?!\d))\d+\s*)*[XY]\s*"
             r"[+-]?(?:\d+(?:\.\d*)?|\.\d+)"
             r"(?:[eE][+-]?\d*)?){0,4})"
             r"(?:\s*G85\s*((?:\s*"
-            r"(?:G(?!85(?!\d))\d+\s*)?[XY]\s*"
+            r"(?:G(?!85(?!\d))\d+\s*)*[XY]\s*"
             r"[+-]?(?:\d+(?:\.\d*)?|\.\d+)"
             r"(?:[eE][+-]?\d*)?){1,2}))?"
             # R 尾段任意 G 码（Round SN）：此前尾段只认
@@ -4416,21 +4433,30 @@ def _parse_drill_text(text: str, source: str) -> list[DrillPoint]:
         # （本点按原模式入账，G93 零点为本点），
         # 非模式 G 码忽略；R 偏移/槽端点段内模式
         # 码同 pending，序在尾段码之前。
-        segment_codes: list[int] = []
+        # pending 文本序（Round SQ，SP 交叉验证）：
+        # 此前 segment_codes（坐标段+R 偏移/槽端点
+        # 段）整组排在中段+尾段码之前，
+        # X10Y10G90R2X5G91Y0 中段 G90 与 R 段 G91
+        # 文本序倒置、次点走绝对而非增量。现坐标段
+        # /中段/R 段/尾段四组按文本位置合并排序
+        # （见尾段解析处），末个模式码为准。
+        coord_codes: list[int] = []
         if coord_specs and coord_start >= 0:
-            segment_codes.extend(
+            coord_codes.extend(
                 int(code) for code in re.findall(
                     r"G(90|91|93)(?!\d)",
                     main_value[coord_start:coord_end],
                     re.IGNORECASE))
+        repeat_codes: list[int] = []
         if repeat_match:
             for group in (repeat_match.group(2),
                           repeat_match.group(3)):
                 if group:
-                    segment_codes.extend(
+                    repeat_codes.extend(
                         int(code) for code in re.findall(
                             r"G(90|91|93)(?!\d)", group,
                             re.IGNORECASE))
+        segment_codes = coord_codes + repeat_codes
         repeat_spec: tuple[int, dict[str, str]] | None = None
         # 坐标与 R 段之间中段 pending（Round SK，SJ
         # 交叉验证）：此前 X10Y10G91R2X5Y0 的 G91
@@ -4527,12 +4553,12 @@ def _parse_drill_text(text: str, source: str) -> list[DrillPoint]:
             segment_re = re.compile(
                 r"T\d+(?:\s*[A-BD-FH-SU-Z]\s*[+-]?"
                 r"(?:\d+(?:\.\d*)?|\.\d+)"
-                r"(?:[eE][+-]?\d+)?)*"
+                r"(?:[eE][+-]?\d+)?(?![eE](?![+-]?\d)))*"
                 r"(?:\s*C\s*[+-]?(?:\d+(?:\.\d*)?"
                 r"|\.\d+)(?:[eE][+-]?\d+)?"
                 r"(?:\s*[A-BD-FH-SU-Z]\s*[+-]?"
                 r"(?:\d+(?:\.\d*)?|\.\d+)"
-                r"(?:[eE][+-]?\d+)?)*)?",
+                r"(?:[eE][+-]?\d+)?(?![eE](?![+-]?\d)))*)?",
                 re.IGNORECASE)
 
             def parse_tail_segments(text):
@@ -4581,13 +4607,13 @@ def _parse_drill_text(text: str, source: str) -> list[DrillPoint]:
                             cont = re.match(
                                 r"(?:\s*[A-BD-FH-SU-Z]\s*[+-]?"
                                 r"(?:\d+(?:\.\d*)?|\.\d+)"
-                                r"(?:[eE][+-]?\d+)?)*"
+                                r"(?:[eE][+-]?\d+)?(?![eE](?![+-]?\d)))*"
                                 r"(?:\s*C\s*[+-]?"
                                 r"(?:\d+(?:\.\d*)?|\.\d+)"
                                 r"(?:[eE][+-]?\d+)?"
                                 r"(?:\s*[A-BD-FH-SU-Z]\s*[+-]?"
                                 r"(?:\d+(?:\.\d*)?|\.\d+)"
-                                r"(?:[eE][+-]?\d+)?)*)?",
+                                r"(?:[eE][+-]?\d+)?(?![eE](?![+-]?\d)))*)?",
                                 text[pos:], re.IGNORECASE)
                             tool_text += cont.group(0)
                             pos += cont.end()
@@ -4612,16 +4638,25 @@ def _parse_drill_text(text: str, source: str) -> list[DrillPoint]:
                 # 端点 (3,3) 仍入账幻影点。现中段畸形
                 # 清 slot_spec，基点照常、槽端点不入。
                 slot_spec = None
-            tail_code = mid_tail + value[coord_end:]
+            mid_ok, mid_codes, mid_tool = (
+                parse_tail_segments(mid_tail)
+                if mid_tail.strip() else (True, [], ""))
             tail_ok, codes, tool_text = parse_tail_segments(
-                tail_code)
-            if tail_ok and (codes or tool_text):
+                value[coord_end:])
+            if not value[coord_end:].strip():
+                tail_ok = True
+            tool_text = mid_tool + tool_text
+            codes = mid_codes + codes
+            if mid_ok and tail_ok and (codes or tool_text):
                 valid, selected = (
                     parse_tool_sequence(tool_text)
                     if tool_text else (True, None))
                 if valid:
                     tail_parsed = True
-                    pending_codes = segment_codes + codes
+                    pending_codes = (
+                        coord_codes + mid_codes
+                        + repeat_codes
+                        + codes[len(mid_codes):])
                     if selected is not None:
                         pending_tool = selected
                         has_pending_tool = True
