@@ -1104,6 +1104,80 @@ def test_tg_size_bool_rejected_and_record_type_head_guard():
     assert Record(head={"type": ["PAD"]}, body={}).type == ""
 
 
+def test_to_footprint_variants_rotation_mirror_and_shapes():
+    # Round TO：oval 非方/roundrect/trapezoid/custom
+    # 此前铜皮静默消失，footprint 旋转被忽略、B.Cu
+    # 镜像未建模。现变体进 check3 几何，总角为封装角
+    # +焊盘角，镜像先于旋转（坐标仍按语料绝对口径）。
+    def pad(shape, x=0.0, **kwargs):
+        return kicad.Pad(
+            shape, shape, kicad.Point(x, 0.0), (2.0, 1.0),
+            net="N" + shape, copper_layer_ids=(0,), **kwargs)
+
+    board = kicad.KicadBoard(pads=(
+        pad("oval", 0.0),
+        pad("roundrect", 10.0, roundrect_ratio=0.25),
+        pad("trapezoid", 20.0, rect_delta=(1.0, 0.0)),
+        pad("custom", 30.0, custom_primitives=(
+            kicad.CustomPrimitive(
+                "gr_line",
+                (kicad.Point(0.0, 0.0), kicad.Point(2.0, 0.0)),
+                0.5),)),
+    ))
+    elements = board.to_check3_elements()
+    assert len(elements) == 5, elements
+
+    rotated = kicad.KicadBoard(pads=(
+        pad("rect", footprint_angle=90.0),)).to_check3_elements()[0]
+    xs = [point[0] for point in rotated.points]
+    ys = [point[1] for point in rotated.points]
+    assert abs((max(xs) - min(xs)) - kicad.MIL_PER_MM) < 1e-6
+    assert abs((max(ys) - min(ys)) - 2 * kicad.MIL_PER_MM) < 1e-6
+
+    plain = kicad.KicadBoard(pads=(
+        pad("trapezoid", rect_delta=(1.0, 0.0)),
+    )).to_check3_elements()[0]
+    mirrored = kicad.KicadBoard(pads=(
+        pad("trapezoid", rect_delta=(1.0, 0.0),
+            footprint_mirrored=True),
+    )).to_check3_elements()[0]
+    assert max(plain.points, key=lambda point: point[0])[1] < 0
+    assert max(mirrored.points, key=lambda point: point[0])[1] > 0
+
+    overlap = kicad.KicadBoard(pads=(
+        pad("oval"), pad("rect", 0.5)))
+    assert kicad.check_board(overlap), "变体铜皮应参与短路判定"
+
+    text = """(kicad_pcb (version 20211014)
+      (layers (0 "F.Cu" signal) (31 "B.Cu" signal))
+      (net 1 "A") (net 2 "B")
+      (footprint "X" (layer "B.Cu") (at 0 0 90)
+        (pad "1" smd roundrect (at 0 0) (size 2 1)
+          (roundrect_rratio 0.25) (net 1 "A") (layers "B.Cu"))
+        (pad "2" smd custom (at 10 0) (size 2 1)
+          (options (clearance outline) (anchor circle))
+          (primitives
+            (gr_line (start 0 0) (end 2 0)
+              (stroke (width 0.5) (type solid)))
+            (gr_poly (pts (xy 0 0) (xy 1 0) (xy 0 1))
+              (stroke (width 0) (type solid))))
+          (net 2 "B") (layers "B.Cu"))))
+    """
+    with tempfile.NamedTemporaryFile(
+            "w", suffix=".kicad_pcb", delete=False,
+            encoding="utf-8") as stream:
+        stream.write(text)
+        path = Path(stream.name)
+    parsed = kicad.parse_kicad_pcb(path)
+    assert parsed.pads[0].footprint_mirrored is True
+    assert parsed.pads[0].roundrect_ratio == 0.25
+    assert parsed.pads[1].custom_anchor == "circle"
+    assert [item.kind for item in
+            parsed.pads[1].custom_primitives] == [
+                "gr_line", "gr_poly"]
+    assert len(parsed.to_check3_elements()) == 4
+
+
 def _run_all():
     tests = sorted(name for name, value in globals().items()
                    if name.startswith("test_") and callable(value))
