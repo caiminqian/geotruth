@@ -10698,6 +10698,26 @@ def test_th_zip_package_layer_mapping_and_tg_residuals():
     assert _is_copper_layer_file("board.g2", "") is True
     assert _is_copper_layer_file("board.g2", "TopSilkscreenLayer") is False
     assert _is_copper_layer_file("board.gbr", "") is False
+    # Round TI（TH 交叉残留）：敏感子串先于 .g<数字>，Layer 头
+    # 明确铜皮仍优先；千分位首段位数不限。
+    assert _is_copper_layer_file("silk_g1.g2", "") is False
+    assert _is_copper_layer_file("mask_g2.g2", "Inner1") is True
+    assert _parse_length_mm("1000,000") is None
+    assert _parse_length_mm("1000,500") is None
+    # 只含底铜/钻孔 zip 与散装顶层并存：散装胜出但丢弃计数。
+    with tempfile.TemporaryDirectory() as td:
+        d = Path(td)
+        (d / "board.gtl").write_text(gerber())
+        mkzip(d / "bottom.zip", [("board.gbl", gerber(layer="BottomLayer")),
+                                 ("drill.drl", drill)])
+        pkg = _read_gerber_package(d)
+        assert pkg["top"] is not None
+        assert pkg["package_notes"]["discarded_package_zip_count"] == 1
+        # 无内容 zip 丢弃不计数（零案例 notes 不变）。
+        (d / "bottom.zip").unlink()
+        mkzip(d / "readme.zip", [("readme.txt", "hi")])
+        pkg = _read_gerber_package(d)
+        assert "discarded_package_zip_count" not in pkg["package_notes"]
 
     # TG 残留：英寸引号/″、千分位二义拒绝、分隔符引号感知回退、
     # BOM/PnP 重复计数同口径。
