@@ -14139,6 +14139,106 @@ def test_wv_annulus_custom_anchor_rect_gr_poly_offset_fill_none_gap():
     assert len(board.to_check3_elements()) == 9
 
 
+def test_ww_annulus_custom_anchor_rect_gr_line_offset_gap():
+    # Round WW：check3 anchor rect 与
+    # gr_line 偏移舌形 gap。几何 sound
+    # pin 锁定（WV 为 gr_poly 偏移面）：
+    # 矩锚 30x10（x-15..15/y-5..5）+ SW
+    # 偏移线段 (-26.5,-16.5)..(-16.5,
+    # -16.5) 描边宽 2（胶囊带底 -17.5、
+    # 西帽心 -26.5），南舌/西帽舌精确
+    # 0.5、线心负 gap、锚南舌 0.5，宽
+    # 描边 4 南舌外移一，零宽只剩矩，
+    # 旋转 90° 线转竖东舌同值。元素
+    # type 逐项断言，文件解析零 unknown。
+    from geotruth import kicad, cli
+    mil = kicad.MIL_PER_MM
+
+    def elements(width=2.0, angle=0.0):
+        pts = tuple(
+            kicad.Point(x / mil, y / mil)
+            for x, y in ((-26.5, -16.5),
+                         (-16.5, -16.5)))
+        prim = kicad.CustomPrimitive(
+            "gr_line", pts, width / mil, fill=False)
+        pad = kicad.Pad(
+            "1", "custom", kicad.Point(0.0, 0.0),
+            (30.0 / mil, 10.0 / mil),
+            net="GND", copper_layer_ids=(0,),
+            custom_anchor="rect",
+            custom_primitives=(prim,),
+            pad_angle=angle)
+        return kicad.KicadBoard(
+            pads=(pad,)).to_check3_elements()
+
+    def min_gap(els, center):
+        return min(
+            check3_mod._distance(
+                el, check3_mod.Circle(
+                    "VCC", center, 2.0, 0,
+                    "tongue", "VIA", (0,)))
+            for el in els)
+
+    els = elements()
+    # 锚矩 + 线矩 + 两端帽，type 有序断言。
+    assert [type(el).__name__ for el in els] == [
+        "Polygon", "Polygon", "Circle", "Circle"]
+    assert all(
+        el.kind == "PAD" and el.net == "GND"
+        and el.layers == (0,) for el in els)
+    xs = [pt[0] for pt in els[0].points]
+    ys = [pt[1] for pt in els[0].points]
+    assert abs(max(xs) - 15.0) < 1e-9
+    assert abs(min(xs) + 15.0) < 1e-9
+    assert abs(max(ys) - 5.0) < 1e-9
+    assert abs(min(ys) + 5.0) < 1e-9
+    # 南舌/西帽舌精确 0.5、线心负 gap、
+    # 锚南舌 0.5。
+    assert abs(min_gap(els, (-16.5, -20.0))
+               - 0.5) < 1e-9
+    assert abs(min_gap(els, (-30.0, -16.5))
+               - 0.5) < 1e-9
+    assert min_gap(els, (-21.5, -16.5)) < 0
+    assert abs(min_gap(els, (0.0, -7.5))
+               - 0.5) < 1e-9
+    # 宽描边 4 南舌外移一；零宽只剩矩。
+    assert abs(min_gap(
+        elements(width=4.0), (-16.5, -21.0))
+        - 0.5) < 1e-9
+    assert [type(el).__name__
+            for el in elements(width=0.0)] == [
+        "Polygon"]
+    # 旋转 90°：线转竖 x=16.5 东舌同值。
+    els = elements(angle=90.0)
+    assert abs(min_gap(els, (20.0, -21.5))
+               - 0.5) < 1e-9
+    # 文件解析：anchor rect + SW 偏移
+    # gr_line 描边零 unknown，四元素，
+    # footprint_unknown 不虚构键。
+    text = (
+        '(kicad_pcb (version 20240108) '
+        '(layers (0 "F.Cu" signal)) (net 0 "") '
+        '(net 1 "GND") (footprint "X" '
+        '(layer "F.Cu") (at 0 0) (pad "1" smd '
+        'custom (at 0 0) (size 3 1) '
+        '(layers "F.Cu") (net 1 "GND") '
+        '(options (anchor rect)) '
+        '(primitives (gr_line '
+        '(start -2.65 -1.65) (end -1.65 -1.65) '
+        '(stroke (width 0.2)))))))')
+    with tempfile.TemporaryDirectory() as tmp:
+        path = Path(tmp) / "probe.kicad_pcb"
+        path.write_text(text, encoding="utf-8")
+        board = kicad.parse_kicad_pcb(str(path))
+        scan = cli.scan(str(path))
+    assert board.pads[0].custom_anchor == "rect"
+    assert board.custom_primitive_unknown_count == 0
+    assert board.footprint_unknown_count == 0
+    assert "custom_primitive_unknown_count" not in scan
+    assert "footprint_unknown_count" not in scan
+    assert len(board.to_check3_elements()) == 4
+
+
 if __name__ == "__main__":
     test_clean_fixture_has_no_foreign_net_short()
     test_clean_fixture_models_expected_elements()
@@ -14287,6 +14387,7 @@ if __name__ == "__main__":
     test_wt_annulus_custom_anchor_rect_gr_rect_offset_fill_none_gap()
     test_wu_annulus_custom_anchor_rect_gr_arc_offset_fill_none_gap()
     test_wv_annulus_custom_anchor_rect_gr_poly_offset_fill_none_gap()
+    test_ww_annulus_custom_anchor_rect_gr_line_offset_gap()
     # called==defined 断言（Round WN，WM 交
     # 叉残留）：globals 派生计数只数定义，
     # 未入 __main__ 调用表的测试会静默漏跑
