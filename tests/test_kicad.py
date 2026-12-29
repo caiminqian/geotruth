@@ -51,6 +51,19 @@ def _cleanup_temp_files() -> None:
             pass
 
 
+def _cleanup_temp_file(path: str) -> None:
+    # 单文件清理（Round UN，UM 交叉残留）：用例
+    # 内断言清理此前调全量 _cleanup_temp_files，
+    # 把其它用例登记文件一并删掉、断言不隔离。
+    # 现只删本文件并摘登记，全量清理只留 atexit。
+    try:
+        os.unlink(path)
+    except OSError:
+        pass
+    while path in _TEMP_PATHS:
+        _TEMP_PATHS.remove(path)
+
+
 atexit.register(_cleanup_temp_files)
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
@@ -3371,11 +3384,15 @@ def test_ul_netclass_pad_clearance_combination():
                    - cls_mm * mil) < 1e-6
         assert abs(detail["pad_clearance"]
                    - 0.3 * mil) < 1e-6
-    # 临时文件登记清理（UK 交叉残留）。
+    # 临时文件登记清理（UK 交叉残留；UN 改单
+    # 文件断言，哨兵登记文件不受影响）。
     path = write(head + ")")
+    sentinel = write(head + ")")
     assert path in _TEMP_PATHS
-    _cleanup_temp_files()
+    _cleanup_temp_file(path)
     assert not os.path.exists(path)
+    assert os.path.exists(sentinel)
+    _cleanup_temp_file(sentinel)
 
 
 def test_um_zone_priority_clearance_combination_arbitration():
@@ -3502,10 +3519,113 @@ def test_um_zone_priority_clearance_combination_arbitration():
     handle = _tracked_named_temporary_file(
         "w", suffix=".kicad_pcb", delete=False)
     handle.close()
+    sentinel = _tracked_named_temporary_file(
+        "w", suffix=".kicad_pcb", delete=False)
+    sentinel.close()
     assert handle.name in _TEMP_PATHS
-    _cleanup_temp_files()
+    _cleanup_temp_file(handle.name)
     assert not os.path.exists(handle.name)
+    assert os.path.exists(sentinel.name)
+    _cleanup_temp_file(sentinel.name)
 
+
+
+
+def test_un_zone_priority_connect_thermal_combination_arbitration():
+    # Round UN：KiCad zone priority 降级与
+    # connect_pads/thermal 声明组合仲裁复核。
+    # 真洞：UM 裁决文案与声明披露只在
+    # netclass/pad/diff 在场分支内——只有
+    # connect/thermal 声明（或无声明）时
+    # priority SPACING message 无裁决文案、
+    # detail 无声明值。现独立 pass 补文案后缀
+    # 与两 zone 声明逐侧披露，level/threshold
+    # 不变（connect/thermal 不管 zone-zone 间
+    # 距）；connect 余量重判不覆写 priority
+    # 裁决 tag/level。
+    head = ('(kicad_pcb (version 20240108) '
+            '(layers (0 "F.Cu" signal) (2 "B.Cu" signal)) '
+            '(net 0 "") (net 1 "GND") (net 2 "VCC") ')
+    mil = 39.37007874015748
+
+    def check(text):
+        handle = _tracked_named_temporary_file(
+            "w", suffix=".kicad_pcb", delete=False)
+        handle.write(head + text)
+        handle.close()
+        return kicad.check_kicad_pcb(handle.name)
+
+    def zone(net, name, pri, x0, x1, extra=""):
+        return (f'(zone (net {net}) (net_name "{name}") '
+                f'(layer "F.Cu") (priority {pri}) {extra}'
+                f'(polygon (pts (xy {x0} 0) (xy {x1} 0) '
+                f'(xy {x1} 10) (xy {x0} 10))))')
+
+    decl = ('(connect_pads (clearance 0.5)) '
+            '(fill yes (thermal_gap 0.5) '
+            '(thermal_bridge_width 0.3)) '
+            '(min_thickness 0.25) ')
+    # 相离 0.1mm priority 降级 + connect/thermal
+    # （无 netclass）：WARN、裁决文案、逐侧披露。
+    findings = check(
+        zone(1, "GND", 1, 0, 10, decl)
+        + zone(2, "VCC", 2, 10.1, 20,
+               "(connect_pads (clearance 0.2)) ") + ")")
+    assert [(f.kind, f.level) for f in findings] == [
+        ("SPACING_VIOLATION", "WARN")], findings
+    assert "fill 按优先级裁决" in findings[0].message
+    detail = findings[0].detail
+    assert detail["tag"] == "zone-priority-resolved"
+    assert detail["threshold"] == 6.0
+    assert abs(detail["connect_pads_clearance_a"]
+               - 0.5 * mil) < 1e-6
+    assert abs(detail["connect_pads_clearance_b"]
+               - 0.2 * mil) < 1e-6
+    assert abs(detail["thermal_gap_a"] - 0.5 * mil) < 1e-6
+    assert detail["thermal_bridge_width_mm_a"] == 0.3
+    assert "thermal_gap_b" not in detail
+    # 无声明 priority SPACING 同补裁决文案，
+    # 不虚构声明键。
+    findings = check(
+        zone(1, "GND", 1, 0, 10)
+        + zone(2, "VCC", 2, 10.1, 20) + ")")
+    assert [(f.kind, f.level) for f in findings] == [
+        ("SPACING_VIOLATION", "WARN")], findings
+    assert "fill 按优先级裁决" in findings[0].message
+    assert not any(
+        key.startswith("connect_pads_clearance_")
+        for key in findings[0].detail)
+    # 重叠 priority SHORT + 两侧 connect：裁决
+    # tag/level 不被 connect 余量重判覆写，逐侧
+    # 披露，message 不重复后缀。
+    findings = check(
+        zone(1, "GND", 1, 0, 10,
+             "(connect_pads (clearance 0.5)) ")
+        + zone(2, "VCC", 2, 5, 15,
+               "(connect_pads (clearance 0.2)) ") + ")")
+    assert [(f.kind, f.level) for f in findings] == [
+        ("FOREIGN_NET_SHORT", "WARN")], findings
+    assert findings[0].detail["tag"] == \
+        "zone-priority-resolved"
+    assert findings[0].message.count(
+        "fill 按优先级裁决") == 1
+    assert abs(findings[0].detail[
+        "connect_pads_clearance_b"] - 0.2 * mil) < 1e-6
+    # netclass 在场时文案不重复、netclass 与
+    # connect 披露并存。
+    cls = ('(net_class "C" "" (clearance 0.5) '
+           '(add_net "GND") (add_net "VCC")) ')
+    findings = check(
+        cls + zone(1, "GND", 1, 0, 10, decl)
+        + zone(2, "VCC", 2, 10.1, 20) + ")")
+    assert [(f.kind, f.level) for f in findings] == [
+        ("SPACING_VIOLATION", "WARN")], findings
+    assert findings[0].message.count(
+        "fill 按优先级裁决") == 1
+    assert abs(findings[0].detail["netclass_clearance"]
+               - 0.5 * mil) < 1e-6
+    assert abs(findings[0].detail[
+        "connect_pads_clearance_a"] - 0.5 * mil) < 1e-6
 
 if __name__ == "__main__":
     _run_all()
