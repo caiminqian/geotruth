@@ -3454,6 +3454,20 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
                 if not vals or not isinstance(
                         vals[0], str):
                     unknown += 1
+                elif inner_name == "override_value" \
+                        and not vals[0].strip():
+                    # override_value 空值披露
+                    # （Round XB）：prefix/suffix
+                    # 空串为 KiCad 恒写形态合法，
+                    # override_value 节点在场却
+                    # 空/纯空白等于无覆盖声明，
+                    # 此前与合法覆盖同零计数静
+                    # 默。现计一；纯数值文本
+                    # "10" 为合法覆盖文本不收
+                    # 紧（引号形态解析后不可
+                    # 分）。缺槽/列表/多余/重复
+                    # 既有口径不变。
+                    unknown += 1
             elif inner_name in yes_no_slots:
                 if not vals or str(vals[0]) not in (
                         "yes", "no"):
@@ -5207,6 +5221,7 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
                             "remove_unused_layers",
                             "keep_end_layers",
                             "pinfunction", "pintype",
+                            "property",
                             "chamfer_ratio", "chamfer",
                             "die_length"):
                 continue
@@ -5268,6 +5283,31 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
                 # 内部照核；绑定口径不变。
                 if not vals or isinstance(
                         vals[0], list):
+                    unknown += 1
+                unknown += max(0, len(vals) - 1)
+            elif name == "property":
+                # pad property 值槽完整性
+                # （Round XB）：节点此前只在
+                # 白名单、值槽整段静默——
+                # (property bogus_token)/空
+                # 节点/多余/重复/列表槽均零
+                # 计数。现只认单 pad_prop_*
+                # 枚举 token（bga/fiducial_
+                # glob/fiducial_local/
+                # testpoint/heatsink/
+                # castellated，none 为无属
+                # 性声明同合法），缺槽/未知/
+                # 列表槽计一、多余逐个计，
+                # 重复计一且内部照核；绑定
+                # 口径不变（不入几何判定）。
+                if not vals or str(vals[0]) not in (
+                        "pad_prop_bga",
+                        "pad_prop_fiducial_glob",
+                        "pad_prop_fiducial_local",
+                        "pad_prop_testpoint",
+                        "pad_prop_heatsink",
+                        "pad_prop_castellated",
+                        "none"):
                     unknown += 1
                 unknown += max(0, len(vals) - 1)
             elif name in ("chamfer_ratio",
@@ -5495,6 +5535,25 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
                         "yes", "no"):
                     unknown += 1
                 unknown += max(0, len(vals) - 1)
+        # property at/layer/effects 必备性
+        # （Round XB）：WR 只核在场附属内
+        # 部偏差，三节点整体缺失整段静默
+        # ——(property "Reference" "R1")
+        # 与全形态同零计数（KiCad 写出
+        # property 恒带 at/layer/
+        # effects）。现名/值双标量在场时
+        # 缺失逐个计一入同账，空节点在
+        # 场只计内部畸形不叠加，重复附属
+        # 既有口径不变；名/值缺失或列表
+        # 移位已计冲突账一、不叠加必备性
+        # （WS 分账口径）。
+        if len(sub) >= 3 and isinstance(
+                sub[1], str) and isinstance(
+                sub[2], str):
+            for required in ("at", "layer",
+                             "effects"):
+                if not seen.get(required):
+                    unknown += 1
         return unknown
 
     def _footprint_unknown_subnodes(child):
@@ -8301,7 +8360,15 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
                 # 槽首合法胜，有效值计数仍只计
                 # 入模焊盘（clearance 计 at/size
                 # 存活者、margins 计有铜存活者，
-                # 口径不变）。
+                # 口径不变）。存活口径差异明示
+                # （Round XB，XA 交叉残留）：
+                # clearance 有效值计数只要求
+                # pos/width/height 在场（无铜
+                # 层焊盘仍计，阈值声明本身有
+                # 效），margins 有效值计数要求
+                # _pad_survives（含 layer_ids
+                # 非空，无铜焊盘不计）；两账
+                # unknown 均含丢弃焊盘。
                 pad_clearance = None
                 for clearance_child in _children(
                         pad_child, "clearance"):
@@ -8381,6 +8448,16 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
                     # 余逐个计（此前整项只计一）；
                     # size 畸形时超范围无从判定不
                     # 虚构，unknown 照计。
+                    # out_of_range 分账明示（Round
+                    # XB，XA 交叉残留）：只在首合
+                    # 法槽绑定时判一次——重复合法
+                    # 超范围声明只计重复 unknown、
+                    # 不再计 out_of_range；仲裁在
+                    # 丢弃判定之前，at 畸形/无铜
+                    # 被丢弃焊盘只要 size 合法仍
+                    # 计 out_of_range（声明偏差
+                    # 不随焊盘丢弃消失），size 畸
+                    # 形则不虚构。
                     if dx is None:
                         pad_rect_delta_unknown_count += 1
                     if dy is None:
