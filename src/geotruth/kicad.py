@@ -404,6 +404,15 @@ class KicadBoard:
     # 不同而降 WARN，掩盖同优先级 HARD）；现
     # 负值/非整数回退 0 并逐 zone 计数披露。
     malformed_zone_priority_count: int = 0
+    # keepout 未知限制项/zone 未知层名计数（Round
+    # UA）：限制项名不在 tracks/vias/pads/copperpour/
+    # footprints 内或取值非 allowed/not_allowed 时
+    # 此前静默丢弃——拼写错误使整个 keepout 区零
+    # finding 且无信号；zone 声明层名不在层表内
+    # （非 "*.Cu"）同理整区不可见。现逐项计数披
+    # 露，判定口径不变（不猜测未知项语义）。
+    keepout_unknown_restriction_count: int = 0
+    zone_unknown_layer_count: int = 0
     version: str = ""
     generator: str = ""
 
@@ -1360,6 +1369,8 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
     padstack_unrecognized_layer_count = 0
     zone_rule_conflict_count = 0
     malformed_zone_priority_count = 0
+    keepout_unknown_restriction_count = 0
+    zone_unknown_layer_count = 0
     for child in root[1:]:
         if not child:
             continue
@@ -1586,12 +1597,34 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
             if layers_child is not None:
                 layer_names.extend(
                     str(x) for x in layers_child[1:])
+            # zone 声明层名不在层表内逐项计数披露
+            # （Round UA）；"*.Cu" 通配不计。
+            zone_unknown_layer_count += sum(
+                1 for name in layer_names
+                if name != "*.Cu"
+                and name not in name_to_layer)
             keepout = frozenset()
             keepout_child = _first_child(child, "keepout")
             if keepout_child is not None:
+                # 未知限制项名/取值逐项计数披露
+                # （Round UA），不猜测语义、不入限制
+                # 集；已知项 allowed/not_allowed 口径
+                # 不变。
+                known_restrictions = {
+                    "tracks", "vias", "pads",
+                    "copperpour", "footprints"}
+                for item in keepout_child[1:]:
+                    if not isinstance(item, list) \
+                            or len(item) <= 1 \
+                            or str(item[0]) \
+                            not in known_restrictions \
+                            or str(item[1]) not in (
+                                "allowed", "not_allowed"):
+                        keepout_unknown_restriction_count += 1
                 keepout = frozenset(
                     str(item[0]) for item in keepout_child[1:]
                     if isinstance(item, list) and len(item) > 1
+                    and str(item[0]) in known_restrictions
                     and str(item[1]) == "not_allowed")
             fill_child = _first_child(child, "fill")
             fill = not (fill_child is not None
@@ -1915,6 +1948,9 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
         zone_rule_conflict_count=zone_rule_conflict_count,
         malformed_zone_priority_count=(
             malformed_zone_priority_count),
+        keepout_unknown_restriction_count=(
+            keepout_unknown_restriction_count),
+        zone_unknown_layer_count=zone_unknown_layer_count,
         version=version,
         generator=generator,
     )
@@ -2273,6 +2309,12 @@ def check_board(
                     # 只按 id 合并；padstack 同焊盘逐层
                     # 元素锚点/网名相同，仍合并一条。
                     anchor = _anchor(element)
+                    # 锚点取精确坐标（Round UA，TZ 交叉
+                    # 残留）：此前 round 到 0.001 mil，
+                    # 同封装同脚号同网两实例锚点相距
+                    # 小于舍入粒度时仍共用去重键、第二
+                    # 实例违规被吞。同焊盘逐层元素锚点
+                    # 精确相同，合并口径不变。
                     dedup_key = (
                         element.kind,
                         element.primitive_id,
@@ -2280,8 +2322,8 @@ def check_board(
                         None if element.kind in (
                             "POUR", "FILL") else (
                             element.net,
-                            round(anchor[0], 3),
-                            round(anchor[1], 3)))
+                            anchor[0],
+                            anchor[1]))
                     if dedup_key in seen_keepout:
                         continue
                     seen_keepout.add(dedup_key)
@@ -2328,7 +2370,9 @@ def summarize_board(board: KicadBoard) -> dict[str, int]:
             "zone_fill_self_intersecting_count",
             "malformed_zone_priority_count",
             "zone_rule_conflict_count",
-            "padstack_unrecognized_layer_count"):
+            "padstack_unrecognized_layer_count",
+            "keepout_unknown_restriction_count",
+            "zone_unknown_layer_count"):
         value = getattr(board, key, 0)
         if value:
             summary[key] = value
