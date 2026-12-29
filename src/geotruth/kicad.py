@@ -48,6 +48,35 @@ MIL_PER_MM = 39.37007874015748
 CENTRELINE_TRACKS = "centerline"
 COPPER_TRACKS = "copper"
 
+# 坐标/尺寸/角度入口界（Round TF，与 check1/2/3/extract 的
+# 1e9 钳制同口径）：有限超大值（1e308mm）转 mil 时溢出
+# inf 进 check3 几何崩溃（NaN 转 int），负尺寸静默缩
+# 小铜包络漏报；超界/负尺寸整元素跳过、负 drill 回退
+# None、超界角回退 0，不猜几何。
+_VALUE_BOUND = 1e9
+
+
+def _size_mm(value: object) -> float | None:
+    """尺寸只认有限、非负、界内数；畸形返回 None。"""
+    try:
+        number = float(value)  # type: ignore[arg-type]
+    except (TypeError, ValueError, OverflowError):
+        return None
+    if not math.isfinite(number) or number < 0 or number > _VALUE_BOUND:
+        return None
+    return number
+
+
+def _angle_deg(value: object) -> float:
+    """角度只认有限界内数；畸形回退 0（双角相加防 inf）。"""
+    try:
+        number = float(value)  # type: ignore[arg-type]
+    except (TypeError, ValueError, OverflowError):
+        return 0.0
+    if not math.isfinite(number) or abs(number) > _VALUE_BOUND:
+        return 0.0
+    return number
+
 
 # ---------------------------------------------------------------------------
 # 基础几何记录（单位 mm）
@@ -379,6 +408,8 @@ def _coord(node: Sequence | None) -> Point | None:
         return None
     if not (math.isfinite(x) and math.isfinite(y)):
         return None
+    if abs(x) > _VALUE_BOUND or abs(y) > _VALUE_BOUND:
+        return None
     return Point(x, y)
 
 
@@ -425,7 +456,9 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
     静默生成一块“零元素”的假干净板。
     """
     path = Path(file_path)
-    text = path.read_text(encoding="utf-8")
+    # 非法 UTF-8 字节按 parse.py 同口径 replace（Round TF）：
+    # 此前严格解码让畸形文件 UnicodeDecodeError 崩溃。
+    text = path.read_text(encoding="utf-8", errors="replace")
     roots = _parse_s_expressions(_tokenize_s_expression(text))
     if not roots:
         raise ValueError(f"{path}: empty KiCad PCB file")
@@ -502,9 +535,11 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
             net_child = _first_child(child, "net")
             if start is None or end is None or width_child is None:
                 continue
-            try:
-                width = float(width_child[1])
-            except (TypeError, ValueError, IndexError):
+            # width 此前只 float() 不验有限（Round TF）：inf/nan/
+            # 1e308 进 copper 包络让 check3 崩溃、负宽静默漏报；
+            # 与 via/pad 尺寸同口径，畸形整段跳过。
+            width = _size_mm(width_child[1]) if len(width_child) > 1 else None
+            if width is None:
                 continue
             layer = str(layer_child[1]) if layer_child and len(layer_child) > 1 else ""
             lid = next((layer_def.id for layer_def in layer_map.values()
@@ -528,24 +563,14 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
             layers_child = _first_child(child, "layers")
             if center is None or size_child is None or len(size_child) < 2:
                 continue
-            try:
-                diameter = float(size_child[1])
-            except (TypeError, ValueError, OverflowError):
+            diameter = _size_mm(size_child[1])
+            if diameter is None:
                 continue
-            if not math.isfinite(diameter):
-                continue
-            # drill 畸形（inf/超大/非数字）单独回退 None、via
-            # 铜元素保留（Round RQ，RD 交叉验证残留）：与 pad
-            # drill 口径一致；仅 diameter 畸形才整条跳过。
-            drill = None
-            if len(size_child) > 2:
-                try:
-                    drill = float(size_child[2])
-                except (TypeError, ValueError, OverflowError):
-                    drill = None
-                else:
-                    if not math.isfinite(drill):
-                        drill = None
+            # drill 畸形（inf/超大/非数字/负值，Round TF）单独
+            # 回退 None、via 铜元素保留（Round RQ，RD 交叉验证
+            # 残留）：与 pad drill 口径一致；仅 diameter 畸形
+            # 才整条跳过。
+            drill = _size_mm(size_child[2]) if len(size_child) > 2 else None
             nid = _net_id(net_child)
             net = _net_name(net_child, nets) if nid is not None else None
             if not net:
@@ -568,15 +593,7 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
             origin = _coord(at)
             if origin is None:
                 origin = Point(0.0, 0.0)
-            angle = 0.0
-            if at is not None and len(at) > 3:
-                try:
-                    angle = float(at[3])
-                except (TypeError, ValueError, OverflowError):
-                    angle = 0.0
-                else:
-                    if not math.isfinite(angle):
-                        angle = 0.0
+            angle = _angle_deg(at[3]) if at is not None and len(at) > 3 else 0.0
             for pad_child in _children(child, "pad"):
                 if len(pad_child) < 4:
                     continue
@@ -590,23 +607,15 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
                 size_child = _first_child(pad_child, "size")
                 if size_child is None or len(size_child) < 2:
                     continue
-                try:
-                    width = float(size_child[1])
-                    height = float(size_child[2])
-                except (TypeError, ValueError, OverflowError):
-                    continue
-                if not (math.isfinite(width) and math.isfinite(height)):
+                width = _size_mm(size_child[1])
+                height = _size_mm(size_child[2]) \
+                    if len(size_child) > 2 else None
+                if width is None or height is None:
                     continue
                 drill_child = _first_child(pad_child, "drill")
-                drill = None
-                if drill_child is not None and len(drill_child) > 1:
-                    try:
-                        drill = float(drill_child[1])
-                    except (TypeError, ValueError, OverflowError):
-                        drill = None
-                    else:
-                        if not math.isfinite(drill):
-                            drill = None
+                drill = _size_mm(drill_child[1]) \
+                    if drill_child is not None and len(drill_child) > 1 \
+                    else None
                 net_child = _first_child(pad_child, "net")
                 nid = _net_id(net_child)
                 net = _net_name(net_child, nets) if nid is not None else None
@@ -621,15 +630,8 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
                     layer_ids = all_copper_ids
                 if not layer_ids:
                     continue
-                pad_angle = 0.0
-                if at_child is not None and len(at_child) > 3:
-                    try:
-                        pad_angle = float(at_child[3])
-                    except (TypeError, ValueError, OverflowError):
-                        pad_angle = 0.0
-                    else:
-                        if not math.isfinite(pad_angle):
-                            pad_angle = 0.0
+                pad_angle = _angle_deg(at_child[3]) \
+                    if at_child is not None and len(at_child) > 3 else 0.0
                 pads.append(Pad(
                     id=pad_id,
                     shape=shape,
