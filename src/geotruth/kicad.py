@@ -361,6 +361,25 @@ class KicadBoard:
     # 先级不变（fill > connect_pads > zone 直挂，
     # min_thickness 仍 zone 直挂为准）。
     zone_rule_conflict_count: int = 0
+    # 陈旧/不一致 filled_polygon 计数（Round TV）：
+    # filled 与声明不一致时此前静默按 filled 判或
+    # 整区消失——filled 层不在 zone 层内（改层未
+    # 重填，铜判到错层）、filled 点落 outline 外
+    # （改外框未重填）、fill no/keepout/无网 zone
+    # 残留 filled 被忽略、filled 层未知整区无元素
+    # 且 outline 意图不回退。现逐 zone 计披露（每
+    # 区至多一），filled 仍按实际铜皮判（Gerber
+    # 按存储填充出图）；filled 全部不可用且外框
+    # 可用时回退 POUR 意图口径，不整区消失。
+    # to_check3_elements 计算并赋值，check_board
+    # 调用后可读；无不一致时为 0、口径不变。
+    stale_zone_fill_count: int = 0
+    # 畸形 zone priority 计数（Round TV，TU 交
+    # 叉残留）：KiCad priority 为非负整数，负
+    # 值此前原样保留并参与优先级裁决（与 0
+    # 不同而降 WARN，掩盖同优先级 HARD）；现
+    # 负值/非整数回退 0 并逐 zone 计数披露。
+    malformed_zone_priority_count: int = 0
     version: str = ""
     generator: str = ""
 
@@ -681,8 +700,11 @@ class KicadBoard:
         layer_id_by_name = {layer.name: layer.id
                             for layer in self.layers
                             if layer.is_copper}
+        stale_zone_fill_count = 0
         for zone_index, zone in enumerate(self.zones):
             if zone.keepout or not zone.fill or not zone.net:
+                if zone.filled:
+                    stale_zone_fill_count += 1
                 continue
             # "*.Cu" 通配展开全部铜层（Round TQ，TP
             # 交叉残留）：此前通配名查无层 id 整区丢弃。
@@ -703,7 +725,30 @@ class KicadBoard:
                 # 重（与 check3 重复环口径一致，防深
                 # 度互判整铜消失）。多 filled_polygon
                 # 岛各自独立，口径不变。
-                from .check3 import _point_in_polygon
+                from .check3 import _ring_contains_all
+                # 陈旧 filled 判定（Round TV，见字段
+                # 注释）：层不一致/点落外框外/层未知
+                # 任一成立逐 zone 计一，判定口径不变。
+                zone_layer_names = set(expand(
+                    zone.layer_names))
+                outline_xy = tuple(
+                    (point.x, point.y)
+                    for point in zone.outline)
+                if any(
+                        layer_name != "*.Cu" and (
+                            layer_name not in layer_id_by_name
+                            or (zone_layer_names
+                                and layer_name
+                                not in zone_layer_names))
+                        for layer_name, _ring in zone.filled
+                ) or (len(outline_xy) >= 3 and any(
+                        not _ring_contains_all(
+                            tuple((point.x, point.y)
+                                  for point in ring),
+                            outline_xy)
+                        for _layer_name, ring
+                        in zone.filled)):
+                    stale_zone_fill_count += 1
                 rings = []
                 for layer_name, ring in zone.filled:
                     loops = _split_keyhole_ring(ring)
@@ -719,29 +764,57 @@ class KicadBoard:
                         if all(canonical(loop) != canonical(other)
                                for other in unique):
                             unique.append(loop)
+                    unique_xy = [
+                        tuple((p.x, p.y) for p in loop)
+                        for loop in unique]
                     depths = [
                         sum(1 for other_index, other
-                            in enumerate(unique)
-                            if other_index != index and all(
-                                _point_in_polygon(
-                                    (point.x, point.y),
-                                    tuple((p.x, p.y)
-                                          for p in other))
-                                for point in loop))
-                        for index, loop in enumerate(unique)]
+                            in enumerate(unique_xy)
+                            if other_index != index
+                            and _ring_contains_all(
+                                unique_xy[index], other))
+                        for index in range(len(unique))]
+                    # 洞环只挂最近偶深度祖先（Round
+                    # TV，TU 交叉残留，与 check3 同
+                    # 口径）：四层嵌套岛洞不双挂外环
+                    # 与岛环，防岛洞假 SHORT/重复
+                    # HARD；同深度多父取面积最小者。
+                    def loop_area(index: int) -> float:
+                        pts = unique_xy[index]
+                        return abs(sum(
+                            pts[i][0]
+                            * pts[(i + 1) % len(pts)][1]
+                            - pts[(i + 1) % len(pts)][0]
+                            * pts[i][1]
+                            for i in range(len(pts)))) / 2.0
+
+                    holes_by_parent: dict[int, list[int]] = {}
+                    for hole_index in range(len(unique)):
+                        if not depths[hole_index] % 2:
+                            continue
+                        parents = [
+                            index
+                            for index in range(len(unique))
+                            if not depths[index] % 2
+                            and _ring_contains_all(
+                                unique_xy[hole_index],
+                                unique_xy[index])]
+                        if not parents:
+                            continue
+                        parent = min(
+                            parents,
+                            key=lambda index: (
+                                -depths[index],
+                                loop_area(index)))
+                        holes_by_parent.setdefault(
+                            parent, []).append(hole_index)
                     for index, loop in enumerate(unique):
                         if depths[index] % 2:
                             continue
                         holes = tuple(
                             unique[hole_index]
-                            for hole_index in range(len(unique))
-                            if depths[hole_index]
-                            == depths[index] + 1
-                            and all(_point_in_polygon(
-                                (point.x, point.y),
-                                tuple((p.x, p.y) for p in loop))
-                                for point
-                                in unique[hole_index]))
+                            for hole_index
+                            in holes_by_parent.get(index, ()))
                         for name in expand([layer_name]):
                             rings.append((name, loop, holes))
                 rings = tuple(rings)
@@ -753,6 +826,33 @@ class KicadBoard:
                 kind = "POUR"
             else:
                 continue
+            # filled 全部不可用回退（Round TV）：filled
+            # 层未知/环退化/非有限时此前整区无元素、
+            # outline 意图亦不判，铜皮静默消失。现无
+            # 可用 filled 环且外框可用时回退 POUR
+            # 意图口径（陈旧计数已披露）；部分可用
+            # 时只判可用环，口径不变。洞环非有限同
+            # 判不可用（此前 inf 洞环进元素）。
+            def _usable(ring_entry) -> bool:
+                layer_name, ring, holes = ring_entry
+                return (
+                    layer_name in layer_id_by_name
+                    and len(ring) >= 3
+                    and all(math.isfinite(axis)
+                            for point in ring
+                            for axis in (point.x, point.y))
+                    and all(math.isfinite(axis)
+                            for hole in holes
+                            for point in hole
+                            for axis in (point.x, point.y)))
+
+            if zone.filled and not any(
+                    _usable(entry) for entry in rings) \
+                    and len(zone.outline) >= 3:
+                rings = tuple(
+                    (name, zone.outline, ())
+                    for name in expand(zone.layer_names))
+                kind = "POUR"
             for ring_index, (layer_name, ring, holes) \
                     in enumerate(rings):
                 layer_id = layer_id_by_name.get(layer_name)
@@ -767,13 +867,18 @@ class KicadBoard:
                           for point in hole)
                     for hole in holes)
                 if not all(math.isfinite(axis)
-                           for point in points for axis in point):
+                           for point in points for axis in point) \
+                        or not all(
+                            math.isfinite(axis)
+                            for hole in hole_points
+                            for point in hole for axis in point):
                     continue
                 elements.append(Check3Polygon(
                     zone.net, points, layer_id,
                     f"zone:{zone_index + 1}:{ring_index + 1}",
                     kind, (layer_id,), holes=hole_points,
                     zone_priority=zone.priority))
+        self.stale_zone_fill_count = stale_zone_fill_count
         for trace in self.traces:
             if trace.width_mm <= 0.0:
                 continue
@@ -1050,6 +1155,7 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
     net_via_drills: dict[str, float] = {}
     padstack_unrecognized_layer_count = 0
     zone_rule_conflict_count = 0
+    malformed_zone_priority_count = 0
     for child in root[1:]:
         if not child:
             continue
@@ -1359,14 +1465,21 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
                     and len(priority_child) > 1:
                 raw_priority = priority_child[1]
                 if isinstance(raw_priority, bool):
-                    priority = 0
+                    malformed_zone_priority_count += 1
                 elif isinstance(raw_priority, int):
                     priority = raw_priority
                 elif isinstance(raw_priority, str):
                     try:
                         priority = int(raw_priority)
                     except ValueError:
-                        priority = 0
+                        malformed_zone_priority_count += 1
+                else:
+                    malformed_zone_priority_count += 1
+                if priority < 0:
+                    # 负 priority 回退 0 并披露
+                    # （Round TV，TU 交叉残留）。
+                    priority = 0
+                    malformed_zone_priority_count += 1
             zones.append(Zone(
                 net=net, net_number=nid,
                 layer_names=tuple(layer_names),
@@ -1596,6 +1709,8 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
         padstack_unrecognized_layer_count=(
             padstack_unrecognized_layer_count),
         zone_rule_conflict_count=zone_rule_conflict_count,
+        malformed_zone_priority_count=(
+            malformed_zone_priority_count),
         version=version,
         generator=generator,
     )
