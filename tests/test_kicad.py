@@ -1298,6 +1298,75 @@ def test_tq_arc_track_dimension_and_bowtie_keepout():
         f.kind for f in kicad.check_kicad_pcb(write(fill))]
 
 
+def test_tr_netclass_padstack_and_via_drill():
+    # Round TR：netclass clearance 此前整段忽略只按
+    # 6 mil 判（高压网间距假绿）；padstack 逐层尺
+    # 寸此前忽略每层按基础 size 判（假 SHORT）；
+    # via (drill d) 规范形态此前 drill_mm 恒 None。
+    def write(text):
+        handle = tempfile.NamedTemporaryFile(
+            "w", suffix=".kicad_pcb", delete=False)
+        handle.write(text)
+        handle.close()
+        return handle.name
+
+    head = """(kicad_pcb (version 20240108) (generator test)
+ (layers (0 "F.Cu" signal) (2 "B.Cu" signal))
+ (net 0 "") (net 1 "GND") (net 2 "VCC")
+"""
+    pads = """ (footprint "R" (layer "F.Cu") (at 0 0)
+   (pad "1" smd rect (at 0 0) (size 1 1) (layers "F.Cu")
+        (net 1 "GND"))
+   (pad "2" smd rect (at 1.2 0) (size 1 1) (layers "F.Cu")
+        (net 2 "VCC")))
+)"""
+    # 边距 0.2mm=7.87mil：无 netclass 零 finding，
+    # 0.3mm 规则下 SPACING 且阈值按规则披露。
+    assert kicad.check_kicad_pcb(write(head + pads)) == []
+    netclass = (' (net_class "HV" "hv" (clearance 0.3) '
+                '(add_net "GND") (add_net "VCC"))\n')
+    findings = kicad.check_kicad_pcb(
+        write(head + netclass + pads))
+    assert [(f.kind, f.level) for f in findings] == [
+        ("SPACING_VIOLATION", "HARD")], findings
+    assert abs(findings[0].detail["threshold"]
+               - 0.3 * 39.37007874015748) < 1e-6, findings
+    # 只绑定一网同样生效；畸形 clearance 不猜。
+    one_side = (' (net_class "HV" "hv" (clearance 0.3) '
+                '(add_net "GND"))\n')
+    assert [f.kind for f in kicad.check_kicad_pcb(
+        write(head + one_side + pads))] == [
+            "SPACING_VIOLATION"]
+    bad = (' (net_class "HV" "hv" (clearance inf) '
+           '(add_net "GND"))\n')
+    assert kicad.check_kicad_pcb(write(head + bad + pads)) == []
+    # padstack：F.Cu 0.5 小焊盘不与邻 pad 接触，
+    # 此前按基础 2x2 假报 SHORT；B.Cu 大焊盘同层
+    # 邻 pad 仍判。
+    stack = """ (footprint "U" (layer "F.Cu") (at 0 0)
+   (pad "1" thru_hole rect (at 0 0) (size 2 2) (drill 0.3)
+        (layers "*.Cu") (net 1 "GND")
+        (padstack (layer "F.Cu" (shape rect) (size 0.5 0.5))
+                  (layer "B.Cu" (shape rect) (size 2 2))))
+   (pad "2" smd rect (at 1.2 0) (size 1 1) (layers "F.Cu")
+        (net 2 "VCC")))
+)"""
+    path = write(head + stack)
+    board = kicad.parse_kicad_pcb(path)
+    assert board.pads[0].padstack_layers == (
+        ("F.Cu", "rect", (0.5, 0.5)),
+        ("B.Cu", "rect", (2.0, 2.0))), board.pads[0]
+    assert kicad.check_kicad_pcb(path) == []
+    back = stack.replace('(layers "F.Cu")\n        (net 2',
+                         '(layers "B.Cu")\n        (net 2')
+    assert [f.kind for f in kicad.check_kicad_pcb(
+        write(head + back))] == ["FOREIGN_NET_SHORT"]
+    via = head + (' (via (at 0 0) (size 0.8) (drill 0.4) '
+                  '(layers "F.Cu" "B.Cu") (net 1))\n)')
+    board = kicad.parse_kicad_pcb(write(via))
+    assert board.vias[0].drill_mm == 0.4, board.vias
+
+
 def _run_all():
     tests = sorted(name for name, value in globals().items()
                    if name.startswith("test_") and callable(value))
@@ -1305,6 +1374,31 @@ def _run_all():
         globals()[name]()
         print(f"PASS {name}")
     print(f"{len(tests)} KiCad parser/geometry tests passed")
+
+
+def test_tr_keepout_merge_caliber():
+    # Round TR（TQ 交叉残留文档化）：同一图元同一
+    # 限制集的重复 keepout 区合并一条，layer 取
+    # 首个命中层。
+    zone = ("(zone (net 0) (net_name \"\") (layers \"F.Cu\") "
+            "(keepout (tracks not_allowed) (vias allowed) "
+            "(pads allowed) (copperpour allowed) "
+            "(footprints allowed)) "
+            "(polygon (pts (xy 0 0) (xy 20 0) (xy 20 20) "
+            "(xy 0 20))))")
+    text = ("(kicad_pcb (version 20221018) "
+            "(layers (0 \"F.Cu\" signal) (2 \"B.Cu\" signal)) "
+            "(net 0 \"\") (net 1 \"GND\") "
+            "(segment (start 5 5) (end 15 5) (width 0.25) "
+            "(layer \"F.Cu\") (net 1)) " + zone + zone + ")")
+    handle = tempfile.NamedTemporaryFile(
+        "w", suffix=".kicad_pcb", delete=False)
+    handle.write(text)
+    handle.close()
+    keepouts = [f for f in kicad.check_kicad_pcb(handle.name)
+                if f.kind == "KEEPOUT_VIOLATION"]
+    assert len(keepouts) == 1, keepouts
+    assert keepouts[0].detail["layer"] == "F.Cu", keepouts
 
 
 if __name__ == "__main__":
