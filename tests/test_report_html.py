@@ -752,6 +752,16 @@ def test_tm_cli_report_permissions_follow_umask():
         assert rc == 0, rc
         assert oct(out.stat().st_mode & 0o777) == "0o644", \
             oct(out.stat().st_mode & 0o777)
+        # Round TN（TM 交叉残留）：无 os.fchmod 的平台
+        # （Windows）跳过权限恢复，报告照常产出不整份失败。
+        saved_fchmod = os.fchmod
+        del os.fchmod
+        try:
+            with _stdout():
+                rc = cli.main(["report", str(src), "-o", str(out)])
+        finally:
+            os.fchmod = saved_fchmod
+        assert rc == 0 and out.exists(), rc
 
 
 if __name__ == "__main__":
