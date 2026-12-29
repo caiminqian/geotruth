@@ -7700,6 +7700,59 @@ def test_ui_annulus_concave_hole_tongue_margin():
         annulus, square_pour) == -5.0
 
 
+def test_uj_annulus_concave_outer_tongue_sample_boundary():
+    # Round UJ：环形圆与凹 POUR 外框舌形 margin
+    # 多点取样边界复核。真洞：恰半环在铜内时
+    # 边界取样点按全内计，对齐形态 37/72 判
+    # 包住返负 margin、旋转 2.5 度同几何 36/72
+    # 判未包住返 None，归因随旋转跳变。现边界
+    # 点计半，恰半环恒不过半；过半/未过半与
+    # 凹口舌形形态旋转一致，等级恒 HARD 不变。
+    import math as _math
+    annulus = Circle("VCC", (0.0, 0.0), 30.0, 1,
+                     "pad1", "PAD", (1,), hole_radius=20.0)
+
+    def sector(a0, a1):
+        pts = [(0.0, 0.0)] + [
+            (100.0 * _math.cos(_math.radians(a)),
+             100.0 * _math.sin(_math.radians(a)))
+            for a in (a0 + i * (a1 - a0) / 72.0
+                      for i in range(73))]
+        return Polygon("GND", tuple(pts), 1, "pour1",
+                       "POUR", (1,))
+
+    for a0, a1, want in (
+            (0.0, 180.0, None), (2.5, 182.5, None),
+            (-90.0, 90.0, None), (-87.5, 92.5, None),
+            (0.0, 175.0, None), (2.5, 177.5, None),
+            (0.0, 185.0, -5.0), (2.5, 187.5, -5.0)):
+        assert check3_mod._pour_containment_margin(
+            annulus, sector(a0, a1)) == want, (a0, a1)
+    # 半平面恰切圆心同口径；切点内移过半判包住。
+    for x, want in ((0.0, None), (-0.1, None),
+                    (0.1, -5.0)):
+        pour = Polygon(
+            "GND", ((-100., -100.), (x, -100.),
+                    (x, 100.), (-100., 100.)),
+            1, "pour1", "POUR", (1,))
+        assert check3_mod._pour_containment_margin(
+            annulus, pour) == want, x
+    # 凹口舌形自外框伸入：舌尖到钻孔内边/环带
+    # 中线/外边均负 margin，恰切外边 margin 0。
+    for width, tip, want in (
+            (4.0, 16.0, -5.0), (40.0, 16.0, -5.0),
+            (4.0, 20.0, -5.0), (4.0, 25.0, -5.0),
+            (4.0, 30.0, 0.0), (1.0, 0.0, -5.0)):
+        pour = Polygon(
+            "GND", ((-100., -100.), (100., -100.),
+                    (100., -width / 2), (tip, -width / 2),
+                    (tip, width / 2), (100., width / 2),
+                    (100., 100.), (-100., 100.)),
+            1, "pour1", "POUR", (1,))
+        assert check3_mod._pour_containment_margin(
+            annulus, pour) == want, (width, tip)
+
+
 if __name__ == "__main__":
     test_clean_fixture_has_no_foreign_net_short()
     test_clean_fixture_models_expected_elements()
@@ -7782,4 +7835,5 @@ if __name__ == "__main__":
     test_ug_annulus_concave_pour_tongue_margin()
     test_uh_annulus_concave_element_tongue_margin()
     test_ui_annulus_concave_hole_tongue_margin()
-    print("81 check3 tests passed")
+    test_uj_annulus_concave_outer_tongue_sample_boundary()
+    print("82 check3 tests passed")
