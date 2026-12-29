@@ -14,8 +14,10 @@ detail 无 ki_locked，与普通不一致不可区分。
 
 修复：锁定（ki_locked）且原理图封装回退后仍空、或声明
 ki_fp_filters 且两侧封装皆空，报 `FOOTPRINT_MISSING`
-（detail 带两侧封装与锁定/过滤器声明；PCB 已落封装而原理
-图指派空缺同报，落板封装无原理图依据）；无锁定无过滤器
+（detail 带两侧封装与锁定/过滤器声明；锁定分支 PCB 已落
+封装而原理图指派空缺同报，落板封装无原理图依据——仅过
+滤器声明且 PCB 已落封装时不报 MISSING，过滤器以 PCB 封
+装为目标判定，VP 交叉残留收窄）；无锁定无过滤器
 的普通未指派不猜不报。`FOOTPRINT_MISMATCH` detail 补
 ki_locked（同 VN 过滤器项口径）。pin：
 `test_vo_footprint_empty_ki_locked_arbitration`。
