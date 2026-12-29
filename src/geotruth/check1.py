@@ -293,7 +293,7 @@ def _kicad_unit_style(node, bump):
 
 _KICAD_KNOWN_PROPERTIES = {
     "Reference", "Value", "Footprint", "Datasheet",
-    "Description"}
+    "Description", "ki_keywords"}
 
 
 def _kicad_symbol_properties(node, bump):
@@ -354,12 +354,14 @@ def _kicad_symbol_properties(node, bump):
             if not isinstance(extra, list):
                 bump("kicad_sch_malformed_properties")
             elif not extra or str(extra[0]) not in (
-                    "id", "at", "effects", "hide"):
+                    "id", "at", "effects", "hide",
+                    "show_name", "do_not_autoplace"):
                 # 未知附属节点计数（Round VK）：
                 # property 合法附属 id/at/effects/
-                # hide（KiCad 7 (hide yes) 形态，
-                # VL VK 交叉残留补白名单），
-                # 其余列表节点（如误拼 hide/bogus）
+                # hide（新版 property 直挂
+                # (hide yes)，旧版 hide 在 effects
+                # 内；VL 注释误写 KiCad 7，VM
+                # 交叉残留更正），其余列表节点
                 # 此前静默忽略，Footprint/Datasheet
                 # 声明形态无从归因。逐个计畸形，
                 # 值绑定口径不变。
@@ -395,6 +397,90 @@ def _kicad_property_fallback(props, lib_props, name):
     if value:
         return value
     return (lib_props or {}).get(name, "").strip()
+
+
+def _kicad_lib_pin_alternates(pin, bump):
+    """lib pin alternate 功能名（Round VM）。
+
+    KiCad 多功能引脚在 lib pin 内声明
+    ``(alternate "ADC1" input line)``，实例以
+    ``(pin "1" (alternate "ADC1"))`` 选定当前
+    功能。此前两处整段忽略：check2 恒报基础
+    名，参照期望 ADC1 时误报 PIN_FUNCTION_
+    MISMATCH，畸形 alternate 亦零信号。现解析
+    合法 alternate 名（名称/电气类型/图形样式
+    三 token 均为非空字符串）；缺 token、额外
+    token、非标量、空名、与基础名重名或重复
+    alternate 名逐项计
+    kicad_sch_malformed_pin_alternates 并跳过
+    该声明，不猜功能。check1/check2 同账。
+    """
+    from .kicad import _children, _first_child
+    name_node = _first_child(pin, "name")
+    base = name_node[1].strip() if name_node is not None \
+        and len(name_node) >= 2 \
+        and isinstance(name_node[1], str) else ""
+    alternates: list[str] = []
+    for alt in _children(pin, "alternate"):
+        if len(alt) != 4 or not all(
+                isinstance(token, str) and token.strip()
+                for token in alt[1:]):
+            bump("kicad_sch_malformed_pin_alternates")
+            continue
+        name = alt[1].strip()
+        if name == base or name in alternates:
+            bump("kicad_sch_malformed_pin_alternates")
+            continue
+        alternates.append(name)
+    return tuple(alternates)
+
+
+def _kicad_pin_alternate_selections(node, bump):
+    """实例 pin alternate 选择（Round VM）。
+
+    返回 {引脚号: 选定功能名}。合法形态为
+    ``(pin "1" (uuid ...) (alternate "ADC1"))``；
+    无 alternate 的 pin 节点是普通实例引脚声明，
+    不计数。引脚号缺失/非标量/空、alternate
+    缺名/多 token/非标量/空名、同一引脚重复
+    选择、pin 内未知子节点或裸 token 逐项计
+    kicad_sch_malformed_pin_alternates，首个合
+    法选择胜。选定名是否在所选 unit/style 的
+    lib alternate 表内由调用方语义校验（不在
+    表内同样计数并忽略，不改基础名）。
+    """
+    from .kicad import _children
+    selections: dict[str, str] = {}
+    for pin in _children(node, "pin"):
+        number = pin[1].strip() if len(pin) >= 2 \
+            and isinstance(pin[1], str) else ""
+        alternates = []
+        for child in pin[2:]:
+            if isinstance(child, list) and child \
+                    and child[0] == "alternate":
+                alternates.append(child)
+            elif isinstance(child, list) and child \
+                    and child[0] == "uuid":
+                continue
+            else:
+                bump("kicad_sch_malformed_pin_alternates")
+        if not alternates:
+            continue
+        if not number:
+            bump("kicad_sch_malformed_pin_alternates")
+            continue
+        for extra in alternates[1:]:
+            bump("kicad_sch_malformed_pin_alternates")
+        alt = alternates[0]
+        if len(alt) != 2 or not isinstance(alt[1], str) \
+                or not alt[1].strip():
+            bump("kicad_sch_malformed_pin_alternates")
+            continue
+        if number in selections:
+            bump("kicad_sch_malformed_pin_alternates")
+            continue
+        selections[number] = alt[1].strip()
+    return selections
 
 
 def _kicad_symbol_placement(node, bump):
@@ -1476,8 +1562,9 @@ def _load_kicad_sch(path: str | Path,
         angle = num(node[3]) if len(node) > 3 else 0.0
         return (x, y), (angle if angle is not None else 0.0)
 
-    # lib_symbols: name -> [(unit, style, x, y)]
-    lib_pins: dict[str, list[tuple[int, int, float, float]]] = {}
+    # lib_symbols: name -> [(unit, style, x, y,
+    # number, alternates)]（VM alternate 校验）
+    lib_pins: dict[str, list[tuple]] = {}
     # 空 lib 与选脚落空分开计数（Round VI，VH
     # 交叉残留）：lib 符号无任何 pin 节点（合
     # 法空符号）与有 pin 但 unit/style 组合选
@@ -1502,12 +1589,20 @@ def _load_kicad_sch(path: str | Path,
                 # 计数（同 property 口径）。
                 bump("kicad_sch_duplicate_lib_symbols")
                 continue
-            pins: list[tuple[int, int, float, float]] = []
+            pins: list[tuple] = []
 
             def collect(node: list, unit: int, style: int) -> None:
                 for pin in _children(node, "pin"):
                     lib_pin_nodes[name] = \
                         lib_pin_nodes.get(name, 0) + 1
+                    alternates = _kicad_lib_pin_alternates(
+                        pin, bump)
+                    number_node = _first_child(pin, "number")
+                    number = number_node[1].strip() \
+                        if number_node is not None \
+                        and len(number_node) >= 2 \
+                        and isinstance(number_node[1], str) \
+                        else ""
                     got = at_point(_first_child(pin, "at"))
                     if got is None:
                         # 畸形 lib pin（Round VH）：此
@@ -1517,7 +1612,8 @@ def _load_kicad_sch(path: str | Path,
                         bump("kicad_sch_malformed_lib_pins")
                     else:
                         (px, py), _ang = got
-                        pins.append((unit, style, px, py))
+                        pins.append((unit, style, px, py,
+                                     number, alternates))
                 for sub in _children(node, "symbol"):
                     sub_unit, sub_style = unit, style
                     if len(sub) >= 2 and isinstance(sub[1], str):
@@ -1756,6 +1852,16 @@ def _load_kicad_sch(path: str | Path,
                 continue
             lib_id, cx, cy, angle, mirror_tokens = placement
             unit, style = _kicad_unit_style(node, bump)
+            if lib_id and lib_id not in lib_pins:
+                # lib_id 未注册回退披露（VM，VL 交叉
+                # 残留）：实例引用 lib_symbols 未声明
+                # 的符号时此前原点回退/无引脚静默，
+                # 与空 lib/选脚落空无从区分。逐实例
+                # 计 kicad_sch_unregistered_lib_ids，
+                # 回退几何口径不变。
+                bump("kicad_sch_unregistered_lib_ids")
+            selections = _kicad_pin_alternate_selections(
+                node, bump)
             # property 重复畸形仲裁共享口径
             # （Round VJ）：见
             # _kicad_symbol_properties。
@@ -1773,12 +1879,18 @@ def _load_kicad_sch(path: str | Path,
             rad = math.radians(angle)
             cosr, sinr = math.cos(rad), math.sin(rad)
             points = []
-            for pin_unit, pin_style, px, py in \
+            selected_alternates: dict[str, tuple] = {}
+            for pin_unit, pin_style, px, py, \
+                    pin_number, pin_alternates in \
                     lib_pins.get(lib_id, []):
                 if unit is None or style is None \
                         or pin_unit not in (0, unit) \
                         or pin_style not in (0, style):
                     continue
+                if pin_number:
+                    selected_alternates[pin_number] = \
+                        selected_alternates.get(
+                            pin_number, ()) + pin_alternates
                 for token in mirror_tokens:
                     if token == "x":
                         py = -py
@@ -1787,6 +1899,11 @@ def _load_kicad_sch(path: str | Path,
                 points.append((
                     cx + px * cosr - py * sinr,
                     cy - px * sinr - py * cosr))
+            for sel_number, sel_name in selections.items():
+                if sel_name not in selected_alternates.get(
+                        sel_number, ()):
+                    bump(
+                        "kicad_sch_malformed_pin_alternates")
             if lib_id in lib_pins and not points:
                 # 选脚落空（Round VH）/空 lib 分账
                 # （Round VI，VH 交叉残留）：lib 无
