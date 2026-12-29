@@ -15565,7 +15565,8 @@ def test_xm_footprint_model_path_whitespace_percent():
     assert board.footprint_unknown_count == 1
     # XL 交叉残留：scheme 不设白名单
     # （foo/git+ssh/a.b-c 均计一），单
-    # 斜杠与混合分隔只计协议一；查询
+    # 斜杠与权威双分隔混合只计协议
+    # 一（权威后混合 XX 起另计）；查询
     # 串 ? 入 XS 非法字符账与扩展名账
     # 叠加、片段只计扩展名一。
     _bs = chr(92)
@@ -15576,7 +15577,9 @@ def test_xm_footprint_model_path_whitespace_percent():
             ('"http:/h/a.step"', 1),
             (f'"http:{_bs}/h/a.step"', 1),
             (f'"http:/{_bs}h/a.step"', 1),
-            (f'"http:{_bs}{_bs}h/a.step"', 1),
+            # XX 起权威后混合分隔另计一：
+            # 协议一与混合一共二。
+            (f'"http:{_bs}{_bs}h/a.step"', 2),
             ('"a.step?dl=1"', 2),
             ('"a.step#frag"', 1),
             ('"dir/a.step?x"', 2),
@@ -16985,8 +16988,10 @@ def test_xu_footprint_model_path_unc_device_prefix():
             (f"{_bs}{_bs}server{_bs}share"
              f"{_bs}a.step", 2),
             ("//server/share/a.step", 2),
+            # 混合分隔符首段（XX 起另计
+            # 混合一）：绝对+UNC+混合共三。
             (f"{_bs}/server{_bs}share"
-             f"{_bs}a.step", 2),
+             f"{_bs}a.step", 3),
             ("///server/share/a.step", 2),
             (f"//server/share/../a.step", 3),
             # 裸 $ 变量账叠加：绝对+UNC+
@@ -17550,6 +17555,198 @@ def test_xw_board_edge_dimension_format_prefix_suffix_domain():
             '(render_cache "T" 0)))'))
         assert board.board_edge_unknown_count \
             == want, face
+
+
+def test_xx_footprint_model_path_mixed_separators():
+    # Round XX：footprint model 路径
+    # 混合分隔符形态完整性披露。合成
+    # 证明改前真洞：dir/sub\a.step、
+    # dir\sub/a.step 与纯斜杠/纯反斜
+    # 杠同零计数静默，反斜杠在 POSIX
+    # 非分隔符、混合声明跨平台不可复
+    # 现。现剥离 scheme/盘符后的目录
+    # 路径同时含 / 与 \ 计一（形态一
+    # 计、多次切换不叠加）；纯形态合
+    # 法不变，scheme 权威双分隔符不
+    # 入判，UNC/盘符/变量混合逐项叠
+    # 加。既有 fixture 更新：XU 混合
+    # UNC 首段案 2→3。
+    def fp(model):
+        return _VW_HEAD + (
+            '(footprint "R" (layer "F.Cu") '
+            f'(at 0 0) {model} '
+            '(pad "1" smd rect (at 0 0) '
+            '(size 1 1) (layers "F.Cu") '
+            '(net 1 "GND"))))')
+
+    full = ('(offset (xyz 0 0 0)) '
+            '(scale (xyz 1 1 1)) '
+            '(rotate (xyz 0 0 0)) '
+            '(hide no) (opacity 1)')
+    _bs = chr(92)
+    for raw in (
+            "a.step", "dir/sub/a.step",
+            f"dir{_bs}sub{_bs}a.step",
+            "${KICAD6_3DMODEL_DIR}/a.step",
+            f"${{KICAD6_3DMODEL_DIR}}"
+            f"{_bs}a.step",
+            # XW 残留：隐藏段合法零计；
+            # 别名编号只认 ASCII 数字，
+            # 非 ASCII 数字尾不认别名。
+            ".hidden/a.step",
+            "dir/.hidden/a.step", ".a.step",
+            "MODEL~١.step",
+            "MODEL~1١.step"):
+        esc = raw.replace(_bs, _bs * 2)
+        board, scan = _vw_parse(
+            fp(f'(model "{esc}" {full})'))
+        assert len(board.pads) == 1, raw
+        assert board.footprint_unknown_count \
+            == 0, raw
+        assert "footprint_unknown_count" \
+            not in scan, raw
+    for raw, want in (
+            (f"dir/sub{_bs}a.step", 1),
+            (f"dir{_bs}sub/a.step", 1),
+            # 多次切换形态只计一。
+            (f"dir/sub{_bs}a/b.step", 1),
+            (f"${{KICAD6_3DMODEL_DIR}}"
+             f"{_bs}sub/a.step", 1),
+            (f"${{KICAD6_3DMODEL_DIR}}"
+             f"/sub{_bs}a.step", 1),
+            # UNC/盘符账逐项叠加。
+            (f"//server/share{_bs}a.step", 3),
+            (f"{_bs}{_bs}server{_bs}share"
+             "/a.step", 3),
+            (f"C:{_bs}models/a.step", 2),
+            (f"C:/models{_bs}a.step", 2),
+            # scheme 权威混合分隔只计协议
+            # 一；权威后混合叠加共二。
+            (f"http:{_bs}/h/a.step", 1),
+            (f"http:/{_bs}h/a.step", 1),
+            (f"http://h/a{_bs}b.step", 2),
+            # 保留名账叠加不合并。
+            (f"dir/CON{_bs}a/b.step", 2)):
+        esc = raw.replace(_bs, _bs * 2)
+        board, scan = _vw_parse(
+            fp(f'(model "{esc}" {full})'))
+        assert board.footprint_unknown_count \
+            == want, raw
+        assert scan["footprint_unknown_count"] \
+            == want, raw
+    # 路径畸形只计路径一；重复 model
+    # 逐个判（两混合各一共二）。
+    board, _scan = _vw_parse(fp(
+        f'(model 42 {full})'))
+    assert board.footprint_unknown_count == 1
+    mixed = f"dir/sub{_bs}a.step".replace(
+        _bs, _bs * 2)
+    board, _scan = _vw_parse(fp(
+        f'(model "{mixed}" {full}) '
+        f'(model "{mixed}" {full})'))
+    assert board.footprint_unknown_count == 2
+
+
+def test_xx_board_edge_dimension_format_override_value_domain():
+    # Round XX：板框 dimension format
+    # override_value 文本值域完整性披
+    # 露。合成证明改前真洞：XW 只扩
+    # prefix/suffix，override 非空后
+    # 制表/换行、零宽/私有区/未分配/
+    # 控制字符与合法覆盖同零计数静
+    # 默。现同值域计一（单槽一计、空
+    # 值账不双计）；整段显示文本首尾
+    # 普通空格同计一，内部空格/可打
+    # 印非 ASCII/纯数值合法。
+    font = ('(font (face "KiCad Font") '
+            '(size 1 1) (thickness 0.15) '
+            '(bold no) (italic no) '
+            '(line_spacing 1.0) '
+            '(color 0 0 0 255))')
+
+    def dim(override, layer="Edge.Cuts",
+            fmt=None):
+        if fmt is None:
+            fmt = (
+                '(format (prefix "") '
+                '(suffix "") (units 2) '
+                '(units_format 1) '
+                '(precision 2) '
+                '(suppress_zeroes yes) '
+                f'(override_value "{override}"))')
+        return _VW_HEAD + (
+            '(dimension (type aligned) '
+            f'(layer "{layer}") (uuid "d1") '
+            '(pts (xy 0 0) (xy 10 0)) '
+            f'(height 5) {fmt} '
+            '(style (thickness 0.1) '
+            '(arrow_length 1) '
+            '(arrow_direction inward) '
+            '(text_position_mode 0) '
+            '(keep_text_aligned yes) '
+            '(extension_height 0.5) '
+            '(extension_offset 0.5)) '
+            '(gr_text "10" (uuid "t1") '
+            f'(at 5 2) (layer "{layer}") '
+            f'(effects {font} '
+            '(justify left) (hide no)) '
+            '(render_cache "10" 0))))')
+
+    for override, want in (
+            ("10mm", 0), ("10 mm", 0),
+            ("Ø10", 0), ("中文10", 0),
+            ("123", 0),
+            (" 10mm", 1), ("10mm ", 1),
+            (" 10mm ", 1),
+            ("10\tmm", 1), ("10\nmm", 1),
+            (chr(0x200b) + "10", 1),
+            (chr(0xe000), 1),
+            (chr(0x0378), 1),
+            (chr(0x01) + "0", 1),
+            (chr(0xa0) + "10", 1),
+            # 空/纯空白只计空值账一，不与
+            # 值域账双计；单槽多缺陷一计。
+            ("", 1), ("  ", 1), (" \t", 1),
+            (" 10\t" + chr(0x200b), 1)):
+        board, scan = _vw_parse(dim(override))
+        assert board.board_edge_dimension_count \
+            == 1
+        assert board.board_edge_unknown_count \
+            == want, repr(override)
+        if want:
+            assert scan[
+                "board_edge_unknown_count"] \
+                == want
+        else:
+            assert "board_edge_unknown_count" \
+                not in scan
+    # 非 Edge.Cuts 不计数；重复
+    # override 逐个判（重复一与两槽
+    # 值域各一共三）。
+    board, _scan = _vw_parse(
+        dim("10\tmm", layer="F.SilkS"))
+    assert board.board_edge_unknown_count == 0
+    board, _scan = _vw_parse(dim(
+        "", fmt=(
+            '(format (prefix "") (suffix "") '
+            '(units 2) (units_format 1) '
+            '(precision 2) '
+            '(suppress_zeroes yes) '
+            '(override_value "10\tmm") '
+            '(override_value " 10mm"))')))
+    assert board.board_edge_unknown_count == 3
+    # XW 残留重复 suffix 对称用例：
+    # 与 XW 重复 prefix 同口径，重复
+    # 一与两槽值域各一共三。
+    board, _scan = _vw_parse(dim(
+        "", fmt=(
+            '(format (prefix "") '
+            '(suffix "mm\n") '
+            '(suffix "mm\n") (units 2) '
+            '(units_format 1) '
+            '(precision 2) '
+            '(suppress_zeroes yes))')))
+    assert board.board_edge_unknown_count == 3
 
 if __name__ == "__main__":
     _run_all()
