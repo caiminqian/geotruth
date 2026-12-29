@@ -17157,5 +17157,197 @@ def test_xu_board_edge_annotation_effects_hide_necessity():
         assert board.footprint_unknown_count \
             == want, eff
 
+
+def test_xv_footprint_model_path_windows_env_var():
+    # Round XV：footprint model 路径
+    # Windows 环境变量 %VAR% 形态完整
+    # 性披露。合成证明改前真洞：
+    # %FOO%/a.step、%KICAD6_3DMODEL_
+    # DIR%/a.step、%FOO/a.step 未闭合、
+    # %% 空名全零计数静默，KiCad 只展
+    # 开 ${NAME}、%VAR% 不展开。现闭
+    # 合 %NAME% 逐个计一、未闭合跟分
+    # 隔符计一、%% 空名计一入
+    # footprint_unknown_count；跨度
+    # 内 %XX 不另计编码账，跨度外照
+    # 计；裸 % 与 ${NAME} 合法不变。
+    def fp(model):
+        return _VW_HEAD + (
+            '(footprint "R" (layer "F.Cu") '
+            f'(at 0 0) {model} '
+            '(pad "1" smd rect (at 0 0) '
+            '(size 1 1) (layers "F.Cu") '
+            '(net 1 "GND"))))')
+
+    full = ('(offset (xyz 0 0 0)) '
+            '(scale (xyz 1 1 1)) '
+            '(rotate (xyz 0 0 0)) '
+            '(hide no) (opacity 1)')
+    for raw in (
+            "a.step", "dir/a.step",
+            "${KICAD6_3DMODEL_DIR}/a.step",
+            "${FOO}/a.step", "100%.step",
+            "%/a.step"):
+        board, scan = _vw_parse(
+            fp(f'(model "{raw}" {full})'))
+        assert len(board.pads) == 1, raw
+        assert board.footprint_unknown_count \
+            == 0, raw
+        assert "footprint_unknown_count" \
+            not in scan, raw
+    for raw, want in (
+            ("%FOO%/a.step", 1),
+            ("%KICAD6_3DMODEL_DIR%/a.step", 1),
+            ("%PATH%/a.step", 1),
+            ("dir/%FOO%.step", 1),
+            ("%FOO%%BAR%/a.step", 2),
+            ("%FOO-BAR%/a.step", 1),
+            # 未闭合跟分隔符、空名逐个计。
+            ("%FOO/a.step", 1),
+            ("%%/a.step", 1),
+            # 跨度内 %XX 不双计：%AB% 只计
+            # 环境变量一；跨度外编码叠加，
+            # 共享闭合 % 只计环境变量一。
+            ("%AB%/a.step", 1),
+            ("%A1%/a.step", 1),
+            ("%FOO%/a%20b.step", 2),
+            ("%FOO%20b.step", 1),
+            ("a%20b.step", 1),
+            # 无扩展名账叠加不合并。
+            ("dir/%FOO%", 2),
+            # XU 残留设备前缀 lead>=2：
+            # 三分隔符同双分隔符计设备一。
+            ("///?/C:/a.step", 4),
+            ("///./C:/a.step", 3),
+            ("////?/C:/a.step", 4)):
+        board, scan = _vw_parse(
+            fp(f'(model "{raw}" {full})'))
+        assert board.footprint_unknown_count \
+            == want, raw
+        assert scan["footprint_unknown_count"] \
+            == want, raw
+    # 路径畸形只计路径一；重复 model
+    # 逐个判（两 %FOO% 各一共二）。
+    board, _scan = _vw_parse(fp(
+        f'(model 42 {full})'))
+    assert board.footprint_unknown_count == 1
+    board, _scan = _vw_parse(fp(
+        f'(model "%FOO%/a.step" {full}) '
+        f'(model "%FOO%/a.step" {full})'))
+    assert board.footprint_unknown_count == 2
+
+
+def test_xv_board_edge_annotation_effects_font_face_domain():
+    # Round XV：板框标注 effects font
+    # face 字体名值域完整性披露。合成
+    # 证明改前真洞：纯数值名、首尾空
+    # 白、内部制表/换行、零宽/私有区/
+    # 未分配码点、路径分隔符与合法字
+    # 体名同零计数静默。现值域外计一
+    # 入 board_edge_unknown_count（单
+    # 槽一计、多缺陷不叠加）；内部普
+    # 通空格、连字符/数字后缀、可打印
+    # 非 ASCII 合法。共享口径适用于
+    # footprint property effects。
+    rc = '(render_cache "T" 0)'
+
+    def eff(face):
+        return (
+            f'(effects (font (face "{face}") '
+            '(size 1 1) (thickness 0.15) '
+            '(bold no) (italic no) '
+            '(line_spacing 1.0) '
+            '(color 0 0 0 255)) '
+            '(justify left) (hide no))')
+
+    for face, want in (
+            ("KiCad Font", 0),
+            ("Arial", 0),
+            ("x", 0),
+            ("Font-2", 0),
+            ("中文", 0),
+            ("", 1),
+            ("123", 1),
+            ("1.5", 1),
+            (" Arial", 1),
+            ("Arial ", 1),
+            ("Ari\tal", 1),
+            ("Arial\n", 1),
+            ("dir/Arial", 1),
+            (chr(0x200b) + "Arial", 1),
+            (chr(0xe000) + "Arial", 1),
+            (chr(0x0378) + "Arial", 1),
+            (chr(0x01) + "Arial", 1),
+            (chr(0xa0) + "Arial", 1),
+            # 多缺陷单槽只计一。
+            (" dir/Arial ", 1)):
+        board, scan = _vw_parse(_VW_HEAD + (
+            f'(gr_text "T" (uuid "u1") '
+            f'(at 0 0) (layer "Edge.Cuts") '
+            f'{eff(face)} {rc}))'))
+        assert board.board_edge_unknown_count \
+            == want, repr(face)
+        if want:
+            assert scan[
+                "board_edge_unknown_count"] \
+                == want, repr(face)
+        else:
+            assert "board_edge_unknown_count" \
+                not in scan
+    # 反斜杠分隔符（文件文本双写解为
+    # 字面单反斜杠）计一。
+    bs = chr(92)
+    board, _scan = _vw_parse(_VW_HEAD + (
+        f'(gr_text "T" (uuid "u1") (at 0 0) '
+        f'(layer "Edge.Cuts") '
+        f'{eff("dir" + bs * 2 + "Arial")} '
+        f'{rc}))'))
+    assert board.board_edge_unknown_count == 1
+    # 非 Edge.Cuts 不计数；property
+    # effects 共享口径：合法零计、纯
+    # 数值名计一入 footprint 账。
+    board, _scan = _vw_parse(_VW_HEAD + (
+        f'(gr_text "T" (uuid "u1") (at 0 0) '
+        f'(layer "F.SilkS") {eff("123")} '
+        f'{rc}))'))
+    assert board.board_edge_unknown_count == 0
+    for face, want in (("KiCad Font", 0),
+                       ("123", 1)):
+        board, _scan = _vw_parse(_VW_HEAD + (
+            '(footprint "R" (layer "F.Cu") '
+            '(at 0 0) '
+            '(property "Reference" "R1" '
+            '(at 0 1) (layer "F.SilkS") '
+            f'{eff(face)})))'))
+        assert board.footprint_unknown_count \
+            == want, face
+    # XU 残留旧版 hide 在 effects 外
+    # 口径：直挂 hide 本身合法只核值
+    # 槽，但不抵 effects 内 hide 必备
+    # 性——直挂在场而 effects 缺 hide
+    # 仍计一，畸形直挂另计一共二；
+    # effects 全形态时直挂不另计。
+    font = ('(font (face "KiCad Font") '
+            '(size 1 1) (thickness 0.15) '
+            '(bold no) (italic no) '
+            '(line_spacing 1.0) '
+            '(color 0 0 0 255))')
+    for extra, eff2, want in (
+            ("(hide yes)",
+             f'(effects {font} '
+             '(justify left))', 1),
+            ("(hide bogus)",
+             f'(effects {font} '
+             '(justify left))', 2),
+            ("(hide yes)",
+             f'(effects {font} '
+             '(justify left) (hide no))', 0)):
+        board, _scan = _vw_parse(_VW_HEAD + (
+            f'(gr_text "T" (uuid "u1") '
+            f'(at 0 0) (layer "Edge.Cuts") '
+            f'{extra} {eff2} {rc}))'))
+        assert board.board_edge_unknown_count \
+            == want, extra
+
 if __name__ == "__main__":
     _run_all()
