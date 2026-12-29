@@ -403,6 +403,12 @@ class GerberLayer:
     # 为「判无闭合」口径：两类不可区分，一并披露不猜。
     # 零计数 schema 不变。
     unclosed_macro_block_count: int = 0
+    # 畸形 %LP 极性命令计数（Round TR）：%LP C*%/%lpc*%
+    # 等非规范形态此前静默忽略，clear 图元按 dark 入
+    # pad 候选且零披露；现逐条计数进 unreconciled
+    # 动态键、不应用极性（不猜 C/D）。零计数 schema
+    # 不变。
+    malformed_polarity_command_count: int = 0
 
     @staticmethod
     def _is_outline_stroke(stroke: _Stroke) -> bool:
@@ -467,6 +473,9 @@ class GerberLayer:
             ),
             "extra_aperture_parameters": (
                 self.extra_aperture_parameter_count
+            ),
+            "malformed_polarity_commands": (
+                self.malformed_polarity_command_count
             ),
         }
         return {key: value for key, value in counts.items() if value}
@@ -846,6 +855,11 @@ class DrillPoint:
     # 进给段两端互记伙伴坐标，孔对账按段几何匹配
     # （源槽孔中心落在段上即匹配），不再只认端点。
     segment_to: tuple[float, float] | None = None
+    # route 弧段采样中间点（Round TR，TQ 交叉残留）：
+    # G02/G03 弧此前按弦对账，源孔落弧上误报
+    # MISSING+EXTRA、落弦上假匹配。现按 I/J 圆心
+    # 采样折线，两端互记反序中间点，对账按折线段。
+    segment_via: tuple[tuple[float, float], ...] = ()
 
 
 # ---------------------------------------------------------------------------
@@ -2824,10 +2838,11 @@ def parse_gerber(text: str, path: str,
     step_repeat_open: list[
         tuple[
             tuple[int, int, float, float] | None,
-            bool, int, int, int, int, int, bool, int,
+            bool, int, int, int, int, int, bool, int, bool,
         ]
     ] = []
     polarity_clear = False
+    malformed_polarity_command_count = 0
     unapplied_deprecated_command_count = 0
     unclosed_aperture_block_count = 0
     unclosed_macro_block_count = 0
@@ -3643,6 +3658,12 @@ def parse_gerber(text: str, path: str,
                 previous = None
                 drawn_previous = None
                 polarity_clear = line[3] == "C"
+            elif re.match(r"%[Ll][Pp][^*]*\*%$", line):
+                # 畸形 %LP 形态（Round TR）：%LP C*%/
+                # %lpc*% 等此前静默忽略、clear 图元按
+                # dark 入候选零披露；现计数披露、不猜
+                # 极性。规范形态已由上一分支处理。
+                malformed_polarity_command_count += 1
             elif line == "%SR*%":
                 # 裸 %SR*% 是块结束：格式良好且未被嵌套污染的块在此
                 # 入账实例数与 pitch，并把块内 pad 端点/via 点/track
@@ -3663,7 +3684,13 @@ def parse_gerber(text: str, path: str,
                         clear_primitive_start,
                         clear_open_at_open,
                         geometry_start,
+                        polarity_at_open,
                     ) = step_repeat_open.pop()
+                    # 块内极性不泄漏（Round TR）：%SR 块
+                    # 内 %LPC 未配 %LPD 时此前块后 dark
+                    # 图元全被当 clear 吞掉；闭块恢复开
+                    # 块时极性（与 %AB 捕获不泄漏同口径）。
+                    polarity_clear = polarity_at_open
                     if params is not None and not tainted:
                         repeats_x, repeats_y, step_i, step_j = params
                         instances = repeats_x * repeats_y
@@ -3916,7 +3943,7 @@ def parse_gerber(text: str, path: str,
                             params, True, stroke_start, via_start,
                             drawn_start, region_start,
                             clear_primitive_start, clear_open_at_open,
-                            geometry_start,
+                            geometry_start, polarity_at_open,
                         )
                         for (
                             params,
@@ -3928,6 +3955,7 @@ def parse_gerber(text: str, path: str,
                             clear_primitive_start,
                             clear_open_at_open,
                             geometry_start,
+                            polarity_at_open,
                         ) in step_repeat_open
                     ]
                 step_repeat_open.append(
@@ -3941,6 +3969,7 @@ def parse_gerber(text: str, path: str,
                         clear_primitive_count,
                         clear_region_rings is not None,
                         len(aperture_geometry_bbox_points),
+                        polarity_clear,
                     )
                 )
             elif _deprecated_command_unapplied(line):
@@ -3991,12 +4020,15 @@ def parse_gerber(text: str, path: str,
                             code, None)
                         aperture_bounds_cache.pop(code, None)
                         raw_params = m.group(3) or ""
-                        # 空段不计参数（Round TQ，TO 交叉
-                        # 残留）：尾部 X/空段此前计 extra。
-                        param_count = len([
-                            part for part in re.split(
-                                r"[Xx]", raw_params)
-                            if part.strip()])
+                        # 只剥尾部空段（Round TR，TQ 交叉
+                        # 残留）：尾部 X 不计参数，中间空
+                        # 段是占位参数照计 extra。
+                        param_parts = re.split(
+                            r"[Xx]", raw_params)
+                        while param_parts and not \
+                                param_parts[-1].strip():
+                            param_parts.pop()
+                        param_count = len(param_parts)
                         if macro_body is not None:
                             referenced = [
                                 int(index) for index in re.findall(
@@ -4441,6 +4473,8 @@ def parse_gerber(text: str, path: str,
         expanded_aperture_flash_count=expanded_aperture_flash_count,
         extra_aperture_parameter_count=(
             extra_aperture_parameter_count),
+        malformed_polarity_command_count=(
+            malformed_polarity_command_count),
         _aperture_bounds_cache=aperture_bounds_cache,
         pad_strokes=tuple(pad_strokes),
         pad_section_present=has_pad_section,
@@ -4813,6 +4847,7 @@ def _parse_drill_text(text: str, source: str) -> list[DrillPoint]:
     # 与前一点成铣槽段，G00 快速定位只记起点，G05
     # 回钻孔模式清进给。段几何进孔对账（见 DrillPoint）。
     route_feed = False
+    route_arc: int | None = None
 
     def parse_tool_sequence(text: str) -> tuple[bool, int | None]:
         # 工具序列解析（Round SH 定义段连写）：序列由
@@ -4892,6 +4927,8 @@ def _parse_drill_text(text: str, source: str) -> list[DrillPoint]:
                     r"(?<![A-Za-z])G0?([0-35])(?!\d)", value,
                     re.IGNORECASE):
                 route_feed = route_match.group(1) in ("1", "2", "3")
+                route_arc = int(route_match.group(1)) \
+                    if route_match.group(1) in ("2", "3") else None
         # 单轴 modal 继承/R 重复/G85 槽孔（Round SJ）：
         # 此前坐标须 X..Y.. 成对，单轴行整点丢失、
         # R3X5Y0 的偏移被当坐标点 (5,0) 入账、G85
@@ -5818,6 +5855,8 @@ def _parse_drill_text(text: str, source: str) -> list[DrillPoint]:
                 r"(?<![A-Za-z])G0?([0-35])(?!\d)", value,
                 re.IGNORECASE):
             route_feed = route_match.group(1) in ("1", "2", "3")
+            route_arc = int(route_match.group(1)) \
+                if route_match.group(1) in ("2", "3") else None
         emitted: list[DrillPoint] = []
         for abs_x, abs_y in resolved:
             point = DrillPoint(
@@ -5841,6 +5880,62 @@ def _parse_drill_text(text: str, source: str) -> list[DrillPoint]:
             for first, second in zip(chain, chain[1:]):
                 first.segment_to = (second.x, second.y)
                 second.segment_to = (first.x, first.y)
+                if route_arc in (2, 3) and second is emitted[-1]:
+                    # G02/G03 弧段采样（Round TR）：I/J
+                    # 为起点到圆心偏移；无 I/J 退弦口径
+                    # 不猜圆心。采样弦高上限同 check3
+                    # 0.02 mil、封顶 8192。
+                    ij = {}
+                    for axis, raw in re.findall(
+                            r"([IJ])\s*([+-]?(?:\d+(?:\.\d*)?"
+                            r"|\.\d+)(?:[eE][+-]?\d+)?)",
+                            value, re.IGNORECASE):
+                        try:
+                            number = float(raw)
+                        except ValueError:
+                            continue
+                        if math.isfinite(number):
+                            ij[axis.upper()] = number \
+                                if metric else number / 25.4
+                    if "I" in ij and "J" in ij:
+                        cx = first.x + ij["I"]
+                        cy = first.y + ij["J"]
+                        radius = math.hypot(
+                            first.x - cx, first.y - cy)
+                        if radius > 0:
+                            start_angle = math.atan2(
+                                first.y - cy, first.x - cx)
+                            end_angle = math.atan2(
+                                second.y - cy, second.x - cx)
+                            sweep = end_angle - start_angle
+                            if route_arc == 2:
+                                while sweep >= 0:
+                                    sweep -= 2 * math.pi
+                            else:
+                                while sweep <= 0:
+                                    sweep += 2 * math.pi
+                            sagitta = 0.02 * 0.0254
+                            steps = 8
+                            if radius > sagitta:
+                                seg = 2.0 * math.acos(max(
+                                    -1.0,
+                                    1.0 - sagitta / radius))
+                                if seg > 0:
+                                    steps = max(steps, int(
+                                        math.ceil(
+                                            abs(sweep) / seg)))
+                            steps = min(steps, 8192)
+                            via = tuple(
+                                (cx + radius * math.cos(
+                                    start_angle
+                                    + sweep * i / steps),
+                                 cy + radius * math.sin(
+                                    start_angle
+                                    + sweep * i / steps))
+                                for i in range(1, steps))
+                            first.segment_via = via
+                            second.segment_via = tuple(
+                                reversed(via))
         if resolved:
             last_x, last_y = resolved[-1]
         apply_pending_codes()
@@ -6313,8 +6408,12 @@ def _top_layer_summary(layer: GerberLayer | None) -> dict[str, object]:
     # flash 中心进 bbox（Round TQ，TO 交叉残留）：
     # 无区段头/定义前 flash 不进 pad 端点，此前
     # bbox 整段缺失（None）；中心本就是铜皮位置。
+    # clear 极性 flash 中心不进 bbox（Round TR，TQ
+    # 交叉残留）：清除图元不是铜皮，此前远处 clear
+    # flash 把 bbox 拉大。
     points.extend(
-        point for point, _code, _clear in layer.flash_operations)
+        point for point, _code, clear in layer.flash_operations
+        if not clear)
     summary: dict[str, object] = {
         "available": True,
         "file": layer.display_name,
@@ -9441,9 +9540,15 @@ def check_production(
                 point_xy[0] - (first[0] + t * vx),
                 point_xy[1] - (first[1] + t * vy))
 
-        drill_segments = [
-            ((point.x, point.y), point.segment_to)
-            for point in drill_points if point.segment_to is not None]
+        drill_segments = []
+        for point in drill_points:
+            if point.segment_to is None:
+                continue
+            # 弧段按采样折线对账（Round TR），不留弦段
+            # 假匹配；直线段 via 为空即原段。
+            polyline = [(point.x, point.y),
+                        *point.segment_via, point.segment_to]
+            drill_segments.extend(zip(polyline, polyline[1:]))
         for designator, number, center, diameter in model.holes:
             nearest_index, distance = _nearest_candidate(center, drill_centers)
             for first, second in drill_segments:
@@ -9475,10 +9580,13 @@ def check_production(
                 # 槽/铣段端点：段与任一源孔相交（中心落
                 # 段上容差内）则整段已对账，端点不报
                 # EXTRA；段远离全部源孔时两端照报。
+                polyline = [(point.x, point.y),
+                            *point.segment_via, point.segment_to]
                 for hole in model.holes:
-                    distance = min(distance, segment_distance(
-                        hole[2], (point.x, point.y),
-                        point.segment_to))
+                    for seg_first, seg_second in zip(
+                            polyline, polyline[1:]):
+                        distance = min(distance, segment_distance(
+                            hole[2], seg_first, seg_second))
             if distance > tolerance:
                 _append_finding(
                     findings,
