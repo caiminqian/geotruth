@@ -3052,6 +3052,26 @@ def parse_gerber(text: str, path: str,
     # 编号集合，供 %AB 模板展开降级判定。
     aperture_definition_counts: dict[int, int] = {}
     aperture_used_before_definition: set[int] = set()
+
+    def register_macro(name: str, body: str) -> None:
+        # 宏注册统一入口（Round UM，UL 交叉残
+        # 留）：%ADD 前向引用未定义宏、其后 %AM
+        # 首定义时给无快照的引用光圈补首定义快
+        # 照——此前只回退宏终表，宏再重定义后先
+        # 行 flash 按终表改判（模板内宽 28 对真
+        # 25、缩小形态 bounds 偏小假绿）。首定义
+        # 快照优先与 TN 已定义快照同口径，后续
+        # 重定义不回溯；新 %ADD 仍快照当时宏体。
+        macro_definitions[name] = body
+        for code, aperture in apertures.items():
+            if aperture.get("shape") == name and \
+                    code not in aperture_macro_bodies:
+                aperture_macro_bodies[code] = body
+        # 宏定义注册失效 bounds 缓存（Round UA）：
+        # 引用未定义宏的 %ADD 先 flash 缓存降级
+        # None，其后 %AM 定义再 flash 不得沿用。
+        aperture_bounds_cache.clear()
+
     am_capture: tuple[str, list[str], bool] | None = None
     in_region = False
     arc_bbox_points: list[Point] = []
@@ -3507,13 +3527,9 @@ def parse_gerber(text: str, path: str,
                 if am_capture[2]:
                     malformed_region_command_count += 1
                 else:
-                    macro_definitions[am_capture[0]] = "*".join(
-                        am_capture[1])
-                # 宏定义注册失效 bounds 缓存（Round
-                # UA）：引用未定义宏的 %ADD 先 flash
-                # 缓存降级 None，其后 %AM 定义该宏再
-                # flash 此前仍沿用降级。
-                aperture_bounds_cache.clear()
+                    register_macro(
+                        am_capture[0],
+                        "*".join(am_capture[1]))
             am_capture = None
             if line[end] == "%":
                 # 纯 "0" 段救援点（Round TB）：宏未闭合
@@ -3960,11 +3976,9 @@ def parse_gerber(text: str, path: str,
                     # UI）：计数披露、不注册。
                     malformed_region_command_count += 1
                 elif am_match:
-                    macro_definitions[
-                        am_match.group(1).strip()] = am_match.group(2)
-                    # 同上（Round UA）：单行 %AM 注册同
-                    # 失效 bounds 缓存。
-                    aperture_bounds_cache.clear()
+                    register_macro(
+                        am_match.group(1).strip(),
+                        am_match.group(2))
             if re.match(r"%[Ff][Ss][^*%]*\*?%?$", line):
                 # %FS 格式命令（Round UH）：规范形态
                 # %FSLA/%FSTA（首/尾零省略+绝对记法）
