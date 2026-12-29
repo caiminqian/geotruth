@@ -4446,8 +4446,21 @@ def _parse_drill_text(text: str, source: str) -> list[DrillPoint]:
         # 不猜（SR）不一致。现记录分隔前段，尾段
         # 解析处合并（合法 pending/畸形清槽降级）。
         slot_between = ""
+        # 轴间工具段（Round SX）：坐标段轴 token 之间
+        # 工具段此前只认 G 码（SP），合法选择
+        # X3T2Y3/X10Y10G085X3T2Y3/R 基点轴间 T2 的
+        # pending 静默丢失、次点沿用旧直径，畸形段
+        # X3T2XYZY3/端点 E 链畸形段不降级，与分隔
+        # 前段（SS 合法 pending/畸形清槽降级）及
+        # R 偏移轴间段不一致。现记录同组轴间段，
+        # 尾段解析处合并（合法 pending/畸形降级，
+        # 端点组畸形清第二端点）；无 T 段垃圾维持
+        # 旧口径忽略，G 码已由 coord_codes 计入。
+        axis_between: list[tuple[int, str]] = []
+        prev_axis_end = -1
         for token in axis_re.finditer(main_value):
             axis = token.group(1).upper()
+            slot_transition = False
             if coord_specs and axis in coord_specs[-1]:
                 if len(coord_specs) == 1 and re.search(
                         r"G0*85(?!\d)", value[:token.start()],
@@ -4455,11 +4468,16 @@ def _parse_drill_text(text: str, source: str) -> list[DrillPoint]:
                     slot_between = main_value[
                         coord_end:token.start()]
                     coord_specs.append({})
+                    slot_transition = True
                 else:
                     break
             if not coord_specs:
                 coord_specs.append({})
                 coord_start = token.start()
+            elif not slot_transition and prev_axis_end >= 0:
+                axis_between.append((
+                    len(coord_specs) - 1,
+                    main_value[prev_axis_end:token.start()]))
             raw_value = token.group(2)
             if len(coord_specs) > 1:
                 # 裸槽空指数端点（Round SV，SU 交叉
@@ -4473,6 +4491,7 @@ def _parse_drill_text(text: str, source: str) -> list[DrillPoint]:
                     r"[eE][+-]?$", "", raw_value)
             coord_specs[-1][axis] = raw_value
             coord_end = token.end()
+            prev_axis_end = token.end()
         # 坐标段轴间模式码（Round SP）：此前
         # X1G91Y1/Y1G91X1/X1G90Y1/X5G93Y5 及槽孔
         # 基点/端点轴间 G90/G91/G93 被轴 token 扫描
@@ -4827,12 +4846,40 @@ def _parse_drill_text(text: str, source: str) -> list[DrillPoint]:
                     coord_specs = coord_specs[:1]
                     repeat_spec = None
                     slot_spec = None
-            tool_text = between_tool + mid_tool + tool_text
+            # 轴间工具段合并（Round SX，见 axis_between
+            # 注释）：G 码已由 coord_codes 计入不重复；
+            # 基点组段序在分隔前段之前、端点组段序在
+            # 其后，合法段 pending，畸形段降级 None
+            # （端点组畸形清第二端点，基点/重复照常
+            # 同 R 偏移轴间畸形口径）。
+            axis_ok = True
+            axis_tool_pre = axis_tool_post = ""
+            axis_between_text = ""
+            for group_index, segment in axis_between:
+                if not re.search(
+                        r"(?<![A-Za-z])T\d", segment,
+                        re.IGNORECASE):
+                    continue
+                axis_between_text += segment
+                seg_ok, _seg_codes, seg_tool = \
+                    parse_tail_segments(segment)
+                if not seg_ok:
+                    axis_ok = False
+                    if group_index > 0:
+                        coord_specs = coord_specs[:1]
+                elif group_index > 0:
+                    axis_tool_post += seg_tool
+                else:
+                    axis_tool_pre += seg_tool
+            tool_text = (axis_tool_pre + between_tool
+                         + axis_tool_post + mid_tool
+                         + tool_text)
             codes = mid_codes + codes
             valid, selected = (
                 parse_tool_sequence(tool_text)
                 if tool_text else (True, None))
-            if between_ok and mid_ok and tail_ok and valid \
+            if axis_ok and between_ok and mid_ok \
+                    and tail_ok and valid \
                     and (codes or tool_text):
                 tail_parsed = True
                 pending_codes = (
@@ -4849,10 +4896,11 @@ def _parse_drill_text(text: str, source: str) -> list[DrillPoint]:
             # 空格/行首 T 段畸形仍降级。
             elif re.search(
                     r"(?<![A-Za-z])T\d",
-                    slot_between + mid_tail
-                    + tail_text, re.IGNORECASE) and not (
-                    between_ok and mid_ok and tail_ok
-                    and valid):
+                    axis_between_text + slot_between
+                    + mid_tail + tail_text,
+                    re.IGNORECASE) and not (
+                    axis_ok and between_ok and mid_ok
+                    and tail_ok and valid):
                 # 中段/尾段畸形工具段降级（Round SR）：
                 # 此前尾段选择参数指数符号空格
                 # （X1Y1T2S 1e -2，SQ 同族）/垃圾尾
