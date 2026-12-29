@@ -3418,7 +3418,11 @@ def test_um_zone_priority_clearance_combination_arbitration():
             "w", suffix=".kicad_pcb", delete=False)
         handle.write(head + text)
         handle.close()
-        return kicad.check_kicad_pcb(handle.name)
+        findings = kicad.check_kicad_pcb(handle.name)
+        # 单文件清理（Round UO，UN 交叉残留）。
+        _cleanup_temp_file(handle.name)
+        assert handle.name not in _TEMP_PATHS
+        return findings
 
     def zone(net, name, pri, x0, x1, filled=False):
         text = (f'(zone (net {net}) (net_name "{name}") '
@@ -3553,7 +3557,11 @@ def test_un_zone_priority_connect_thermal_combination_arbitration():
             "w", suffix=".kicad_pcb", delete=False)
         handle.write(head + text)
         handle.close()
-        return kicad.check_kicad_pcb(handle.name)
+        findings = kicad.check_kicad_pcb(handle.name)
+        # 单文件清理（Round UO，UN 交叉残留）。
+        _cleanup_temp_file(handle.name)
+        assert handle.name not in _TEMP_PATHS
+        return findings
 
     def zone(net, name, pri, x0, x1, extra=""):
         return (f'(zone (net {net}) (net_name "{name}") '
@@ -3626,6 +3634,96 @@ def test_un_zone_priority_connect_thermal_combination_arbitration():
                - 0.5 * mil) < 1e-6
     assert abs(findings[0].detail[
         "connect_pads_clearance_a"] - 0.5 * mil) < 1e-6
+
+
+def test_uo_zone_priority_keepout_fill_combination_arbitration():
+    # Round UO：KiCad zone priority 降级与
+    # keepout/fill 声明组合仲裁复核。语义探针
+    # 全正确 pin：keepout 区不产铜、异网 POUR
+    # 落入 copperpour 限制区 HARD（priority
+    # 不同不裁决 keepout）；fill no 不产铜无
+    # finding、残留 filled 计 stale；filled 高
+    # 优先级对低外框 WARN、低 filled 对高外框
+    # HARD、双 filled HARD。真洞在披露：
+    # priority detail 漏 min_thickness 声明，
+    # KEEPOUT detail 无两区 priority/fill
+    # 声明，HARD 易误读为裁决漏判。现逐项
+    # 披露，判定不变。
+    head = ('(kicad_pcb (version 20240108) '
+            '(layers (0 "F.Cu" signal) (2 "B.Cu" signal)) '
+            '(net 0 "") (net 1 "GND") (net 2 "VCC") ')
+
+    def check(text):
+        handle = _tracked_named_temporary_file(
+            "w", suffix=".kicad_pcb", delete=False)
+        handle.write(head + text)
+        handle.close()
+        board = kicad.parse_kicad_pcb(handle.name)
+        # 单文件清理（Round UO，UN 交叉残留）：
+        # 解析后只删本文件并摘登记，不等 atexit
+        # 全量清理、不影响其它用例登记文件。
+        _cleanup_temp_file(handle.name)
+        assert handle.name not in _TEMP_PATHS
+        return kicad.check_board(board), board
+
+    def zone(net, name, pri, x0, x1, extra=""):
+        return (f'(zone (net {net}) (net_name "{name}") '
+                f'(layer "F.Cu") (priority {pri}) {extra}'
+                f'(polygon (pts (xy {x0} 0) (xy {x1} 0) '
+                f'(xy {x1} 10) (xy {x0} 10))))')
+
+    keep = ('(keepout (tracks not_allowed) '
+            '(copperpour not_allowed)) ')
+    filled = ('(filled_polygon (layer "F.Cu") '
+              '(pts (xy 0 0) (xy 10 0) (xy 10 10) '
+              '(xy 0 10))) ')
+    # priority 不同 + keepout：HARD 不降级，
+    # detail 披露两 priority 与 keepout fill
+    # 声明，文案明示不裁决。
+    findings, _board = check(
+        zone(1, "GND", 1, 0, 10,
+             "(min_thickness 0.25) ")
+        + zone(2, "VCC", 2, 5, 15, keep) + ")")
+    assert [(f.kind, f.level) for f in findings] == [
+        ("KEEPOUT_VIOLATION", "HARD")], findings
+    detail = findings[0].detail
+    assert detail["zone_priority_a"] == 1
+    assert detail["keepout_zone_priority"] == 2
+    assert detail["keepout_zone_fill"] is True
+    assert "不裁决 keepout" in findings[0].message
+    # fill no 不产铜；残留 filled 计 stale。
+    findings, _board = check(
+        zone(1, "GND", 1, 0, 10)
+        + zone(2, "VCC", 2, 5, 15, "(fill no) ") + ")")
+    assert findings == [], findings
+    findings, board = check(
+        zone(1, "GND", 1, 0, 10)
+        + zone(2, "VCC", 2, 5, 15,
+               "(fill no) " + filled) + ")")
+    assert findings == [], findings
+    assert kicad.summarize_board(board)[
+        "stale_zone_fill_count"] == 1
+    # filled 方向仲裁与双 filled 口径不变。
+    findings, _board = check(
+        zone(1, "GND", 2, 0, 10, filled)
+        + zone(2, "VCC", 1, 5, 15) + ")")
+    assert [(f.kind, f.level) for f in findings] == [
+        ("FOREIGN_NET_SHORT", "WARN")], findings
+    findings, _board = check(
+        zone(1, "GND", 1, 0, 10, filled)
+        + zone(2, "VCC", 2, 5, 15) + ")")
+    assert [(f.kind, f.level) for f in findings] == [
+        ("FOREIGN_NET_SHORT", "HARD")], findings
+    # priority 降级 detail 补 min_thickness
+    # 逐侧披露，未声明侧不虚构键。
+    findings, _board = check(
+        zone(1, "GND", 1, 0, 10,
+             "(min_thickness 0.25) ")
+        + zone(2, "VCC", 2, 10.1, 20) + ")")
+    assert [(f.kind, f.level) for f in findings] == [
+        ("SPACING_VIOLATION", "WARN")], findings
+    assert findings[0].detail["min_thickness_mm_a"] == 0.25
+    assert "min_thickness_mm_b" not in findings[0].detail
 
 if __name__ == "__main__":
     _run_all()
