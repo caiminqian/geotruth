@@ -1258,6 +1258,16 @@ class KicadBoard:
     # 前畸形/重复/offset 全静默同账。
     pad_oval_drill_count: int = 0
     pad_drill_unknown_count: int = 0
+    # pad 未知子节点计数（Round WP）：layers/
+    # net/at/size/drill 等仲裁只核已知节点，
+    # 未知附属子节点、裸标量、空节点与
+    # uuid/locked/tstamp 值槽畸形此前整段静
+    # 默（WN/WO 只扩 segment/arc/via）。现逐
+    # 项计 pad_unknown_count 入披露白名单，
+    # 已知节点重复/畸形已在各自仲裁账计不叠
+    # 加，绑定口径不变；仲裁先于整焊盘丢弃，
+    # 丢弃时偏差仍有信号。
+    pad_unknown_count: int = 0
     # attr 安装类型与 pad type 不一致计数（Round
     # VR）：声明 smd 含 thru_hole 电镀焊盘、或
     # 声明 through_hole 只有 smd/connect 焊盘无
@@ -2869,6 +2879,7 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
     pad_rect_delta_out_of_range_count = 0
     pad_oval_drill_count = 0
     pad_drill_unknown_count = 0
+    pad_unknown_count = 0
 
     def _edge_stroke_width(item):
         # Edge.Cuts 图元 stroke width 解析
@@ -3700,6 +3711,24 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
                             "radial", "diameter"):
                     dim_type = str(sub[1])
                     break
+            # dimension type/pts 必备性
+            # （Round WP）：type 节点整体缺失
+            # 此前整段静默（bogus type 计一、
+            # 缺 type 零计数），aligned/
+            # orthogonal/diameter 的 pts 缺失
+            # 或合法点不足亦静默（WL 只扩
+            # leader/center/radial）——标注类
+            # 型与锚点声明偏差无从归因（KiCad
+            # 规范 dimension 恒写 type 与 pts，
+            # center 须一中心点、余须起终两
+            # 点）。现缺 type 计一入同账（空/
+            # 畸形 type 已计一不叠加，seen 在
+            # 位；无合法 type 不猜 pts 必备
+            # 集），全类型 pts 缺失计一、首合
+            # 法 pts 合法点不足计一（全畸形/
+            # 空 pts 分账同 WL/WN 不叠加）。
+            if not seen.get("type"):
+                unknown += 1
             if dim_type in ("leader", "center",
                             "radial"):
                 if dim_type == "radial" and not seen.get(
@@ -3713,6 +3742,7 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
                 unknown += sum(
                     1 for slot in nonspecific
                     if seen.get(slot))
+            if dim_type is not None:
                 pts_nodes = _children(item, "pts")
                 if not pts_nodes:
                     unknown += 1
@@ -4600,6 +4630,12 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
                     unknown += 1
                 unknown += max(0, len(vals) - 1)
             elif name == "locked":
+                # locked 裸声明合法口径明示
+                # （Round WP，WO 交叉残留）：
+                # (locked) 无值槽为 KiCad 旧式
+                # 裸声明合法不计数，(locked
+                # yes/no) 同合法；其余首值计
+                # 畸形一、多余逐个计。
                 if vals and str(vals[0]) not in (
                         "yes", "no"):
                     unknown += 1
@@ -4674,11 +4710,22 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
                     unknown += 1
                 unknown += max(0, len(vals) - 1)
             elif name == "locked":
+                # locked 裸声明合法口径明示
+                # （Round WP，WO 交叉残留）：
+                # (locked) 无值槽为 KiCad 旧式
+                # 裸声明合法不计数，(locked
+                # yes/no) 同合法；其余首值计
+                # 畸形一、多余逐个计。
                 if vals and str(vals[0]) not in (
                         "yes", "no"):
                     unknown += 1
                 unknown += max(0, len(vals) - 1)
             elif name == "free":
+                # free 裸声明合法口径明示
+                # （Round WP，WO 交叉残留）：
+                # (free) 无值槽为 via 自由角度
+                # 裸声明合法不计数，任一值槽
+                # token 逐个计畸形。
                 unknown += len(vals)
             else:
                 # tstamp 空字符串 token 计畸形
@@ -4686,6 +4733,90 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
                 # (tstamp "") 空串照单 token 放行
                 # 零计数；空/纯空白串同缺值计一，
                 # 数值/非空串 token 合法不变。
+                if not vals or isinstance(
+                        vals[0], list) or (
+                        isinstance(vals[0], str)
+                        and not vals[0].strip()):
+                    unknown += 1
+                unknown += max(0, len(vals) - 1)
+        return unknown
+
+    def _pad_unknown_subnodes(pad_child):
+        # pad 未知子节点完整性披露（Round WP）：
+        # layers/net/at/size/drill/clearance/
+        # margins/options/primitives/padstack
+        # 仲裁只核已知节点，未知附属子节点、
+        # 裸标量与空节点整段静默——(bogus 1)/
+        # stray/() 声明偏差零信号，uuid/
+        # locked/tstamp 值槽畸形亦然（WN/WO
+        # 只扩 segment/arc/via）。现逐项计
+        # pad_unknown_count：合法附属 at/size/
+        # layers/net/drill/clearance/
+        # roundrect_rratio/rect_delta/options/
+        # primitives/padstack/solder_mask_
+        # margin/solder_paste_margin/solder_
+        # paste_margin_ratio/uuid/locked/
+        # tstamp/pinfunction/pintype/property/
+        # zone_connect/thermal_width/thermal_
+        # gap/remove_unused_layers/keep_end_
+        # layers；未知子节点/裸标量/空节点逐
+        # 个计，uuid 只认单非空非数值字符串、
+        # locked 只认裸声明或 yes/no、tstamp
+        # 只认单 token，值槽畸形计一、多余
+        # token 逐个计，重复 uuid/locked/
+        # tstamp 计一且内部照核。已知节点重
+        # 复/畸形已在各自仲裁账计，此处不叠
+        # 加；绑定口径不变。头三槽 id/type/
+        # shape 不在此核（type 未知另账 VR）。
+        allowed = {
+            "at", "size", "layers", "net",
+            "drill", "clearance",
+            "roundrect_rratio", "rect_delta",
+            "options", "primitives", "padstack",
+            "solder_mask_margin",
+            "solder_paste_margin",
+            "solder_paste_margin_ratio",
+            "uuid", "locked", "tstamp",
+            "pinfunction", "pintype", "property",
+            "zone_connect", "thermal_width",
+            "thermal_gap", "remove_unused_layers",
+            "keep_end_layers"}
+        unknown = 0
+        seen = {}
+        for sub in pad_child[4:]:
+            if not isinstance(sub, list) or not sub:
+                unknown += 1
+                continue
+            name = str(sub[0])
+            if name not in allowed:
+                unknown += 1
+                continue
+            if name not in ("uuid", "locked",
+                            "tstamp"):
+                continue
+            seen[name] = seen.get(name, 0) + 1
+            if seen[name] > 1:
+                unknown += 1
+            vals = sub[1:]
+            if name == "uuid":
+                if not vals or not isinstance(
+                        vals[0], str) \
+                        or not vals[0].strip() \
+                        or _signed_mm(vals[0]) is not None:
+                    unknown += 1
+                unknown += max(0, len(vals) - 1)
+            elif name == "locked":
+                # locked 裸声明合法口径明示
+                # （Round WP，WO 交叉残留）：
+                # (locked) 无值槽为 KiCad 旧式
+                # 裸声明合法不计数，(locked
+                # yes/no) 同合法；其余首值计
+                # 畸形一、多余逐个计。
+                if vals and str(vals[0]) not in (
+                        "yes", "no"):
+                    unknown += 1
+                unknown += max(0, len(vals) - 1)
+            else:
                 if not vals or isinstance(
                         vals[0], list) or (
                         isinstance(vals[0], str)
@@ -5267,8 +5398,36 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
                     and _signed_mm(token) is None]
                 if not _dim_layer_tokens:
                     board_edge_unknown_count += 1
-                    if not _children(child, "uuid"):
+                    # 已存在 uuid 空/畸形判定（Round
+                    # WP，WO 交叉残留）：此前本分支
+                    # 只判 uuid 节点缺失，(uuid)/
+                    # (uuid 123)/多余 token/重复
+                    # uuid 整段静默，与 Edge.Cuts
+                    # 分支 WE 深核口径不一致。现同
+                    # 口径逐项计：缺节点计一，空/
+                    # 纯数值/空白计一，多余逐个计，
+                    # 重复计一且内部照核。
+                    _dim_uuid_nodes = _children(
+                        child, "uuid")
+                    if not _dim_uuid_nodes:
                         board_edge_unknown_count += 1
+                    for _uuid_index, _uuid_node in \
+                            enumerate(_dim_uuid_nodes):
+                        if _uuid_index:
+                            board_edge_unknown_count \
+                                += 1
+                        _uuid_vals = _uuid_node[1:]
+                        if not _uuid_vals or not \
+                                isinstance(
+                                    _uuid_vals[0], str) \
+                                or not _uuid_vals[0] \
+                                .strip() or _signed_mm(
+                                    _uuid_vals[0]) \
+                                is not None:
+                            board_edge_unknown_count \
+                                += 1
+                        board_edge_unknown_count += max(
+                            0, len(_uuid_vals) - 1)
         elif child[0] == "zone" and len(child) >= 2:
             # zone（Round TP）：此前整段跳过，填充铜皮与
             # keepout 限制对判定完全不可见（异网焊盘落
@@ -6806,6 +6965,13 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
                         "solder_paste_margin_ratio"]),
                 clearance_mm=footprint_clearance))
             for pad_child in _children(child, "pad"):
+                # pad 未知子节点先行（Round WP）：
+                # 未知附属/裸标量/空节点与 uuid/
+                # locked/tstamp 值槽畸形逐项计
+                # pad_unknown_count，整焊盘丢弃
+                # （at/size 畸形）时仍有信号。
+                pad_unknown_count += \
+                    _pad_unknown_subnodes(pad_child)
                 if len(pad_child) < 4:
                     malformed_footprint_pad_count += 1
                     continue
@@ -8147,6 +8313,7 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
         pad_oval_drill_count=pad_oval_drill_count,
         pad_drill_unknown_count=(
             pad_drill_unknown_count),
+        pad_unknown_count=pad_unknown_count,
         footprint_mount_type_mismatch_count=(
             footprint_mount_type_mismatch_count),
         footprint_unknown_pad_type_count=(
@@ -9764,6 +9931,7 @@ ZONE_DISCLOSURE_KEYS = (
     "pad_rect_delta_out_of_range_count",
     "pad_oval_drill_count",
     "pad_drill_unknown_count",
+    "pad_unknown_count",
     "footprint_mount_type_mismatch_count",
     "footprint_unknown_pad_type_count",
 )
