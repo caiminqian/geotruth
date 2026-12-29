@@ -792,25 +792,27 @@ def test_pad_position_net_layer_and_drill():
     assert u1.net == "SDA" and u1.net_number == 3
     assert u1.copper_layer_ids == (0,)
     assert u1.drill is None
-    assert u1 == kicad.Pad(id='1', shape='rect', at=kicad.Point(x=5.5, y=5.5), size=(0.4, 0.5), drill=None, net='SDA', net_number=3, layer_names=('F.Cu', 'F.Paste', 'F.Mask'), copper_layer_ids=(0,), copper_layer_names=('F.Cu',), footprint='SHT40-DFN-4', footprint_at=kicad.Point(x=6.0, y=6.0), footprint_angle=0.0, pad_angle=0.0)
+    # reference='U1' 为 Round UT 新增位号字段，
+    # 旧等值 pin 随口径更新。
+    assert u1 == kicad.Pad(id='1', shape='rect', at=kicad.Point(x=5.5, y=5.5), size=(0.4, 0.5), drill=None, net='SDA', net_number=3, layer_names=('F.Cu', 'F.Paste', 'F.Mask'), copper_layer_ids=(0,), copper_layer_names=('F.Cu',), footprint='SHT40-DFN-4', footprint_at=kicad.Point(x=6.0, y=6.0), footprint_angle=0.0, pad_angle=0.0, reference='U1')
 
     j1 = _pad(accident, "J1-4P-TH-2.54", "1")
     assert _point_close(j1.at, kicad.Point(30.0, 6.0))
     assert j1.net == "3V3" and _close(j1.drill, 1.0)
     # Thru-hole pad is an annular copper on all copper layers.
     assert j1.copper_layer_ids == (0, 31)
-    assert j1 == kicad.Pad(id='1', shape='circle', at=kicad.Point(x=30.0, y=6.0), size=(1.8, 1.8), drill=1.0, net='3V3', net_number=2, layer_names=('*.Cu', '*.Mask'), copper_layer_ids=(0, 31), copper_layer_names=('F.Cu', 'B.Cu'), footprint='J1-4P-TH-2.54', footprint_at=kicad.Point(x=33.81, y=6.0), footprint_angle=0.0, pad_angle=0.0)
+    assert j1 == kicad.Pad(id='1', shape='circle', at=kicad.Point(x=30.0, y=6.0), size=(1.8, 1.8), drill=1.0, net='3V3', net_number=2, layer_names=('*.Cu', '*.Mask'), copper_layer_ids=(0, 31), copper_layer_names=('F.Cu', 'B.Cu'), footprint='J1-4P-TH-2.54', footprint_at=kicad.Point(x=33.81, y=6.0), footprint_angle=0.0, pad_angle=0.0, reference='J1')
 
     fixed = kicad.parse_kicad_pcb(FIXED)
     module = _pad(fixed, "SHT40-MOD-4P-2.54", "1")
     assert _point_close(module.at, kicad.Point(29.0, 4.19))
     assert module.net == "3V3" and _close(module.drill, 1.0)
     assert module.copper_layer_ids == (0, 31)
-    assert module == kicad.Pad(id='1', shape='circle', at=kicad.Point(x=29.0, y=4.19), size=(1.8, 1.8), drill=1.0, net='3V3', net_number=2, layer_names=('*.Cu', '*.Mask'), copper_layer_ids=(0, 31), copper_layer_names=('F.Cu', 'B.Cu'), footprint='SHT40-MOD-4P-2.54', footprint_at=kicad.Point(x=0.0, y=0.0), footprint_angle=0.0, pad_angle=0.0)
+    assert module == kicad.Pad(id='1', shape='circle', at=kicad.Point(x=29.0, y=4.19), size=(1.8, 1.8), drill=1.0, net='3V3', net_number=2, layer_names=('*.Cu', '*.Mask'), copper_layer_ids=(0, 31), copper_layer_names=('F.Cu', 'B.Cu'), footprint='SHT40-MOD-4P-2.54', footprint_at=kicad.Point(x=0.0, y=0.0), footprint_angle=0.0, pad_angle=0.0, reference='U1')
     j1 = _pad(fixed, "J1-4P-TH-2.54", "1")
     assert _point_close(j1.at, kicad.Point(44.0, 8.0))
     assert j1.net == "GND"
-    assert j1 == kicad.Pad(id='1', shape='circle', at=kicad.Point(x=44.0, y=8.0), size=(1.8, 1.8), drill=1.0, net='GND', net_number=1, layer_names=('*.Cu', '*.Mask'), copper_layer_ids=(0, 31), copper_layer_names=('F.Cu', 'B.Cu'), footprint='J1-4P-TH-2.54', footprint_at=kicad.Point(x=0.0, y=0.0), footprint_angle=0.0, pad_angle=0.0)
+    assert j1 == kicad.Pad(id='1', shape='circle', at=kicad.Point(x=44.0, y=8.0), size=(1.8, 1.8), drill=1.0, net='GND', net_number=1, layer_names=('*.Cu', '*.Mask'), copper_layer_ids=(0, 31), copper_layer_names=('F.Cu', 'B.Cu'), footprint='J1-4P-TH-2.54', footprint_at=kicad.Point(x=0.0, y=0.0), footprint_angle=0.0, pad_angle=0.0, reference='J1')
 
 
 def test_trace_geometry_width_and_net():
@@ -1168,7 +1170,9 @@ def test_to_footprint_variants_rotation_mirror_and_shapes():
                 0.5),)),
     ))
     elements = board.to_check3_elements()
-    assert len(elements) == 5, elements
+    # custom gr_line 两端圆帽（Round UT）：元素
+    # 5 -> 7，旧计数 pin 随口径更新。
+    assert len(elements) == 7, elements
 
     rotated = kicad.KicadBoard(pads=(
         pad("rect", footprint_angle=90.0),)).to_check3_elements()[0]
@@ -1218,7 +1222,8 @@ def test_to_footprint_variants_rotation_mirror_and_shapes():
     assert [item.kind for item in
             parsed.pads[1].custom_primitives] == [
                 "gr_line", "gr_poly"]
-    assert len(parsed.to_check3_elements()) == 4
+    # gr_line 两端圆帽（Round UT）：元素 4 -> 6。
+    assert len(parsed.to_check3_elements()) == 6
 
 
 def test_tp_zone_fill_outline_and_keepout():
@@ -2666,8 +2671,10 @@ def test_uf_zone_meta_unknown_disclosure():
     # 退 None 全静默。现逐项计 zone_unknown_meta_
     # count 入 summary，判定口径不变；(locked)/
     # (locked yes)/(locked no)、min_thickness 0
-    # 为合法形态不计数。空 name 自 Round US 起与
-    # 空 uuid 同口径计畸形（旧 pin 期望随之更新）。
+    # 为合法形态不计数。空 name 为合法空值不计
+    # 畸形（Round UT，US 交叉残留；US 曾与空
+    # uuid 同口径，旧 pin 期望随之更新），空
+    # uuid 维持畸形。
     head = ('(kicad_pcb (version 1) '
             '(layers (0 "F.Cu" signal) (31 "B.Cu" signal)) '
             '(net 0 "") (net 1 "GND") (net 2 "VCC") ')
@@ -2687,7 +2694,7 @@ def test_uf_zone_meta_unknown_disclosure():
          '(min_thickness 0.25)', 0, 0.25),
         ('(locked)', 0, None),
         ('(locked no) (name "") (min_thickness 0)',
-         1, 0.0),
+         0, 0.0),
         ('(name) (uuid) (locked) (min_thickness)',
          3, None),
         ('(name "a" "b") (uuid "a" "b") '
@@ -4096,19 +4103,86 @@ def test_us_zone_priority_net_layer_combination_arbitration():
     assert board.zone_unknown_net_layer_count == 1
     assert findings[0].detail["zone_net_a"] == "GND"
     assert findings[0].level == "WARN"
-    # 空 name 与空 uuid 同口径计畸形不入表（UR
-    # 交叉残留）：不披露空标识，后续合法重复不补位。
+    # 空 name 合法空值入表披露 ""、不计畸形，后续
+    # 重复仍计重复且不补位；空 uuid 计畸形不入表
+    # （Round UT，US 交叉残留）。
     findings, board = check(
         '(zone (net 1) (net_name "GND") (layer "F.Cu") '
         '(priority 1) (name "") (name "late") '
         '(uuid "") ' + poly(0, 10)
         + '(zone (net 2) (net_name "VCC") (layer "F.Cu") '
         '(priority 2) ' + poly(5, 15) + ")")
-    assert board.zones[0].name is None
+    assert board.zones[0].name == ""
     assert board.zones[0].uuid is None
-    assert board.zone_unknown_meta_count >= 2
-    assert "zone_name_a" not in findings[0].detail
+    assert board.zone_unknown_meta_count == 2
+    assert findings[0].detail["zone_name_a"] == ""
     assert "zone_uuid_a" not in findings[0].detail
+
+
+def test_ut_zone_priority_outline_filled_layer_arbitration():
+    # Round UT：KiCad zone priority 降级与 outline/
+    # filled 层声明组合仲裁。US 披露声明层集，但
+    # filled 实际落层与 outline 在场性无从归因——
+    # filled 层与声明不一致（改层未重填）时裁决
+    # 对象是陈旧铜还是意图外框不可见。现逐侧披露
+    # zone_filled_layers/zone_outline_present，
+    # 无 filled 不虚构键，判定不变。
+    head = ('(kicad_pcb (version 20240108) '
+            '(layers (0 "F.Cu" signal) (31 "B.Cu" signal)) '
+            '(net 0 "") (net 1 "GND") (net 2 "VCC") ')
+
+    def check(text):
+        handle = _tracked_named_temporary_file(
+            "w", suffix=".kicad_pcb", delete=False)
+        handle.write(head + text)
+        handle.close()
+        try:
+            board = kicad.parse_kicad_pcb(handle.name)
+        finally:
+            _cleanup_temp_file(handle.name)
+        assert handle.name not in _TEMP_PATHS
+        return kicad.check_board(board), board
+
+    def poly(x0, x1):
+        return (f'(polygon (pts (xy {x0} 0) (xy {x1} 0) '
+                f'(xy {x1} 10) (xy {x0} 10))))')
+
+    def filled(layer, x0, x1):
+        return (f'(filled_polygon (layer "{layer}") '
+                f'(pts (xy {x0} 0) (xy {x1} 0) '
+                f'(xy {x1} 10) (xy {x0} 10)))')
+
+    # 一侧 filled 落 B.Cu 与声明 F.Cu 不一致：披露
+    # filled 层集与 outline 在场，另一侧纯 outline
+    # 无 filled 键。
+    findings, _board = check(
+        '(zone (net 1) (net_name "GND") (layer "F.Cu") '
+        '(priority 2) ' + poly(0, 10)[:-1]
+        + filled("B.Cu", 0, 10) + ')'
+        + '(zone (net 2) (net_name "VCC") (layer "B.Cu") '
+        '(priority 1) ' + poly(5, 15) + ")")
+    assert [(f.kind, f.level) for f in findings] == [
+        ("FOREIGN_NET_SHORT", "WARN")], findings
+    detail = findings[0].detail
+    assert detail["zone_layers_a"] == ["F.Cu"]
+    assert detail["zone_filled_layers_a"] == ["B.Cu"]
+    assert detail["zone_outline_present_a"] is True
+    assert detail["zone_layers_b"] == ["B.Cu"]
+    assert "zone_filled_layers_b" not in detail
+    assert detail["zone_outline_present_b"] is True
+    # filled 同层重复条目：层集声明序去重披露；
+    # 另一侧纯 outline 无 filled 键（双 FILL 无
+    # POUR 不降级，TY 口径不变）。
+    findings, _board = check(
+        '(zone (net 1) (net_name "GND") (layer "F.Cu") '
+        '(priority 2) ' + poly(0, 10)[:-1]
+        + filled("F.Cu", 0, 10) + filled("F.Cu", 0, 5) + ')'
+        + '(zone (net 2) (net_name "VCC") (layer "F.Cu") '
+        '(priority 1) ' + poly(5, 15) + ")")
+    assert findings[0].level == "WARN"
+    detail = findings[0].detail
+    assert detail["zone_filled_layers_a"] == ["F.Cu"]
+    assert "zone_filled_layers_b" not in detail
 
 
 if __name__ == "__main__":
