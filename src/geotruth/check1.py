@@ -12,8 +12,9 @@
   "Designator" 给出位号（R1/D1）。两者皆无的实例（如标题栏图框）跳过。
 
 v1 覆盖（源数据可诚实支撑的部分）：
-1. NET_FLAG_UNATTACHED —— 网络标号的连接点（= 实例原点，实测标号符号的
-   PIN 模板均在 (0,0)）不落在任何导线段上。这正是 Demo 历史上的真实缺陷
+1. NET_FLAG_UNATTACHED —— 网络标号的连接点（符号 PIN 模板经实例变换，
+   Round TN；实测标号符号模板在 (0,0)，无模板时回退实例原点）不落在
+   任何导线段上。这正是 Demo 历史上的真实缺陷
    形态：标号引脚与器件引脚仅坐标重合、无导线穿过时不构成连接。
 2. PIN_UNCONNECTED —— 器件引脚绝对坐标不落在任何导线段上。
 3. SAME_NET_DISCONNECTED_ISLANDS —— 同名网络标号落在 ≥2 个互不相连的
@@ -456,13 +457,18 @@ def _load(path: str | Path,
     pin_templates: dict[str, list[Point]] = {}
     raw_components: list[tuple[str, str, dict]] = []
     segments: list[_Segment] = []
+    attr_overwrites: list[tuple[str, str, object, object]] = []
     for rec in iter_records(path, stats):
         b = rec.body
         if rec.type == "ATTR":
             pid = _attr_parent_id(b.get("parentId"), stats)
             key = _attr_key(b.get("key"), stats)
             if pid and key and b.get("value") is not None:
-                attrs.setdefault(pid, {})[key] = b["value"]
+                existing = attrs.setdefault(pid, {})
+                if key in existing:
+                    attr_overwrites.append(
+                        (pid, key, existing[key], b["value"]))
+                existing[key] = b["value"]
         elif rec.type == "PIN":
             if not b:
                 # 空 body 是删除墓碑：跳过不计数（Round QW）。
@@ -532,6 +538,35 @@ def _load(path: str | Path,
                 a=(start_x, start_y),
                 b=(end_x, end_y),
             ))
+    if stats is not None:
+        # 重复 COMPONENT head id（Round TN）：同 id 两实例
+        # 共用同一组 ATTR 标签（位号/网名同挂两处），此前
+        # 静默——子图复用/记录复制时标签归属歧义无从归因。
+        # 逐额外实例计数披露，几何判定口径不变。
+        seen_head_ids: set[str] = set()
+        for inst_id, _part_id, _x, _y, _b in raw_components:
+            if not inst_id:
+                continue
+            if inst_id in seen_head_ids:
+                stats["duplicate_check1_component_head_id_inputs"] = \
+                    stats.get(
+                        "duplicate_check1_component_head_id_inputs",
+                        0) + 1
+            seen_head_ids.add(inst_id)
+        # 实例标签 ATTR 异值覆盖（Round TN）：同一实例
+        # Designator/Global Net Name 两条 ATTR 异值此前
+        # 后写静默胜出，位号/网名取舍无披露。只计落在
+        # 真实 COMPONENT head id 上的标签键异值覆盖
+        # （符号模板父 id 的同名 ATTR 是模板定义、非实例
+        # 标签，不计）；同值重写不计。
+        component_ids = {
+            inst_id for inst_id, _p, _x, _y, _b in raw_components
+            if inst_id}
+        for pid, key, old, new in attr_overwrites:
+            if pid in component_ids and key in (
+                    "Designator", "Global Net Name") and old != new:
+                stats["duplicate_check1_attr_inputs"] = \
+                    stats.get("duplicate_check1_attr_inputs", 0) + 1
     instances: list[_Instance] = []
     for inst_id, part_id, x, y, b in raw_components:
         a = attrs.get(inst_id, {})
@@ -594,6 +629,16 @@ def check_connectivity(path: str | Path,
         # 重复实例产生的同实例同坐标点只报一次，不重复 finding。
         if not inst.designator:
             continue
+        if not pin_templates.get(inst.part_id):
+            # 有位号无引脚模板（Round TN）：符号模板缺失/
+            # partId 对不上时引脚整组静默跳过、零 finding
+            # 假绿。逐实例计数披露覆盖缺口，不猜引脚几何。
+            if stats is not None:
+                stats["check1_instances_without_pin_template"] = \
+                    stats.get(
+                        "check1_instances_without_pin_template",
+                        0) + 1
+            continue
         for tp in pin_templates.get(inst.part_id, []):
             point = _transform(tp[0], tp[1], inst.rotation, inst.mirror,
                                inst.x, inst.y)
@@ -602,9 +647,31 @@ def check_connectivity(path: str | Path,
                 continue
             seen_pin_points.add(key)
             pin_points.append((point, inst))
-    flag_points: list[tuple[Point, _Instance]] = [
-        ((inst.x, inst.y), inst) for inst in instances if inst.net_name
-    ]
+    # 标号连接点取引脚模板（Round TN）：此前恒取实例原点，
+    # 端口/标号符号引脚不在原点（模板偏移）时导线穿引脚点
+    # 假报 NET_FLAG_UNATTACHED+FLOATING_WIRE，导线只穿原点
+    # 反而假绿。现纯标号实例（无位号）模板在场时逐模板点
+    # 变换为连接点（实测标号模板 (0,0) 口径不变），无模板
+    # 回退原点；同时带位号的器件实例模板是器件引脚而非
+    # 标号引脚，标号点仍取原点（Round TJ 语义不变）。
+    flag_points: list[tuple[Point, _Instance]] = []
+    for inst in instances:
+        if not inst.net_name:
+            continue
+        template = [] if inst.designator else pin_templates.get(
+            inst.part_id, [])
+        if template:
+            seen_flag_template_points: set[Point] = set()
+            for tp in template:
+                point = _transform(
+                    tp[0], tp[1], inst.rotation, inst.mirror,
+                    inst.x, inst.y)
+                if point in seen_flag_template_points:
+                    continue
+                seen_flag_template_points.add(point)
+                flag_points.append((point, inst))
+        else:
+            flag_points.append(((inst.x, inst.y), inst))
     all_points = [p for p, _ in pin_points] + [p for p, _ in flag_points]
 
     # 1. 网络标号附着 + 3. 同名异岛 + 异名同岛
