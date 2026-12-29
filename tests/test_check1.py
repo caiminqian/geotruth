@@ -1451,6 +1451,66 @@ def test_tk_utf16_rescue_buffer_cap():
             parse_mod._RESCUE_MAX_BYTES = old
 
 
+
+def test_tl_net_label_sweep():
+    # Round TL：异名同岛、大小写/空白归一同名异岛、纯空白名、
+    # 重复标号去重、$ 自动网名不参与冲突。
+    def flag(fid, x, y, name):
+        return [({"type": "COMPONENT", "id": fid},
+                 {"partId": "flag", "x": x, "y": y}),
+                ({"type": "ATTR", "id": fid + "a"},
+                 {"parentId": fid, "key": "Global Net Name",
+                  "value": name})]
+
+    def wire(wid, x1, y1, x2, y2):
+        return ({"type": "LINE", "id": wid},
+                {"lineGroup": wid, "startX": x1, "startY": y1,
+                 "endX": x2, "endY": y2})
+
+    # VCC 与 GND 同落一根导线：异名同岛（此前零 finding）。
+    findings = check_connectivity(_write_records(
+        flag("f1", 0, 0, "VCC") + flag("f2", 100, 0, "GND")
+        + [wire("w1", 0, 0, 100, 0)]))
+    assert _kinds(findings) == ["DIFFERENT_NETS_SAME_ISLAND"], findings
+    assert findings[0].detail["nets"] == ["GND", "VCC"], findings
+    # $ 自动网名与具名网同岛不报冲突；同名同岛零 finding。
+    for name in ("$1N1", "GND", "gnd"):
+        findings = check_connectivity(_write_records(
+            flag("f1", 0, 0, name) + flag("f2", 100, 0, "GND")
+            + [wire("w1", 0, 0, 100, 0)]))
+        assert findings == [], (name, findings)
+    # 大小写/尾随空格变体分落两岛：同名异岛（此前漏报）。
+    for variant in ("gnd", "GND "):
+        findings = check_connectivity(_write_records(
+            flag("f1", 0, 0, "GND") + flag("f2", 0, 100, variant)
+            + [wire("w1", 0, 0, 100, 0), wire("w2", 0, 100, 100, 100)]))
+        assert _kinds(findings) == ["SAME_NET_DISCONNECTED_ISLANDS"], \
+            (variant, findings)
+        assert findings[0].net == "GND", findings
+    # 纯空白名：计 malformed 披露、不成标号，导线悬空照报。
+    st = {}
+    findings = check_connectivity(_write_records(
+        flag("f1", 0, 0, " ") + [wire("w1", 0, 0, 100, 0)]), st)
+    assert _kinds(findings) == ["FLOATING_WIRE"], findings
+    assert st == {"malformed_check1_global_net_name_inputs": 1}, st
+    # 重复标号同名同点未附着只报一次。
+    findings = check_connectivity(_write_records(
+        flag("f1", 0, 0, "VCC") + flag("f2", 0, 0, "vcc")))
+    assert _kinds(findings) == ["NET_FLAG_UNATTACHED"], findings
+
+
+
+def test_tl_rotation_normalize_edge():
+    # Round TL（TK 交叉残留）：-1e-16 % 360 == 360.0，此前
+    # rotation=360.0 逸出 [0, 360)；现置 0。
+    records = [({"type": "COMPONENT", "id": "c1"},
+                {"partId": "p", "x": 0, "y": 0, "rotation": -1e-16}),
+               ({"type": "COMPONENT", "id": "c2"},
+                {"partId": "p", "x": 10, "y": 0, "rotation": 450})]
+    placed = placements(_write_records(records))
+    assert [item.rotation for item in placed] == [0.0, 90.0], placed
+
+
 if __name__ == "__main__":
     test_good_fixture_zero_findings()
     test_missing_vcc_stub_flag_unattached()
@@ -1483,4 +1543,6 @@ if __name__ == "__main__":
     test_tj_schematic_geometry_sweep()
     test_tk_placement_duplicate_and_rotation_normalize()
     test_tk_utf16_rescue_buffer_cap()
-    print("31 check1 tests passed")
+    test_tl_net_label_sweep()
+    test_tl_rotation_normalize_edge()
+    print("33 check1 tests passed")
