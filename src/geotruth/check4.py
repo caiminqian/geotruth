@@ -816,6 +816,18 @@ def _read_csv_text(path: str | Path) -> tuple[str, str]:
         return raw.decode("utf-16"), "utf-16"
     if raw.startswith(codecs.BOM_UTF8):
         return raw.decode("utf-8-sig"), "utf-8"
+    # UTF-16 无 BOM（Round TG）：此前 NUL 字节按 utf-8 解出带
+    # NUL 的表头，Designator 永不命中、BOM 静默当不存在。
+    # 按 NUL 落点奇偶判 LE/BE（ASCII 表头足够判别）。
+    sample = raw[:512]
+    if len(sample) >= 4 and b"\x00" in sample:
+        even_nul = sample[0::2].count(0)
+        odd_nul = sample[1::2].count(0)
+        pairs = max(1, len(sample) // 2)
+        if odd_nul > pairs * 0.3 and even_nul == 0:
+            return raw.decode("utf-16-le", errors="replace"), "utf-16-le"
+        if even_nul > pairs * 0.3 and odd_nul == 0:
+            return raw.decode("utf-16-be", errors="replace"), "utf-16-be"
     try:
         return raw.decode("utf-8"), "utf-8"
     except UnicodeDecodeError:
@@ -846,19 +858,26 @@ def _parse_length_mm(value: object) -> float | None:
     # 有限守卫降级 None，有限指数（"1e5"）按真值解析。
     # 不完整指数（"1e"/"1e+"，Round RQ）同整段捕获，float
     # 抛 ValueError 降级 None，不截断尾数。
-    match = re.search(
-        r"[-+]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d*)?",
-        text.replace(",", "."))
+    # 整段锚定（Round TG）：此前 re.search 任意位置取数，
+    # "abc5"→5、"- 5"→+5、"1.2.3"→1.2、"1,000.5"→1.0
+    # 均静默错值进 PnP 几何。现只认整段数字+可选单位；
+    # 逗号小数（"1,5"）保留，千分位形态拒绝降级 None。
+    match = re.fullmatch(
+        r"([-+]?(?:\d+(?:[.,]\d*)?|[.,]\d+)(?:[eE][+-]?\d*)?)"
+        r"\s*(mm|mil|inch|in|\")?",
+        text, re.IGNORECASE)
     if not match:
         return None
     try:
-        number = float(match.group(0))
+        number = float(match.group(1).replace(",", "."))
     except (OverflowError, ValueError):
         return None
     if not math.isfinite(number):
         return None
-    tail = text[match.end():].lower()
-    result = number * 0.0254 if "mil" in tail else number
+    unit = (match.group(2) or "").lower()
+    factor = 0.0254 if unit == "mil" else 25.4 if unit in (
+        "inch", "in", '"') else 1.0
+    result = number * factor
     if abs(result) > _COORDINATE_BOUND:
         # 超大有限长度（1e308mm，Round RR）同阈值钳制降级。
         return None
@@ -870,8 +889,17 @@ def _delimited_table(path: str | Path) -> dict[str, object]:
     lines = [line for line in text.splitlines() if line.strip()]
     if not lines:
         raise ValueError(f"空表格：{path}")
-    delimiter = "\t" if "\t" in lines[0] else ","
-    parsed = list(csv.reader(io.StringIO(text), delimiter=delimiter))
+    # 分隔符按表头行出现次数选（Round TG）：分号分隔（欧式
+    # CSV）此前整行成单列、Designator 不命中静默当无 BOM。
+    delimiter = max(("\t", ",", ";"), key=lambda d: lines[0].count(d))
+    if lines[0].count(delimiter) == 0:
+        delimiter = ","
+    try:
+        parsed = list(csv.reader(io.StringIO(text), delimiter=delimiter))
+    except csv.Error as exc:
+        # 超大字段等 csv.Error 转 ValueError（Round TG）：
+        # _find_csv 已跳过此类文件，parse_* 直调不再裸崩。
+        raise ValueError(f"表格解析失败：{path}: {exc}") from exc
     if not parsed:
         raise ValueError(f"空表格：{path}")
     header = [str(cell).strip() for cell in parsed[0]]
@@ -882,7 +910,12 @@ def _delimited_table(path: str | Path) -> dict[str, object]:
         cells = list(row)
         if len(cells) < len(header):
             cells.extend([""] * (len(header) - len(cells)))
-        body.append(dict(zip(header, [str(cell) for cell in cells])))
+        # 重复表头首列为准（Round TG）：dict(zip) 后列覆盖
+        # 首列，首个 Designator 列位号静默丢失。
+        row_dict: dict[str, str] = {}
+        for key, cell in zip(header, cells):
+            row_dict.setdefault(key, str(cell))
+        body.append(row_dict)
     return {
         "text": text,
         "encoding": encoding,
@@ -897,6 +930,18 @@ def _delimited_table(path: str | Path) -> dict[str, object]:
 _PICKPLACE_KEYS = ("pick", "place", "coordinate", "pnp")
 
 
+def _row_get(row: dict, canonical: str) -> str:
+    """按表头规范键取值（Round TG）：大小写/空白变体
+    （designator / MidX）此前不命中，整表静默当不存在。"""
+    if canonical in row:
+        return row[canonical]
+    want = _header_key(canonical)
+    for key, value in row.items():
+        if _header_key(key) == want:
+            return value
+    return ""
+
+
 def _find_csv(production_dir: Path, *, bom: bool) -> Path | None:
     files = sorted(p for p in production_dir.rglob("*") if p.is_file())
     candidates: list[Path] = []
@@ -909,7 +954,8 @@ def _find_csv(production_dir: Path, *, bom: bool) -> Path | None:
             continue
         rows = table["rows"]  # type: ignore[assignment]
         header = table["header"]  # type: ignore[assignment]
-        if not rows or "Designator" not in header:
+        if not rows or "designator" not in {
+                _header_key(cell) for cell in header}:
             continue
         lower = path.name.lower()
         keys = {_header_key(cell) for cell in header}
@@ -927,9 +973,25 @@ def _find_csv(production_dir: Path, *, bom: bool) -> Path | None:
 def parse_bom(path: str | Path) -> dict[str, object]:
     table = _delimited_table(path)
     designators: list[str] = []
+    malformed_quantity = 0
+    quantity_mismatch = 0
+    has_quantity = "quantity" in {
+        _header_key(cell) for cell in table["header"]}  # type: ignore[union-attr]
     for row in table["rows"]:  # type: ignore[union-attr]
-        designators.extend(_split_designators(row.get("Designator", "")))
-    return {
+        row_designators = _split_designators(_row_get(row, "Designator"))
+        designators.extend(row_designators)
+        if has_quantity:
+            # Quantity 此前完全不读（Round TG）：垃圾值/与位号
+            # 数不一致均静默。只计数披露，不改位号集合口径。
+            raw_qty = _row_get(row, "Quantity").strip()
+            try:
+                qty = int(raw_qty)
+            except ValueError:
+                malformed_quantity += 1
+            else:
+                if qty != len(row_designators):
+                    quantity_mismatch += 1
+    info: dict[str, object] = {
         "path": str(path),
         "encoding": table["encoding"],  # type: ignore[union-attr]
         "delimiter": table["delimiter"],  # type: ignore[union-attr]
@@ -937,22 +999,38 @@ def parse_bom(path: str | Path) -> dict[str, object]:
         "row_count": len(table["rows"]),  # type: ignore[union-attr]
         "designators": designators,
     }
+    duplicates = len(designators) - len(set(designators))
+    if duplicates:
+        info["duplicate_designator_count"] = duplicates
+    if malformed_quantity:
+        info["malformed_quantity_rows"] = malformed_quantity
+    if quantity_mismatch:
+        info["quantity_mismatch_rows"] = quantity_mismatch
+    return info
 
 
 def parse_pick_and_place(path: str | Path) -> dict[str, object]:
     table = _delimited_table(path)
     positions: dict[str, Point] = {}
+    duplicate_rows = 0
+    malformed_position_rows = 0
     for row in table["rows"]:  # type: ignore[union-attr]
-        designators = _split_designators(row.get("Designator", ""))
+        designators = _split_designators(_row_get(row, "Designator"))
         if not designators:
             continue
-        x = _parse_length_mm(row.get("Mid X", ""))
-        y = _parse_length_mm(row.get("Mid Y", ""))
+        x = _parse_length_mm(_row_get(row, "Mid X"))
+        y = _parse_length_mm(_row_get(row, "Mid Y"))
         if x is None or y is None:
+            # 有位号无坐标此前静默跳过（Round TG），计数披露；
+            # 下游仍按 PICKPLACE_DEVICE_MISSING 降级。
+            malformed_position_rows += 1
             continue
         for name in designators:
+            if name in positions:
+                # 重复位号首行坐标为准，此前静默（Round TG）。
+                duplicate_rows += 1
             positions.setdefault(name, (x, y))
-    return {
+    info: dict[str, object] = {
         "path": str(path),
         "encoding": table["encoding"],  # type: ignore[union-attr]
         "delimiter": table["delimiter"],  # type: ignore[union-attr]
@@ -962,6 +1040,11 @@ def parse_pick_and_place(path: str | Path) -> dict[str, object]:
         "positions_mm": {name: [round(pos[0], 6), round(pos[1], 6)]
                          for name, pos in positions.items()},
     }
+    if duplicate_rows:
+        info["duplicate_designator_count"] = duplicate_rows
+    if malformed_position_rows:
+        info["malformed_position_rows"] = malformed_position_rows
+    return info
 # ---------------------------------------------------------------------------
 # 源 PCB
 # ---------------------------------------------------------------------------
