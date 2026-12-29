@@ -59,6 +59,11 @@ def _add_malformed_transform_keys(result: dict,
                 "malformed_check1_component_coordinate_inputs",
                 "malformed_check1_designator_inputs",
                 "malformed_check1_global_net_name_inputs",
+                "malformed_check1_degenerate_line_inputs",
+                "duplicate_check1_component_head_id_inputs",
+                "duplicate_check1_attr_inputs",
+                "check1_instances_without_pin_template",
+                "unhandled_y_axis_direction_inputs",
                 "malformed_pad_angle_inputs",
                 "malformed_position_inputs",
                 "malformed_pad_center_inputs",
@@ -338,9 +343,13 @@ def report(path: str, output: str,
         # 报告权限被收紧，与普通新建文件（0666 & ~umask）
         # 不一致。按当前 umask 恢复；fd 所有权移交 fdopen
         # 前失败须显式关闭，不泄漏描述符。
-        current_umask = os.umask(0)
-        os.umask(current_umask)
-        os.fchmod(fd, 0o666 & ~current_umask)
+        # os.fchmod 无 Windows 实现（Round TN，TM 交叉
+        # 残留）：平台无此函数时跳过权限恢复，报告内容
+        # 与原子写口径不变，不因权限细节整份失败。
+        if hasattr(os, "fchmod"):
+            current_umask = os.umask(0)
+            os.umask(current_umask)
+            os.fchmod(fd, 0o666 & ~current_umask)
         with os.fdopen(fd, "w", encoding="utf-8") as stream:
             fd = None
             stream.write(text)
