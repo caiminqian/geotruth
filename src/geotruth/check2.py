@@ -2103,8 +2103,10 @@ def _model_from_device_name(value: object,
     return None
 
 
-def _load_kicad_pcb_components(path: str | Path
-                               ) -> list[_PcbComponent]:
+def _load_kicad_pcb_components(
+        path: str | Path,
+        stats: dict[str, int] | None = None
+        ) -> list[_PcbComponent]:
     """KiCad 源板 PCB 侧建模（Round UU）。
 
     check2 PCB 侧此前对 .kicad_pcb 落入 .epcb2
@@ -2119,12 +2121,26 @@ def _load_kicad_pcb_components(path: str | Path
     （空号回退 None，同 _pad_num 口径），网络
     为 pad net，型号为 footprint value（封装名
     不冒充）。坐标 mm（pad.at 为板面中心，同
-    check3/check4 KiCad 口径），local 为相对
-    footprint 原点。
+    check3/check4 KiCad 口径），local 为板面偏移
+    反旋转/反镜像后的 footprint 局部坐标（Round
+    UV，UU 交叉残留：此前 local 为未反旋转的
+    板面偏移，旋转封装 local_center 与 LCEDA
+    模板坐标口径分裂；center 仍为板面中心）。
+    board 畸形/冲突披露计数回填 stats（Round
+    UV）：此前 KiCad 路径 board 计数（zone 未知
+    /位号冲突等）不入 check2 coverage，畸形板
+    对账零信号；现按 summarize_board 动态键
+    非零回填，与 cli check3 同口径。
     """
-    from .kicad import parse_kicad_pcb
+    from .kicad import ZONE_DISCLOSURE_KEYS, \
+        parse_kicad_pcb, summarize_board
 
     board = parse_kicad_pcb(path)
+    if stats is not None:
+        summary = summarize_board(board)
+        for key in ZONE_DISCLOSURE_KEYS:
+            if key in summary:
+                stats[key] = stats.get(key, 0) + summary[key]
     pads_by_footprint: dict[int, dict[str, _PcbPad]] = {}
     for sequence, pad in enumerate(board.pads):
         index = pad.footprint_index
@@ -2132,12 +2148,24 @@ def _load_kicad_pcb_components(path: str | Path
             continue
         fp = board.footprints[index]
         pad_key = f"kicad:{index}:{sequence}"
+        # local 反变换（Round UV）：板面偏移先反
+        # 旋转 footprint 角、再反镜像（B.Cu y 翻
+        # 转，与 to_check3_elements transform 逆
+        # 序），得 footprint 局部坐标。
+        dx, dy = pad.at.x - fp.at.x, pad.at.y - fp.at.y
+        if fp.angle:
+            rad = math.radians(fp.angle)
+            cos_r, sin_r = math.cos(rad), math.sin(rad)
+            dx, dy = (dx * cos_r + dy * sin_r,
+                      -dx * sin_r + dy * cos_r)
+        if fp.mirrored:
+            dy = -dy
         pads_by_footprint.setdefault(index, {})[pad_key] = _PcbPad(
             pad_id=pad_key,
             number=_as_text(pad.id),
             net=_as_text(pad.net) if pad.net else None,
-            local_x=pad.at.x - fp.at.x,
-            local_y=pad.at.y - fp.at.y,
+            local_x=dx,
+            local_y=dy,
             center=(pad.at.x, pad.at.y),
         )
     return [
@@ -2159,7 +2187,7 @@ def _load_pcb_components(path: str | Path,
                          stats: dict[str, int] | None = None
                          ) -> list[_PcbComponent]:
     if Path(path).suffix.lower() == ".kicad_pcb":
-        return _load_kicad_pcb_components(path)
+        return _load_kicad_pcb_components(path, stats)
     attrs: dict[str, dict[str, object]] = {}
     components: dict[str, dict] = {}
     pad_defs: dict[str, dict] = {}
