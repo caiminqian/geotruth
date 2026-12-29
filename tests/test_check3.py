@@ -8035,6 +8035,68 @@ def test_um_annulus_ellipse_sampled_tongue_margin_boundary():
         assert (w / 2.0, 0.0) in poly
 
 
+def test_un_annulus_ellipse_hole_pour_tongue_margin_sampling():
+    # Round UN：环形圆与椭圆洞环 POUR 舌形
+    # margin 取样边界复核。真洞：椭圆洞环偏心
+    # 旋转 45°/135° 时环带真铜占比约 50.5%
+    # 过半，72 点取样相位恰得 36.0 判未包住
+    # （margin None），与 0°/90° 负 margin
+    # 同几何旋转跳变。现近半带 [30,36] 以 720
+    # 点错相位加密复核；恰半形态加密仍恰半、
+    # 不过半口径不变，真未过半（30°/150° 约
+    # 48%）仍 None。
+    annulus = Circle("VCC", (0.0, 0.0), 30.0, 1,
+                     "pad1", "PAD", (1,), hole_radius=20.0)
+    big = ((-100., -100.), (100., -100.),
+           (100., 100.), (-100., 100.))
+
+    def margin(hole):
+        pour = Polygon(
+            "GND", big, 1, "pour1", "POUR", (1,),
+            holes=(hole,))
+        return check3_mod._pour_containment_margin(
+            annulus, pour)
+
+    def ell(cx, cy, w, h, rot=0.0):
+        return check3_mod._ellipse_polygon(
+            (float(cx), float(cy)), float(w), float(h),
+            float(rot))
+
+    # 偏心椭圆洞环旋转：45°/135° 加密后判包
+    # 住负半环宽，30°/150° 真未过半仍 None，
+    # 其余角度负 margin 不变。
+    for rot, want in ((0, -5.0), (15, -5.0), (30, None),
+                      (45, -5.0), (60, -5.0), (90, -5.0),
+                      (135, -5.0), (150, None),
+                      (165, -5.0)):
+        assert margin(ell(25, 0, 90, 50, rot)) == want, rot
+    # 同心椭圆洞环：整环落洞内 None、洞边压
+    # 环带负半环宽、洞边切内边约 0，口径不变。
+    assert margin(ell(0, 0, 76, 76)) is None
+    assert margin(ell(0, 0, 50, 50)) == -5.0
+    assert abs(margin(ell(0, 0, 40, 40))) < 1e-9
+    # 洞环舌尖位置：尖切外边 0、入环带负半环
+    # 宽；椭圆外框 + 椭圆洞环偏心组合同判。
+    assert margin(ell(68, 0, 76, 50)) == 0.0
+    assert margin(ell(58, 0, 76, 50)) == -5.0
+    pour = Polygon(
+        "GND", ell(0, 0, 200, 160), 1, "pour1", "POUR",
+        (1,), holes=(ell(40, 0, 76, 76),))
+    assert check3_mod._pour_containment_margin(
+        annulus, pour) == -5.0
+    # 恰半形态加密仍恰半：半平面铜区计数不
+    # 过半；近半真过半形态加密判过半。
+    sampled = check3_mod._annulus_sample_inside(
+        (0.0, 0.0), 25.0, lambda p: 1.0,
+        lambda p: p[0] > 0)
+    assert sampled <= 36
+    sampled = check3_mod._annulus_sample_inside(
+        (0.0, 0.0), 25.0, lambda p: 1.0,
+        lambda p: p[0] > -1.0)
+    assert sampled > 36
+
+
+
 if __name__ == "__main__":
     test_clean_fixture_has_no_foreign_net_short()
     test_clean_fixture_models_expected_elements()
@@ -8121,4 +8183,5 @@ if __name__ == "__main__":
     test_uk_annulus_polygon_element_concave_tongue_sample_boundary()
     test_ul_annulus_arc_sampled_tongue_margin_sample_boundary()
     test_um_annulus_ellipse_sampled_tongue_margin_boundary()
-    print("85 check3 tests passed")
+    test_un_annulus_ellipse_hole_pour_tongue_margin_sampling()
+    print("86 check3 tests passed")
