@@ -2239,8 +2239,120 @@ def _parse_source_arc_pour_probe(
     return area, perimeter, arc_count, centroid, len(edges)
 
 
+def _load_kicad_pcb(path: str | Path) -> PcbModel:
+    """KiCad 源板建模（Round UT）。
+
+    check4 此前对 .kicad_pcb 落入 .epcb2 记录解析，
+    源器件/焊盘/孔静默为零，BOM/PnP/钻孔全报
+    EXTRA（与 cli check3 US 前同类）。现走 kicad
+    直解建同一 PcbModel：位号取 footprint
+    reference（缺失器件不入 components、焊盘
+    designator 空串不猜），坐标 mm 且 y 取负
+    （KiCad y 向下、Gerber/EDA y 向上），层
+    F.Cu/B.Cu/In*.Cu 映射 top/bottom/inner。
+    """
+    from .kicad import MIL_PER_MM, parse_kicad_pcb
+
+    board = parse_kicad_pcb(path)
+    layers: dict[str, dict[str, str]] = {}
+    for layer in board.layers:
+        if not layer.is_copper:
+            continue
+        if layer.name == "F.Cu":
+            layer_type = "top"
+        elif layer.name == "B.Cu":
+            layer_type = "bottom"
+        else:
+            layer_type = "inner"
+        layers[str(layer.id)] = {
+            "layerType": layer_type,
+            "layerName": layer.name,
+        }
+    components: dict[str, ComponentSource] = {}
+    for index, fp in enumerate(board.footprints):
+        if not fp.reference:
+            continue
+        components[f"kicad:{index}"] = ComponentSource(
+            designator=fp.reference,
+            center_mil=(fp.at.x * MIL_PER_MM,
+                        -fp.at.y * MIL_PER_MM),
+            center_mm=(fp.at.x, -fp.at.y),
+            rotation=fp.angle,
+            mirror=fp.mirrored,
+        )
+    pads: list[PadSource] = []
+    holes: list[tuple[str, str, Point, float | None]] = []
+    for pad in board.pads:
+        for layer_id in pad.copper_layer_ids:
+            pads.append(PadSource(
+                designator=pad.reference or "",
+                number=pad.id,
+                net=pad.net or "",
+                center_mil=(pad.at.x * MIL_PER_MM,
+                            -pad.at.y * MIL_PER_MM),
+                center_mm=(pad.at.x, -pad.at.y),
+                width_mm=pad.size[0],
+                height_mm=pad.size[1],
+                hole_diameter_mm=pad.drill,
+                pad_id=f"pad:{pad.footprint or ''}:{pad.id}",
+                layer_id=str(layer_id),
+            ))
+        if pad.drill is not None and pad.drill > 0:
+            holes.append((pad.reference or "", pad.id,
+                          (pad.at.x, -pad.at.y), pad.drill))
+    vias = [((via.center.x, -via.center.y),
+             via.drill_mm or via.diameter_mm)
+            for via in board.vias]
+    for center, diameter in vias:
+        holes.append(("", "", center, diameter))
+    lines = [
+        TrackSource(
+            layer_id=str(trace.layer_id),
+            net=trace.net,
+            start_mm=(trace.start.x, -trace.start.y),
+            end_mm=(trace.end.x, -trace.end.y),
+            width_mm=trace.width_mm,
+        )
+        for trace in board.traces
+        if trace.layer_id is not None
+    ]
+    pours: list[PourSource] = []
+    layer_id_by_name = {
+        layer.name: str(layer.id) for layer in board.layers}
+    for zone in board.zones:
+        if zone.keepout or not zone.fill:
+            continue
+        rings = zone.filled or tuple(
+            (name, zone.outline)
+            for name in zone.layer_names
+            if name != "*.Cu")
+        for name, ring in rings:
+            layer_id = layer_id_by_name.get(name)
+            if layer_id is None or len(ring) < 3:
+                continue
+            pours.append(PourSource(
+                layer_id=layer_id,
+                net=zone.net or "",
+                kind="POUR",
+                ring_mm=tuple(
+                    (point.x, -point.y) for point in ring),
+            ))
+    return PcbModel(
+        path=str(path),
+        components=components,
+        pads=pads,
+        holes=holes,
+        layers=layers,
+        vias=vias,
+        lines=lines,
+        pours=pours,
+    )
+
+
 def load_pcb(path: str | Path) -> PcbModel:
     """读取 ``.epcb2`` 的元件绝对位置、焊盘中心和孔。"""
+    if Path(path).suffix.lower() == ".kicad_pcb":
+        return _load_kicad_pcb(path)
     components_raw: dict[str, tuple[float, float, float, bool]] = {}
     pads_raw: dict[str, dict[str, object]] = {}
     pad_nets: dict[str, tuple[str, str, str]] = {}
@@ -7468,6 +7580,33 @@ def _map_copper_layer(
                 f"gerber G04 Layer '{layer.layer_name}' == source LAYER[{layer_id}].layerName '{info.get('layerName', '')}'",
                 "",
             )
+    # top/bottom 类型回退（Round UT）：KiCad 源层名
+    # F.Cu/B.Cu 与 Gerber 头 TopLayer/BottomLayer
+    # 名字永不相等，名字匹配失败后按层类型映射
+    # （头归一化为 toplayer/top/fcu 或 bottom
+    # 同类时），证据明示类型映射不冒充名字相等。
+    header_type = {
+        "toplayer": "top", "top": "top", "fcu": "top",
+        "bottomlayer": "bottom", "bottom": "bottom",
+        "bcu": "bottom",
+    }.get(header_norm)
+    if header_type is not None:
+        for layer_id, info in model.layers.items():
+            # 仅源层名确为 KiCad F.Cu/B.Cu 时类型
+            # 映射：畸形 layerName 已计数置空者不
+            # 得借类型映射复活（既有 pin 口径）。
+            if info.get("layerType", "").casefold() == header_type \
+                    and _normalize_layer_name(
+                        info.get("layerName", "")) in (
+                        "fcu", "bcu"):
+                return (
+                    layer_id,
+                    info,
+                    f"gerber G04 Layer '{layer.layer_name}' "
+                    f"按层类型映射 source LAYER[{layer_id}]"
+                    f".layerType '{header_type}'",
+                    "",
+                )
     return None, None, "", f"Gerber Layer 头 '{layer.layer_name}' 未匹配到源工程铜皮层记录"
 
 
