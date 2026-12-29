@@ -451,6 +451,15 @@ class KicadBoard:
     # 合并、net 名优先于 net_name）。正常形态
     # (net id) + (net_name 同名) 不计数。
     zone_unknown_net_layer_count: int = 0
+    # zone 未知 name/uuid/locked/min_thickness 形态
+    # 计数（Round UF）：四子节点此前只认名字不验取
+    # 值——重复声明首胜、缺值/多余项、locked 未知
+    # 值、min_thickness 畸形（回退 None 失去热焊盘
+    # 桥宽判定依据）全静默。现逐项计数披露，判定
+    # 口径不变（首声明胜、畸形 min_thickness 不
+    # 猜）；(locked)/(locked yes)/(locked no) 与
+    # 空 name 均为合法形态不计数。
+    zone_unknown_meta_count: int = 0
     version: str = ""
     generator: str = ""
 
@@ -1414,6 +1423,7 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
     zone_unknown_hatch_count = 0
     zone_unknown_polygon_count = 0
     zone_unknown_net_layer_count = 0
+    zone_unknown_meta_count = 0
     for child in root[1:]:
         if not child:
             continue
@@ -1640,14 +1650,29 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
                                 for item in xy[1:]
                                 if isinstance(item, list)
                                 and item]
+                            # arc 子节点坐标个数严格校验
+                            # + 链连续性校验（Round UF，
+                            # UE 交叉残留）：start/mid/
+                            # end 各须恰两坐标，多余坐
+                            # 标此前被 _coord 静默忽略；
+                            # arc 起点须与链上前一点重
+                            # 合，不连续此前照常采样、
+                            # 弦接几何无从归因。现任一
+                            # 不符逐 arc 计数丢弃，不猜
+                            # 连接几何。
                             if names == ["start", "mid",
                                          "end"] and len(
-                                    xy) == 4:
+                                    xy) == 4 and all(
+                                    len(item) == 3
+                                    for item in xy[1:]):
                                 coords = [
                                     _coord(item)
                                     for item in xy[1:]]
                                 if all(coord is not None
-                                       for coord in coords):
+                                       for coord in coords) \
+                                        and (not points
+                                             or points[-1]
+                                             == coords[0]):
                                     arc_points = \
                                         _arc_sample_points(
                                             *coords)
@@ -1744,9 +1769,15 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
                 if len(layer_child) <= 1:
                     zone_unknown_net_layer_count += 1
                 else:
+                    # list 型层名计数后不追加（Round
+                    # UF，UE 交叉残留）：此前 str(list)
+                    # 入 layer_names，污染层名集并在
+                    # 未知层计数里重复计。
                     if isinstance(layer_child[1], list):
                         zone_unknown_net_layer_count += 1
-                    layer_names.append(str(layer_child[1]))
+                    else:
+                        layer_names.append(
+                            str(layer_child[1]))
                     if len(layer_child) > 2:
                         zone_unknown_net_layer_count += (
                             len(layer_child) - 2)
@@ -1758,7 +1789,8 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
                     1 for x in layers_child[1:]
                     if isinstance(x, list))
                 layer_names.extend(
-                    str(x) for x in layers_child[1:])
+                    str(x) for x in layers_child[1:]
+                    if not isinstance(x, list))
             zone_unknown_net_layer_count += (
                 len(layer_names) - len(set(layer_names)))
             # zone 声明层名不在层表内逐项计数披露
@@ -1767,6 +1799,38 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
                 1 for name in layer_names
                 if name != "*.Cu"
                 and name not in name_to_layer)
+            # 未知 name/uuid/locked/min_thickness 形
+            # 态逐项计数（Round UF）：重复声明首胜、
+            # 缺值/多余项/嵌套列表、locked 非
+            # yes/no、uuid 空、min_thickness 畸形
+            # 此前全静默。判定口径不变。
+            for meta_name in ("name", "uuid", "locked",
+                              "min_thickness"):
+                meta_children = _children(child, meta_name)
+                zone_unknown_meta_count += max(
+                    0, len(meta_children) - 1)
+                if not meta_children:
+                    continue
+                meta = meta_children[0]
+                if meta_name == "locked":
+                    if len(meta) > 2 or (
+                            len(meta) == 2 and str(
+                                meta[1]) not in (
+                                "yes", "no")):
+                        zone_unknown_meta_count += 1
+                    continue
+                if len(meta) <= 1:
+                    zone_unknown_meta_count += 1
+                    continue
+                zone_unknown_meta_count += max(
+                    0, len(meta) - 2)
+                if isinstance(meta[1], list):
+                    zone_unknown_meta_count += 1
+                elif meta_name == "uuid" and not str(meta[1]):
+                    zone_unknown_meta_count += 1
+                elif meta_name == "min_thickness" and \
+                        _size_mm(meta[1]) is None:
+                    zone_unknown_meta_count += 1
             keepout = frozenset()
             keepout_child = _first_child(child, "keepout")
             if keepout_child is not None:
@@ -2266,6 +2330,7 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
         zone_unknown_polygon_count=zone_unknown_polygon_count,
         zone_unknown_net_layer_count=(
             zone_unknown_net_layer_count),
+        zone_unknown_meta_count=zone_unknown_meta_count,
         version=version,
         generator=generator,
     )
@@ -2692,7 +2757,8 @@ def summarize_board(board: KicadBoard) -> dict[str, int]:
             "zone_unknown_connect_pads_count",
             "zone_unknown_hatch_count",
             "zone_unknown_polygon_count",
-            "zone_unknown_net_layer_count"):
+            "zone_unknown_net_layer_count",
+            "zone_unknown_meta_count"):
         value = getattr(board, key, 0)
         if value:
             summary[key] = value
