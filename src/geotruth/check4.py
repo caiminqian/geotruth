@@ -449,6 +449,18 @@ class GerberLayer:
     # region 命令计数不应用：region 是单一图元，
     # 中途切换单位使环点混缩放。零计数 schema 不变。
     malformed_unit_command_count: int = 0
+    # 畸形/未应用 %FS 格式命令计数（Round UH）：
+    # 此前任意两大写字母模式（%FSZZ/%FSLI 增量
+    # 记法）照常生效只取 X 小数位，尾零省略
+    # %FSTA 按首零省略解码（1.0 误判 1e-6），
+    # 畸形形态（小写/空格/缺字段）静默忽略坐标
+    # 按默认 5 位错位十倍，region 内 %FS 照常
+    # 生效使环点混缩放且泄漏。现规范 %FSLA/
+    # %FSTA 按 X/Y 各自整数/小数位与零省略模式
+    # 解码，其余形态逐条计数不应用（不猜模式），
+    # region 内 %FS 按畸形 region 命令计数不应用。
+    # 零计数 schema 不变。
+    malformed_format_command_count: int = 0
 
     @staticmethod
     def _is_outline_stroke(stroke: _Stroke) -> bool:
@@ -525,6 +537,9 @@ class GerberLayer:
             ),
             "malformed_unit_commands": (
                 self.malformed_unit_command_count
+            ),
+            "malformed_format_commands": (
+                self.malformed_format_command_count
             ),
         }
         return {key: value for key, value in counts.items() if value}
@@ -2630,7 +2645,8 @@ def _section_after_comment(comment: str, current: str | None) -> str | None:
 
 
 def _decode_axis(
-    raw: str, decimals: int, scale: float = 1.0
+    raw: str, decimals: int, scale: float = 1.0,
+    total_digits: int = 0, trailing: bool = False,
 ) -> float | None:
     """解码 Gerber 轴值并按 scale 换算 mm；溢出 inf 时返回 None。
 
@@ -2651,6 +2667,13 @@ def _decode_axis(
     negative = text.startswith("-")
     if text[:1] in ("+", "-"):
         text = text[1:]
+    if trailing and text.isdigit() \
+            and 0 < len(text) < total_digits:
+        # 尾零省略（%FSTA，Round UH）：省略的是
+        # 末尾零，右补零至整数+小数总位数再按
+        # 小数位解码；此前按首零省略解，坐标
+        # 系统性缩小至多 10^小数位 倍零披露。
+        text = text.ljust(total_digits, "0")
     try:
         if "." in text or "e" in text or "E" in text or decimals == 0:
             # decimals==0（%FSLAX40Y40*%）时 text[:-0] 为空串，
@@ -2677,6 +2700,27 @@ def _decode_axis(
     return -value if negative else value
 
 
+# %FS 格式状态（Round UH）：(X 小数位, Y 小数位,
+# X 整数位, Y 整数位, 尾零省略)。此前只存 X 小数
+# 位单值，Y 小数位不同时 Y 坐标按 X 位解码错位，
+# 尾零省略与整数位整段丢失。
+_FormatState = tuple[int, int, int, int, bool]
+_DEFAULT_FORMAT: _FormatState = (5, 5, 4, 4, False)
+
+
+def _decode_formatted(
+        raw: str, state: _FormatState, axis: str,
+        scale: float = 1.0) -> float | None:
+    """按 %FS 状态解码轴值：X/I 用 X 格式、Y/J 用
+    Y 格式（Round UH）。"""
+    dec_x, dec_y, int_x, int_y, trailing = state
+    if axis in ("X", "I"):
+        return _decode_axis(
+            raw, dec_x, scale, int_x + dec_x, trailing)
+    return _decode_axis(
+        raw, dec_y, scale, int_y + dec_y, trailing)
+
+
 _STEP_REPEAT_RE = re.compile(
     r"%SRX(\d+)Y(\d+)"
     r"I([+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d*)?)"
@@ -2685,7 +2729,7 @@ _STEP_REPEAT_RE = re.compile(
 
 
 def _parse_step_repeat_params(
-    line: str, decimals: int, units: str
+    line: str, decimals: _FormatState | int, units: str
 ) -> tuple[int, int, float, float] | None:
     """解析 %SRX..Y..I..J..*% 参数；格式良好时返回 (X, Y, I_mm, J_mm)。
 
@@ -2695,6 +2739,8 @@ def _parse_step_repeat_params(
     缺字段、X/Y<1、重复数>1 的轴步距非正、非有限值一律返回
     None（畸形降级、只计数不猜）。单重复轴的步距不校验正负。
     """
+    if isinstance(decimals, int):
+        decimals = (decimals, decimals, 4, 4, False)
     match = _STEP_REPEAT_RE.match(line)
     if match is None:
         return None
@@ -2712,8 +2758,10 @@ def _parse_step_repeat_params(
     # aperture RT 口径统一）：英制 I=1e9 原始界内、缩放后
     # 2.54e10mm 超界畸形降级 None（只计数不猜）；含界 1e9mm
     # 合法。
-    step_i = _decode_axis(match.group(3), decimals, scale)
-    step_j = _decode_axis(match.group(4), decimals, scale)
+    step_i = _decode_formatted(
+        match.group(3), decimals, "I", scale)
+    step_j = _decode_formatted(
+        match.group(4), decimals, "J", scale)
     if step_i is None or step_j is None:
         return None
     if repeats_x > 1 and step_i <= 0:
@@ -2825,7 +2873,7 @@ def parse_gerber(text: str, path: str,
     # bounds 展开多实例几何；主层解析不复制操作，
     # 对账口径不变。
     units = "mm"
-    decimals = 5
+    decimals = _DEFAULT_FORMAT
     apertures: dict[int, dict[str, object]] = {}
     aperture_units: dict[int, str] = {}
     current_section: str | None = None
@@ -2946,6 +2994,7 @@ def parse_gerber(text: str, path: str,
     malformed_polarity_command_count = 0
     malformed_region_command_count = 0
     malformed_unit_command_count = 0
+    malformed_format_command_count = 0
     unapplied_deprecated_command_count = 0
     unclosed_aperture_block_count = 0
     unclosed_macro_block_count = 0
@@ -2957,7 +3006,8 @@ def parse_gerber(text: str, path: str,
         _macro_definitions or {})
     aperture_macro_bodies: dict[int, str] = {}
     aperture_block_bodies: dict[int, str] = {}
-    aperture_block_contexts: dict[int, tuple[str, int]] = {}
+    aperture_block_contexts: dict[
+        int, tuple[str, _FormatState]] = {}
     aperture_block_macro_definitions: dict[int, dict[str, str]] = {}
     # %AB 捕获栈（Round TO）：[编号或 None, 体段列表,
     # 定义时单位, 定义时小数位]；嵌套时外层体含内层
@@ -3814,11 +3864,31 @@ def parse_gerber(text: str, path: str,
                     # 同上（Round UA）：单行 %AM 注册同
                     # 失效 bounds 缓存。
                     aperture_bounds_cache.clear()
-            if line.startswith("%FS") and line.endswith("*%"):
-                info = line[3:-2]
-                match = re.match(r"(?:[A-Z]{2})?X(\d)(\d)Y(\d)(\d)$", info)
-                if match:
-                    decimals = int(match.group(2))
+            if re.match(r"%[Ff][Ss][^*%]*\*?%$", line):
+                # %FS 格式命令（Round UH）：规范形态
+                # %FSLA/%FSTA（首/尾零省略+绝对记法）
+                # 按 X/Y 各自整数/小数位生效；增量
+                # 记法 %FSLI、任意字母模式、畸形形态
+                # 此前照常生效或静默忽略零披露，现逐
+                # 条计 malformed_format_commands 不
+                # 应用（不猜模式/小数位）。region 内
+                # %FS（规范形态亦然）同 %MO 口径按
+                # 畸形 region 命令计数不应用，环点维
+                # 持原格式且不泄漏 region 后。
+                fs_match = re.match(
+                    r"%FS([LT])AX(\d)(\d)Y(\d)(\d)\*%$",
+                    line)
+                if in_region:
+                    malformed_region_command_count += 1
+                elif fs_match:
+                    decimals = (
+                        int(fs_match.group(3)),
+                        int(fs_match.group(5)),
+                        int(fs_match.group(2)),
+                        int(fs_match.group(4)),
+                        fs_match.group(1) == "T")
+                else:
+                    malformed_format_command_count += 1
             elif line in ("%MOMM*%", "%MOIN*%"):
                 if in_region:
                     # region 内 %MO（Round UG）：单一
@@ -4759,8 +4829,9 @@ def parse_gerber(text: str, path: str,
             r"([IJ])\s*([+-]?(?:\d+(?:\.\d*)?|\.\d+)"
             r"(?:[eE][+-]?\d*)?)", line
         ):
-            ij_decoded = _decode_axis(
-                ij_match.group(2), decimals, unit_scale)
+            ij_decoded = _decode_formatted(
+                ij_match.group(2), decimals,
+                ij_match.group(1), unit_scale)
             if ij_decoded is not None:
                 ij_values[ij_match.group(1)] = ij_decoded
         operation_match = re.search(
@@ -5046,7 +5117,8 @@ def parse_gerber(text: str, path: str,
             r"([XY])\s*([+-]?(?:\d+(?:\.\d*)?|\.\d+)"
             r"(?:[eE][+-]?\d*)?)", line):
             axis = match.group(1)
-            value = _decode_axis(match.group(2), decimals, unit_scale)
+            value = _decode_formatted(
+                match.group(2), decimals, axis, unit_scale)
             if value is None:
                 # 非有限/不完整指数坐标：整行不记录、不更新
                 # 该轴 modal 状态，不猜坐标（Round RF/RQ）。
@@ -5146,7 +5218,7 @@ def parse_gerber(text: str, path: str,
         path=path,
         display_name=path,
         units=units,
-        decimal_places=decimals,
+        decimal_places=decimals[0],
         apertures=apertures,
         aperture_units=aperture_units,
         aperture_macro_bodies=aperture_macro_bodies,
@@ -5167,6 +5239,8 @@ def parse_gerber(text: str, path: str,
             malformed_region_command_count),
         malformed_unit_command_count=(
             malformed_unit_command_count),
+        malformed_format_command_count=(
+            malformed_format_command_count),
         _aperture_bounds_cache=aperture_bounds_cache,
         pad_strokes=tuple(pad_strokes),
         pad_section_present=has_pad_section,
@@ -7805,8 +7879,13 @@ def _expanded_aperture_bounds_mm(
     if body is None or context is None:
         return None
     block_units, block_decimals = context
+    if isinstance(block_decimals, int):
+        block_decimals = (
+            block_decimals, block_decimals, 4, 4, False)
+    dec_x, dec_y, int_x, int_y, trailing = block_decimals
     header = (
-        f"%FSLAX4{block_decimals}Y4{block_decimals}*%\n"
+        f"%FS{'T' if trailing else 'L'}A"
+        f"X{int_x}{dec_x}Y{int_y}{dec_y}*%\n"
         f"%MO{'IN' if block_units == 'inch' else 'MM'}*%\n")
     parsed = parse_gerber(
         header + body, "aperture-block",
@@ -7825,6 +7904,7 @@ def _expanded_aperture_bounds_mm(
             or parsed.malformed_polarity_command_count
             or parsed.malformed_region_command_count
             or parsed.malformed_unit_command_count
+            or parsed.malformed_format_command_count
             or parsed.unapplied_deprecated_command_count
             or parsed.step_repeat_malformed_block_count
             or parsed.step_repeat_expansion_downgraded_block_count
