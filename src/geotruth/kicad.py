@@ -335,6 +335,17 @@ class Zone:
     # 变），判定仍按 filled 实际铜不变。
     filled_areas_thickness: bool | None = None
     teardrop_type: str | None = None
+    # name/locked/uuid meta 声明（Round UR）：
+    # 同 UP/UQ 口径此前只验形态计数、不入
+    # Zone，priority 降级 detail 漏披露——
+    # name 是裁决对象的人读标识、locked 决定
+    # fill 是否随优先级重裁（锁定区不重填）、
+    # uuid 是跨版本追踪键，裁决后无从归因。
+    # 现合法首声明入表供逐侧披露，畸形不猜
+    # （计数口径不变），判定不变。
+    name: str | None = None
+    locked: bool | None = None
+    uuid: str | None = None
 
 
 @dataclass
@@ -614,30 +625,57 @@ class KicadBoard:
                     if abs(width_mm - height_mm) <= 1e-9:
                         add_circle(pad, (0.0, 0.0), half_w, primitive, layer_ids)
                     else:
+                        # 半圆弧采样步数按弦高上限自
+                        # 适应（Round UR）：此前每半圆
+                        # 固定 9 点（22.5° 步），弦切
+                        # 内缩 radius*(1-cos11.25°)
+                        # ——半径 25mil 时约 0.48mil，
+                        # 环形圆舌形 gap 对密集采样
+                        # 偏大同量级（合成坐实 17.44
+                        # 对真 16.96），间距阈值附近
+                        # 可假绿。同 roundrect/椭圆
+                        # 口径弦高 ≤0.02mil、每半圆
+                        # 封顶 4096 步；小半径维持
+                        # 8 步 18 点。
+                        radius = min(half_w, half_h)
+                        radius_mil = radius * MIL_PER_MM
+                        arc_steps = 8
+                        if radius_mil > 0.02:
+                            seg_rad = 2.0 * math.acos(
+                                max(-1.0, 1.0
+                                    - 0.02 / radius_mil))
+                            if seg_rad > 0.0:
+                                arc_steps = max(
+                                    arc_steps, int(
+                                        math.ceil(
+                                            math.pi / seg_rad)))
+                        arc_steps = min(arc_steps, 4096)
                         points = []
                         if width_mm > height_mm:
-                            radius = half_h
                             offset = half_w - radius
-                            for i in range(9):
-                                angle = -math.pi / 2 + i * math.pi / 8
+                            for i in range(arc_steps + 1):
+                                angle = -math.pi / 2 + i * (
+                                    math.pi / arc_steps)
                                 points.append((
                                     offset + radius * math.cos(angle),
                                     radius * math.sin(angle)))
-                            for i in range(9):
-                                angle = math.pi / 2 + i * math.pi / 8
+                            for i in range(arc_steps + 1):
+                                angle = math.pi / 2 + i * (
+                                    math.pi / arc_steps)
                                 points.append((
                                     -offset + radius * math.cos(angle),
                                     radius * math.sin(angle)))
                         else:
-                            radius = half_w
                             offset = half_h - radius
-                            for i in range(9):
-                                angle = i * math.pi / 8
+                            for i in range(arc_steps + 1):
+                                angle = i * (
+                                    math.pi / arc_steps)
                                 points.append((
                                     radius * math.cos(angle),
                                     offset + radius * math.sin(angle)))
-                            for i in range(9):
-                                angle = math.pi + i * math.pi / 8
+                            for i in range(arc_steps + 1):
+                                angle = math.pi + i * (
+                                    math.pi / arc_steps)
                                 points.append((
                                     radius * math.cos(angle),
                                     -offset + radius * math.sin(angle)))
@@ -1887,7 +1925,14 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
             # 态逐项计数（Round UF）：重复声明首胜、
             # 缺值/多余项/嵌套列表、locked 非
             # yes/no、uuid 空、min_thickness 畸形
-            # 此前全静默。判定口径不变。
+            # 此前全静默。判定口径不变。合法首声明
+            # 入表（Round UR）：name/uuid 取首声明
+            # 字符串值、locked 裸声明/yes 为 True、
+            # no 为 False；畸形首声明不入表、后续
+            # 重复不补位（首声明胜口径不变）。
+            zone_name = None
+            zone_locked = None
+            zone_uuid = None
             for meta_name in ("name", "uuid", "locked",
                               "min_thickness"):
                 meta_children = _children(child, meta_name)
@@ -1898,13 +1943,18 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
                 # 验首声明、重复节点畸形值只计重复
                 # 一项；现每个声明逐个验形态，重复
                 # 与畸形分别计数，判定仍首声明胜。
-                for meta in meta_children:
+                for meta_index, meta in enumerate(
+                        meta_children):
                     if meta_name == "locked":
                         if len(meta) > 2 or (
                                 len(meta) == 2 and str(
                                     meta[1]) not in (
                                     "yes", "no")):
                             zone_unknown_meta_count += 1
+                        elif meta_index == 0:
+                            zone_locked = (
+                                len(meta) == 1
+                                or str(meta[1]) == "yes")
                         continue
                     if len(meta) <= 1:
                         zone_unknown_meta_count += 1
@@ -1919,6 +1969,11 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
                     elif meta_name == "min_thickness" and \
                             _size_mm(meta[1]) is None:
                         zone_unknown_meta_count += 1
+                    elif meta_index == 0 and len(meta) == 2:
+                        if meta_name == "name":
+                            zone_name = str(meta[1])
+                        elif meta_name == "uuid":
+                            zone_uuid = str(meta[1])
             # 未知 filled_areas_thickness/attr/clearance
             # 形态逐项计数（Round UG）：此前只认名字
             # 不验取值全静默。直挂 clearance 合法值
@@ -1942,7 +1997,18 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
                         if len(node) <= 1 or str(
                                 node[1]) not in ("yes", "no"):
                             zone_unknown_attr_count += 1
-                        elif node_index == 0:
+                        elif node_index == 0 and \
+                                len(node) == 2:
+                            # 多余项整声明不入表
+                            # （Round UR，UQ 交叉残
+                            # 留，与 hatch 同口径）：
+                            # 此前 (filled_areas_
+                            # thickness yes extra)
+                            # 多余项计数后合法半边
+                            # 仍入表披露。首声明畸
+                            # 形后续合法不补位（首
+                            # 胜含畸形，node_index
+                            # 0 门）。
                             zone_filled_areas_thickness = (
                                 str(node[1]) == "yes")
                         zone_unknown_attr_count += max(
@@ -2000,10 +2066,21 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
                                             "pth", "via"):
                                     zone_unknown_attr_count += 1
                                 elif node_index == 0 and \
-                                        teardrops and \
+                                        len(node) == 2 and \
+                                        len(teardrops) == 1 and \
                                         item is teardrops[0] and \
-                                        types and \
+                                        len(item) == 2 and \
+                                        len(types) == 1 and \
                                         sub is types[0]:
+                                    # 多余项整声明不入
+                                    # 表（Round UR，UQ
+                                    # 交叉残留，与 hatch
+                                    # 同口径）：attr/
+                                    # teardrop 层多余项
+                                    # 此前计数后 type
+                                    # 仍入表。首声明畸
+                                    # 形后续合法不补位
+                                    # （首胜含畸形）。
                                     zone_teardrop_type = str(
                                         sub[1])
             keepout = frozenset()
@@ -2466,7 +2543,9 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
                     zone_smoothing_radius_mm),
                 filled_areas_thickness=(
                     zone_filled_areas_thickness),
-                teardrop_type=zone_teardrop_type))
+                teardrop_type=zone_teardrop_type,
+                name=zone_name, locked=zone_locked,
+                uuid=zone_uuid))
         elif child[0] == "footprint" and len(child) >= 2:
             fprint_name = str(child[1]) if isinstance(child[1], str) else ""
             at = _first_child(child, "at")
@@ -3104,6 +3183,18 @@ def check_board(
             if zone.teardrop_type is not None:
                 detail[f"teardrop_type_{side}"] = (
                     zone.teardrop_type)
+            # name/locked/uuid meta 声明逐侧披露
+            # （Round UR）：同 UP/UQ，None 为未声
+            # 明/畸形，不虚构键；只披露不改判
+            # （locked 不改变 priority 降级口径，
+            # 锁定区 fill 是否随裁决由人工复核）。
+            if zone.name is not None:
+                detail[f"zone_name_{side}"] = zone.name
+            if zone.locked is not None:
+                detail[f"zone_locked_{side}"] = (
+                    zone.locked)
+            if zone.uuid is not None:
+                detail[f"zone_uuid_{side}"] = zone.uuid
         if finding.kind == "SPACING_VIOLATION" and \
                 "fill 按优先级裁决" not in finding.message:
             finding.message += (
