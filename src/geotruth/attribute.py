@@ -262,14 +262,17 @@ def normalize_model_proposal(
             # 下游按 id 引用时歧义（Round TJ）。
             raise AttributionModelError(
                 f"model candidate duplicates cause_id {cause_id!r}")
-        seen_cause_ids.add(cause_id)
         # 完全重复候选（claim+evidence+action 全同、仅 id
         # 不同）此前双记（Round TM）：保留首条、顺序稳定，
-        # 不让同一解释在候选表里占两席。
+        # 不让同一解释在候选表里占两席。cause_id 登记移至
+        # 去重判断后（Round TN，TM 交叉残留）：此前被跳过
+        # 的重复候选 id 已登记，后续不同候选复用该 id 会
+        # 被误判重复整份拒绝。
         claim_key = (claim.strip(), tuple(evidence_ids), action)
         if claim_key in seen_claims:
             continue
         seen_claims.add(claim_key)
+        seen_cause_ids.add(cause_id)
         candidates.append(CauseNode(
             cause_id=cause_id,
             claim=claim.strip(),
