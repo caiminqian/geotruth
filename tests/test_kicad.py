@@ -18,10 +18,39 @@
 
 from __future__ import annotations
 
+import atexit
+import os
 import sys
 import tempfile
 from collections import Counter
 from pathlib import Path
+
+# 测试临时文件清理（Round UL，UK 交叉残留）：
+# 各用例 write/check 辅助以 delete=False 建临时
+# .kicad_pcb 后从不删除，整套跑完在 /tmp 累积
+# 数百文件。现统一登记路径、退出时清理。
+_TEMP_PATHS: list[str] = []
+_real_named_temporary_file = tempfile.NamedTemporaryFile
+
+
+def _tracked_named_temporary_file(*args, **kwargs):
+    handle = _real_named_temporary_file(*args, **kwargs)
+    _TEMP_PATHS.append(handle.name)
+    return handle
+
+
+tempfile.NamedTemporaryFile = _tracked_named_temporary_file
+
+
+def _cleanup_temp_files() -> None:
+    for path in _TEMP_PATHS:
+        try:
+            os.unlink(path)
+        except OSError:
+            pass
+
+
+atexit.register(_cleanup_temp_files)
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
@@ -3223,6 +3252,130 @@ def test_uk_netclass_zone_connect_clearance_combination():
     board = kicad.parse_kicad_pcb(handle.name)
     assert "zone_rule_conflict_count" not in \
         kicad.summarize_board(board)
+
+
+def test_ul_netclass_pad_clearance_combination():
+    # Round UL：KiCad netclass clearance 与 pad
+    # clearance 组合冲突披露复核。真洞：POUR 内
+    # 异网焊盘余量重判不看 pad 级 clearance 与
+    # diff_pair_gap——pad 声明 0.5mm、余量
+    # 15.7mil 实测 WARN 假绿（无 connect/
+    # netclass 时整段不入）。现要求取 connect/
+    # 全局假设与 netclass、pad、diff_pair_gap
+    # 之大，声明逐项 detail 披露；间距对两声明
+    # 并存同披露。UK 交叉残留：netclass 占优无
+    # connect 时 detail 披露全局假设值；测试临
+    # 时文件登记清理。
+    head = ('(kicad_pcb (version 20240108) '
+            '(layers (0 "F.Cu" signal) (2 "B.Cu" signal)) '
+            '(net 0 "") (net 1 "GND") (net 2 "VCC") '
+            '(net 3 "USB_P") (net 4 "USB_N") ')
+    mil = 39.37007874015748
+
+    def write(text):
+        handle = tempfile.NamedTemporaryFile(
+            "w", suffix=".kicad_pcb", delete=False)
+        handle.write(text)
+        handle.close()
+        return handle.name
+
+    def check(text):
+        return kicad.check_kicad_pcb(write(text))
+
+    # 余量 0.4mm=15.7mil，pad 声明 0.5mm。
+    zone = ('(footprint "R" (layer "F.Cu") (at 0 0) '
+            '(pad "1" smd rect (at 0.9 0.9) (size 1 1) '
+            '(layers "F.Cu") (net 2 "VCC") '
+            '(clearance 0.5)))'
+            '(zone (net 1) (net_name "GND") '
+            '(layer "F.Cu") '
+            '(polygon (pts (xy 0 0) (xy 1.8 0) '
+            '(xy 1.8 1.8) (xy 0 1.8)))))')
+    findings = check(head + zone)
+    assert [(f.kind, f.level) for f in findings] == [
+        ("FOREIGN_NET_SHORT", "HARD")], findings
+    detail = findings[0].detail
+    assert abs(detail["pad_clearance"] - 0.5 * mil) < 1e-6
+    assert abs(detail["global_pour_clearance"] - 6.0) < 1e-6
+    assert abs(detail["pour_clearance"] - 0.5 * mil) < 1e-6
+    # pad 与 netclass/connect 并存：取大恢复
+    # HARD，声明逐项披露。
+    cls = ('(net_class "C" "" (clearance 0.2) '
+           '(add_net "GND")) ')
+    findings = check(head + cls + zone)
+    assert [(f.kind, f.level) for f in findings] == [
+        ("FOREIGN_NET_SHORT", "HARD")], findings
+    detail = findings[0].detail
+    assert abs(detail["netclass_clearance"]
+               - 0.2 * mil) < 1e-6
+    assert abs(detail["pad_clearance"] - 0.5 * mil) < 1e-6
+    findings = check(head + zone.replace(
+        "(polygon", "(connect_pads (clearance 0.05)) "
+        "(polygon"))
+    assert [(f.kind, f.level) for f in findings] == [
+        ("FOREIGN_NET_SHORT", "HARD")], findings
+    detail = findings[0].detail
+    assert abs(detail["connect_pads_clearance"]
+               - 0.05 * mil) < 1e-6
+    assert "global_pour_clearance" not in detail
+    # pad 小声明余量达标维持 WARN；netclass 占
+    # 优无 connect 披露全局假设（UK 残留）。
+    findings = check(head + zone.replace(
+        "(clearance 0.5)", "(clearance 0.05)"))
+    assert [(f.kind, f.level) for f in findings] == [
+        ("FOREIGN_NET_SHORT", "WARN")], findings
+    plain = zone.replace(" (clearance 0.5)", "")
+    cls = ('(net_class "C" "" (clearance 0.5) '
+           '(add_net "GND")) ')
+    findings = check(head + cls + plain)
+    assert [(f.kind, f.level) for f in findings] == [
+        ("FOREIGN_NET_SHORT", "HARD")], findings
+    detail = findings[0].detail
+    assert abs(detail["netclass_clearance"]
+               - 0.5 * mil) < 1e-6
+    assert abs(detail["global_pour_clearance"] - 6.0) < 1e-6
+    assert "connect_pads_clearance" not in detail
+    # diff_pair_gap 同入余量要求：差分对焊盘落
+    # 对方 zone 外框，gap 0.5mm 余量不足 HARD。
+    dpzone = zone.replace(
+        '(net 2 "VCC") (clearance 0.5)',
+        '(net 3 "USB_P")').replace(
+            '(net 1) (net_name "GND")',
+            '(net 4) (net_name "USB_N")')
+    dp = ('(net_class "DP" "" (clearance 0.1) '
+          '(diff_pair_gap 0.5) (add_net "USB_P") '
+          '(add_net "USB_N")) ')
+    findings = check(head + dp + dpzone)
+    assert [(f.kind, f.level) for f in findings] == [
+        ("FOREIGN_NET_SHORT", "HARD")], findings
+    assert abs(findings[0].detail["diff_pair_gap"]
+               - 0.5 * mil) < 1e-6
+    # 间距对 pad+netclass 并存：阈值取大，两声
+    # 明逐项披露（占优方互换同理）。
+    pads = ('(footprint "R" (layer "F.Cu") (at 0 0) '
+            '(pad "1" smd rect (at 0 0) (size 1 1) '
+            '(layers "F.Cu") (net 1 "GND") '
+            '(clearance 0.3)) '
+            '(pad "2" smd rect (at 1.25 0) (size 1 1) '
+            '(layers "F.Cu") (net 2 "VCC"))))')
+    for cls_mm, want in ((0.2, 0.3), (0.4, 0.4)):
+        cls = (f'(net_class "C" "" (clearance {cls_mm}) '
+               '(add_net "GND")) ')
+        findings = check(head + cls + pads)
+        assert [(f.kind, f.level) for f in findings] == [
+            ("SPACING_VIOLATION", "HARD")], findings
+        detail = findings[0].detail
+        assert abs(detail["threshold"] - want * mil) < 1e-6
+        assert abs(detail["netclass_clearance"]
+                   - cls_mm * mil) < 1e-6
+        assert abs(detail["pad_clearance"]
+                   - 0.3 * mil) < 1e-6
+    # 临时文件登记清理（UK 交叉残留）。
+    path = write(head + ")")
+    assert path in _TEMP_PATHS
+    _cleanup_temp_files()
+    assert not os.path.exists(path)
+
 
 if __name__ == "__main__":
     _run_all()
