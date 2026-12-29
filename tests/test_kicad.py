@@ -6505,12 +6505,8 @@ def test_vp_zone_priority_track_width_inline_blank():
     # 表（VP，VO 交叉残留）：无名 zone 不入元
     # 素判定，add_net "" 声明的 clearance/
     # track_width 不误绑无名区逐侧披露。
-    def poly2(x0, x1):
-        pts = (f"(pts (xy {x0} 0) (xy {x1} 0) "
-               f"(xy {x1} 10) (xy {x0} 10))")
-        return (f"(polygon {pts}) "
-                f'(filled_polygon (layer "F.Cu") {pts})')
-
+    # poly 复用（VQ，VP 交叉残留）：原 poly2
+    # 与 poly 同体，删重复定义。
     text = (
         "(kicad_pcb (version 20240108) "
         '(layers (0 "F.Cu" signal)) (net 0 "") '
@@ -6518,9 +6514,9 @@ def test_vp_zone_priority_track_width_inline_blank():
         '(net_class "X" "d" (clearance 0.5) '
         '(track_width 0.4) (add_net "")) '
         f'(zone (net 0 "") (layer "F.Cu") '
-        f'(priority 1) (fill yes) {poly2(0, 10)}) '
+        f'(priority 1) (fill yes) {poly(0, 10)}) '
         '(zone (net 2 "GND") (layer "F.Cu") '
-        f'(priority 1) (fill yes) {poly2(5, 15)}))')
+        f'(priority 1) (fill yes) {poly(5, 15)}))')
     with tempfile.TemporaryDirectory() as tmp:
         path = Path(tmp) / "b.kicad_pcb"
         path.write_text(text, encoding="utf-8")
@@ -6530,6 +6526,112 @@ def test_vp_zone_priority_track_width_inline_blank():
     for finding in findings:
         assert "clearance_a" not in finding.detail
         assert "track_width_a" not in finding.detail
+
+
+def test_vq_zone_priority_microvia_inline_blank():
+    # Round VQ：zone priority 与 netclass
+    # microvia_dia/microvia_drill 声明解析逐区
+    # 披露。合成证明改前：microvia_* 计
+    # unknown 2 不绑定，micro via 按 via_dia
+    # 0.6 判定假 HARD（外径 0.2 对 microvia
+    # 声明 0.3 本应报、阈值却取通孔规则）。
+    # 现 microvia_*（含旧版 uvia_* 别名）同
+    # via_* 口径绑定：零值畸形计数、dia<drill
+    # 组合计数、跨类冲突精确归因；micro via
+    # 只按 microvia_* 判定，blind/buried/通孔
+    # 按 via_*；zone-zone detail 逐侧
+    # microvia_dia_a/b、microvia_drill_a/b 非
+    # 零披露，内联空白回退绑定同账。
+    def poly(x0, x1):
+        pts = (f"(pts (xy {x0} 0) (xy {x1} 0) "
+               f"(xy {x1} 10) (xy {x0} 10))")
+        return (f"(polygon {pts}) "
+                f'(filled_polygon (layer "F.Cu") {pts})')
+
+    text = (
+        "(kicad_pcb (version 20240108) "
+        '(layers (0 "F.Cu" signal) (2 "B.Cu" signal)) '
+        '(net 0 "") (net 1 "HV") (net 2 "GND") '
+        '(net_class "HV" "d" (clearance 0.5) '
+        '(via_dia 0.6) (via_drill 0.3) '
+        '(microvia_dia 0.3) (microvia_drill 0.15) '
+        '(add_net "HV")) '
+        '(net_class "LV" "d" (clearance 0.2) '
+        '(uvia_dia 0.25) (uvia_drill 0.1) '
+        '(add_net "GND")) '
+        '(zone (net 1 " ") (layer "F.Cu") '
+        f'(priority 1) (fill yes) {poly(0, 10)}) '
+        '(zone (net 2 "GND") (layer "F.Cu") '
+        f'(priority 1) (fill yes) {poly(10.3, 20.3)}) '
+        '(via micro (at 5 20) (size 0.2) '
+        '(drill 0.1) (layers "F.Cu" "B.Cu") (net 1)) '
+        '(via blind (at 8 20) (size 0.2) '
+        '(drill 0.1) (layers "F.Cu" "B.Cu") (net 1)) '
+        '(via micro (at 11 20) (size 0.2) '
+        '(drill 0.05) (layers "F.Cu" "B.Cu") '
+        '(net 2)))')
+    with tempfile.TemporaryDirectory() as tmp:
+        path = Path(tmp) / "b.kicad_pcb"
+        path.write_text(text, encoding="utf-8")
+        board = kicad.parse_kicad_pcb(path)
+        findings = kicad.check_board(board)
+    # 内联空白 1 计入 HV，microvia 声明本身
+    # 不再计 unknown；uvia 别名绑定 GND。
+    assert board.netclass_unknown_by_net == {"HV": 1}
+    assert abs(board.net_microvia_dias["HV"]
+               - 0.3 * kicad.MIL_PER_MM) < 1e-9
+    assert abs(board.net_microvia_dias["GND"]
+               - 0.25 * kicad.MIL_PER_MM) < 1e-9
+    assert [v.via_type for v in board.vias] == \
+        ["micro", "blind", "micro"]
+    detail = next(f.detail for f in findings
+                  if f.kind == "SPACING_VIOLATION")
+    assert abs(detail["microvia_dia_a"]
+               - 0.3 * kicad.MIL_PER_MM) < 1e-9
+    assert abs(detail["microvia_drill_a"]
+               - 0.15 * kicad.MIL_PER_MM) < 1e-9
+    assert abs(detail["microvia_dia_b"]
+               - 0.25 * kicad.MIL_PER_MM) < 1e-9
+    assert abs(detail["microvia_drill_b"]
+               - 0.1 * kicad.MIL_PER_MM) < 1e-9
+    # micro via 按 microvia 阈值报（0.3/0.15），
+    # blind 按 via 阈值报（0.6/0.3），GND micro
+    # 外径 0.2<0.25 报、钻孔 0.05<0.1 报。
+    via_findings = [f for f in findings
+                    if f.kind.startswith("VIA_")]
+    assert len(via_findings) == 6, via_findings
+    thresholds = sorted(
+        round(f.detail["threshold"]
+              / kicad.MIL_PER_MM, 3)
+        for f in via_findings)
+    assert thresholds == [0.1, 0.15, 0.25, 0.3,
+                          0.3, 0.6], thresholds
+    micro_detail = next(
+        f.detail for f in via_findings
+        if f.detail.get("via_type") == "micro"
+        and f.kind == "VIA_DIAMETER_VIOLATION"
+        and f.detail["net_a"] == "HV")
+    assert abs(micro_detail["microvia_dia"]
+               - 0.3 * kicad.MIL_PER_MM) < 1e-9
+    # 零值 microvia 声明畸形计数、dia<drill
+    # 组合计数、未知 via 类型 token 计数不猜。
+    text = (
+        "(kicad_pcb (version 20240108) "
+        '(layers (0 "F.Cu" signal)) (net 0 "") '
+        '(net 1 "GND") '
+        '(net_class "P" "d" (microvia_dia 0) '
+        '(microvia_dia 0.1) (microvia_drill 0.2) '
+        '(add_net "GND")) '
+        '(via bogus (at 5 5) (size 0.2) '
+        '(drill 0.1) (layers "F.Cu") (net 1)))')
+    with tempfile.TemporaryDirectory() as tmp:
+        path = Path(tmp) / "b.kicad_pcb"
+        path.write_text(text, encoding="utf-8")
+        board = kicad.parse_kicad_pcb(path)
+    # 零值 1 + 重复声明 1 + dia<drill 组合 1。
+    assert board.netclass_unknown_by_net == {"GND": 3}
+    assert board.via_unknown_type_count == 1
+    assert board.vias[0].via_type == ""
 
 
 if __name__ == "__main__":
