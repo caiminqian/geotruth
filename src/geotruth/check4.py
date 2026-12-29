@@ -4408,10 +4408,18 @@ def _parse_drill_text(text: str, source: str) -> list[DrillPoint]:
             # 移/端点段在第二码处截断落入尾段，Y 丢
             # 失且模式/零点 pending 一并静默丢失。现
             # 轴 token 前可连写多个 G 码，序同坐标段。
+            # R 偏移空指数与槽端点统一（Round SW）：
+            # 此前偏移 X5eY0/X5e+Y0 指数 \d+ 使
+            # repeat 整式不匹配，重复点整组丢失、尾
+            # 段 G91 一并丢、尾随 T2 降级 None，与槽
+            # 端点空指数截尾数保几何（SV）不一致。现
+            # 偏移组指数可空、token 截尾数同槽端点；
+            # 槽组维持 SV 单轴/截尾口径，R 次数空指
+            # 数 R2e 仍畸形重复整段跳过。
             r"(?<![A-Za-z])R(\d+)((?:\s*"
             r"(?:G(?!0*85(?!\d))\d+\s*)*[XY]\s*"
             r"[+-]?(?:\d+(?:\.\d*)?|\.\d+)"
-            r"(?:[eE][+-]?\d+)?){0,4})"
+            r"(?:[eE][+-]?(?:\d+)?)?){0,4})"
             r"(?:\s*G0*85(?!\d)\s*((?:\s*"
             r"(?:G(?!0*85(?!\d))\d+\s*)*[XY]\s*"
             r"[+-]?(?:\d+(?:\.\d*)?|\.\d+)"
@@ -4614,7 +4622,8 @@ def _parse_drill_text(text: str, source: str) -> list[DrillPoint]:
                     and offset_tokens \
                     and len(set(offset_axes)) == len(offset_axes):
                 repeat_spec = (repeat_count, {
-                    t.group(1).upper(): t.group(2)
+                    t.group(1).upper(): re.sub(
+                        r"[eE][+-]?$", "", t.group(2))
                     for t in offset_tokens})
         has_coord = bool(coord_specs or repeat_match)
         # 工具选择行参数畸形与同行坐标（Round SF）：
