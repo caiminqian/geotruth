@@ -17625,6 +17625,11 @@ def test_xx_footprint_model_path_mixed_separators():
             (f"http:{_bs}/h/a.step", 1),
             (f"http:/{_bs}h/a.step", 1),
             (f"http://h/a{_bs}b.step", 2),
+            # XY 残留显式 pin：单反斜杠
+            # 权威分隔不剥离（sexpr 内写
+            # http:\\h/a.step），协议一与
+            # 混合一共二，同 XM 期望。
+            (f"http:{_bs}h/a.step", 2),
             # 保留名账叠加不合并。
             (f"dir/CON{_bs}a/b.step", 2)):
         esc = raw.replace(_bs, _bs * 2)
@@ -17747,6 +17752,178 @@ def test_xx_board_edge_dimension_format_override_value_domain():
             '(precision 2) '
             '(suppress_zeroes yes))')))
     assert board.board_edge_unknown_count == 3
+
+
+def test_xy_footprint_model_path_tilde_home():
+    # Round XY：footprint model 路径波
+    # 浪号家目录展开形态完整性披露。
+    # 合成证明改前真洞：~/a.step、
+    # ~user/a.step、~\a.step 与字面相
+    # 对路径同零计数静默，KiCad 只认
+    # ${NAME} 展开、波浪号不展开。现
+    # 首段 ~/~user 后跟分隔符计一；
+    # 无分隔符 ~model.step 与中段
+    # dir/~/a.step 字面合法，保留名/
+    # 混合分隔逐项叠加。
+    def fp(model):
+        return _VW_HEAD + (
+            '(footprint "R" (layer "F.Cu") '
+            f'(at 0 0) {model} '
+            '(pad "1" smd rect (at 0 0) '
+            '(size 1 1) (layers "F.Cu") '
+            '(net 1 "GND"))))')
+
+    full = ('(offset (xyz 0 0 0)) '
+            '(scale (xyz 1 1 1)) '
+            '(rotate (xyz 0 0 0)) '
+            '(hide no) (opacity 1)')
+    _bs = chr(92)
+    for raw in (
+            "a.step", "~model.step",
+            "backup~.step", "dir/~/a.step",
+            f"dir{_bs}~{_bs}a.step",
+            "${KICAD6_3DMODEL_DIR}/a.step"):
+        esc = raw.replace(_bs, _bs * 2)
+        board, scan = _vw_parse(
+            fp(f'(model "{esc}" {full})'))
+        assert len(board.pads) == 1, raw
+        assert board.footprint_unknown_count \
+            == 0, raw
+        assert "footprint_unknown_count" \
+            not in scan, raw
+    for raw, want in (
+            ("~/a.step", 1),
+            ("~user/a.step", 1),
+            (f"~{_bs}a.step", 1),
+            (f"~user{_bs}models{_bs}a.step", 1),
+            ("~+/a.step", 1),
+            ("~-/a.step", 1),
+            ("~user name/a.step", 1),
+            # 保留名/混合分隔账逐项叠加。
+            ("~/CON/a.step", 2),
+            (f"~/sub{_bs}a.step", 2),
+            (f"~user/sub{_bs}a.step", 2)):
+        esc = raw.replace(_bs, _bs * 2)
+        board, scan = _vw_parse(
+            fp(f'(model "{esc}" {full})'))
+        assert board.footprint_unknown_count \
+            == want, raw
+        assert scan["footprint_unknown_count"] \
+            == want, raw
+    # 路径畸形只计路径一；重复 model
+    # 逐个判（两家目录形态各一共二）。
+    board, _scan = _vw_parse(fp(
+        f'(model 42 {full})'))
+    assert board.footprint_unknown_count == 1
+    board, _scan = _vw_parse(fp(
+        f'(model "~/a.step" {full}) '
+        f'(model "~user/a.step" {full})'))
+    assert board.footprint_unknown_count == 2
+
+
+def test_xy_board_edge_gr_fp_text_domain():
+    # Round XY：板框标注 gr_text/fp_text
+    # 文本值域完整性披露。合成证明改
+    # 前真洞：空/纯空白文本、零宽/私
+    # 有区/未分配/控制字符与合法标注
+    # 同零计数静默（XW/XX 只扩
+    # dimension format 文本槽）。现文
+    # 本槽值域外计一（单槽一计）；多
+    # 行换行/制表、首尾普通空格、可
+    # 打印非 ASCII 合法，dimension 嵌
+    # 套 gr_text 递归同口径，非
+    # Edge.Cuts 不计数。
+    font = ('(font (face "KiCad Font") '
+            '(size 1 1) (thickness 0.15) '
+            '(bold no) (italic no) '
+            '(line_spacing 1.0) '
+            '(color 0 0 0 255))')
+    eff = (f'(effects {font} '
+           '(justify left) (hide no))')
+
+    def gr(text, layer="Edge.Cuts"):
+        return _VW_HEAD + (
+            f'(gr_text "{text}" (uuid "t1") '
+            f'(at 5 2) (layer "{layer}") '
+            f'{eff} (render_cache "T" 0)))')
+
+    def fpt(text, layer="Edge.Cuts"):
+        return _VW_HEAD + (
+            '(footprint "R" (layer "F.Cu") '
+            '(at 0 0) '
+            f'(fp_text user "{text}" '
+            '(uuid "t1") (at 5 2) '
+            f'(layer "{layer}") {eff} '
+            '(render_cache "T" 0)) '
+            '(pad "1" smd rect (at 0 0) '
+            '(size 1 1) (layers "F.Cu") '
+            '(net 1 "GND"))))')
+
+    for fn, text, want in (
+            (gr, "REV A", 0), (gr, " REV ", 0),
+            (gr, "LINE1\\nLINE2", 0),
+            (gr, "A\\tB", 0),
+            (gr, "Ø10 中文", 0),
+            (gr, "123", 0),
+            (gr, "", 1), (gr, "  ", 1),
+            (gr, "\\n\\t", 1),
+            (gr, chr(0x200b) + "REV", 1),
+            (gr, "A" + chr(0xe000), 1),
+            (gr, "A" + chr(0x0378), 1),
+            (gr, "A" + chr(0x01), 1),
+            (gr, chr(0xa0) + "REV", 1),
+            (gr, "A" + chr(0x3000) + "B", 1),
+            # 单槽多缺陷只计一。
+            (gr, chr(0x200b) + chr(0xe000), 1),
+            (fpt, "BOARD", 0),
+            (fpt, "LINE1\\nLINE2", 0),
+            (fpt, "", 1), (fpt, "  ", 1),
+            (fpt, chr(0x200b), 1),
+            (fpt, "A" + chr(0x01), 1)):
+        board, scan = _vw_parse(fn(text))
+        assert board.board_edge_text_count == 1
+        assert board.board_edge_unknown_count \
+            == want, repr(text)
+        if want:
+            assert scan[
+                "board_edge_unknown_count"] \
+                == want
+        else:
+            assert "board_edge_unknown_count" \
+                not in scan
+    # 非 Edge.Cuts 不计数（gr/fp 同）。
+    for fn in (gr, fpt):
+        board, _scan = _vw_parse(
+            fn("", layer="F.SilkS"))
+        assert board.board_edge_unknown_count \
+            == 0
+    # dimension 嵌套 gr_text 递归同口
+    # 径：空文本计一，合法文本零计。
+    def dim(text):
+        return _VW_HEAD + (
+            '(dimension (type aligned) '
+            '(layer "Edge.Cuts") (uuid "d1") '
+            '(pts (xy 0 0) (xy 10 0)) '
+            '(height 5) '
+            '(format (prefix "") (suffix "") '
+            '(units 2) (units_format 1) '
+            '(precision 2) '
+            '(suppress_zeroes yes)) '
+            '(style (thickness 0.1) '
+            '(arrow_length 1) '
+            '(arrow_direction inward) '
+            '(text_position_mode 0) '
+            '(keep_text_aligned yes) '
+            '(extension_height 0.5) '
+            '(extension_offset 0.5)) '
+            f'(gr_text "{text}" (uuid "t1") '
+            '(at 5 2) (layer "Edge.Cuts") '
+            f'{eff} (render_cache "T" 0))))')
+
+    board, _scan = _vw_parse(dim(""))
+    assert board.board_edge_unknown_count == 1
+    board, _scan = _vw_parse(dim("10"))
+    assert board.board_edge_unknown_count == 0
 
 if __name__ == "__main__":
     _run_all()
