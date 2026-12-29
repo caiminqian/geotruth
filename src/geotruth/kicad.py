@@ -857,6 +857,21 @@ class KicadBoard:
     # 内联名冲突/空白形态计 netclass unknown
     # 同账不叠加。
     via_net_unknown_count: int = 0
+    # segment/arc net 声明畸形计数（Round
+    # WJ）：走线 (net id "name") 此前只取首节
+    # 点——重复静默、畸形首节点阻断后续合法
+    # 整条走线消失（铜判定假绿）、小数/负 id
+    # 经 float 截断静默改写网归属、未知 id 绑
+    # 幻影网或无名整条消失、缺节点整条消失
+    # 全零信号。现首合法 id 胜逐项计数入披露
+    # 白名单（同 WH/WI pad/via net 口径）；畸
+    # 形 id 不绑定不阻断后续合法，重复计一且
+    # 内部照核，未知 id 计一内联名照绑，缺节
+    # 点计一（走线须连网），net 0 空名合法绑
+    # 定后按空名口径丢弃不计数；多余 token/
+    # 内联名冲突/空白形态计 netclass unknown
+    # 同账不叠加。
+    trace_net_unknown_count: int = 0
     # footprint 焊盘畸形丢弃计数（Round VK）：
     # pad size 缺维/负值/畸形或 at 畸形时整焊盘
     # （含 custom anchor rect + gr_line 舌形铜）
@@ -2418,10 +2433,23 @@ def _strict_net_id(net_node: Sequence) -> int | None:
     # int 精确绑定，1.0/1e2 等整数值浮点形
     # 态回退 float 且超 2^53 不猜。
     token = net_node[1]
+    # 形态收紧（Round WJ，WI 交叉残留）：
+    # int()/float() 宽容解析使 +1、" 1 "、全
+    # 角数字等非 KiCad 规范形态静默照绑，声
+    # 明偏差无信号。现只认 ASCII 规范形态：
+    # 可选负号+ASCII 数字（整数形态），或
+    # ASCII 整数值浮点形态（1.0/1e2）；正号/
+    # 首尾空白/全角/下划线一律畸形不猜。
+    if isinstance(token, str) and (
+            token != token.strip()
+            or token.startswith("+")
+            or not token.isascii()):
+        return None
     try:
         exact = int(token, 10) if isinstance(
-            token, str) and token.strip().lstrip(
-                "+-").isdigit() else None
+            token, str) and token.lstrip(
+                "-").isascii() and token.lstrip(
+                "-").isdigit() else None
     except (TypeError, ValueError, OverflowError):
         exact = None
     if exact is not None:
@@ -2677,6 +2705,7 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
     via_drill_unknown_count = 0
     via_layers_unknown_count = 0
     via_net_unknown_count = 0
+    trace_net_unknown_count = 0
     malformed_footprint_pad_count = 0
     custom_primitive_malformed_point_count = 0
     custom_primitive_unknown_count = 0
@@ -2791,6 +2820,21 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
             fill_value = str(fill_child[1])
         return fill_value, unknown
 
+    def _edge_hide_value_unknown(sub):
+        # hide 值槽共用校验（Round WJ，WI 交叉
+        # 残留）：effects 内（WB）、标注直挂
+        # （WI）、图形图元直挂（WJ）三处同口径
+        # ——只认裸声明或单 yes/no，畸形值计
+        # 一、多余 token 逐个计；重复计数由各
+        # 调用方 seen 账另计。抽共用防三处漂移。
+        vals = sub[1:]
+        unknown = 0
+        if vals and str(vals[0]) not in (
+                "yes", "no"):
+            unknown += 1
+        unknown += max(0, len(vals) - 1)
+        return unknown
+
     def _edge_unknown_subnodes(item, kind):
         # Edge.Cuts 图元未知子节点披露（Round
         # VZ）：合法附属节点（几何点/pts/layer/
@@ -2821,7 +2865,7 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
         }.get(kind, ())
         allowed = set(geometry) | {
             "layer", "stroke", "width", "fill",
-            "uuid"}
+            "uuid", "hide"}
         unknown = 0
         seen = {}
         for sub in item[1:]:
@@ -2836,6 +2880,23 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
                 seen[name] = seen.get(name, 0) + 1
                 if seen[name] > 1:
                     unknown += 1
+            elif name == "hide":
+                # 图形图元 hide 值槽深核（Round
+                # WJ）：gr_*/fp_* 板框图元直挂
+                # (hide ...) 此前不在合法集——合
+                # 法 (hide yes) 反被当未知子节点
+                # 误计一，(hide bogus extra) 只计
+                # 一、畸形值与多余 token 不逐项
+                # 计（WI 只扩标注 kind）。现同 WI
+                # 标注口径：只认裸声明或单
+                # yes/no，畸形值计一、多余 token
+                # 逐个计，重复计一且内部照核；段
+                # 表判定不变（hide 不猜可见性）。
+                seen[name] = seen.get(name, 0) + 1
+                if seen[name] > 1:
+                    unknown += 1
+                unknown += _edge_hide_value_unknown(
+                    sub)
             elif name == "layer":
                 # (layer) 空值计 unknown（Round WA，
                 # VZ 交叉残留）：缺值/空串/空白此前
@@ -2900,10 +2961,8 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
                 unknown += 1
             vals = inner[1:]
             if name == "hide":
-                if vals and str(vals[0]) not in (
-                        "yes", "no"):
-                    unknown += 1
-                unknown += max(0, len(vals) - 1)
+                unknown += _edge_hide_value_unknown(
+                    inner)
                 continue
             if name == "justify":
                 if not vals:
@@ -3323,11 +3382,8 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
                 # effects 内 hide 口径），畸形值
                 # 计一、多余 token 逐个计，重复
                 # 计一且内部照核。
-                vals = sub[1:]
-                if vals and str(vals[0]) not in (
-                        "yes", "no"):
-                    unknown += 1
-                unknown += max(0, len(vals) - 1)
+                unknown += _edge_hide_value_unknown(
+                    sub)
             elif name == "render_cache":
                 # render_cache 内部深核（Round
                 # WF）：文本/角度槽与 polygon/pts/
@@ -4029,15 +4085,65 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
         by_id = {layer.id: layer for layer in layer_map.values()}
         return tuple(by_id[i].name for i in ids if i in by_id)
 
+    def _trace_net(child):
+        # segment/arc net 声明仲裁（Round WJ）：
+        # 此前只取首个 (net ...) 节点——重复静
+        # 默丢弃，畸形首节点阻断后续合法整条走
+        # 线消失（铜判定假绿），小数/负 id 经
+        # float 截断静默改写网归属，未知 id 绑
+        # 幻影网或无名整条消失、缺节点整条消失
+        # 全零信号。现按文档序首合法 id 胜（同
+        # WH/WI pad/via net 口径），逐项计
+        # trace_net_unknown_count：畸形 id 计一
+        # 不绑定不阻断后续合法（多余 token 逐个
+        # 同计），重复节点计一且内部照核（未知
+        # id 另计一，多余/冲突/空白经 _net_name
+        # 计 netclass unknown 同账），未知 id 计
+        # 一内联名照绑保守入判定；缺节点计一
+        # （走线须连网），net 0 空名合法绑定后
+        # 按空名口径丢弃不计数。仲裁先于几何/
+        # 宽度/层畸形跳过，整条丢弃时 net 声明
+        # 偏差仍有信号（同 WA/WB/WI）。
+        unknown = 0
+        nid = None
+        net = None
+        bound = False
+        net_nodes = _children(child, "net")
+        if not net_nodes:
+            unknown += 1
+        for net_node in net_nodes:
+            cand = _strict_net_id(net_node)
+            if cand is None:
+                unknown += 1 + max(
+                    0, len(net_node) - 3)
+                continue
+            if bound:
+                unknown += 1
+                if cand not in nets:
+                    unknown += 1
+                _net_name(
+                    net_node, nets,
+                    inline_blank_by_net)
+                continue
+            bound = True
+            nid = cand
+            if cand not in nets:
+                unknown += 1
+            net = _net_name(
+                net_node, nets,
+                inline_blank_by_net)
+        return nid, net, unknown
+
     for child in root[1:]:
         if not child:
             continue
         if child[0] == "segment" and len(child) >= 2:
+            nid, net, _net_unknown = _trace_net(child)
+            trace_net_unknown_count += _net_unknown
             start = _coord(_first_child(child, "start"))
             end = _coord(_first_child(child, "end"))
             width_child = _first_child(child, "width")
             layer_child = _first_child(child, "layer")
-            net_child = _first_child(child, "net")
             if start is None or end is None or width_child is None:
                 continue
             # width 此前只 float() 不验有限（Round TF）：inf/nan/
@@ -4052,10 +4158,6 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
             if lid is None:
                 # Not a known copper layer (silk/mask/unknown user layer).
                 continue
-            nid = _net_id(net_child)
-            net = _net_name(
-                net_child, nets, inline_blank_by_net) \
-                if nid is not None else None
             if not net:
                 continue
             traces.append(Trace(
@@ -4068,12 +4170,13 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
             # 不可见；三点采样折线逐段作 Trace 进判定，
             # 宽度/层/网口径同 segment。dimension 等
             # 非铜标注不进判定（pin）。
+            nid, net, _net_unknown = _trace_net(child)
+            trace_net_unknown_count += _net_unknown
             start = _coord(_first_child(child, "start"))
             mid = _coord(_first_child(child, "mid"))
             end = _coord(_first_child(child, "end"))
             width_child = _first_child(child, "width")
             layer_child = _first_child(child, "layer")
-            net_child = _first_child(child, "net")
             if start is None or mid is None or end is None \
                     or width_child is None:
                 continue
@@ -4088,10 +4191,6 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
                         if layer_def.name == layer), None)
             if lid is None:
                 continue
-            nid = _net_id(net_child)
-            net = _net_name(
-                net_child, nets, inline_blank_by_net) \
-                if nid is not None else None
             if not net:
                 continue
             samples = _arc_sample_points(start, mid, end)
@@ -7272,6 +7371,8 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
         via_layers_unknown_count=(
             via_layers_unknown_count),
         via_net_unknown_count=via_net_unknown_count,
+        trace_net_unknown_count=(
+            trace_net_unknown_count),
         malformed_footprint_pad_count=(
             malformed_footprint_pad_count),
         custom_primitive_malformed_point_count=(
@@ -8939,6 +9040,7 @@ ZONE_DISCLOSURE_KEYS = (
     "via_drill_unknown_count",
     "via_layers_unknown_count",
     "via_net_unknown_count",
+    "trace_net_unknown_count",
     "malformed_footprint_pad_count",
     "custom_primitive_malformed_point_count",
     "custom_primitive_unknown_count",
