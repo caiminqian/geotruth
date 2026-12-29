@@ -10769,6 +10769,96 @@ def test_vq_annulus_custom_anchor_oval_gr_rect_fill_none_gap():
     assert len(board.to_check3_elements()) == 9
 
 
+def test_vr_annulus_custom_anchor_oval_gr_poly_fill_none_gap():
+    # Round VR：check3 anchor oval 与 gr_poly
+    # fill none 舌形 gap。合成复核几何 sound
+    # pin 锁定：矩形多边形框外缘/内腔四向舌
+    # 尖 gap 精确 0.5、角部圆 join 对角
+    # 0.828、胶囊顶边主导 0.5、零宽 none 只
+    # 剩胶囊、fill solid 内腔实心负 gap、描
+    # 边吞腔负 gap、旋转 90° 胶囊随转、凹多
+    # 边形缺口内舌 gap 精确、2 点退化线段描
+    # 边舌尖 0.5。文件解析 anchor oval +
+    # gr_poly fill none 零 unknown、九元素。
+    from geotruth import kicad, cli
+    mil = kicad.MIL_PER_MM
+
+    def elements(size=(30.0, 10.0),
+                 pts=((-20.0, -15.0), (20.0, -15.0),
+                      (20.0, 15.0), (-20.0, 15.0)),
+                 width=4.0, fill=False, angle=0.0):
+        prim = kicad.CustomPrimitive(
+            "gr_poly",
+            tuple(kicad.Point(x / mil, y / mil)
+                  for x, y in pts),
+            width / mil, fill=fill)
+        pad = kicad.Pad(
+            "1", "custom", kicad.Point(0.0, 0.0),
+            (size[0] / mil, size[1] / mil),
+            net="GND", copper_layer_ids=(0,),
+            custom_anchor="oval",
+            custom_primitives=(prim,),
+            pad_angle=angle)
+        return kicad.KicadBoard(
+            pads=(pad,)).to_check3_elements()
+
+    def min_gap(els, center):
+        return min(
+            check3_mod._distance(
+                el, check3_mod.Circle(
+                    "VCC", center, 2.0, 0,
+                    "tongue", "VIA", (0,)))
+            for el in els)
+
+    els = elements()
+    assert len(els) == 9
+    assert abs(min_gap(els, (24.5, 0.0)) - 0.5) < 1e-9
+    assert abs(min_gap(els, (0.0, 19.5)) - 0.5) < 1e-9
+    assert abs(min_gap(els, (0.0, 10.5)) - 0.5) < 1e-9
+    gap = min_gap(els, (23.414, 18.414))
+    assert abs(gap - 0.828) < 0.01, gap
+    assert abs(min_gap(els, (0.0, 7.5)) - 0.5) < 1e-9
+    assert len(elements(width=0.0)) == 1
+    assert min_gap(elements(fill=True), (0.0, 7.5)) < 0
+    assert min_gap(elements(width=40.0), (0.0, 7.5)) < 0
+    assert abs(min_gap(elements(angle=90.0),
+                       (7.5, 0.0)) - 0.5) < 1e-9
+    # 凹多边形缺口（x>0,y>0 象限无铜）：小锚
+    # 点时缺口舌到竖边描边 x=2 精确 gap 6，
+    # 缺口不被幻影铜填充。
+    notch = ((-20.0, -15.0), (20.0, -15.0),
+             (20.0, 0.0), (0.0, 0.0), (0.0, 15.0),
+             (-20.0, 15.0))
+    els = elements(size=(10.0, 10.0), pts=notch)
+    assert abs(min_gap(els, (10.0, 10.5)) - 6.0) < 1e-9
+    # 2 点退化线段描边：端帽/侧边舌尖 0.5。
+    els = elements(pts=((25.0, 0.0), (25.0, 10.0)))
+    assert abs(min_gap(els, (29.5, 5.0)) - 0.5) < 1e-9
+    # 文件解析：anchor oval + gr_poly fill
+    # none 零 unknown，九元素。
+    text = (
+        '(kicad_pcb (version 20240108) '
+        '(layers (0 "F.Cu" signal)) (net 0 "") '
+        '(net 1 "GND") (footprint "X" '
+        '(layer "F.Cu") (at 0 0) (pad "1" smd '
+        'custom (at 0 0) (size 2 1) '
+        '(layers "F.Cu") (net 1 "GND") '
+        '(options (anchor oval)) '
+        '(primitives (gr_poly (pts (xy -1 -1) '
+        '(xy 1 -1) (xy 1 1) (xy -1 1)) '
+        '(stroke (width 0.1)) (fill none))))))')
+    with tempfile.TemporaryDirectory() as tmp:
+        path = Path(tmp) / "probe.kicad_pcb"
+        path.write_text(text, encoding="utf-8")
+        board = kicad.parse_kicad_pcb(str(path))
+        scan = cli.scan(str(path))
+    assert board.pads[0].custom_anchor == "oval"
+    assert board.custom_primitive_unknown_count == 0
+    assert "custom_primitive_unknown_count" not in scan
+    assert len(board.to_check3_elements()) == 9
+
+
+
 if __name__ == "__main__":
     test_clean_fixture_has_no_foreign_net_short()
     test_clean_fixture_models_expected_elements()
@@ -10886,4 +10976,5 @@ if __name__ == "__main__":
     test_vp_annulus_custom_anchor_oval_gr_circle_fill_none_gap()
     test_vq_annulus_custom_anchor_oval_gr_rect_fill_none_gap()
     test_vp_stroke_color_length_guard()
-    print("116 check3 tests passed")
+    test_vr_annulus_custom_anchor_oval_gr_poly_fill_none_gap()
+    print("117 check3 tests passed")
