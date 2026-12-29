@@ -5758,7 +5758,11 @@ def test_malformed_check2_line_endpoint_counted_not_guessed():
     ]
     for bad in bads:
         net, stats = probe(bad)
-        assert net is None and stats == {key: 1}, (bad, net, stats)
+        # Round TI：NaN/Infinity 常量另计非有限常量一次。
+        expected = {key: 1}
+        if any(isinstance(v, float) for v in bad.values()):
+            expected["malformed_record_nonfinite_constants"] = 1
+        assert net is None and stats == expected, (bad, net, stats)
 
     # 多条畸形 LINE 逐条计数（l2 不参与几何，l1 仍解码）。
     net, stats = probe(
