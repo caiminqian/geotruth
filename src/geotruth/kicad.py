@@ -3278,6 +3278,23 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
                 if parsed is None:
                     unknown += 1
             unknown += max(0, len(vals) - 1)
+        # format/style 内部必备槽（Round
+        # WU）：WC 只核在场槽值，format 无
+        # units（单位声明无从归因）、style
+        # 无 thickness（线宽声明无从归因）
+        # 整段静默——(format (prefix "P"))/
+        # (style (arrow_length 1)) 均零计
+        # 数。现非空节点缺必备槽计一入同
+        # 账（空节点已计一不叠加，重复节
+        # 点逐个判）；其余槽可选不虚构
+        # （KiCad 写出形态恒含 units/
+        # thickness，旧版/第三方缺槽计披露
+        # unknown 非 finding，同 WM 版本口
+        # 径）。
+        required_inner = "units" if name == "format" \
+            else "thickness"
+        if not seen.get(required_inner):
+            unknown += 1
         return unknown
 
     def _edge_render_cache_unknown(item):
@@ -5164,7 +5181,7 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
         # autoplace_cost180/solder_mask_
         # margin/solder_paste_margin/
         # solder_paste_margin_ratio/
-        # clearance/zone_connect/thermal_
+        # clearance/margins/zone_connect/thermal_
         # width/thermal_gap/net_tie_pad_
         # groups/duplicate_pad_numbers_
         # are_jumpers/private_layers/allow_
@@ -5197,7 +5214,7 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
             "duplicate_pad_numbers_are_jumpers",
             "private_layers",
             "allow_soldermask_bridges",
-            "embedded_fonts",
+            "embedded_fonts", "margins",
             "component_classes"}
         unknown = 0
         seen = {}
@@ -5244,7 +5261,8 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
                             "private_layers",
                             "allow_soldermask_"
                             "bridges",
-                            "embedded_fonts"):
+                            "embedded_fonts",
+                            "margins"):
                 continue
             seen[name] = seen.get(name, 0) + 1
             # descr/tags/model 值槽完整性
@@ -5313,10 +5331,15 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
             # 均零计数，覆铜连接/热焊盘/跳线
             # /私有层声明偏差无从归因。现逐
             # 项计同账：zone_connect 只认单
-            # 0-3 整数模式，thermal_width/
-            # thermal_gap 只认单非负有限数，
-            # net_tie_pad_groups 只认一至多非
-            # 空字符串组，private_layers 只认
+            # 0-3 整数模式（整值形态 1.0/1e0
+            # 同 dimension 整数槽口径合法不
+            # 收紧，WU WT 交叉残留明示），
+            # thermal_width/thermal_gap 只认
+            # 单非负有限数，net_tie_pad_
+            # groups 只认一至多非空字符串组
+            # （纯数值 token 为组名文本合法，
+            # 同 descr 纯数值文本口径不误判，
+            # WU 明示），private_layers 只认
             # 一至多非空非数值层名字符串，
             # duplicate_pad_numbers_are_
             # jumpers/allow_soldermask_
@@ -5327,6 +5350,23 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
             # 核。绑定口径不变（attr 内
             # allow_soldermask_bridges 旗标另
             # 账 VR，不双计）。
+            # footprint margins 值槽完整性
+            # （Round WU）：margins 此前不在
+            # 白名单，合法 (margins l t r b)
+            # 反计未知一、畸形同计一无槽级
+            # 归因。现入白名单逐槽核（同
+            # text_box margins 口径 WM）：四
+            # 边距只认有限非负数逐槽计（空
+            # 节点四槽全缺计四），多余逐个
+            # 计，重复计一且内部照核；缺失
+            # 不计（可选节点不虚构必备）。
+            if name == "margins":
+                for i in range(4):
+                    if i >= len(vals) or _size_mm(
+                            vals[i]) is None:
+                        unknown += 1
+                unknown += max(0, len(vals) - 4)
+                continue
             if name == "zone_connect":
                 mode = _signed_mm(vals[0]) \
                     if vals else None
@@ -7509,18 +7549,30 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
                 margin_value = None
                 for margin_child in _children(
                         child, margin_name):
+                    # 重复内部照核 + 多余逐项
+                    # （Round WU）：此前已绑定后
+                    # 重复只计一、内部畸形/多余
+                    # 整段跳过，len!=2 整项只计
+                    # 一（多余 token 不逐个）。
+                    # 现重复计一且内部照核：缺
+                    # 槽/畸形首槽计一、多余逐个
+                    # 计；绑定仍只认单合法槽首
+                    # 合法胜（多余在场不绑定，
+                    # VX 口径不变）。
                     if margin_value is not None:
                         footprint_margin_unknown_count += 1
-                        continue
-                    if len(margin_child) != 2:
-                        footprint_margin_unknown_count += 1
-                        continue
+                    margin_vals = margin_child[1:]
                     parsed_margin = _signed_mm(
-                        margin_child[1])
+                        margin_vals[0]) \
+                        if margin_vals else None
                     if parsed_margin is None:
                         footprint_margin_unknown_count += 1
-                        continue
-                    margin_value = parsed_margin
+                    footprint_margin_unknown_count += \
+                        max(0, len(margin_vals) - 1)
+                    if margin_value is None \
+                            and len(margin_vals) == 1 \
+                            and parsed_margin is not None:
+                        margin_value = parsed_margin
                 footprint_margins[margin_name] = \
                     margin_value
             if footprint_margins[
@@ -7545,18 +7597,28 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
             footprint_clearance = None
             for clearance_child in _children(
                     child, "clearance"):
+                # 重复内部照核 + 多余逐项
+                # （Round WU，同余量口径）：
+                # 此前已绑定后重复只计一、内
+                # 部畸形/多余跳过，len!=2 整
+                # 项只计一。现重复计一且内部
+                # 照核，绑定只认单合法槽首合
+                # 法胜（多余在场不绑定）。
                 if footprint_clearance is not None:
                     footprint_clearance_unknown_count += 1
-                    continue
-                if len(clearance_child) != 2:
-                    footprint_clearance_unknown_count += 1
-                    continue
+                clearance_vals = clearance_child[1:]
                 parsed_clearance = _size_mm(
-                    clearance_child[1])
+                    clearance_vals[0]) \
+                    if clearance_vals else None
                 if parsed_clearance is None:
                     footprint_clearance_unknown_count += 1
-                    continue
-                footprint_clearance = parsed_clearance
+                footprint_clearance_unknown_count += \
+                    max(0, len(clearance_vals) - 1)
+                if footprint_clearance is None \
+                        and len(clearance_vals) == 1 \
+                        and parsed_clearance is not None:
+                    footprint_clearance = \
+                        parsed_clearance
             if footprint_clearance is not None:
                 footprint_clearance_count += 1
             footprints.append(FootprintPlacement(
