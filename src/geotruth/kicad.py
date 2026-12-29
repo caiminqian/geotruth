@@ -898,6 +898,17 @@ class KicadBoard:
     # 定计一，未知/非铜层名计一不绑不猜。
     trace_width_unknown_count: int = 0
     trace_layer_unknown_count: int = 0
+    # segment/arc start/end/mid 声明畸形计数
+    # （Round WM）：走线端点/弧中点此前只取
+    # 首节点经 _coord 解析——重复静默、畸形
+    # 首节点阻断后续合法整条走线消失（铜判
+    # 定假绿）、多余 token/缺节点零信号。现
+    # 首合法胜逐项计数入披露白名单（同 WL
+    # via at 口径）；坐标分量缺失/畸形/超界
+    # 逐槽计且不阻断后续合法，多余 token 逐
+    # 个计，重复计一且内部照核，缺节点计一
+    # （segment 须 start/end、arc 另须 mid）。
+    trace_point_unknown_count: int = 0
     # footprint 焊盘畸形丢弃计数（Round VK）：
     # pad size 缺维/负值/畸形或 at 畸形时整焊盘
     # （含 custom anchor rect + gr_line 舌形铜）
@@ -1140,6 +1151,16 @@ class KicadBoard:
     # 坐标照绑，重复节点计一且内部逐项照
     # 核，缺节点计一原点 (0,0) 不猜。
     footprint_at_unknown_count: int = 0
+    # footprint 原点回退计数（Round WM，
+    # Discovery Qwen3.8-Flash 席 B7）：缺 at
+    # 节点或全畸形无合法坐标时原点 (0,0) 是
+    # 捏造位置（整封装几何错位），此前只混
+    # 在 footprint_at_unknown 逐项计数里无
+    # 法分离「偏差披露」与「位置捏造」。现
+    # 逐无合法 at 的 footprint 计
+    # footprint_at_missing_count 分离披露，
+    # 原点回退口径不变。
+    footprint_at_missing_count: int = 0
     # pad at 声明畸形计数（Round WF）：
     # (at x y [angle]) 此前只取首节点——重复
     # 节点静默丢弃，畸形首节点阻断后续合法
@@ -1179,6 +1200,15 @@ class KicadBoard:
     # token/内联名冲突/空白形态已计 netclass
     # unknown 同账不叠加。
     pad_net_unknown_count: int = 0
+    # 无铜焊盘丢弃计数（Round WM，Discovery
+    # Qwen3.8-Flash 席 B6）：layers 只声明非
+    # 铜/未知层或 smd 缺 layers 时 layer_ids
+    # 为空整焊盘丢弃，此前无专用计数（只有
+    # pad_layers_unknown 逐项偏差，丢弃本身
+    # 不可归因）。现逐丢弃焊盘计
+    # pad_no_copper_count 披露，丢弃口径不
+    # 变（无铜层不猜铜）。
+    pad_no_copper_count: int = 0
     # 板框段 fill 非 none 计数（Round VY）：
     # Edge.Cuts 图元 (fill solid) 时切割轮廓
     # 与填充面口径含糊（KiCad 板框应为
@@ -1313,6 +1343,12 @@ class KicadBoard:
             if layer.is_copper}
 
         for pad in self.pads:
+            # net=None 下游口径明示（Round WM
+            # B10）：未连接焊盘（缺 net 节点或
+            # net 0 空名）铜不入 check3 元素，
+            # 与异网走线重叠亦不报 finding——
+            # 无网铜无异网归属可判，判定口径
+            # 不变，pin 锁定（见 WM 测试）。
             if not pad.connected or not pad.copper_layer_ids:
                 continue
             primitive = f"pad:{pad.footprint or ''}:{pad.id}"
@@ -2757,6 +2793,7 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
     trace_net_unknown_count = 0
     trace_width_unknown_count = 0
     trace_layer_unknown_count = 0
+    trace_point_unknown_count = 0
     malformed_footprint_pad_count = 0
     custom_primitive_malformed_point_count = 0
     custom_primitive_unknown_count = 0
@@ -2801,9 +2838,11 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
     pad_layers_unknown_count = 0
     footprint_layer_unknown_count = 0
     footprint_at_unknown_count = 0
+    footprint_at_missing_count = 0
     pad_at_unknown_count = 0
     pad_size_unknown_count = 0
     pad_net_unknown_count = 0
+    pad_no_copper_count = 0
     board_edge_non_none_fill_count = 0
     pad_rect_delta_unknown_count = 0
     pad_rect_delta_out_of_range_count = 0
@@ -3306,10 +3345,16 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
             # 本框此前整段静默（条数/未知均零
             # 信号），合法附属 start/end/layer/
             # uuid/effects/render_cache，首裸标
-            # 量为文本同 gr_text 口径。
+            # 量为文本同 gr_text 口径。真实 KiCad
+            # 语法核查（Round WM B11）：文本恒
+            # 为首裸标量、无 (text ...) 子节点
+            # 形态（该形态计未知+文本缺失），另
+            # 有 (margins l t r b) 边距节点此前
+            # 不在合法集反被误计，现入集逐槽核。
             "gr_text_box": {"start", "end", "layer",
                             "uuid", "effects",
-                            "render_cache", "hide"},
+                            "render_cache", "hide",
+                            "margins"},
             # fp_text_box（Round WH）：footprint
             # 内板框层文本框此前整段静默（条数/
             # 未知均零信号，WG 只扩顶层
@@ -3318,7 +3363,8 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
             # 口径），首裸标量为文本。
             "fp_text_box": {"start", "end", "layer",
                             "uuid", "effects",
-                            "render_cache", "hide"},
+                            "render_cache", "hide",
+                            "margins"},
             "fp_text": {"at", "layer", "effects",
                         "uuid", "render_cache",
                         "hide"},
@@ -3367,6 +3413,7 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
                 if name not in (
                         "layer", "uuid", "at",
                         "start", "end", "hide",
+                        "margins",
                         "effects", "format", "style",
                         "gr_text", "render_cache") and not (
                         kind == "dimension" and name in (
@@ -3436,6 +3483,18 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
                             vals[i]) is None:
                         unknown += 1
                 unknown += max(0, len(vals) - 2)
+            elif name == "margins":
+                # text_box margins 值槽核（Round
+                # WM B11）：四边距只认有限非负数
+                # 逐槽计，多余逐个计，重复计一且
+                # 内部照核；缺失不计（边距可选，
+                # 不虚构必备槽）。
+                vals = sub[1:]
+                for i in range(4):
+                    if i >= len(vals) or _size_mm(
+                            vals[i]) is None:
+                        unknown += 1
+                unknown += max(0, len(vals) - 4)
             elif name == "hide":
                 # 直挂 hide 值槽深核（Round WI）：
                 # 只认裸声明或单 yes/no（同 WB
@@ -3589,6 +3648,18 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
             # 口径不变（height/orientation 必
             # 备性不虚构，WD 明示），无合法
             # type 不猜专属集。条数/段表不变。
+            # 空槽双计叠加口径明示（Round WM，
+            # WL 交叉残留）：非专属判定按节点
+            # 存在性（seen），空非专属槽（如
+            # leader 的 (height)）值槽空计一
+            # （WD）+ 非专属存在计一，两账叠
+            # 加不合并；空专属槽（radial 的
+            # (leader_length)）节点存在不计缺
+            # 失、只计值槽空一。valid_pts==0
+            # 分账口径：pts 在场但合法点为零
+            # 时畸形点逐个已计（WD），点不足
+            # 不另计（0<valid<need 才计），空
+            # pts 计一同理不叠加。
             dim_type = None
             for sub in item[1:]:
                 if isinstance(sub, list) and sub \
@@ -3632,6 +3703,21 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
                         else 2)
                     if 0 < valid_pts < need_pts:
                         unknown += 1
+            # dimension format/style 节点必备性
+            # （Round WM）：WC 只核两节点内部值
+            # 槽，节点整体缺失整段静默——无
+            # format 的单位/精度声明、无 style
+            # 的箭头/线宽声明偏差无从归因（KiCad
+            # 规范 dimension 恒写两节点）。现缺
+            # format 计一、缺 style 计一入同账；
+            # 空节点已计一不叠加（seen 在位），
+            # 重复内部照核口径不变，非 Edge.Cuts
+            # 不计数（调用方先筛 layer），条数/
+            # 段表不变。
+            if not seen.get("format"):
+                unknown += 1
+            if not seen.get("style"):
+                unknown += 1
         return unknown
     # 内联网名空白形态逐处计数（Round VJ）：
     # body 解析期 _net_name/zone net_name 汇入，
@@ -4349,6 +4435,42 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
         return (width, layer, lid,
                 width_unknown, layer_unknown)
 
+    def _trace_point(child, name):
+        # segment/arc start/end/mid 声明仲裁
+        # （Round WM）：此前只取首个节点经
+        # _coord 解析——重复静默首胜，畸形首节
+        # 点 (start bogus 0) (start 0 0) 阻断后
+        # 续合法整条走线消失（铜判定假绿），多
+        # 余 token/缺节点零信号。现按文档序首
+        # 合法胜（同 WL via at 口径），逐项计
+        # trace_point_unknown_count：坐标分量
+        # 缺失/畸形/超界逐槽计且不阻断后续合
+        # 法，多余 token 逐个计，重复计一且内
+        # 部照核，缺节点计一（segment 须
+        # start/end、arc 另须 mid）。仲裁先于
+        # net 空名丢弃，整条丢弃时端点偏差仍
+        # 有信号；无合法坐标仍整条丢弃不猜。
+        point = None
+        unknown = 0
+        nodes = _children(child, name)
+        if not nodes:
+            unknown += 1
+        for node in nodes:
+            if point is not None:
+                unknown += 1
+            vals = node[1:]
+            coords = [
+                _signed_mm(vals[i])
+                if i < len(vals) else None
+                for i in (0, 1)]
+            bad = sum(1 for c in coords
+                      if c is None)
+            unknown += bad
+            unknown += max(0, len(vals) - 2)
+            if not bad and point is None:
+                point = Point(coords[0], coords[1])
+        return point, unknown
+
     for child in root[1:]:
         if not child:
             continue
@@ -4360,8 +4482,12 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
                 _trace_width_layer(child)
             trace_width_unknown_count += _width_unknown
             trace_layer_unknown_count += _layer_unknown
-            start = _coord(_first_child(child, "start"))
-            end = _coord(_first_child(child, "end"))
+            start, _point_unknown = _trace_point(
+                child, "start")
+            trace_point_unknown_count += _point_unknown
+            end, _point_unknown = _trace_point(
+                child, "end")
+            trace_point_unknown_count += _point_unknown
             if start is None or end is None \
                     or width is None or lid is None:
                 continue
@@ -4384,9 +4510,15 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
                 _trace_width_layer(child)
             trace_width_unknown_count += _width_unknown
             trace_layer_unknown_count += _layer_unknown
-            start = _coord(_first_child(child, "start"))
-            mid = _coord(_first_child(child, "mid"))
-            end = _coord(_first_child(child, "end"))
+            start, _point_unknown = _trace_point(
+                child, "start")
+            trace_point_unknown_count += _point_unknown
+            mid, _point_unknown = _trace_point(
+                child, "mid")
+            trace_point_unknown_count += _point_unknown
+            end, _point_unknown = _trace_point(
+                child, "end")
+            trace_point_unknown_count += _point_unknown
             if start is None or mid is None or end is None \
                     or width is None or lid is None:
                 continue
@@ -5857,6 +5989,14 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
             # 标照绑，多余 token 逐个计，重复
             # 节点计一且内部逐项照核，缺节点
             # 计一原点 (0,0) 角度 0 不猜。
+            # 重复 at 叠加口径明示（Round WM，
+            # WL 交叉残留）：重复节点计一与其
+            # 内部畸形分量/畸形角度/多余 token
+            # 逐项叠加不合并抵销（pad at 同口
+            # 径）；角度槽口径（B1）：_signed_mm
+            # 与 _angle_deg 同界（有限、|值|≤
+            # 1e9），负角/≥360 不归一照绑（三
+            # 角周期等价），超界/畸形计一回 0。
             origin = Point(0.0, 0.0)
             angle = 0.0
             at_bound = False
@@ -5887,6 +6027,9 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
                     origin = Point(coords[0], coords[1])
                     angle = node_angle
                     at_bound = True
+            if not at_bound:
+                # 原点捏造分离披露（Round WM B7）。
+                footprint_at_missing_count += 1
             # footprint layer 声明仲裁（Round
             # WD）：此前只取首个 (layer ...) 节
             # 点原样 str() 绑定——重复节点静默
@@ -6530,6 +6673,53 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
                     # Older footprints may omit (layers); plated TH pads are
                     # copper on every layer by definition.
                     layer_ids = all_copper_ids
+                # pad net 仲裁前移（Round WM，
+                # Discovery Qwen3.8-Flash 席 B4）：
+                # 此前 net 仲裁在 at/size 丢弃
+                # continue 之后，被丢弃焊盘的 net
+                # 畸形不可见。现前移至 at 仲裁之
+                # 前，丢弃焊盘 net 偏差照计。
+                # pad net 声明仲裁（Round WH）：此
+                # 前只取首个 (net ...) 节点——重复
+                # 静默丢弃，畸形首节点阻断后续合
+                # 法致网名成 None（无网铜假绿），
+                # 小数/负 id 经 float 截断静默改
+                # 写网归属，未知 id 绑幻影网/无名
+                # 成 None 全零信号。现按文档序首
+                # 合法 id 胜，逐项计
+                # pad_net_unknown_count：畸形 id
+                # 计一不绑定不阻断后续合法（多余
+                # token 逐个同计），重复节点计一
+                # 且内部照核（未知 id 另计一，多
+                # 余/冲突/空白经 _net_name 计
+                # netclass unknown 同账），未知 id
+                # 计一内联名照绑保守入判定；缺节
+                # 点为未连接合法形态不计数。
+                nid = None
+                net = None
+                net_bound = False
+                for net_node in _children(
+                        pad_child, "net"):
+                    cand = _strict_net_id(net_node)
+                    if cand is None:
+                        pad_net_unknown_count += 1 + max(
+                            0, len(net_node) - 3)
+                        continue
+                    if net_bound:
+                        pad_net_unknown_count += 1
+                        if cand not in nets:
+                            pad_net_unknown_count += 1
+                        _net_name(
+                            net_node, nets,
+                            inline_blank_by_net)
+                        continue
+                    net_bound = True
+                    nid = cand
+                    if cand not in nets:
+                        pad_net_unknown_count += 1
+                    net = _net_name(
+                        net_node, nets,
+                        inline_blank_by_net)
                 # pad at 声明仲裁（Round WF）：此前
                 # 只取首个 (at ...) 节点——重复节
                 # 点静默丢弃，畸形首节点阻断后续
@@ -6572,12 +6762,13 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
                     if not bad and pos is None:
                         pos = Point(coords[0], coords[1])
                         pad_angle = node_angle
-                if pos is None:
-                    # 畸形焊盘丢弃计数（Round VK）：
-                    # at/size 畸形整焊盘含 custom
-                    # anchor+gr_line 舌形铜静默消失。
-                    malformed_footprint_pad_count += 1
-                    continue
+                # at/size 双畸形双计（Round WM，
+                # Discovery 书生-A1.5 席残留）：此前
+                # at 无合法坐标即 continue，size
+                # 畸形不再计——同一焊盘两处声明偏
+                # 差只披露一处。现 at 丢弃判定推迟
+                # 到 size 仲裁之后，两账逐项双计，
+                # malformed 丢弃仍逐焊盘计一。
                 # pad size 声明仲裁（Round WG）：
                 # 此前只取首个 (size ...) 节点——
                 # 重复节点静默丢弃，畸形首节点阻
@@ -6612,7 +6803,11 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
                         0, len(vals) - 2)
                     if not bad and width is None:
                         width, height = dims
-                if width is None or height is None:
+                if pos is None or width is None \
+                        or height is None:
+                    # 畸形焊盘丢弃计数（Round VK）：
+                    # at/size 畸形整焊盘含 custom
+                    # anchor+gr_line 舌形铜静默消失。
                     malformed_footprint_pad_count += 1
                     continue
                 # pad drill 仲裁（Round VZ）：oval
@@ -6716,48 +6911,9 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
                     pad_clearance = footprint_clearance
                 if pad_clearance is not None:
                     pad_clearance_count += 1
-                # pad net 声明仲裁（Round WH）：此
-                # 前只取首个 (net ...) 节点——重复
-                # 静默丢弃，畸形首节点阻断后续合
-                # 法致网名成 None（无网铜假绿），
-                # 小数/负 id 经 float 截断静默改
-                # 写网归属，未知 id 绑幻影网/无名
-                # 成 None 全零信号。现按文档序首
-                # 合法 id 胜，逐项计
-                # pad_net_unknown_count：畸形 id
-                # 计一不绑定不阻断后续合法（多余
-                # token 逐个同计），重复节点计一
-                # 且内部照核（未知 id 另计一，多
-                # 余/冲突/空白经 _net_name 计
-                # netclass unknown 同账），未知 id
-                # 计一内联名照绑保守入判定；缺节
-                # 点为未连接合法形态不计数。
-                nid = None
-                net = None
-                net_bound = False
-                for net_node in _children(
-                        pad_child, "net"):
-                    cand = _strict_net_id(net_node)
-                    if cand is None:
-                        pad_net_unknown_count += 1 + max(
-                            0, len(net_node) - 3)
-                        continue
-                    if net_bound:
-                        pad_net_unknown_count += 1
-                        if cand not in nets:
-                            pad_net_unknown_count += 1
-                        _net_name(
-                            net_node, nets,
-                            inline_blank_by_net)
-                        continue
-                    net_bound = True
-                    nid = cand
-                    if cand not in nets:
-                        pad_net_unknown_count += 1
-                    net = _net_name(
-                        net_node, nets,
-                        inline_blank_by_net)
                 if not layer_ids:
+                    # 无铜丢弃专用计数（Round WM B6）。
+                    pad_no_copper_count += 1
                     continue
                 # roundrect_rratio 仲裁（Round
                 # VX）：超 [0, 0.5]/畸形/多余
@@ -7627,6 +7783,8 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
             trace_width_unknown_count),
         trace_layer_unknown_count=(
             trace_layer_unknown_count),
+        trace_point_unknown_count=(
+            trace_point_unknown_count),
         malformed_footprint_pad_count=(
             malformed_footprint_pad_count),
         custom_primitive_malformed_point_count=(
@@ -7717,9 +7875,12 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
             footprint_layer_unknown_count),
         footprint_at_unknown_count=(
             footprint_at_unknown_count),
+        footprint_at_missing_count=(
+            footprint_at_missing_count),
         pad_at_unknown_count=pad_at_unknown_count,
         pad_size_unknown_count=pad_size_unknown_count,
         pad_net_unknown_count=pad_net_unknown_count,
+        pad_no_copper_count=pad_no_copper_count,
         board_edge_non_none_fill_count=(
             board_edge_non_none_fill_count),
         pad_rect_delta_unknown_count=(
@@ -9299,6 +9460,7 @@ ZONE_DISCLOSURE_KEYS = (
     "trace_net_unknown_count",
     "trace_width_unknown_count",
     "trace_layer_unknown_count",
+    "trace_point_unknown_count",
     "malformed_footprint_pad_count",
     "custom_primitive_malformed_point_count",
     "custom_primitive_unknown_count",
@@ -9333,9 +9495,11 @@ ZONE_DISCLOSURE_KEYS = (
     "pad_layers_unknown_count",
     "footprint_layer_unknown_count",
     "footprint_at_unknown_count",
+    "footprint_at_missing_count",
     "pad_at_unknown_count",
     "pad_size_unknown_count",
     "pad_net_unknown_count",
+    "pad_no_copper_count",
     "board_edge_non_none_fill_count",
     "pad_rect_delta_unknown_count",
     "pad_rect_delta_out_of_range_count",
