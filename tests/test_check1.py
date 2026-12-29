@@ -3607,7 +3607,7 @@ def test_vj_kicad_sch_power_property_duplicate_malformed():
     assert scan["placements"][0]["reference"] is None
     result, _scan = run(
         '(property "Reference" "R1" (at 100 95 0) '
-        '(effects (font (face "KiCad Font") (size 1.27 1.27) (thickness 0.15)) (justify left)))')
+        '(effects (font (face "KiCad Font") (size 1.27 1.27) (thickness 0.15) (bold no) (italic no) (line_spacing 1.0) (color 0 0 0 255)) (justify left)))')
     assert "kicad_sch_malformed_properties" not in result
     # 电源 Reference 畸形、lib 电源口径照常传播。
     result, scan = run(
