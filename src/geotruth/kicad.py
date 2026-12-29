@@ -413,6 +413,15 @@ class KicadBoard:
     # 露，判定口径不变（不猜测未知项语义）。
     keepout_unknown_restriction_count: int = 0
     zone_unknown_layer_count: int = 0
+    # zone 未知 fill/connect_pads 形态计数（Round
+    # UB）：fill 取值非 yes/no、重复 fill/connect_pads
+    # 子节点、未知嵌套项、connect_pads 模式非
+    # yes/no/thru_hole_only、clearance 缺值/畸形/重复
+    # 此前全静默——fill 未知值当 yes、畸形 clearance
+    # 回退全局余量，判定无从归因。现逐项计数披露，
+    # 判定口径不变（未知 fill 保守按有铜、首声明胜）。
+    zone_unknown_fill_count: int = 0
+    zone_unknown_connect_pads_count: int = 0
     version: str = ""
     generator: str = ""
 
@@ -1371,6 +1380,8 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
     malformed_zone_priority_count = 0
     keepout_unknown_restriction_count = 0
     zone_unknown_layer_count = 0
+    zone_unknown_fill_count = 0
+    zone_unknown_connect_pads_count = 0
     for child in root[1:]:
         if not child:
             continue
@@ -1630,16 +1641,62 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
             fill = not (fill_child is not None
                         and len(fill_child) > 1
                         and str(fill_child[1]) == "no")
+            # 未知 fill 形态披露（Round UB）：取值非
+            # yes/no、重复 fill、未知嵌套项此前静默
+            # （未知值当 yes）。已知嵌套项含 thermal
+            # 规则与 KiCad 填充选项（smoothing/island
+            # 等不改 filled 实际铜判定，不计未知）。
+            zone_unknown_fill_count += max(
+                0, len(_children(child, "fill")) - 1)
+            if fill_child is not None:
+                if len(fill_child) <= 1 or str(
+                        fill_child[1]) not in ("yes", "no"):
+                    zone_unknown_fill_count += 1
+                known_fill_children = {
+                    "thermal_gap", "thermal_bridge_width",
+                    "min_thickness", "smoothing", "radius",
+                    "island_removal_mode", "island_area_min"}
+                zone_unknown_fill_count += sum(
+                    1 for item in fill_child[1:]
+                    if isinstance(item, list) and item
+                    and str(item[0])
+                    not in known_fill_children)
             connect_child = _first_child(
                 child, "connect_pads")
             connect_clearance = None
+            zone_unknown_connect_pads_count += max(
+                0, len(_children(child, "connect_pads")) - 1)
             if connect_child is not None:
+                # 未知 connect_pads 形态披露（Round
+                # UB）：模式非 yes/no/thru_hole_only、
+                # 未知嵌套项、clearance 缺值/畸形/重复
+                # 此前静默回退全局余量。模式本身不改
+                # clearance 口径（no 仍是 pad 间隙声明）。
+                if len(connect_child) > 1 and not isinstance(
+                        connect_child[1], list) and str(
+                        connect_child[1]) not in (
+                        "yes", "no", "thru_hole_only"):
+                    zone_unknown_connect_pads_count += 1
+                known_connect_children = {
+                    "clearance", "thermal_gap",
+                    "thermal_bridge_width", "min_thickness"}
+                zone_unknown_connect_pads_count += sum(
+                    1 for item in connect_child[1:]
+                    if isinstance(item, list) and item
+                    and str(item[0])
+                    not in known_connect_children)
+                clearance_rules = _children(
+                    connect_child, "clearance")
+                zone_unknown_connect_pads_count += max(
+                    0, len(clearance_rules) - 1)
                 connect_rule = _first_child(
                     connect_child, "clearance")
-                if connect_rule is not None \
-                        and len(connect_rule) > 1:
-                    connect_clearance = _size_mm(
-                        connect_rule[1])
+                if connect_rule is not None:
+                    if len(connect_rule) > 1:
+                        connect_clearance = _size_mm(
+                            connect_rule[1])
+                    if connect_clearance is None:
+                        zone_unknown_connect_pads_count += 1
 
             def zone_rule_mm(name: str) -> float | None:
                 # thermal 规则（Round TT）：规范形态在
@@ -1951,6 +2008,9 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
         keepout_unknown_restriction_count=(
             keepout_unknown_restriction_count),
         zone_unknown_layer_count=zone_unknown_layer_count,
+        zone_unknown_fill_count=zone_unknown_fill_count,
+        zone_unknown_connect_pads_count=(
+            zone_unknown_connect_pads_count),
         version=version,
         generator=generator,
     )
@@ -2372,7 +2432,9 @@ def summarize_board(board: KicadBoard) -> dict[str, int]:
             "zone_rule_conflict_count",
             "padstack_unrecognized_layer_count",
             "keepout_unknown_restriction_count",
-            "zone_unknown_layer_count"):
+            "zone_unknown_layer_count",
+            "zone_unknown_fill_count",
+            "zone_unknown_connect_pads_count"):
         value = getattr(board, key, 0)
         if value:
             summary[key] = value
