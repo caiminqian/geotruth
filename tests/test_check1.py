@@ -3681,6 +3681,12 @@ if __name__ == "__main__":
     # 留）：文本行解析会被注释/字符串里的
     # test_ 行误计、带参调用漏计；现 ast 解
     # 析 __main__ 块内顶层 Call 节点逐名核。
+    # 守卫限定（Round WP，WO 交叉残留）：此
+    # 前任一顶层 If 块内调用皆入表，非
+    # __main__ 条件块的 test_ 调用会误计为
+    # 已跑；现只认 __name__=="__main__" 守
+    # 卫块（Compare 左 Name __name__、单
+    # Eq、右 Constant "__main__"）。
     import ast as _ast
     _tree = _ast.parse(
         open(__file__, encoding="utf-8").read())
@@ -3688,6 +3694,16 @@ if __name__ == "__main__":
         _node.value.func.id
         for _top in _tree.body
         if isinstance(_top, _ast.If)
+        and isinstance(_top.test, _ast.Compare)
+        and isinstance(_top.test.left, _ast.Name)
+        and _top.test.left.id == "__name__"
+        and len(_top.test.ops) == 1
+        and isinstance(_top.test.ops[0], _ast.Eq)
+        and len(_top.test.comparators) == 1
+        and isinstance(
+            _top.test.comparators[0], _ast.Constant)
+        and _top.test.comparators[0].value
+        == "__main__"
         for _node in _top.body
         if isinstance(_node, _ast.Expr)
         and isinstance(_node.value, _ast.Call)
