@@ -7673,9 +7673,11 @@ def test_vw_pad_solder_margins_disclosure():
     assert board.pad_solder_paste_margin_count == 1
     assert board.pad_solder_paste_margin_ratio_count \
         == 1
-    assert board.pad_margin_unknown_count == 1
+    # XA 更新：重复畸形余量重复一+畸形
+    # 一共二（此前重复内部跳过只计一）。
+    assert board.pad_margin_unknown_count == 2
     assert scan["pad_solder_mask_margin_count"] == 1
-    assert scan["pad_margin_unknown_count"] == 1
+    assert scan["pad_margin_unknown_count"] == 2
     placement = scan["placements"][0]
     assert placement["solder_mask_margins_mm"] == [0.05]
     assert placement["solder_paste_margins_mm"] \
@@ -9405,12 +9407,13 @@ def test_wd_board_edge_dimension_value_slots():
             f'(layer "{layer}")))')
 
     # 合法全形态零计数（height 带符号、
-    # pts 三点；WR 起 aligned 错挂
+    # pts 两点；WR 起 aligned 错挂
     # orientation/leader_length 另计，
-    # 合法形态不再带两槽）。
+    # 合法形态不再带两槽；XA 起 aligned
+    # 三点超需求另计一，合法形态改两点）。
     text = dim(
         '(type aligned) '
-        '(pts (xy 0 0) (xy 10 0) (xy 10 5)) '
+        '(pts (xy 0 0) (xy 10 0)) '
         '(height -2)')
     board, scan = _vw_parse(text)
     assert board.board_edge_dimension_count == 1
@@ -13545,6 +13548,206 @@ def test_wz_board_edge_poly_pts_xy_integrity():
         '(layer "Edge.Cuts")))'))
     assert board.board_edge_unknown_count == 3
     assert not board.board_edge_segments
+
+
+def test_xa_pad_clearance_margins_rratio_rect_delta_slots():
+    # Round XA：pad clearance/margins（solder
+    # 三余量）/roundrect_rratio/rect_delta
+    # 值槽完整性。合成证明改前：四仲裁在
+    # at/size 丢弃之后（rratio/rect_delta/
+    # margins 更在无铜丢弃之后），丢弃焊盘
+    # 四账全零；已绑定后重复只计一、内部
+    # 畸形/多余跳过；多余 token 整项只计
+    # 一。现仲裁前移、重复计一且内部照
+    # 核、多余逐个计、rect_delta 双槽逐
+    # 槽计；绑定首合法胜、有效值计数只计
+    # 入模焊盘不变。pad 直挂 (margins ..)
+    # 非 KiCad pad 节点，照计未知一不入白
+    # 名单（同 WR B1 非 text_box 口径）。
+    def pad(extra, at="(at 0 0)",
+            layers='(layers "F.Cu")'):
+        return _vw_parse(_VW_HEAD + (
+            '(footprint "R" (layer "F.Cu") '
+            '(at 0 0) (pad "1" smd rect '
+            f'{at} (size 1 1) {layers} '
+            f'(net 1 "GND") {extra})))'))[0]
+
+    board = pad(
+        '(clearance 0.2) (roundrect_rratio 0.25) '
+        '(rect_delta 0.1 0.1) '
+        '(solder_mask_margin 0.05)')
+    assert board.pad_clearance_unknown_count == 0
+    assert board.pad_roundrect_ratio_unknown_count == 0
+    assert board.pad_rect_delta_unknown_count == 0
+    assert board.pad_margin_unknown_count == 0
+    assert board.pad_clearance_count == 1
+    assert board.pad_solder_mask_margin_count == 1
+    # 重复内部照核：重复一 + 畸形一 + 多余
+    # 一共三（rect_delta 重复一 + 双槽畸形
+    # 二 + 多余一共四）。
+    board = pad('(clearance 0.2) '
+                '(clearance bogus extra)')
+    assert board.pad_clearance_unknown_count == 3
+    assert board.pads[0].clearance_mm == 0.2
+    board = pad('(roundrect_rratio 0.25) '
+                '(roundrect_rratio bogus extra)')
+    assert board.pad_roundrect_ratio_unknown_count == 3
+    board = pad('(rect_delta 0.1 0.1) '
+                '(rect_delta bogus extra more)')
+    assert board.pad_rect_delta_unknown_count == 4
+    board = pad('(solder_mask_margin 0.05) '
+                '(solder_mask_margin bogus extra)')
+    assert board.pad_margin_unknown_count == 3
+    # 多余 token 逐个计二、整项不绑定。
+    board = pad('(clearance 0.2 extra1 extra2)')
+    assert board.pad_clearance_unknown_count == 2
+    assert board.pad_clearance_count == 0
+    board = pad('(rect_delta 0.1 0.1 extra1 extra2)')
+    assert board.pad_rect_delta_unknown_count == 2
+    # 丢弃焊盘四账照计（at 畸形/无铜同）：
+    # clearance 一、rratio 一、rect_delta
+    # 双槽二、margin 一；有效值计数零。
+    for kwargs in ({"at": "(at bogus 0)"},
+                   {"layers": '(layers "F.Paste")'}):
+        board = pad(
+            '(clearance bogus) '
+            '(roundrect_rratio bogus) '
+            '(rect_delta bogus bogus) '
+            '(solder_mask_margin bogus)', **kwargs)
+        assert not board.pads
+        assert board.pad_clearance_unknown_count == 1
+        assert board.pad_roundrect_ratio_unknown_count == 1
+        assert board.pad_rect_delta_unknown_count == 2
+        assert board.pad_margin_unknown_count == 1
+        assert board.pad_clearance_count == 0
+        assert board.pad_solder_mask_margin_count == 0
+    # pad (margins ..) 直挂计未知一（合法
+    # 四槽与畸形同账，不逐槽核）。
+    assert pad('(margins 0 0 0 0)').pad_unknown_count == 1
+    assert pad('(margins bogus)').pad_unknown_count == 1
+
+
+def test_xa_dimension_leader_center_radial_slots():
+    # Round XA：板框 dimension leader_length
+    # 与 center/radial 专属槽完整性。合成证
+    # 明改前：pts 合法点超 type 需求（center
+    # 两三点、其余三点）整段静默，错挂槽
+    # 重复节点只按存在计一。现超需求点逐
+    # 个计（与 WD 超三点分账不双计），错
+    # 挂槽逐节点计；radial 缺 leader_length
+    # /center/leader 错挂既有口径 pin 锁
+    # 定，非板框不计。
+    def dim(dtype, extra="",
+            pts='(pts (xy 0 0) (xy 10 0))',
+            layer="Edge.Cuts"):
+        return _vw_parse(_VW_HEAD + (
+            f'(dimension (type {dtype}) '
+            f'(layer "{layer}") (uuid "u-xa") '
+            f'{pts} {extra} '
+            '(format (units 2) (units_format 0) '
+            '(precision 2)) '
+            '(style (thickness 0.1) '
+            '(arrow_length 1) '
+            '(text_position_mode 0) '
+            '(extension_height 0.5) '
+            '(extension_offset 0.5) '
+            '(keep_text_aligned yes)) '
+            '(gr_text "1" (at 5 0) '
+            '(layer "Edge.Cuts") '
+            '(effects (font (size 1 1))))))'))[0]
+
+    assert dim("center", pts='(pts (xy 0 0))') \
+        .board_edge_unknown_count == 0
+    assert dim("radial", "(leader_length 2)") \
+        .board_edge_unknown_count == 0
+    assert dim("leader").board_edge_unknown_count == 0
+    # pts 超需求逐个计：center 二点一、三
+    # 点二、四点三（WD 超三一 + 超需求
+    # 二）；aligned 三点一、四点二。
+    assert dim("center").board_edge_unknown_count == 1
+    assert dim("center", pts=(
+        '(pts (xy 0 0) (xy 10 0) (xy 5 5))')) \
+        .board_edge_unknown_count == 2
+    assert dim("center", pts=(
+        '(pts (xy 0 0) (xy 10 0) (xy 5 5) '
+        '(xy 1 1))')).board_edge_unknown_count == 3
+    assert dim("aligned", "(height 2)", pts=(
+        '(pts (xy 0 0) (xy 10 0) (xy 5 5))')) \
+        .board_edge_unknown_count == 1
+    assert dim("aligned", "(height 2)", pts=(
+        '(pts (xy 0 0) (xy 10 0) (xy 5 5) '
+        '(xy 1 1))')).board_edge_unknown_count == 2
+    # 错挂槽逐节点计：leader 双 height 重
+    # 复一 + 错挂二共三；aligned 双
+    # orientation 同三；center/leader 错挂
+    # leader_length 各一。
+    assert dim("leader", "(height 1) (height 2)") \
+        .board_edge_unknown_count == 3
+    assert dim("aligned",
+               "(height 2) (orientation 0) "
+               "(orientation 1)") \
+        .board_edge_unknown_count == 3
+    assert dim("center", "(leader_length 2)",
+               pts='(pts (xy 0 0))') \
+        .board_edge_unknown_count == 1
+    assert dim("leader", "(leader_length 2)") \
+        .board_edge_unknown_count == 1
+    # 非板框超点/错挂零计。
+    assert dim("center", "(leader_length 2)",
+               layer="F.SilkS") \
+        .board_edge_unknown_count == 0
+
+
+def test_xa_wz_residual_arc_fp_poly_pins():
+    # Round XA，WZ 交叉验证窄残留 pin：
+    # arc 重复点畸形+多余组合逐项叠加，
+    # fp_poly arc/重复 pts 同账（此前只
+    # pin fp_poly xy 多余）。
+    # arc 重复 start：重复一 + 畸形一 + 多
+    # 余二共四，段照绑。
+    board, _scan = _vw_parse(_VW_HEAD + (
+        '(gr_poly (pts (xy 0 0) '
+        '(arc (start 10 0) '
+        '(start bogus 0 extra1 extra2) '
+        '(mid 15 5) (end 10 10)) (xy 0 10)) '
+        '(stroke (width 0.1)) (fill none) '
+        '(layer "Edge.Cuts")))'))
+    assert board.board_edge_unknown_count == 4
+    assert board.board_edge_segments
+    # fp_poly arc 重复 start 畸形+多余：重
+    # 复一 + 畸形一 + 多余一共三。
+    board, _scan = _vw_parse(_VW_HEAD + (
+        '(footprint "R" (layer "F.Cu") (at 0 0) '
+        '(fp_poly (pts (xy 0 0) '
+        '(arc (start 10 0) (start bogus 0 extra) '
+        '(mid 15 5) (end 10 10)) (xy 0 10)) '
+        '(stroke (width 0.1)) (fill none) '
+        '(layer "Edge.Cuts"))))'))
+    assert board.board_edge_unknown_count == 3
+    assert board.board_edge_segments
+    # fp_poly 重复 pts：重复一 + 畸形 xy 一
+    # + 多余一 + 裸一 + 非 xy 一共五（同
+    # gr_poly WZ 口径）；重复 pts 内 arc
+    # 缺 mid/end 逐个计：重复一 + 缺点二
+    # 共三。
+    board, _scan = _vw_parse(_VW_HEAD + (
+        '(footprint "R" (layer "F.Cu") (at 0 0) '
+        '(fp_poly (pts (xy 0 0) (xy 10 0) '
+        '(xy 10 10)) (pts (xy bogus 0 extra) '
+        'stray (bogus 1)) '
+        '(stroke (width 0.1)) (fill none) '
+        '(layer "Edge.Cuts"))))'))
+    assert board.board_edge_unknown_count == 5
+    assert len(board.board_edge_segments) == 3
+    board, _scan = _vw_parse(_VW_HEAD + (
+        '(footprint "R" (layer "F.Cu") (at 0 0) '
+        '(fp_poly (pts (xy 0 0) (xy 10 0) '
+        '(xy 10 10)) (pts (arc (start 1 1))) '
+        '(stroke (width 0.1)) (fill none) '
+        '(layer "Edge.Cuts"))))'))
+    assert board.board_edge_unknown_count == 3
+    assert len(board.board_edge_segments) == 3
+
 
 
 if __name__ == "__main__":
