@@ -13917,5 +13917,130 @@ def test_xb_dimension_override_value_slots():
         .board_edge_unknown_count == 1
 
 
+def test_xc_footprint_attr_value_slots():
+    # Round XC：footprint attr 值槽完整性
+    # 披露。合成证明改前真洞：空 (attr)
+    # 无 token 可核、与合法声明同零计数
+    # 静默。现逐空节点计一入
+    # footprint_unknown_attr_count，重复
+    # 空节点另计重复一；合法 token 绑定、
+    # 未知/重复 token/列表项既有口径不
+    # 变，scan 动态键非零才入。
+    def fp(attr):
+        return _vw_parse(_VW_HEAD + (
+            '(footprint "R" (layer "F.Cu") '
+            f'(at 20 10) {attr} '
+            '(pad "1" smd rect (at 20 10) '
+            '(size 1 1) (layers "F.Cu") '
+            '(net 1 "GND"))))'))
+
+    board, scan = fp("(attr smd dnp)")
+    assert board.footprint_unknown_attr_count == 0
+    assert "footprint_unknown_attr_count" not in scan
+    assert board.footprints[0].mount_type == "smd"
+    assert board.footprints[0].dnp is True
+    for attr, want in (
+            ("(attr)", 1),
+            ("(attr) (attr)", 3),
+            ("(attr) (attr smd)", 2),
+            ("(attr bogus)", 1),
+            ("(attr smd smd)", 1),
+            ("(attr (smd))", 1),
+            ("(attr smd) (attr smd)", 1)):
+        board, scan = fp(attr)
+        assert board.footprint_unknown_attr_count \
+            == want, attr
+        assert scan["footprint_unknown_attr_count"] \
+            == want, attr
+    # board_only 官方 token 合法零计数，
+    # 重复照计一。
+    board, _scan = fp("(attr smd board_only)")
+    assert board.footprint_unknown_attr_count == 0
+    board, _scan = fp(
+        "(attr smd board_only board_only)")
+    assert board.footprint_unknown_attr_count == 1
+    # XB 交叉残留：pad property 枚举按官
+    # 方文档核对——fiducial_loc 合法、
+    # fiducial_local 误写与 mechanical
+    # 非官方枚举各计未知一。
+    for tok, want in (
+            ("pad_prop_fiducial_loc", 0),
+            ("pad_prop_fiducial_glob", 0),
+            ("pad_prop_fiducial_local", 1),
+            ("pad_prop_mechanical", 1)):
+        board, _scan = _vw_parse(_VW_HEAD + (
+            '(footprint "R" (layer "F.Cu") '
+            '(at 0 0) (pad "1" smd rect '
+            '(at 0 0) (size 1 1) '
+            '(layers "F.Cu") (net 1 "GND") '
+            f'(property {tok}))))'))
+        assert board.pad_unknown_count == want, tok
+    # XB 交叉残留：footprint property 多
+    # 余裸标量逐个计冲突账，必备性不叠
+    # 加、footprint_unknown 不虚构。
+    for extra, want in (("extra", 1),
+                        ("extra1 extra2", 2)):
+        board, _scan = _vw_parse(_VW_HEAD + (
+            '(footprint "R" (layer "F.Cu") '
+            '(at 0 0) (property "Reference" '
+            f'"R1" {extra} (at 0 1) '
+            '(layer "F.SilkS") '
+            '(effects (font (size 1 1))))))'))
+        assert board.footprint_unknown_count == 0
+        assert board.footprint_property_conflict_count \
+            == want, extra
+
+
+def test_xc_dimension_format_enum_ranges():
+    # Round XC：板框 dimension format 三
+    # 枚举范围完整性披露。合成证明改前
+    # 真洞：units/units_format/precision
+    # 只认非负整数，越界枚举 (units 99)
+    # 等与合法值同零计数静默。现按 KiCad
+    # 枚举集核范围 units 0..3、
+    # units_format 0..2、precision 0..9，
+    # 越界计一入 board_edge_unknown；边
+    # 界合法、整值小数形态合法、非板框
+    # 不计数。
+    def dim(fmt):
+        return _VW_HEAD + (
+            '(dimension (type aligned) '
+            '(layer "Edge.Cuts") (uuid "d-xc") '
+            '(pts (xy 0 0) (xy 10 0)) (height 5) '
+            f'(format {fmt}) '
+            '(style (thickness 0.1)) '
+            '(gr_text "10" (at 5 5) '
+            '(layer "Edge.Cuts") '
+            '(effects (font (size 1 1))))))')
+
+    for fmt in ('(units 0)', '(units 3)',
+                '(units 2.0)',
+                '(units 2) (units_format 0)',
+                '(units 2) (units_format 2)',
+                '(units 2) (precision 0)',
+                '(units 2) (precision 9)'):
+        board, scan = _vw_parse(dim(fmt))
+        assert board.board_edge_unknown_count == 0, fmt
+        assert "board_edge_unknown_count" not in scan
+    for fmt, want in (
+            ('(units 4)', 1),
+            ('(units 99)', 1),
+            ('(units 2) (units_format 3)', 1),
+            ('(units 2) (precision 10)', 1),
+            ('(units 2) (precision 99)', 1),
+            ('(units 4) (units_format 3) '
+             '(precision 10)', 3),
+            ('(units 4) (units 2)', 2)):
+        board, _scan = _vw_parse(dim(fmt))
+        assert board.board_edge_unknown_count \
+            == want, fmt
+    board, _scan = _vw_parse(
+        dim('(units 99)')
+        .replace('"Edge.Cuts") (uuid',
+                 '"F.SilkS") (uuid', 1))
+    assert board.board_edge_dimension_count == 0
+    assert board.board_edge_unknown_count == 0
+
+
 if __name__ == "__main__":
     _run_all()
