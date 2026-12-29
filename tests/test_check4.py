@@ -10750,6 +10750,53 @@ def test_th_zip_package_layer_mapping_and_tg_residuals():
         assert info["positions_mm"] == {"R1": [1.0, 2.0]}, info
 
 
+
+def test_tl_designator_case_space_and_duplicate_layer():
+    # Round TL：BOM/PnP 位号大小写变体配对、空格分隔列表、
+    # 重复铜层成员披露、范围形态不猜。
+    def kinds(result):
+        return [f["kind"] for f in result["findings"]]
+
+    # BOM r1 / PnP r1 与源 R1 配对，零 finding（此前双假）。
+    for filename in ("BOM_cli-demo.csv", "PickAndPlace_cli-demo.csv"):
+        pack = _pack_copy()
+        path = pack / filename
+        _write_text(path, _read_text(path).replace("R1", "r1"))
+        result = check_production(str(pack), str(PCB))
+        assert result["findings"] == [], (filename, result["findings"])
+    # 空格分隔列表 "R1 R9"：R1 配对、R9 额外（此前整段当
+    # 一个位号双假）；范围 "R1-R3" 不展开猜测。
+    pack = _pack_copy()
+    path = pack / "BOM_cli-demo.csv"
+    _write_text(path, _read_text(path).replace("R1", "R1 R9"))
+    assert kinds(check_production(str(pack), str(PCB))) == \
+        ["BOM_DEVICE_EXTRA"]
+    pack = _pack_copy()
+    path = pack / "BOM_cli-demo.csv"
+    _write_text(path, _read_text(path).replace("R1", "R1-R3"))
+    assert sorted(kinds(check_production(str(pack), str(PCB)))) == \
+        ["BOM_DEVICE_EXTRA", "BOM_DEVICE_MISSING"]
+    # 大小写变体重复计数：BOM 同时 R1+r1。
+    pack = _pack_copy()
+    path = pack / "BOM_cli-demo.csv"
+    text = _read_text(path)
+    _write_text(path, text + text.splitlines()[-1].replace("R1", "r1"))
+    info = parse_bom(path)
+    assert info["duplicate_designator_count"] == 1, info
+    # 重复顶层成员：coverage 披露 duplicate_copper_layer_count。
+    pack = _pack_copy()
+    archive = pack / "Gerber_cli-demo.zip"
+    with zipfile.ZipFile(archive) as loaded:
+        items = {name: loaded.read(name) for name in loaded.namelist()}
+    items["copy_Gerber_TopLayer.GTL"] = items["Gerber_TopLayer.GTL"]
+    with zipfile.ZipFile(archive, "w") as loaded:
+        for name, data in items.items():
+            loaded.writestr(name, data)
+    result = check_production(str(pack), str(PCB))
+    assert result["coverage"]["duplicate_copper_layer_count"] == 1, \
+        result["coverage"]
+
+
 if __name__ == "__main__":
     _tests = [
         fn for name, fn in sorted(globals().items())
