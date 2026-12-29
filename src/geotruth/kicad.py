@@ -108,6 +108,18 @@ _CUSTOM_ANCHOR_SHAPES = ("rect", "circle", "oval")
 # KiCad 写出形态，照计披露 unknown，不做取模归一后放行。
 _MODEL_ROTATE_LIMIT_DEG = 360
 
+# model 路径 Windows 保留设备名集与上标数字归一
+# （Round XQ，XR 交叉残留提模块级）：上标只认
+# ¹²³（U+00B9/U+00B2/U+00B3，Win32 保留名判
+# 定认此三字），⁴（U+2074）等其它上标不归一、
+# 不计保留账。
+_MODEL_RESERVED_SEGMENTS = (
+    {"CON", "PRN", "AUX", "NUL"}
+    | {f"COM{i}" for i in range(1, 10)}
+    | {f"LPT{i}" for i in range(1, 10)})
+_MODEL_SUPERSCRIPT_DIGITS = {
+    "\u00b9": "1", "\u00b2": "2", "\u00b3": "3"}
+
 
 def _size_mm(value: object) -> float | None:
     """尺寸只认有限、非负、界内数；畸形返回 None。
@@ -3451,6 +3463,25 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
             # 不双计同一缺失。
             if not font_seen.get("size"):
                 unknown += 1
+            # font face/thickness 必备性
+            # （Round XR）：XM 只扩 size，
+            # font 只挂 size（或 size+bold
+            # 等）缺 face/thickness 与
+            # KiCad 写出全形态（face/size/
+            # thickness 恒带）同零计数静
+            # 默，字体名/笔画宽声明缺失无
+            # 从归因。现非空 font 缺失逐个
+            # 计一入同账（空 font 已计一不
+            # 叠加、畸形 face/thickness 在
+            # 场只计值槽畸形不叠加缺失、重
+            # 复 font 逐个判）；bold/
+            # italic/line_spacing/color 可
+            # 选不虚构。只入披露账、非
+            # finding。
+            for required in ("face",
+                             "thickness"):
+                if not font_seen.get(required):
+                    unknown += 1
         # effects font 必备性（Round XM）：
         # 板框 dimension 嵌套 gr_text 的
         # effects 只挂 justify/hide 缺 font
@@ -4125,9 +4156,16 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
             # XQ）：WF 只核在场 render_cache
             # 内部，text_box 缺 render_cache
             # 此前整段静默——标注字形缓存声
-            # 明缺失无从归因（KiCad 写出形
-            # 态恒含 render_cache，同 XN/XO
-            # uuid 口径）。现缺失计一入同账
+            # 明缺失无从归因。官方写出条件
+            # 明示（XR，XQ 交叉残留核官方
+            # writer/格式文档）：render_cache
+            # 为可选节点、仅 outline（非
+            # stroke）字体写字形轮廓缓存，
+            # 默认 KiCad stroke 字体缺失为
+            # 官方合法形态；本账披露口径宽
+            # 于写出条件、缺失一律计披露
+            # unknown 非 finding，同 XN/XO
+            # uuid 口径。现缺失计一入同账
             # （空/畸形在场只计内部畸形不叠
             # 加缺失、重复计一且内部照核）；
             # 旧版/第三方缺 render_cache 只
@@ -4167,7 +4205,10 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
             # XQ）：gr_text/fp_text（dimension
             # 嵌套 gr_text 递归同口径）缺
             # render_cache 此前整段静默，同
-            # text_box 段 XQ 口径计一入同账；
+            # text_box 段 XQ 口径计一入同账
+            # （官方仅 outline 字体写出、
+            # stroke 缺失合法，披露口径宽于
+            # 写出条件明示见 text_box 段）；
             # 旧版/第三方缺失只计披露
             # unknown、非 finding。
             for required in ("at", "effects",
@@ -5948,24 +5989,53 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
             # 随点一）。与既有各账逐项叠加
             # 不合并。只入披露账、非
             # finding。
-            _reserved = (
-                {"CON", "PRN", "AUX", "NUL"}
-                | {f"COM{i}" for i in range(1, 10)}
-                | {f"LPT{i}" for i in range(1, 10)})
-            _superscript = {"\u00b9": "1",
-                            "\u00b2": "2",
-                            "\u00b3": "3"}
+            # 上标只认 ¹²³、纯点段豁免明示
+            # （XR，XQ 交叉残留）：上标归一
+            # 只认 U+00B9/B2/B3，COM⁴
+            # （U+2074）不归一不计保留；纯
+            # 点段 ./.. 豁免尾随点账（点段
+            # 语义，.. 已由上跳账计一不双
+            # 计），... 三点段非点段、尾随
+            # 点照计一。
             for segment in segments:
                 stem = segment.split(".")[0] \
                     .rstrip(" .")
-                if stem[-1:] in _superscript:
-                    stem = stem[:-1] \
-                        + _superscript[stem[-1]]
-                if stem.upper() in _reserved:
+                if stem[-1:] in \
+                        _MODEL_SUPERSCRIPT_DIGITS:
+                    stem = stem[:-1] + \
+                        _MODEL_SUPERSCRIPT_DIGITS[
+                            stem[-1]]
+                if stem.upper() in \
+                        _MODEL_RESERVED_SEGMENTS:
                     unknown += 1
                 if segment.endswith(".") \
                         and segment not in (".", ".."):
                     unknown += 1
+            # model 路径段长/总长上限形态
+            # （Round XR）：此前超长段
+            # （单段 UTF-8 字节数 >255，
+            # ext4/NTFS 单分量上限）与超长
+            # 总路径（字面长度 >259，
+            # Win32 MAX_PATH 260 含终止符）
+            # 与合法相对路径同零计数静
+            # 默，模型文件声明在常见文件系
+            # 统上不可落盘/打开、偏差无从
+            # 归因。现逐段计一（段长按
+            # UTF-8 字节计、非字符数，多
+            # 字节文件名更早触限）+ 总长
+            # 超限计一入同账，逐项叠加不
+            # 合并（超长尾段通常段账与总
+            # 账共二）；界内（含 255 字节
+            # 段、259 字总长）合法不收
+            # 紧。变量占位按字面长度计（展
+            # 开长度不可知，只入披露账）。
+            # 只入披露账、非 finding。
+            for segment in segments:
+                if len(segment.encode(
+                        "utf-8")) > 255:
+                    unknown += 1
+            if len(path) > 259:
+                unknown += 1
         seen = {}
         for item in vals[1:]:
             if not isinstance(item, list) \
