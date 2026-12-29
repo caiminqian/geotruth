@@ -577,6 +577,12 @@ def test_tm_evidence_integrity_and_candidate_ordering():
         tree = attribute.build_deterministic_tree(
             {"kind": "FOREIGN_NET_SHORT", "detail": detail})
         json.dumps(tree.to_dict())  # 不裸崩即可
+    # Round TN（TM 交叉残留）：被完全重复去重跳过的候选
+    # cause_id 不登记，后续不同候选复用该 id 不误判重复。
+    nodes = attribute.normalize_model_proposal({"candidates": [
+        dict(base, cause_id="b"), dict(base, cause_id="a"),
+        dict(base, cause_id="a", claim="other")]}, request)
+    assert [node.cause_id for node in nodes] == ["b", "a"], nodes
 
 
 if __name__ == "__main__":
