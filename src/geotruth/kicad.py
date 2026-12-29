@@ -374,6 +374,19 @@ class KicadBoard:
     # to_check3_elements 计算并赋值，check_board
     # 调用后可读；无不一致时为 0、口径不变。
     stale_zone_fill_count: int = 0
+    # filled/outline 面积比不一致计数（Round TW）：
+    # 点包含与层一致之外，filled 净面积与 outline
+    # 意图面积比此前零披露——outline 100mm² 只填
+    # 1mm²（改外框未重填/填充大部失效）时外框内
+    # 异网元素零 finding 且无任何信号；重复/重叠
+    # filled 岛面积和超 outline 亦然。现逐 zone
+    # 按声明层算 filled 净面积（外环减洞环）与
+    # outline 面积比，任一声明层比值 <0.5（含该
+    # 层无 filled）或 >1 时逐 zone 计一。仅披露
+    # 不改判定：障碍避让可使合法填充比偏低，计
+    # 数供归因不作违规。to_check3_elements 计算
+    # 赋值，一致时为 0。
+    zone_fill_area_mismatch_count: int = 0
     # 畸形 zone priority 计数（Round TV，TU 交
     # 叉残留）：KiCad priority 为非负整数，负
     # 值此前原样保留并参与优先级裁决（与 0
@@ -701,6 +714,7 @@ class KicadBoard:
                             for layer in self.layers
                             if layer.is_copper}
         stale_zone_fill_count = 0
+        zone_fill_area_mismatch_count = 0
         for zone_index, zone in enumerate(self.zones):
             if zone.keepout or not zone.fill or not zone.net:
                 if zone.filled:
@@ -819,6 +833,38 @@ class KicadBoard:
                             rings.append((name, loop, holes))
                 rings = tuple(rings)
                 kind = "FILL"
+                # filled/outline 面积比（Round TW，见
+                # 字段注释）：逐声明层净面积比 <0.5
+                # 或 >1 逐 zone 计一，仅披露。
+                def _ring_area(pts) -> float:
+                    return abs(sum(
+                        pts[i][0] * pts[(i + 1) % len(pts)][1]
+                        - pts[(i + 1) % len(pts)][0] * pts[i][1]
+                        for i in range(len(pts)))) / 2.0
+
+                outline_area = _ring_area(outline_xy) \
+                    if len(outline_xy) >= 3 else 0.0
+                declared_layers = [
+                    name for name in expand(zone.layer_names)
+                    if name in layer_id_by_name]
+                if outline_area > 0.0 and declared_layers:
+                    filled_area: dict[str, float] = {}
+                    for name, loop, holes in rings:
+                        net_area = _ring_area(tuple(
+                            (p.x, p.y) for p in loop)) - sum(
+                            _ring_area(tuple(
+                                (p.x, p.y) for p in hole))
+                            for hole in holes)
+                        filled_area[name] = (
+                            filled_area.get(name, 0.0)
+                            + net_area)
+                    if any(
+                            filled_area.get(name, 0.0)
+                            / outline_area < 0.5
+                            or filled_area.get(name, 0.0)
+                            / outline_area > 1.0 + 1e-9
+                            for name in declared_layers):
+                        zone_fill_area_mismatch_count += 1
             elif len(zone.outline) >= 3:
                 rings = tuple(
                     (name, zone.outline, ())
@@ -879,6 +925,8 @@ class KicadBoard:
                     kind, (layer_id,), holes=hole_points,
                     zone_priority=zone.priority))
         self.stale_zone_fill_count = stale_zone_fill_count
+        self.zone_fill_area_mismatch_count = (
+            zone_fill_area_mismatch_count)
         for trace in self.traces:
             if trace.width_mm <= 0.0:
                 continue
