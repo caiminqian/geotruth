@@ -817,12 +817,37 @@ class KicadBoard:
                                         if sweep < 0 else -2 * math.pi
                                 radius = math.hypot(
                                     start[0] - ux, start[1] - uy)
+                                # 弧采样步数按弦高上限自
+                                # 适应（Round US）：此前固
+                                # 定 16 步，半径 25mil 半
+                                # 圆弦切内缩约 0.12mil、整
+                                # 圆约 0.48mil，环形圆舌
+                                # 形 gap 偏大同量级、阈值
+                                # 附近可假绿。同 oval/
+                                # roundrect 口径弦高
+                                # ≤0.02mil、封顶 8192 步；
+                                # 小半径维持 16 步。
+                                radius_mil = radius * MIL_PER_MM
+                                arc_steps = 16
+                                if radius_mil > 0.02:
+                                    seg_rad = 2.0 * math.acos(
+                                        max(-1.0, 1.0
+                                            - 0.02 / radius_mil))
+                                    if seg_rad > 0.0:
+                                        arc_steps = max(
+                                            arc_steps, int(
+                                                math.ceil(
+                                                    abs(sweep)
+                                                    / seg_rad)))
+                                arc_steps = min(arc_steps, 8192)
                                 samples = [(
                                     ux + radius * math.cos(
-                                        angles[0] + sweep * i / 16),
+                                        angles[0]
+                                        + sweep * i / arc_steps),
                                     uy + radius * math.sin(
-                                        angles[0] + sweep * i / 16))
-                                    for i in range(17)]
+                                        angles[0]
+                                        + sweep * i / arc_steps))
+                                    for i in range(arc_steps + 1)]
                                 for first, second in zip(
                                         samples, samples[1:]):
                                     add_polygon(pad, line_rectangle(
@@ -1963,8 +1988,12 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
                         0, len(meta) - 2)
                     if isinstance(meta[1], list):
                         zone_unknown_meta_count += 1
-                    elif meta_name == "uuid" and not str(
-                            meta[1]):
+                    elif meta_name in ("name", "uuid") \
+                            and not str(meta[1]):
+                        # 空 name 与空 uuid 同口径计畸形
+                        # 不入表（Round US，UR 交叉残
+                        # 留）：此前 (name "") 入表披露
+                        # 空标识，与 uuid 空计数分裂。
                         zone_unknown_meta_count += 1
                     elif meta_name == "min_thickness" and \
                             _size_mm(meta[1]) is None:
@@ -3195,6 +3224,23 @@ def check_board(
                     zone.locked)
             if zone.uuid is not None:
                 detail[f"zone_uuid_{side}"] = zone.uuid
+            # net/net_name/layer 声明逐侧披露（Round
+            # US）：priority 裁决 detail 此前只有元素
+            # 级 net_a/layer_a（单层 id），zone 声明的
+            # 多层/通配层集与 net 编号无从归因——多
+            # 层 zone 在哪几层被裁决、net_name 与
+            # net 编号冲突时以谁为准（编号胜、冲突
+            # 计 zone_unknown_net_layer_count）不可见。
+            # 现逐侧披露声明 net/编号/层名集；未声明
+            # 不虚构键，只披露不改判。
+            if zone.net is not None:
+                detail[f"zone_net_{side}"] = zone.net
+            if zone.net_number is not None:
+                detail[f"zone_net_number_{side}"] = (
+                    zone.net_number)
+            if zone.layer_names:
+                detail[f"zone_layers_{side}"] = list(
+                    zone.layer_names)
         if finding.kind == "SPACING_VIOLATION" and \
                 "fill 按优先级裁决" not in finding.message:
             finding.message += (
