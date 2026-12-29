@@ -22,6 +22,9 @@ v1 覆盖（源数据可诚实支撑的部分）：
    画布单位内却未接上（疑似差一点没连上）。容差取 10：Demo 中合法线桩
    自由端距最近引脚为 30，不会误报。
 5. FLOATING_WIRE —— 整个导线连通分量上既无引脚也无标号（悬空导线）。
+6. DIFFERENT_NETS_SAME_ISLAND —— ≥2 个具名异名标号同落一个导线
+   分量（异名同岛，原理图级短路；$ 自动网名不参与，Round TL）。
+   网名分组 casefold + 首尾空白归一（Round TL）。
 
 v1 不覆盖（数据或方法尚不支持，不假装）：
 - 导线段本身不带网名 ATTR（实测 WIRE 无 Name/Global Net Name 属性），
@@ -416,8 +419,9 @@ def _global_net_name(value: object,
     真值畸形 ``123`` 变 ``"123"``、``["GND"]`` 变 ``"['GND']"``，
     伪造网络标号与 NET_FLAG_UNATTACHED/SAME_NET_DISCONNECTED_
     ISLANDS 发现；假值畸形经既有真值门落 None、无披露。现只
-    认字符串原样返回（不 strip；合法空串沿既有真值门落
-    ``None`` 不计数）；缺失/``None`` 未设落 ``None`` 不计数；
+    认字符串，首尾空白归一后返回（Round TL；合法空串沿既有
+    真值门落 ``None`` 不计数，纯空白计 malformed）；缺失/
+    ``None`` 未设落 ``None`` 不计数；
     在场非字符串（含 ``0``/``False``/``[]``）逐实例读取计数
     ``malformed_check1_global_net_name_inputs`` 并回退
     ``None``，不猜网络名。回退 ``None`` 与未设同义：畸形记录
@@ -427,7 +431,17 @@ def _global_net_name(value: object,
     if value is None:
         return None
     if isinstance(value, str):
-        return value or None
+        # 首尾空白归一（Round TL）：此前 "GND " 与 "GND" 是两个
+        # 网络，同名异岛漏报；纯空白名是真值标号、附着后零
+        # finding 静默。现 strip 后返回，纯空白计 malformed
+        # 披露并回退 None；合法空串仍不计数（未设口径不变）。
+        stripped = value.strip()
+        if stripped:
+            return stripped
+        if value and stats is not None:
+            stats["malformed_check1_global_net_name_inputs"] = \
+                stats.get("malformed_check1_global_net_name_inputs", 0) + 1
+        return None
     if stats is not None:
         stats["malformed_check1_global_net_name_inputs"] = \
             stats.get("malformed_check1_global_net_name_inputs", 0) + 1
@@ -593,29 +607,61 @@ def check_connectivity(path: str | Path,
     ]
     all_points = [p for p, _ in pin_points] + [p for p, _ in flag_points]
 
-    # 1. 网络标号附着 + 3. 同名异岛
+    # 1. 网络标号附着 + 3. 同名异岛 + 异名同岛
+    # 网名分组 casefold 归一（Round TL，与 check2 位号/型号
+    # casefold 口径一致）：此前 GND/gnd 分落两岛零 finding，
+    # 同名异岛漏报；显示名取首见原样。重复标号（同名同点）
+    # 未附着此前重复 finding，现只报一次（与 TJ 引脚去重
+    # 同口径）。
     roots_by_net: dict[str, set[int]] = {}
+    display_by_net: dict[str, str] = {}
+    nets_by_root: dict[int, dict[str, str]] = {}
+    seen_flag_points: set[tuple[str, Point]] = set()
     for p, inst in flag_points:
+        name = inst.net_name or ""
+        key = name.casefold()
+        display_by_net.setdefault(key, name)
         idxs = attached_seg_idx(p)
         if not idxs:
+            if (key, p) in seen_flag_points:
+                continue
+            seen_flag_points.add((key, p))
             findings.append(Finding(
                 kind="NET_FLAG_UNATTACHED",
-                message=(f"网络标号 {inst.net_name} 在 ({p[0]:g},{p[1]:g}) "
+                message=(f"网络标号 {name} 在 ({p[0]:g},{p[1]:g}) "
                          f"未落在任何导线段上——仅与引脚坐标重合不构成连接"),
-                net=inst.net_name, x=p[0], y=p[1],
+                net=name, x=p[0], y=p[1],
                 detail={"component_id": inst.inst_id},
             ))
         else:
-            roots_by_net.setdefault(inst.net_name or "", set()).update(
-                dsu.find(i) for i in idxs)
-    for net, roots in sorted(roots_by_net.items()):
+            roots = {dsu.find(i) for i in idxs}
+            roots_by_net.setdefault(key, set()).update(roots)
+            for root in roots:
+                nets_by_root.setdefault(root, {}).setdefault(key, name)
+    for key, roots in sorted(roots_by_net.items()):
         if len(roots) >= 2:
+            net = display_by_net[key]
             findings.append(Finding(
                 kind="SAME_NET_DISCONNECTED_ISLANDS",
                 message=(f"网络 {net} 的标号落在 {len(roots)} 个互不相连的"
                          f"导线分量上（同名异岛）"),
                 net=net,
                 detail={"components": sorted(roots)},
+            ))
+    # 异名同岛（Round TL）：VCC 与 GND 标号同落一根导线此前
+    # 零 finding，原理图级短路完全漏检。$ 自动网名不参与
+    # 冲突判定（与 TK 自动网名降级同口径：自动编号可与具名
+    # 网并存），两侧具名异名才报。
+    for root, nets in sorted(nets_by_root.items()):
+        named = {k: v for k, v in nets.items() if not v.startswith("$")}
+        if len(named) >= 2:
+            names = sorted(named.values())
+            findings.append(Finding(
+                kind="DIFFERENT_NETS_SAME_ISLAND",
+                message=(f"网络 {'、'.join(names)} 的标号落在同一导线"
+                         f"分量上（异名同岛，疑似短路）"),
+                net=names[0],
+                detail={"nets": names, "component": root},
             ))
 
     # 2. 器件引脚附着
