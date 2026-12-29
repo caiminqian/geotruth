@@ -12401,6 +12401,101 @@ def test_ui_add_fs_unit_scope_and_region_definitions():
         1.0, 1.0, 1.0, 1.0]
 
 
+def test_uj_sr_definition_scope_ab_bounds():
+    # Round UJ：%SR 内 %ADD/%AM 定义作用域与
+    # %AB bounds 组合复核。真洞：嵌套 %AB 模板
+    # 内层引用只在最外层定义的光圈时，bounds
+    # 回退链在中间层断裂、整块 unknown 降级
+    # （含 %SR 内嵌套 %ABD 形态）；现逐层回退
+    # 祖父层。%SR 内 ADD/AM 定义全局注册、块内
+    # flash 展开与闭块后引用口径不变（UA/UI），
+    # 内层同号定义遮蔽外层、自引用仍降级。
+    from geotruth.check4 import _top_layer_summary
+    base = "%FSLAX46Y46*%\n%MOMM*%\nG04 Pad Start*\n"
+    sr = "%SRX2Y1I20000000J0*%\n"
+    # 嵌套 ABD 内层引用最外层 D11：此前 unknown。
+    layer = parse_gerber(
+        base + "%ADD11C,1*%\n%ABD10*%\n%ABD12*%\n"
+        "D11*\nX0Y0D03*\n%AB*%\nD12*\nX0Y0D03*\n"
+        "%AB*%\nD10*\nX0Y0D03*\n", "top.gtl")
+    assert _aperture_size_mm(layer, 10) == ((1.0, 1.0), "")
+    assert _top_layer_summary(layer)["bbox_mm"] == [
+        -0.5, -0.5, 0.5, 0.5]
+    # %AB 模板 %SR 内嵌套 %ABD 同理，SR 实例展开
+    # 判宽 21（步距 20 + 内层模板宽 1）。
+    layer = parse_gerber(
+        base + "%ADD11C,1*%\n%ABD10*%\n" + sr
+        + "%ABD12*%\nD11*\nX0Y0D03*\n%AB*%\n"
+        "D12*\nX0Y0D03*\n%SR*%\n%AB*%\n"
+        "D10*\nX0Y0D03*\n", "top.gtl")
+    assert _aperture_size_mm(layer, 10) == ((21.0, 1.0), "")
+    # 三层嵌套逐层回退最外层定义。
+    layer = parse_gerber(
+        base + "%ADD11C,1*%\n%ABD10*%\n%ABD12*%\n"
+        "%ABD13*%\nD11*\nX0Y0D03*\n%AB*%\n"
+        "D13*\nX0Y0D03*\n%AB*%\nD12*\nX0Y0D03*\n"
+        "%AB*%\nD10*\nX0Y0D03*\n", "top.gtl")
+    assert _aperture_size_mm(layer, 10) == ((1.0, 1.0), "")
+    # %SR 内 ADD/AM 定义块内 flash 展开、%AB 模板
+    # %SR 内定义后引用判宽 22，口径不变 pin。
+    for body in (
+            sr + "%ADD11C,2*%\nD11*\nX0Y0D03*\n%SR*%\n",
+            sr + "%AMM1*1,1,2,0,0,0*%\n%ADD11M1*%\n"
+                 "D11*\nX0Y0D03*\n%SR*%\n"):
+        layer = parse_gerber(
+            base + "%ABD10*%\n" + body
+            + "%AB*%\nD10*\nX0Y0D03*\n", "top.gtl")
+        assert _aperture_size_mm(layer, 10) == (
+            (22.0, 2.0), ""), body
+    # 内层同号定义遮蔽外层；自引用仍降级不猜。
+    layer = parse_gerber(
+        base + "%ADD11C,10*%\n%ABD10*%\n"
+        "%ADD11C,2*%\nD11*\nX0Y0D03*\n%AB*%\n"
+        "D10*\nX0Y0D03*\n", "top.gtl")
+    assert _aperture_size_mm(layer, 10) == ((2.0, 2.0), "")
+    layer = parse_gerber(
+        base + "%ADD11C,1*%\n%ABD10*%\n"
+        "D10*\nX0Y0D03*\n%AB*%\n"
+        "D10*\nX0Y0D03*\n", "top.gtl")
+    assert _aperture_size_mm(layer, 10) == (
+        None, "unknown_aperture_shape")
+    # UI 交叉残留：region 内 %ABD 同号重定义仅
+    # 跳过注册、不销毁既有定义（与 %ADD 统一）。
+    region = ("G36*\nX0Y0D02*\n{defn}"
+              "X1000000Y0D01*\nX1000000Y1000000D01*\n"
+              "X0Y0D01*\nG37*\n")
+    layer = parse_gerber(
+        base + "%ADD11C,1*%\n%ABD10*%\nD11*\n"
+        "X0Y0D03*\n%AB*%\n"
+        + region.format(
+            defn="%ABD10*%\n%ADD11C,9*%\nD11*\n"
+                 "X0Y0D03*\n%AB*%\n")
+        + "D10*\nX2000000Y0D03*\n", "top.gtl")
+    assert layer.unreconciled_counts.get(
+        "malformed_region_commands") == 1
+    assert _aperture_size_mm(layer, 10) == ((1.0, 1.0), "")
+    layer = parse_gerber(
+        base + "%ADD11C,1*%\n"
+        + region.format(
+            defn="%ABD11*%\n%ADD12C,9*%\nD12*\n"
+                 "X0Y0D03*\n%AB*%\n")
+        + "D11*\nX2000000Y0D03*\n", "top.gtl")
+    assert _aperture_size_mm(layer, 11) == ((1.0, 1.0), "")
+    assert 12 not in layer.apertures
+    # UI 交叉残留：文件末尾无换行无终止符 %FS
+    # 计数（分行与坐标块同行尾随两形态），不
+    # 应用、坐标维持默认 5 位口径。
+    for text in (
+            "%MOMM*%\n%ADD10C,1*%\nD10*\n"
+            "X1000000Y0D03*\n%FSLAX46Y46",
+            "%MOMM*%\n%ADD10C,1*%\nD10*\n"
+            "X1000000Y0D03*%FSLAX46Y46"):
+        layer = parse_gerber(text, "top.gtl")
+        assert layer.unreconciled_counts.get(
+            "malformed_format_commands") == 1, text
+        assert layer.decimal_places == 5
+
+
 if __name__ == "__main__":
     _tests = [
         fn for name, fn in sorted(globals().items())
