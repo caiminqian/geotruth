@@ -7046,6 +7046,86 @@ def test_tx_intersecting_ring_finding_attribution():
     assert [(f.kind, f.level) for f in findings] == [
         ("FOREIGN_NET_SHORT", "HARD")], findings
 
+def test_ty_pour_margin_multiring_attribution():
+    # Round TY：相交环 POUR margin 多环归因与并
+    # 集/XOR 口径边界。Polygon 元素 margin 此前
+    # 只取顶点距：边跨凹口/洞环、整洞环被包住时
+    # 假降 WARN，现边段距 + 铜边顶点落元素内判
+    # 未包住。同记录相交多环并集下元素完整包住
+    # 于一环余量达标时，另一环内部边 HARD 归因
+    # 不再压过 WARN；异记录各报不变。
+    from geotruth.check3 import Circle, Polygon, scan_elements
+    concave = Polygon(
+        "GND",
+        ((0, 0), (100, 0), (100, 30), (40, 30), (40, 70),
+         (100, 70), (100, 100), (0, 100)),
+        1, "p1", "POUR", (1,))
+    pad = Polygon(
+        "VCC", ((60, 10), (90, 10), (90, 90), (60, 90)),
+        1, "pad1", "PAD", (1,))
+    findings = scan_elements([concave, pad], 6.0, 6.0)
+    assert [(f.kind, f.level,
+             f.detail["containment_margin"])
+            for f in findings] == [
+        ("FOREIGN_NET_SHORT", "HARD", 0.0)], findings
+    holed = Polygon(
+        "GND", ((0, 0), (200, 0), (200, 200), (0, 200)),
+        1, "p2", "POUR", (1,),
+        holes=(((80, 80), (120, 80), (120, 120),
+                (80, 120)),))
+    for pad_points, margin in (
+            # 整洞环被焊盘包住：未完整包住。
+            (((60, 60), (140, 60), (140, 140), (60, 140)),
+             None),
+            # 焊盘条跨洞环：边段距为 0。
+            (((60, 95), (140, 95), (140, 105), (60, 105)),
+             0.0)):
+        pad = Polygon("VCC", pad_points, 1, "pad2", "PAD",
+                      (1,))
+        findings = scan_elements([holed, pad], 6.0, 6.0)
+        assert [(f.kind, f.level,
+                 f.detail["containment_margin"])
+                for f in findings] == [
+            ("FOREIGN_NET_SHORT", "HARD", margin)], findings
+    # 完整包住对照：margin 边距口径不变、仍 WARN。
+    pad = Polygon(
+        "VCC", ((20, 20), (40, 20), (40, 40), (20, 40)),
+        1, "pad3", "PAD", (1,))
+    findings = scan_elements([holed, pad], 6.0, 6.0)
+    assert [(f.kind, f.level,
+             f.detail["containment_margin"],
+             f.detail["tag"]) for f in findings] == [
+        ("FOREIGN_NET_SHORT", "WARN", 20.0,
+         "pour-clearance-assumed")], findings
+    # 同记录相交双环：via 包住于一环余量达标，
+    # 另一环内部边归因不压 WARN；落并集外缘仍
+    # HARD。异记录同几何两条各报。
+    ring_a = Polygon(
+        "GND", ((0, 0), (100, 0), (100, 100), (0, 100)),
+        1, "p3", "POUR", (1,))
+    ring_b = Polygon(
+        "GND", ((50, 0), (150, 0), (150, 100), (50, 100)),
+        1, "p3", "POUR", (1,))
+    for x, level, margin in ((90, "WARN", 35.0),
+                             (105, "WARN", 40.0),
+                             (145, "HARD", 0.0)):
+        via = Circle("VCC", (x, 50), 5, 1, "v1", "VIA",
+                     (1,))
+        findings = scan_elements(
+            [ring_a, ring_b, via], 6.0, 6.0)
+        assert [(f.kind, f.level,
+                 f.detail["containment_margin"])
+                for f in findings] == [
+            ("FOREIGN_NET_SHORT", level, margin)], findings
+    ring_b2 = Polygon(
+        "GND", ((50, 0), (150, 0), (150, 100), (50, 100)),
+        1, "p4", "POUR", (1,))
+    via = Circle("VCC", (95, 50), 5, 1, "v1", "VIA", (1,))
+    findings = scan_elements([ring_a, ring_b2, via], 6.0, 6.0)
+    assert sorted(
+        (f.level, f.detail["pour_id"]) for f in findings
+    ) == [("HARD", "p3"), ("WARN", "p4")], findings
+
 if __name__ == "__main__":
     test_clean_fixture_has_no_foreign_net_short()
     test_clean_fixture_models_expected_elements()
@@ -7117,4 +7197,5 @@ if __name__ == "__main__":
     test_tv_arc_poly_ring_parity_and_key()
     test_tw_intersecting_ring_disclosure()
     test_tx_intersecting_ring_finding_attribution()
-    print("70 check3 tests passed")
+    test_ty_pour_margin_multiring_attribution()
+    print("71 check3 tests passed")
