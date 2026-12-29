@@ -2241,5 +2241,72 @@ def test_tz_keepout_multi_instance_attribution():
     assert [(f.kind, f.detail["layer"]) for f in found] == [
         ("KEEPOUT_VIOLATION", "F.Cu")], found
 
+
+def test_ua_keepout_unknown_restriction_and_layer():
+    # Round UA：keepout 未知限制项/未知层名披露。
+    # 限制项拼写错误（track）、未知取值
+    # （forbidden）、zone 层名不在层表（Top.Cu/
+    # 尾随空格）此前整区静默零 finding 无信号。
+    # 现逐项计数入 summary，判定不猜语义；已知
+    # 项与通配口径不变。TZ 交叉残留：去重锚点
+    # 精确坐标——同封装同脚号同网两实例锚点相
+    # 距小于旧舍入粒度仍各报一条。
+    head = ('(kicad_pcb (version 1) '
+            '(layers (0 "F.Cu" signal) (31 "B.Cu" signal)) '
+            '(net 1 "GND") (net 2 "VCC") ')
+
+    def board_of(text):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "b.kicad_pcb"
+            path.write_text(head + text + ")",
+                            encoding="utf-8")
+            return kicad.parse_kicad_pcb(path)
+
+    pad = ('(footprint "R" (layer "F.Cu") (at 10 10) '
+           '(pad "1" smd rect (at 10 10) (size 1 1) '
+           '(layers "F.Cu") (net 1 "GND")))')
+
+    def keepout(restrictions, layer='"F.Cu"'):
+        return (f'(zone (net 0) (layer {layer}) '
+                f'(keepout {restrictions}) '
+                '(polygon (pts (xy 5 5) (xy 15 5) '
+                '(xy 15 15) (xy 5 15))))')
+
+    for restrictions, layer, key in (
+            ("(track not_allowed)", '"F.Cu"',
+             "keepout_unknown_restriction_count"),
+            ("(pads forbidden)", '"F.Cu"',
+             "keepout_unknown_restriction_count"),
+            ("(pads not_allowed)", '"Top.Cu"',
+             "zone_unknown_layer_count"),
+            ("(pads not_allowed)", '"F.Cu "',
+             "zone_unknown_layer_count")):
+        board = board_of(pad + keepout(restrictions, layer))
+        assert kicad.check_board(board) == []
+        summary = kicad.summarize_board(board)
+        assert summary.get(key) == 1, summary
+    # 已知项照常判、计数零不入 summary。
+    board = board_of(pad + keepout("(pads not_allowed)"))
+    assert [f.kind for f in kicad.check_board(board)] == [
+        "KEEPOUT_VIOLATION"]
+    summary = kicad.summarize_board(board)
+    assert "keepout_unknown_restriction_count" not in summary
+    assert "zone_unknown_layer_count" not in summary
+    # 精确锚点：两实例锚点相距 0.0001mm
+    # （0.0039 mil，旧 round 0.001 mil 仍可分；
+    # 取 0.00001mm=0.00039 mil 小于粒度）分落
+    # 两 keepout 区，各报一条。
+    def pad_at(x):
+        return (f'(footprint "R" (layer "F.Cu") '
+                f'(at {x} 10) (pad "1" smd rect '
+                f'(at {x} 10) (size 0.001 0.001) '
+                '(layers "F.Cu") (net 1 "GND")))')
+    board = board_of(
+        pad_at("10") + pad_at("10.00001")
+        + keepout("(pads not_allowed)"))
+    found = [f for f in kicad.check_board(board)
+             if f.kind == "KEEPOUT_VIOLATION"]
+    assert len(found) == 2, found
+
 if __name__ == "__main__":
     _run_all()
