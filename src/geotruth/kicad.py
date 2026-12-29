@@ -325,6 +325,16 @@ class Zone:
     island_area_min_mm2: float | None = None
     smoothing: str | None = None
     smoothing_radius_mm: float | None = None
+    # filled_areas_thickness/attr 声明（Round
+    # UQ）：同 UP 口径此前只验形态计数、不入
+    # Zone，priority 降级 detail 漏披露——
+    # filled_areas_thickness 决定填充区厚度
+    # 呈现、attr teardrop type 决定泪滴适用
+    # 对象，裁决后无从归因。现合法首声明入
+    # 表供逐侧披露，畸形不猜（计数口径不
+    # 变），判定仍按 filled 实际铜不变。
+    filled_areas_thickness: bool | None = None
+    teardrop_type: str | None = None
 
 
 @dataclass
@@ -640,6 +650,30 @@ class KicadBoard:
                         if radius == 0:
                             add_polygon(pad, rect, primitive, layer_ids)
                         else:
+                            # 角弧采样步数按弦高上限自适
+                            # 应（Round UQ）：此前每角固
+                            # 定 5 点（22.5° 步），弦切
+                            # 内缩 radius*(1-cos11.25°)
+                            # ——半径 25mil 时约 0.48mil，
+                            # 环形圆舌形 gap 对密集采样
+                            # 偏大同量级，间距阈值附近
+                            # 可假绿。同椭圆/ARC 口径弦
+                            # 高 ≤0.02mil、每角封顶
+                            # 2048 步；小半径维持 4 步。
+                            radius_mil = radius * MIL_PER_MM
+                            corner_steps = 4
+                            if radius_mil > 0.02:
+                                seg_rad = 2.0 * math.acos(
+                                    max(-1.0, 1.0
+                                        - 0.02 / radius_mil))
+                                if seg_rad > 0.0:
+                                    corner_steps = max(
+                                        corner_steps, int(
+                                            math.ceil(
+                                                (math.pi / 2.0)
+                                                / seg_rad)))
+                            corner_steps = min(
+                                corner_steps, 2048)
                             points = []
                             for cx, cy, start in (
                                     (half_w - radius, -half_h + radius,
@@ -649,8 +683,11 @@ class KicadBoard:
                                      math.pi / 2),
                                     (-half_w + radius, -half_h + radius,
                                      math.pi)):
-                                for i in range(5):
-                                    angle = start + i * math.pi / 8
+                                for i in range(
+                                        corner_steps + 1):
+                                    angle = start + i * (
+                                        math.pi / 2.0
+                                        / corner_steps)
                                     points.append((
                                         cx + radius * math.cos(angle),
                                         cy + radius * math.sin(angle)))
@@ -1888,6 +1925,8 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
             # 留作 connect_pads 未声明时的回退余量
             # （见 connect 解析后），畸形不猜。
             zone_direct_clearance = None
+            zone_filled_areas_thickness = None
+            zone_teardrop_type = None
             for attr_name in ("filled_areas_thickness",
                               "attr", "clearance"):
                 attr_children = _children(child, attr_name)
@@ -1903,6 +1942,9 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
                         if len(node) <= 1 or str(
                                 node[1]) not in ("yes", "no"):
                             zone_unknown_attr_count += 1
+                        elif node_index == 0:
+                            zone_filled_areas_thickness = (
+                                str(node[1]) == "yes")
                         zone_unknown_attr_count += max(
                             0, len(node) - 2)
                     elif attr_name == "clearance":
@@ -1957,6 +1999,13 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
                                             sub[1]) not in (
                                             "pth", "via"):
                                     zone_unknown_attr_count += 1
+                                elif node_index == 0 and \
+                                        teardrops and \
+                                        item is teardrops[0] and \
+                                        types and \
+                                        sub is types[0]:
+                                    zone_teardrop_type = str(
+                                        sub[1])
             keepout = frozenset()
             keepout_children = _children(child, "keepout")
             if keepout_children:
@@ -2076,7 +2125,15 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
                         if name == "island_area_min":
                             zone_island_area_min_mm2 = \
                                 _size_mm(rule[1])
-                        else:
+                        elif zone_smoothing in (
+                                "chamfer", "fillet"):
+                            # radius 仅 smoothing 合法非
+                            # none 时入表披露（Round
+                            # UQ，UP 交叉残留）：smoothing
+                            # none/未声明/畸形时 radius
+                            # 无轮廓语义，此前独立披露
+                            # 误导归因；畸形 radius 计数
+                            # 口径不变。
                             zone_smoothing_radius_mm = \
                                 _size_mm(rule[1])
             # hatch 未应用形态披露（Round UC）：zone
@@ -2089,18 +2146,28 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
                 # style/pitch 独立逐项计数（Round UD，
                 # UC 交叉残留）：此前 elif 使双畸形只
                 # 计一项；pitch 后多余项同逐项计。
-                if len(hatch) <= 1 or str(hatch[1]) not in (
-                        "none", "edge", "full"):
+                # 入表整声明口径（Round UQ，UP 交叉
+                # 残留）：任一字段畸形或多余项时整
+                # 声明不入表——此前合法半边单独披露，
+                # 与畸形声明整体不可判口径分裂；计数
+                # 逐项不变，(hatch style) 无 pitch
+                # 合法整声明照常入表。
+                hatch_style_ok = len(hatch) > 1 and str(
+                    hatch[1]) in ("none", "edge", "full")
+                if not hatch_style_ok:
                     zone_unknown_hatch_count += 1
-                else:
-                    zone_hatch_style = str(hatch[1])
-                if len(hatch) > 2 and _size_mm(
-                        hatch[2]) is None:
+                hatch_pitch_ok = len(hatch) <= 2 or \
+                    _size_mm(hatch[2]) is not None
+                if not hatch_pitch_ok:
                     zone_unknown_hatch_count += 1
-                elif len(hatch) > 2:
-                    zone_hatch_pitch_mm = _size_mm(hatch[2])
                 zone_unknown_hatch_count += max(
                     0, len(hatch) - 3)
+                if hatch_style_ok and hatch_pitch_ok \
+                        and len(hatch) <= 3:
+                    zone_hatch_style = str(hatch[1])
+                    if len(hatch) > 2:
+                        zone_hatch_pitch_mm = _size_mm(
+                            hatch[2])
             connect_child = _first_child(
                 child, "connect_pads")
             connect_clearance = None
@@ -2396,7 +2463,10 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
                     zone_island_area_min_mm2),
                 smoothing=zone_smoothing,
                 smoothing_radius_mm=(
-                    zone_smoothing_radius_mm)))
+                    zone_smoothing_radius_mm),
+                filled_areas_thickness=(
+                    zone_filled_areas_thickness),
+                teardrop_type=zone_teardrop_type))
         elif child[0] == "footprint" and len(child) >= 2:
             fprint_name = str(child[1]) if isinstance(child[1], str) else ""
             at = _first_child(child, "at")
@@ -3024,6 +3094,16 @@ def check_board(
             if zone.smoothing_radius_mm is not None:
                 detail[f"smoothing_radius_mm_{side}"] = (
                     zone.smoothing_radius_mm)
+            # filled_areas_thickness/attr 声明逐侧
+            # 披露（Round UQ）：同 UP，None 为未声
+            # 明/畸形，不虚构键；只披露不改判。
+            if zone.filled_areas_thickness is not None:
+                detail[
+                    f"filled_areas_thickness_{side}"] = (
+                    zone.filled_areas_thickness)
+            if zone.teardrop_type is not None:
+                detail[f"teardrop_type_{side}"] = (
+                    zone.teardrop_type)
         if finding.kind == "SPACING_VIOLATION" and \
                 "fill 按优先级裁决" not in finding.message:
             finding.message += (
