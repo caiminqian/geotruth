@@ -2753,9 +2753,28 @@ def check_board(
     # diff_pair_gap 之大，占优声明逐项 detail
     # 披露；无 connect 时全局假设值同披露（UK
     # 交叉残留）。
-    zone_by_index = {
+    # zone 结构化索引（Round UO，UN 交叉残
+    # 留）：connect 余量重判与 priority 声明
+    # 披露此前各建一份映射（序号->zone 与
+    # "zone:<序号>"->zone），primitive_id 解
+    # 析口径分裂。现单一序号索引复用，id 只
+    # 在 _zone_from_primitive 一处解析。
+    zone_by_index_all = {
         zone_index + 1: zone
-        for zone_index, zone in enumerate(board.zones)
+        for zone_index, zone in enumerate(board.zones)}
+
+    def _zone_from_primitive(primitive_id):
+        parts = str(primitive_id or "").split(":")
+        if len(parts) < 2 or parts[0] != "zone":
+            return None
+        try:
+            return zone_by_index_all.get(int(parts[1]))
+        except ValueError:
+            return None
+
+    zone_by_index = {
+        index: zone
+        for index, zone in zone_by_index_all.items()
         if not zone.filled and not zone.keepout}
     if zone_by_index and (
             net_clearances or diff_pair_gaps
@@ -2765,16 +2784,13 @@ def check_board(
         for finding in findings:
             detail = finding.detail or {}
             pour_id = detail.get("pour_id") or ""
-            match = pour_id.split(":")
             # zone 共享 primitive_id（Round TX）：
-            # "zone:<序号>" 两段，旧三段形态同认。
-            if len(match) < 2 or match[0] != "zone":
-                continue
-            try:
-                zone = zone_by_index.get(int(match[1]))
-            except ValueError:
-                continue
-            if zone is None:
+            # "zone:<序号>" 两段，旧三段形态同认；
+            # 解析复用结构化索引（Round UO），
+            # filled/keepout zone 不入余量重判。
+            zone = _zone_from_primitive(pour_id)
+            if zone is None or zone.filled \
+                    or zone.keepout:
                 continue
             margin = detail.get("containment_margin")
             # connect_pads 间隙只管焊盘（Round TT，TS
@@ -2906,16 +2922,13 @@ def check_board(
     # thermal 声明逐侧披露；level/threshold 口
     # 径不变（connect/thermal 不管 zone-zone 间
     # 距，只披露不改判）。
-    zone_by_primitive = {
-        f"zone:{zone_index + 1}": zone
-        for zone_index, zone in enumerate(board.zones)}
     for finding in findings:
         detail = finding.detail or {}
         if detail.get("tag") != "zone-priority-resolved":
             continue
         for side in ("a", "b"):
-            zone = zone_by_primitive.get(
-                detail.get(f"primitive_id_{side}") or "")
+            zone = _zone_from_primitive(
+                detail.get(f"primitive_id_{side}"))
             if zone is None:
                 continue
             if zone.connect_pads_clearance_mm is not None:
@@ -2929,6 +2942,14 @@ def check_board(
                 detail[
                     f"thermal_bridge_width_mm_{side}"] = (
                     zone.thermal_bridge_width_mm)
+            # min_thickness 声明逐侧披露（Round
+            # UO）：UN 披露 connect/thermal 时漏
+            # min_thickness，fill 裁决后辐条/最小
+            # 铜宽声明无从归因。None 为未声明，
+            # 不虚构键；只披露不改判。
+            if zone.min_thickness_mm is not None:
+                detail[f"min_thickness_mm_{side}"] = (
+                    zone.min_thickness_mm)
         if finding.kind == "SPACING_VIOLATION" and \
                 "fill 按优先级裁决" not in finding.message:
             finding.message += (
@@ -3146,12 +3167,34 @@ def check_board(
                     if dedup_key in seen_keepout:
                         continue
                     seen_keepout.add(dedup_key)
-                    findings.append(PourFinding(
-                        "KEEPOUT_VIOLATION",
-                        f"{element.kind} {element.primitive_id!r}"
+                    # priority/fill 声明披露（Round
+                    # UO）：keepout 限制不被 zone
+                    # priority 裁决（与 zone-zone
+                    # 外框重叠降 WARN 口径不同），
+                    # 此前 detail 无两区 priority/
+                    # fill 声明，HARD 归因易误读为
+                    # 裁决漏判。现逐项披露，判定
+                    # 不变；文案只在两 priority 不
+                    # 同（裁决本可生效形态）时明示。
+                    element_priority = getattr(
+                        element, "zone_priority", None)
+                    keepout_message = (
+                        f"{element.kind} "
+                        f"{element.primitive_id!r}"
                         f"（{element.net!r}）落入 keepout 区"
                         f"（层 {layer_name}，限制 "
-                        f"{sorted(zone.keepout)}）",
+                        f"{sorted(zone.keepout)}）")
+                    if element_priority is not None \
+                            and element_priority \
+                            != zone.priority:
+                        keepout_message += (
+                            f"；zone priority "
+                            f"{element_priority} 与 "
+                            f"{zone.priority} 不同亦不"
+                            f"裁决 keepout 限制")
+                    findings.append(PourFinding(
+                        "KEEPOUT_VIOLATION",
+                        keepout_message,
                         net=element.net, x=anchor[0], y=anchor[1],
                         level="HARD",
                         detail={
@@ -3161,6 +3204,14 @@ def check_board(
                             "layer": layer_name,
                             "keepout_restrictions":
                                 sorted(zone.keepout),
+                            "keepout_zone_priority":
+                                zone.priority,
+                            "keepout_zone_fill": zone.fill,
+                            **({
+                                "zone_priority_a":
+                                    element_priority}
+                               if element_priority
+                               is not None else {}),
                         }))
     return findings
 
