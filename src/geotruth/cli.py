@@ -125,7 +125,9 @@ def _add_malformed_transform_keys(result: dict,
                 "kicad_sch_symbol_without_selected_pins",
                 "kicad_sch_malformed_symbol_positions",
                 "kicad_sch_malformed_symbol_declarations",
-                "kicad_sch_empty_lib_symbols"):
+                "kicad_sch_empty_lib_symbols",
+                "kicad_sch_malformed_pin_alternates",
+                "kicad_sch_unregistered_lib_ids"):
         if stats.get(key):
             result[key] = stats[key]
     return result
@@ -258,6 +260,12 @@ def _scan_kicad_sch(p: Path) -> dict:
             props, lib_props, "Description")
         if description:
             placement["description"] = description
+        # ki_keywords 动态披露（Round VM）：保留
+        # 搜索关键词同 Description 回退口径。
+        keywords = _kicad_property_fallback(
+            props, lib_props, "ki_keywords")
+        if keywords:
+            placement["ki_keywords"] = keywords
         placements.append(placement)
     lib_count = sum(
         len(_children(lib, "symbol"))
