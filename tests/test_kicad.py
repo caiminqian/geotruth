@@ -7015,6 +7015,198 @@ def test_vs_setup_microvia_edge_clearance_allow_flags():
     assert abs(board.setup_min_clearance
                - 0.3 * kicad.MIL_PER_MM) < 1e-9
 
+def test_vt_setup_hole_rules_fp_edge():
+    # Round VT：setup min_hole_to_hole/
+    # min_hole_clearance 全局规则判定 +
+    # footprint fp_line/fp_arc Edge.Cuts 板框
+    # 段绑定披露。合成证明改前：两规则不在
+    # VS 名单整段静默，声明 0.5mm 孔距下孔
+    # 边距 0.2mm、声明 0.5mm 孔铜距下异网
+    # 走线贴孔全假绿；板框只写在 footprint
+    # 内时铜边距无段可判只计 unknown。
+    from geotruth import cli
+
+    def parse(text):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "b.kicad_pcb"
+            path.write_text(text, encoding="utf-8")
+            return kicad.parse_kicad_pcb(path), \
+                cli.scan(str(path))
+
+    head = (
+        "(kicad_pcb (version 20240108) "
+        '(layers (0 "F.Cu" signal) (31 "B.Cu" signal) '
+        '(44 "Edge.Cuts" user) (37 "F.SilkS" user)) '
+        '(net 0 "") (net 1 "GND") (net 2 "VCC") ')
+    text = head + (
+        "(setup (min_hole_to_hole 0.5) "
+        "(min_hole_clearance 0.5)) "
+        '(footprint "R" (layer "F.Cu") (at 10 10) '
+        "(attr through_hole) "
+        '(pad "1" thru_hole circle (at 10 10) '
+        '(size 1.2 1.2) (drill 0.8) '
+        '(layers "*.Cu") (net 1 "GND")) '
+        '(pad "2" thru_hole circle (at 11 10) '
+        '(size 1.2 1.2) (drill 0.8) '
+        '(layers "*.Cu") (net 1 "GND"))) '
+        "(segment (start 9 10.8) (end 10 10.8) "
+        '(width 0.2) (layer "F.Cu") (net 2)))')
+    board, _scan = parse(text)
+    assert abs(board.setup_min_hole_to_hole
+               - 0.5 * kicad.MIL_PER_MM) < 1e-9
+    assert abs(board.setup_min_hole_clearance
+               - 0.5 * kicad.MIL_PER_MM) < 1e-9
+    assert board.board_setup_unknown_count == 0
+    findings = kicad.check_board(board)
+    kinds = [f.kind for f in findings]
+    # 孔边距 0.2mm 一；VCC 走线距两孔边
+    # 0.3/约 0.51mm，只近孔一；同网焊盘环
+    # 不判孔铜距。
+    assert kinds.count("HOLE_TO_HOLE_VIOLATION") == 1, \
+        kinds
+    assert kinds.count(
+        "HOLE_CLEARANCE_VIOLATION") == 1, kinds
+    for finding in findings:
+        detail = finding.detail or {}
+        if finding.kind == "HOLE_TO_HOLE_VIOLATION":
+            assert abs(detail["gap"]
+                       - 0.2 * kicad.MIL_PER_MM) < 0.01
+            assert detail["board_min_hole_to_hole"] > 0
+        if finding.kind == "HOLE_CLEARANCE_VIOLATION":
+            assert detail["net_b"] == "VCC"
+            assert detail[
+                "board_min_hole_clearance"] > 0
+
+    # 等值不报：孔边距恰 0.5mm、异网铜距
+    # 孔边恰 0.5mm；零声明合法绑定不判；
+    # 畸形/重复逐项计数首合法胜。
+    text = head + (
+        "(setup (min_hole_to_hole 0.5) "
+        "(min_hole_clearance 0.5)) "
+        '(footprint "R" (layer "F.Cu") (at 10 10) '
+        "(attr through_hole) "
+        '(pad "1" thru_hole circle (at 10 10) '
+        '(size 1.6 1.6) (drill 0.8) '
+        '(layers "*.Cu") (net 1 "GND")) '
+        '(pad "2" thru_hole circle (at 11.3 10) '
+        '(size 1.6 1.6) (drill 0.8) '
+        '(layers "*.Cu") (net 1 "GND"))) '
+        "(segment (start 10 11.0) (end 12 11.0) "
+        '(width 0.2) (layer "F.Cu") (net 2)))')
+    board, _scan = parse(text)
+    assert not [f for f in kicad.check_board(board)
+                if f.kind.startswith("HOLE_")]
+    text = head + (
+        "(setup (min_hole_to_hole bogus) "
+        "(min_hole_to_hole 0) "
+        "(min_hole_to_hole 0.5) "
+        "(min_hole_clearance 0.5 extra) "
+        "(min_hole_clearance 0.25)))")
+    board, _scan = parse(text)
+    # 畸形值 1 + 重复 1 + 多余 token 1。
+    assert board.board_setup_unknown_count == 3, \
+        board.board_setup_unknown_count
+    assert board.setup_min_hole_to_hole == 0.0
+    assert abs(board.setup_min_hole_clearance
+               - 0.25 * kicad.MIL_PER_MM) < 1e-9
+
+    # fp 板框：fp_line/fp_arc Edge.Cuts 绑定
+    # 入段表，铜边距照常判定；非 Edge.Cuts
+    # fp_line 不计数；fp_curve/畸形 fp_arc
+    # 计 unknown。
+    text = head + (
+        "(setup (min_copper_edge_clearance 0.5)) "
+        '(footprint "MH" (layer "F.Cu") (at 10 10) '
+        "(attr through_hole) "
+        "(fp_line (start -5 -5) (end 5 -5) "
+        '(stroke (width 0.1)) (layer "Edge.Cuts")) '
+        "(fp_arc (start 5 -5) (mid 7 0) (end 5 5) "
+        '(stroke (width 0.1)) (layer "Edge.Cuts")) '
+        "(fp_line (start -5 5) (end 5 5) "
+        '(stroke (width 0.1)) (layer "F.SilkS")) '
+        "(fp_curve (pts (xy 0 0) (xy 1 1) "
+        '(xy 2 2) (xy 3 3)) (layer "Edge.Cuts")) '
+        "(fp_arc (start bogus 0) (mid 1 1) "
+        '(end 2 2) (layer "Edge.Cuts")) '
+        '(pad "1" smd rect (at 10 5.2) '
+        '(size 0.8 0.8) (layers "F.Cu") '
+        '(net 1 "GND"))))')
+    board, scan = parse(text)
+    assert len(board.board_edge_segments) > 5
+    # fp_curve 1 + 畸形 start 1；声明边距有
+    # 板框段不再叠加无板框 unknown。
+    assert board.board_edge_unknown_count == 2, \
+        board.board_edge_unknown_count
+    assert scan["board_edge_unknown_count"] == 2
+    kinds = [f.kind for f in kicad.check_board(board)]
+    assert kinds.count(
+        "COPPER_EDGE_CLEARANCE_VIOLATION") == 1, kinds
+
+    # fp 板框变换：footprint 旋转 90° 后
+    # fp_line 本地水平段成竖直板边；B.Cu
+    # 镜像 y 取反。段端点逐字 pin。
+    text = head + (
+        '(footprint "MH" (layer "F.Cu") '
+        "(at 10 10 90) "
+        "(fp_line (start -5 -5) (end 5 -5) "
+        '(layer "Edge.Cuts"))))')
+    board, _scan = parse(text)
+    assert len(board.board_edge_segments) == 1
+    (x1, y1), (x2, y2) = (
+        (board.board_edge_segments[0][0].x,
+         board.board_edge_segments[0][0].y),
+        (board.board_edge_segments[0][1].x,
+         board.board_edge_segments[0][1].y))
+    assert abs(x1 - 15) < 1e-9 and abs(y1 - 5) < 1e-9
+    assert abs(x2 - 15) < 1e-9 and abs(y2 - 15) < 1e-9
+    text = head + (
+        '(footprint "MH" (layer "B.Cu") (at 10 10) '
+        "(fp_line (start -5 -5) (end 5 -5) "
+        '(layer "Edge.Cuts"))))')
+    board, _scan = parse(text)
+    seg = board.board_edge_segments[0]
+    assert (seg[0].x, seg[0].y) == (5.0, 15.0)
+    assert (seg[1].x, seg[1].y) == (15.0, 15.0)
+
+    # VS 交叉残留：重复 layer 先筛 Edge.Cuts
+    # 再计数绑定（首丝印次板框照常绑定）；
+    # gr_poly arc 子节点采样入段；退化零长
+    # 板框段计 unknown 并剔除；铜边距包围
+    # 盒预筛判定不变（圆板框大板性能 pin：
+    # 远铜不报、近铜照报）。
+    text = head + (
+        "(gr_line (start 0 0) (end 20 0) "
+        '(layer "F.SilkS") (layer "Edge.Cuts")) '
+        "(gr_poly (pts (xy 20 0) "
+        "(arc (start 20 0) (mid 22 10) (end 20 20)) "
+        '(xy 0 20)) (layer "Edge.Cuts")) '
+        "(gr_line (start 5 5) (end 5 5) "
+        '(layer "Edge.Cuts")))')
+    board, _scan = parse(text)
+    # 重复 layer 1 + 零长段 1；arc 采样段
+    # 入表（>3 段），零长段不在表内。
+    assert board.board_edge_unknown_count == 2, \
+        board.board_edge_unknown_count
+    assert len(board.board_edge_segments) > 3
+    assert all(first != second for first, second
+               in board.board_edge_segments)
+    text = head + (
+        "(setup (min_copper_edge_clearance 0.5)) "
+        "(gr_circle (center 50 50) (end 90 50) "
+        '(layer "Edge.Cuts")) '
+        '(footprint "R" (layer "F.Cu") (at 50 50) '
+        '(pad "1" smd rect (at 50 50) '
+        '(size 0.8 0.8) (layers "F.Cu") '
+        '(net 1 "GND")) '
+        '(pad "2" smd rect (at 89.8 50) '
+        '(size 0.8 0.8) (layers "F.Cu") '
+        '(net 2 "VCC"))))')
+    board, _scan = parse(text)
+    assert len(board.board_edge_segments) > 100
+    kinds = [f.kind for f in kicad.check_board(board)]
+    assert kinds.count(
+        "COPPER_EDGE_CLEARANCE_VIOLATION") == 1, kinds
+
 
 if __name__ == "__main__":
     _run_all()
