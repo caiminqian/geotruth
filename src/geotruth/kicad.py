@@ -110,7 +110,8 @@ _MODEL_ROTATE_LIMIT_DEG = 360
 
 # 板框标注 at 角度界（Round YB）：同 model rotate
 # 只认 [-360, 360] 度，未归一声明照计披露
-# unknown、不取模放行（口径同上）。
+# unknown、不取模放行（口径同上）。dimension
+# orientation 角度界（Round YC）同此常量。
 _ANNOTATION_AT_ANGLE_LIMIT_DEG = 360
 
 # model 路径 Windows 保留设备名集与上标数字归一
@@ -128,6 +129,15 @@ _MODEL_SUPERSCRIPT_DIGITS = {
 # model 路径 Windows 非法字符集（Round XS）：Win32 文件名
 # 禁用 <>:"|?*；冒号另有协议/盘符账分账，不入此集。
 _MODEL_ILLEGAL_CHARS = '<>"|?*'
+
+# model 路径变量名字符集（Round YC，YB 交叉残留抽常量）：
+# ${NAME} 本体判定与相邻变量 } 前邻接豁免共用同一名字
+# 字符集（ASCII 字母数字下划线），防两处正则漂移致豁免
+# 宽于/窄于本体；%VAR% 环境变量名（Unicode 字母/下划线
+# 起、词字符/连字符续，XW 口径）闭合/未闭合/相邻判定
+# 三处共用同一常量。
+_MODEL_DOLLAR_VAR_NAME = r"[A-Za-z0-9_]+"
+_MODEL_ENV_VAR_NAME = r"[^\W\d][\w-]*"
 
 
 def _size_mm(value: object) -> float | None:
@@ -4378,8 +4388,31 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
                         unknown += 1
                     unknown += max(0, len(vals) - 1)
                 else:
-                    if not vals or _signed_mm(
-                            vals[0]) is None:
+                    # dimension orientation 角度
+                    # 值域界（Round YC）：WD 只
+                    # 认单有限带符号数，
+                    # (orientation 720)/
+                    # (orientation -720) 超一
+                    # 整圈未归一方向与合法方向
+                    # 同零计数静默（YB 只扩标注
+                    # at 角度界）；KiCad 写出
+                    # orientation 归一在
+                    # [-360, 360] 度内，超界声
+                    # 明方向等价但非写出形态、
+                    # 偏差无从归因。现超界计一
+                    # 入同账（360 整圈合法、畸
+                    # 形/缺槽既有计一不双计，
+                    # 重复 orientation 逐个
+                    # 判、多余 token 逐项叠
+                    # 加，错挂 type 账另计不合
+                    # 并）；非 Edge.Cuts 不计
+                    # 数。只入披露账、非
+                    # finding，不取模归一。
+                    parsed = _signed_mm(vals[0]) \
+                        if vals else None
+                    if parsed is None or abs(
+                            parsed) > \
+                            _ANNOTATION_AT_ANGLE_LIMIT_DEG:
                         unknown += 1
                     unknown += max(0, len(vals) - 1)
             elif name == "gr_text":
@@ -6107,13 +6140,14 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
                     index += 1
                     continue
                 match = re.match(
-                    r"%([^\W\d][\w-]*)%",
+                    "%(" + _MODEL_ENV_VAR_NAME
+                    + ")%",
                     path[index:])
                 closed = match is not None
                 if match is None:
                     match = re.match(
-                        r"%([^\W\d][\w-]*)"
-                        r"(?=[/\\])",
+                        "%(" + _MODEL_ENV_VAR_NAME
+                        + r")(?=[/\\])",
                         path[index:])
                 if match is None and path[
                         index:index + 2] == "%%":
@@ -6171,13 +6205,22 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
                         # 隐藏段点，a.%FOO%/ 照
                         # 计前邻接一。
                         unknown += 1
+                    # 后邻接点豁免口径明示
+                    # （YC，YB 交叉残留）：后紧
+                    # 跟 . 不计后邻接——扩展名
+                    # 界 %FOO%.step 合法主干界；
+                    # %FOO%./ 的点段尾随点已由
+                    # XQ 段尾随点账计一、与本体
+                    # 共二，不静默、不双计（同
+                    # ${NAME} 后点口径）。
                     after = index + match.end()
                     if after < len(path) and path[
                             after] not in "/\\.":
                         if path[after] != "%" or \
                                 re.match(
-                                    r"%([^\W\d]"
-                                    r"[\w-]*)%",
+                                    "%("
+                                    + _MODEL_ENV_VAR_NAME
+                                    + ")%",
                                     path[after:]):
                             unknown += 1
                 index += match.end()
@@ -6327,7 +6370,8 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
                     index += 1
                     continue
                 match = re.match(
-                    r"\$\{([A-Za-z0-9_]+)\}",
+                    r"\$\{(" + _MODEL_DOLLAR_VAR_NAME
+                    + r")\}",
                     path[index:])
                 if match is None:
                     unknown += 1
@@ -6414,8 +6458,9 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
                             and path[index - 2]
                             == "$") and not (
                             prev == "}" and re.search(
-                                r"\$\{[A-Za-z0-9_]+"
-                                r"\}$",
+                                r"\$\{"
+                                + _MODEL_DOLLAR_VAR_NAME
+                                + r"\}$",
                                 path[:index])):
                         unknown += 1
                 index += match.end()
@@ -6547,6 +6592,7 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
             # ///./C:/a.step 共三，同双分
             # 隔符形态）。只入披露账、非
             # finding。
+            device_dot_pos = None
             if not colon_accounted:
                 lead = len(path) - len(
                     path.lstrip("/\\"))
@@ -6560,6 +6606,8 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
                             and len(rest) > 1 \
                             and rest[1] in "/\\":
                         unknown += 1
+                        if first == ".":
+                            device_dot_pos = lead
                     elif first and first not in (
                             "?", ".", ".."):
                         unknown += 1
@@ -6570,6 +6618,28 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
                     unknown += 1
                 elif segment == "" and seen_nonempty \
                         and pos < len(segments) - 1:
+                    unknown += 1
+                # model 路径内部点段形态
+                # （Round YC）：XK 只计 .. 上
+                # 跳段与内部空段，dir/./a.step、
+                # dir/./sub/./a.step 内部 . 段
+                # 与规范相对路径 dir/a.step 同
+                # 零计数静默——KiCad 写出相对
+                # 路径不含冗余点段，声明非规
+                # 范形态偏差无从归因。现剥离
+                # scheme/盘符后非首段的 . 段
+                # 逐个计一入同账（./a.step 首
+                # 段点段为显式相对形态合法不
+                # 变，././a.step 次点段照计
+                # 一；设备前缀 //./ 的 . 段已
+                # 入设备账不双计，//././a.step
+                # 次点段照计；尾点段 dir/. 与
+                # 基名扩展名账逐项叠加共二）；
+                # .hidden 隐藏段非点段合法不
+                # 变。与既有各账逐项叠加。只
+                # 入披露账、非 finding。
+                if segment == "." and pos > 0 \
+                        and pos != device_dot_pos:
                     unknown += 1
                 if segment:
                     seen_nonempty = True
