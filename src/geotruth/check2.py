@@ -1860,9 +1860,15 @@ def _load_schematic(path: str | Path,
                 symbol_key is None
                 or template_doc[(scope, part)] == symbol_key)]
         if symbol_key is not None and not groups:
+            # Symbol 选定无匹配回退全部模板（Round TQ，
+            # TO 交叉残留）：此前静默回退，选错符号与
+            # 未选定不可区分；计数披露动态键。
             groups = [
                 group for (scope, part), group
                 in template_groups.items() if part == part_id]
+            if groups and disclose and stats is not None:
+                stats["symbol_template_fallbacks"] = \
+                    stats.get("symbol_template_fallbacks", 0) + 1
         distinct: dict[tuple, list[_SchematicPin]] = {}
         for group in groups:
             distinct.setdefault(template_signature(group), group)
@@ -1880,10 +1886,22 @@ def _load_schematic(path: str | Path,
             if symbol_key else {}
         if not by_scope:
             by_scope = symbol_models.get(part_id, {})
+            if symbol_key and by_scope and disclose \
+                    and stats is not None:
+                stats["symbol_model_fallbacks"] = \
+                    stats.get("symbol_model_fallbacks", 0) + 1
         candidates = set(by_scope.values())
         if len(candidates) == 1:
             return next(iter(candidates))
         if candidates and not disclose:
+            # 无位号组件型号冲突任选（Round TQ，TO
+            # 交叉残留）：不进逐器件对账仍任选一型，
+            # 此前零披露；独立计数键不污染冲突口径。
+            if stats is not None:
+                stats["symbol_model_conflicts_undesignated"] = \
+                    stats.get(
+                        "symbol_model_conflicts_undesignated",
+                        0) + 1
             return by_scope[max(by_scope)]
         if len(candidates) > 1 and disclose and stats is not None:
             stats["symbol_model_conflicts"] = \
