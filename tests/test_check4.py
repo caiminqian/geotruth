@@ -13193,6 +13193,54 @@ def test_uq_sr_expansion_ab_template_mixed_object_count_boundary():
         assert size(inner) == want, n
 
 
+def test_ur_nested_ab_flash_draw_bounds_materialization_count():
+    # Round UR：%AB 模板内嵌套 %AB flash/draw
+    # bounds 物化计数与 %SR 展开上限组合复核。
+    # 真洞：嵌套 flash/draw 每操作重解析内层
+    # 模板并重物化全部角点——外层 SR256 实例
+    # flash 内层（内层 8 flash x SR256 恰界
+    # 8192 角点）物化逾 200 万角点、解析逾
+    # 6 秒，各层单独均未超上限、组合绕过。现
+    # 操作 bounds 按编号记忆，同编号只算一次，
+    # 几何口径不变。
+    from geotruth import check4 as check4_module
+
+    base = "%FSLAX46Y46*%\n%MOMM*%\nG04 Pad Start*\n"
+    inner = ("%ADD12C,2*%\n%SRX256Y1I20000000J0*%\n"
+             "D12*\n"
+             + "".join(f"X{i * 1000000}Y0D03*\n"
+                       for i in range(8)) + "%SR*%\n")
+
+    def make(operation):
+        outer = ("%ABD11*%\n" + inner + "%AB*%\n"
+                 "%SRX256Y1I30000000J0*%\nD11*\n"
+                 + operation + "%SR*%\n")
+        return (base + "%ABD10*%\n" + outer
+                + "%AB*%\nD10*\nX0Y0D03*\n")
+
+    original = check4_module.parse_gerber
+    for operation, want, want_calls in (
+            ("X0Y0D03*\n", ((12759.0, 2.0), ""), 3),
+            ("X0Y0D02*\nX1000000Y0D01*\n",
+             ((12760.0, 2.0), ""), 2)):
+        calls = []
+
+        def counting(text, path, **kwargs):
+            if path == "aperture-block":
+                calls.append(path)
+            return original(text, path, **kwargs)
+
+        check4_module.parse_gerber = counting
+        try:
+            layer = original(make(operation), "top.gtl")
+            assert _aperture_size_mm(layer, 10) == want
+        finally:
+            check4_module.parse_gerber = original
+        # 外层模板解析 1 次 + 内层模板解析 1-2 次
+        # （flash 另有外层子解析几何展开 1 次）；
+        # 此前内层随 256 实例逐次重解析。
+        assert len(calls) == want_calls, calls
+
 if __name__ == "__main__":
     _tests = [
         fn for name, fn in sorted(globals().items())
