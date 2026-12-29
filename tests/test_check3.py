@@ -12082,6 +12082,110 @@ def test_we_annulus_custom_anchor_circle_gr_circle_fill_solid_gap():
     assert len(board.to_check3_elements()) == 2
 
 
+def test_wf_annulus_custom_anchor_circle_gr_poly_fill_solid_gap():
+    # Round WF：check3 anchor circle 与
+    # gr_poly fill solid 舌形 gap（VI 只 pin
+    # 凹 L 缺口、VZ 锚点 rect）。合成复核几
+    # 何 sound pin 锁定：锚点圆短边半径 5、
+    # 实心凸矩形舌 x9..25 间隙带 x5..9 双
+    # 相切 gap 0、舌右/上/角对角舌尖精确
+    # 0.5、锚点圆顶/对角舌尖 0.5、舌内负
+    # gap、宽描边外扩、零宽 solid 仍成面、
+    # 反序点同面、旋转随转、文件解析零
+    # unknown 两元素。
+    import math
+
+    from geotruth import kicad, cli
+    mil = kicad.MIL_PER_MM
+    rect = ((9.0, -4.0), (25.0, -4.0),
+            (25.0, 4.0), (9.0, 4.0))
+
+    def elements(pts=rect, width=0.0, fill=True,
+                 angle=0.0):
+        prim = kicad.CustomPrimitive(
+            "gr_poly",
+            tuple(kicad.Point(x / mil, y / mil)
+                  for x, y in pts),
+            width / mil, fill=fill)
+        pad = kicad.Pad(
+            "1", "custom", kicad.Point(0.0, 0.0),
+            (20.0 / mil, 10.0 / mil),
+            net="GND", copper_layer_ids=(0,),
+            custom_anchor="circle",
+            custom_primitives=(prim,),
+            pad_angle=angle)
+        return kicad.KicadBoard(
+            pads=(pad,)).to_check3_elements()
+
+    def min_gap(els, center):
+        return min(
+            check3_mod._distance(
+                el, check3_mod.Circle(
+                    "VCC", center, 2.0, 0,
+                    "tongue", "VIA", (0,)))
+            for el in els)
+
+    els = elements()
+    assert len(els) == 2
+    # 间隙带舌心 (7,0) 半径 2 与锚点圆 x=5、
+    # 舌边 x=9 双相切；舌右/上舌尖精确
+    # 0.5；锚点圆顶舌尖 0.5；舌内负 gap。
+    assert abs(min_gap(els, (7.0, 0.0)) - 0.0) < 1e-9
+    assert abs(min_gap(els, (27.5, 0.0)) - 0.5) < 1e-9
+    assert abs(min_gap(els, (17.0, 6.5)) - 0.5) < 1e-9
+    assert abs(min_gap(els, (0.0, 7.5)) - 0.5) < 1e-9
+    assert min_gap(els, (17.0, 0.0)) < 0
+    # 舌角/锚点圆对角舌尖精确 0.5。
+    diag = 2.5 / math.sqrt(2.0)
+    assert abs(min_gap(
+        els, (25.0 + diag, 4.0 + diag)) - 0.5) < 1e-9
+    diag = 7.5 / math.sqrt(2.0)
+    assert abs(min_gap(
+        els, (diag, diag)) - 0.5) < 1e-6
+    # 反序点同面；宽描边 4 外扩 2 舌右舌尖
+    # 仍 0.5、间隙带被吞没负 gap；零宽
+    # solid 成面两元素，fill none 零宽只剩
+    # 锚点。
+    els = elements(pts=tuple(reversed(rect)))
+    assert abs(min_gap(els, (7.0, 0.0)) - 0.0) < 1e-9
+    els = elements(width=4.0)
+    assert abs(min_gap(els, (29.5, 0.0)) - 0.5) < 1e-9
+    assert min_gap(els, (7.0, 0.0)) < 0
+    assert len(elements(width=0.0)) == 2
+    assert len(elements(width=0.0, fill=False)) == 1
+    # 旋转 90° 舌转上方，顶舌精确 0.5、间隙
+    # 带双相切随转、舌内负 gap。
+    els = elements(angle=90.0)
+    assert abs(min_gap(els, (0.0, 27.5)) - 0.5) < 1e-9
+    assert abs(min_gap(els, (0.0, 7.0)) - 0.0) < 1e-9
+    assert min_gap(els, (0.0, 17.0)) < 0
+    # 文件解析：anchor circle + gr_poly fill
+    # solid 零 unknown，锚点+多边形两元素。
+    text = (
+        '(kicad_pcb (version 20240108) '
+        '(layers (0 "F.Cu" signal)) (net 0 "") '
+        '(net 1 "GND") (footprint "X" '
+        '(layer "F.Cu") (at 0 0) (pad "1" smd '
+        'custom (at 0 0) (size 2 1) '
+        '(layers "F.Cu") (net 1 "GND") '
+        '(options (anchor circle)) '
+        '(primitives (gr_poly (pts (xy 0.9 -0.4) '
+        '(xy 2.5 -0.4) (xy 2.5 0.4) '
+        '(xy 0.9 0.4)) '
+        '(stroke (width 0)) (fill solid))))))')
+    with tempfile.TemporaryDirectory() as tmp:
+        path = Path(tmp) / "probe.kicad_pcb"
+        path.write_text(text, encoding="utf-8")
+        board = kicad.parse_kicad_pcb(str(path))
+        scan = cli.scan(str(path))
+    assert board.pads[0].custom_anchor == "circle"
+    assert board.custom_primitive_unknown_count == 0
+    assert board.pad_at_unknown_count == 0
+    assert "custom_primitive_unknown_count" not in scan
+    assert "pad_at_unknown_count" not in scan
+    assert len(board.to_check3_elements()) == 2
+
+
 if __name__ == "__main__":
     test_clean_fixture_has_no_foreign_net_short()
     test_clean_fixture_models_expected_elements()
@@ -12213,4 +12317,5 @@ if __name__ == "__main__":
     test_wc_annulus_custom_anchor_circle_gr_rect_fill_solid_gap()
     test_wd_annulus_custom_anchor_oval_gr_rect_fill_solid_gap()
     test_we_annulus_custom_anchor_circle_gr_circle_fill_solid_gap()
-    print("130 check3 tests passed")
+    test_wf_annulus_custom_anchor_circle_gr_poly_fill_solid_gap()
+    print("131 check3 tests passed")
