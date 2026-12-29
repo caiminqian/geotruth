@@ -87,7 +87,11 @@ def _add_malformed_transform_keys(result: dict,
                 "malformed_check3_pad_id_inputs",
                 "malformed_check3_line_id_inputs",
                 "malformed_check3_via_id_inputs",
-                "malformed_check3_poly_id_inputs"):
+                "malformed_check3_poly_id_inputs",
+                "malformed_record_lines",
+                "malformed_record_duplicate_keys",
+                "malformed_record_nonfinite_constants",
+                "malformed_degenerate_polygon_inputs"):
         if stats.get(key):
             result[key] = stats[key]
     return result
