@@ -6431,5 +6431,106 @@ def test_vo_zone_priority_clearance_inline_blank():
         not in detail
 
 
+def test_vp_zone_priority_track_width_inline_blank():
+    # Round VP：zone priority 与 netclass
+    # track_width 内联空白逐区披露。合成证明
+    # 改前：两网 track_width 不对称（HV 0.4/
+    # GND 0.25）、HV zone 内联空白回退绑定后
+    # zone-zone 间距 detail 有 clearance/via/
+    # diff_pair 逐侧披露，唯 track_width 缺
+    # 席，线宽规则是否生效逐区查无。现逐侧
+    # track_width_a/b 非零披露，判定不变；未
+    # 声明侧不虚构键，干净形态 unknown 键不
+    # 出现。
+    def poly(x0, x1):
+        pts = (f"(pts (xy {x0} 0) (xy {x1} 0) "
+               f"(xy {x1} 10) (xy {x0} 10))")
+        return (f"(polygon {pts}) "
+                f'(filled_polygon (layer "F.Cu") {pts})')
+
+    def run(znet, prio_a, prio_b, lv=True):
+        lv_class = ('(net_class "LV" "d" '
+                    '(clearance 0.2) '
+                    '(track_width 0.25) '
+                    '(add_net "GND")) ') if lv else ""
+        text = (
+            "(kicad_pcb (version 20240108) "
+            '(layers (0 "F.Cu" signal)) (net 0 "") '
+            '(net 1 "HV") (net 2 "GND") '
+            '(net_class "HV" "d" (clearance 0.5) '
+            '(track_width 0.4) (add_net "HV")) '
+            + lv_class +
+            f'(zone {znet} (layer "F.Cu") '
+            f'(priority {prio_a}) (fill yes) '
+            f'{poly(0, 10)}) '
+            '(zone (net 2 "GND") (layer "F.Cu") '
+            f'(priority {prio_b}) (fill yes) '
+            f'{poly(10.3, 20.3)}))')
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "b.kicad_pcb"
+            path.write_text(text, encoding="utf-8")
+            board = kicad.parse_kicad_pcb(path)
+            return board, kicad.check_board(board)
+
+    for prio_a, prio_b in ((1, 1), (2, 1)):
+        board, findings = run('(net 1 " ")',
+                              prio_a, prio_b)
+        assert board.netclass_unknown_by_net == \
+            {"HV": 1}
+        spacing = [f for f in findings
+                   if f.kind == "SPACING_VIOLATION"]
+        assert len(spacing) == 1, findings
+        detail = spacing[0].detail
+        assert detail["zone_priority_a"] == prio_a
+        assert detail["zone_priority_b"] == prio_b
+        assert detail[
+            "zone_netclass_unknown_count_a"] == 1
+        assert abs(detail["track_width_a"]
+                   - 0.4 * kicad.MIL_PER_MM) < 1e-9
+        assert abs(detail["track_width_b"]
+                   - 0.25 * kicad.MIL_PER_MM) < 1e-9
+    # GND 无声明：b 侧不虚构键；干净内联名
+    # unknown 键不出现、track_width 照常披露。
+    board, findings = run('(net 1 "HV")', 1, 1,
+                          lv=False)
+    assert board.netclass_unknown_by_net == {}
+    detail = next(f.detail for f in findings
+                  if f.kind == "SPACING_VIOLATION")
+    assert abs(detail["track_width_a"]
+               - 0.4 * kicad.MIL_PER_MM) < 1e-9
+    assert "track_width_b" not in detail
+    assert "zone_netclass_unknown_count_a" \
+        not in detail
+    # zone.net 空跳过 clearance/track_width 查
+    # 表（VP，VO 交叉残留）：无名 zone 不入元
+    # 素判定，add_net "" 声明的 clearance/
+    # track_width 不误绑无名区逐侧披露。
+    def poly2(x0, x1):
+        pts = (f"(pts (xy {x0} 0) (xy {x1} 0) "
+               f"(xy {x1} 10) (xy {x0} 10))")
+        return (f"(polygon {pts}) "
+                f'(filled_polygon (layer "F.Cu") {pts})')
+
+    text = (
+        "(kicad_pcb (version 20240108) "
+        '(layers (0 "F.Cu" signal)) (net 0 "") '
+        '(net 2 "GND") '
+        '(net_class "X" "d" (clearance 0.5) '
+        '(track_width 0.4) (add_net "")) '
+        f'(zone (net 0 "") (layer "F.Cu") '
+        f'(priority 1) (fill yes) {poly2(0, 10)}) '
+        '(zone (net 2 "GND") (layer "F.Cu") '
+        f'(priority 1) (fill yes) {poly2(5, 15)}))')
+    with tempfile.TemporaryDirectory() as tmp:
+        path = Path(tmp) / "b.kicad_pcb"
+        path.write_text(text, encoding="utf-8")
+        board = kicad.parse_kicad_pcb(path)
+        findings = kicad.check_board(board)
+    assert board.zones[0].net is None
+    for finding in findings:
+        assert "clearance_a" not in finding.detail
+        assert "track_width_a" not in finding.detail
+
+
 if __name__ == "__main__":
     _run_all()
