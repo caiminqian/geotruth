@@ -6634,6 +6634,15 @@ def test_tm_spacing_band_same_net_arc_and_threshold_sweep():
         hits = scan_elements([pour, Segment(
             "VCC", (430.0, y), (442.0, y), 1, "l-tm", "LINE", (), 0.0)])
         assert _kinds(hits) == ["FOREIGN_NET_SHORT"], (y, hits)
+    # Round TN（TM 交叉残留）：网名皆空/纯空白不算同网
+    # 豁免，未声明网络接触照报 SHORT；弧采样步数封顶
+    # 8192，超大半径弦高保证随封顶退化（注释已限定）。
+    assert _kinds(scan_elements(
+        [seg("", pid="e1"), seg("  ", pid="e2")])) == \
+        ["FOREIGN_NET_SHORT"]
+    capped = check3_mod._arc_samples(
+        (0.0, 0.0), (10000000.0, 0.0), -10.0)
+    assert len(capped) <= check3_mod._ARC_MAX_STEPS + 1, len(capped)
 
 
 if __name__ == "__main__":
