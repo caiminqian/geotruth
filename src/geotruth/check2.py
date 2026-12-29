@@ -467,7 +467,15 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Mapping, Sequence
 
-from .check1 import point_on_segment, segments_touch
+from .check1 import _kicad_at_entry_point, \
+    _kicad_bus_prescan, _kicad_bus_virtual_segments, \
+    _kicad_label_kind, _kicad_net_point_route, \
+    _kicad_property_fallback, \
+    _kicad_symbol_placement, _kicad_symbol_properties, \
+    _kicad_unit_style, \
+    _kicad_on_bus_not_wire, _kicad_virtual_real_connect, \
+    _segments_bbox_disjoint, _segments_connect, \
+    point_on_segment, segments_touch
 from .parse import iter_records
 
 
@@ -531,6 +539,18 @@ class _SchematicComponent:
     mirror: bool
     pins: list[_SchematicPin]
     doc_scope: int = 0
+    # KiCad 原理图 Footprint/Datasheet property
+    # （Round VK）：此前只入 scan 放置表，check2
+    # 型号仲裁只比 Value，原理图声明封装与 PCB
+    # 实际封装不一致（0805 声明/0603 落板）静默
+    # 假绿。现入组件供 FOOTPRINT_MISMATCH 对账，
+    # Datasheet 入摘要披露；LCEDA 路径为 None
+    # 不猜，零案例输出不变。
+    footprint: str | None = None
+    datasheet: str | None = None
+    # Description（Round VL）：实例/lib 回退后
+    # 入摘要动态披露，此前解析入表无出口。
+    description: str | None = None
 
 
 @dataclass
@@ -553,6 +573,9 @@ class _PcbComponent:
     angle: float
     mirror: bool
     pads: dict[str, _PcbPad]
+    # PCB 实际封装名（Round VK，KiCad footprint
+    # 节点名去首尾空白）；LCEDA 路径 None。
+    footprint: str | None = None
 
 
 @dataclass(frozen=True)
@@ -1715,10 +1738,21 @@ def _load_kicad_sch_components(
     等回绝对点）。网络沿导线连通分量传播同
     LCEDA 口径（具名唯一才赋网、异名冲突不
     猜、$ 自动名不参与冲突）；标号连接点为
-    标号点/电源符号引脚点。bus/sheet 不猜几
-    何，计数 kicad_sch_bus_segments/
-    kicad_sch_sheet_instances 动态披露（同
-    check1 键）；lib 对不上时实例无引脚入账
+    标号点/电源符号引脚点。bus 段不猜几何计
+    kicad_sch_bus_segments；sheet 计
+    kicad_sch_sheet_instances 且其 pin 子节点
+    （Round UY）按标号点传播网名（此前整
+    sheet 只计数、端口网名不入引脚对账）；
+    总线标号（范围/组语法）计
+    kicad_sch_bus_labels 不冒充单网，成员
+    标号仍单网；成员/单网标号落 bus 段同计
+    bus_labels、overbar 成员按单网（Round
+    UZ，同 check1）；bus_entry 计
+    kicad_sch_bus_entries、畸形计
+    kicad_sch_malformed_bus_entries，两桩同
+    名标号经同一 bus 虚拟连接（同 check1
+    键与口径）；
+    lib 对不上时实例无引脚入账
     （位号仍配对、编号集合不一致可见），不
     静默消失。根节点非 kicad_sch 抛
     ValueError（cli rc=1）。
@@ -1749,16 +1783,29 @@ def _load_kicad_sch_components(
 
     # lib_symbols: name -> [(unit, style, x, y, number, name)]
     lib_pins: dict[str, list[tuple]] = {}
+    lib_pin_nodes: dict[str, int] = {}
+    # lib 模板 property 默认（Round VL，同
+    # check1）：实例 Value/Footprint/Datasheet/
+    # Description 空/缺失回退，畸形/重复同账。
+    lib_properties: dict[str, dict[str, str]] = {}
     for lib in _children(root, "lib_symbols"):
         for symbol in _children(lib, "symbol"):
             if len(symbol) < 2 or not isinstance(symbol[1], str):
+                continue
+            if symbol[1] in lib_pins:
+                # 重复 lib 符号首胜计数（Round VH，
+                # 同 check1）。
+                bump("kicad_sch_duplicate_lib_symbols")
                 continue
             pins: list[tuple] = []
 
             def collect(node, unit, style):
                 for pin in _children(node, "pin"):
+                    lib_pin_nodes[symbol[1]] = \
+                        lib_pin_nodes.get(symbol[1], 0) + 1
                     got = at_point(_first_child(pin, "at"))
                     if got is None:
+                        bump("kicad_sch_malformed_lib_pins")
                         continue
                     (px, py), _ang = got
                     number = name = None
@@ -1783,11 +1830,23 @@ def _load_kicad_sch_components(
 
             collect(symbol, 0, 0)
             lib_pins[symbol[1]] = pins
+            lib_properties[symbol[1]] = \
+                _kicad_symbol_properties(symbol, bump)
 
     components: list[_SchematicComponent] = []
     segments: list[tuple[tuple[float, float],
                          tuple[float, float]]] = []
     net_points: list[tuple[tuple[float, float], str]] = []
+    # bus 几何 + entry 端点预扫（Round UZ/VD，
+    # VE 共享辅助同 check1 同账防漂移）。
+    (bus_geometry, wire_geometry,
+     entry_wire_pts, entry_bus_pts) = \
+        _kicad_bus_prescan(root, at_point)
+    bus_entries: list[tuple[tuple[float, float],
+                            tuple[float, float]]] = []
+    junction_points: list[tuple[float, float]] = []
+    # bus 侧直连标号（Round VB，同 check1）。
+    bus_direct_label_points = []
 
     for node in root[1:]:
         if not isinstance(node, list) or not node:
@@ -1803,13 +1862,36 @@ def _load_kicad_sch_components(
                 bump("kicad_sch_malformed_wire_points")
             else:
                 for xy in _children(pts_node, "xy"):
+                    # xy 多余 token 计数（Round UX，
+                    # UW 交叉残留）：(xy x y extra)
+                    # 此前静默忽略多余 token。逐多
+                    # 余 token 计 malformed wire
+                    # points，点几何照常（不猜 token
+                    # 语义、不跨点伪造连接）。
+                    if len(xy) > 3:
+                        for _extra in xy[3:]:
+                            bump(
+                                "kicad_sch_malformed_wire_points")
                     got = at_point(xy)
                     if got is None:
                         bump("kicad_sch_malformed_wire_points")
                         prev = None
                         continue
                     point = got[0]
-                    if prev is not None and prev != point:
+                    if prev is not None and prev == point \
+                            and kind == "bus":
+                        bump("kicad_sch_bus_segments")
+                    elif prev is not None and prev == point \
+                            and kind == "wire":
+                        # 退化点计数与 check1 对齐
+                        # （Round UX，UW 交叉残留）：
+                        # 同点重复此前静默跳过，check1
+                        # 计 malformed_check1_
+                        # degenerate_line_inputs。bus
+                        # 退化段同 check1 不计。
+                        bump(
+                            "malformed_check1_degenerate_line_inputs")
+                    elif prev is not None and prev != point:
                         if kind == "bus":
                             bump("kicad_sch_bus_segments")
                         else:
@@ -1822,69 +1904,117 @@ def _load_kicad_sch_components(
             name = node[1].strip()
             got = at_point(_first_child(node, "at"))
             if name and got is not None:
-                net_points.append((got[0], name))
+                label_kind, name = _kicad_label_kind(name)
+                if label_kind != "bus" and _kicad_at_entry_point(
+                        got[0], entry_wire_pts):
+                    # wire 点直连（Round VD，同
+                    # check1）：bus 穿点不 divert。
+                    if _kicad_at_entry_point(
+                            got[0], entry_bus_pts):
+                        bump("kicad_sch_bus_labels")
+                        bus_direct_label_points.append(
+                            (got[0], name))
+                    net_points.append((got[0], name))
+                elif label_kind == "bus" \
+                        or _kicad_on_bus_not_wire(
+                            got[0], bus_geometry,
+                            wire_geometry):
+                    # 总线标号（Round UY，同 check1）：
+                    # 多网集合不冒充单网传播；成员
+                    # 落 bus 段同计（Round UZ）。
+                    bump("kicad_sch_bus_labels")
+                    if label_kind != "bus":
+                        # bus 侧直连候选（Round VB，
+                        # 同 check1）。
+                        bus_direct_label_points.append(
+                            (got[0], name))
+                else:
+                    net_points.append((got[0], name))
+        elif kind == "junction":
+            # junction 连接点（Round VA，同 check1）：
+            # 内部交叉无 junction 不传播网名；畸形
+            # （无 at/不落 wire·bus）逐个计数。
+            bump("kicad_sch_junctions")
+            got = at_point(_first_child(node, "at"))
+            if got is None or not (
+                    any(point_on_segment(got[0], a, b)
+                        for a, b in wire_geometry)
+                    or any(point_on_segment(got[0], a, b)
+                           for a, b in bus_geometry)):
+                bump("kicad_sch_malformed_junctions")
+            else:
+                junction_points.append(got[0])
+        elif kind == "bus_entry":
+            bump("kicad_sch_bus_entries")
+            # bus_entry 几何（Round UZ，同 check1）：
+            # 畸形逐个计数不参与虚拟连接。
+            entry_at = at_point(_first_child(node, "at"))
+            size_node = _first_child(node, "size")
+            size = at_point(size_node) \
+                if size_node is not None else None
+            if entry_at is None or size is None \
+                    or size[0] == (0.0, 0.0):
+                bump("kicad_sch_malformed_bus_entries")
+            else:
+                wire_point = entry_at[0]
+                bus_point = (wire_point[0] + size[0][0],
+                             wire_point[1] + size[0][1])
+                if not any(point_on_segment(bus_point, a, b)
+                           for a, b in bus_geometry):
+                    bump("kicad_sch_malformed_bus_entries")
+                else:
+                    bus_entries.append((wire_point, bus_point))
         elif kind == "sheet":
             bump("kicad_sch_sheet_instances")
+            # 层次 sheet pin（Round UY，同 check1）：
+            # 端口名/at 按标号点传播；总线 pin
+            # 计数不猜单网，畸形 pin 逐个计数。
+            for pin in _children(node, "pin"):
+                pin_name = pin[1].strip() \
+                    if len(pin) >= 2 \
+                    and isinstance(pin[1], str) else ""
+                got = at_point(_first_child(pin, "at"))
+                if not pin_name or got is None:
+                    bump("kicad_sch_malformed_sheet_pins")
+                    continue
+                pin_kind, pin_name = _kicad_label_kind(
+                    pin_name)
+                if pin_kind != "bus" and _kicad_at_entry_point(
+                        got[0], entry_wire_pts):
+                    # sheet pin wire 点直连（Round
+                    # VD，同 check1）。
+                    if _kicad_at_entry_point(
+                            got[0], entry_bus_pts):
+                        bump("kicad_sch_bus_labels")
+                        bus_direct_label_points.append(
+                            (got[0], pin_name))
+                elif pin_kind == "bus" \
+                        or _kicad_on_bus_not_wire(
+                            got[0], bus_geometry,
+                            wire_geometry):
+                    bump("kicad_sch_bus_labels")
+                    if pin_kind != "bus":
+                        bus_direct_label_points.append(
+                            (got[0], pin_name))
+                    continue
+                net_points.append((got[0], pin_name))
         elif kind == "symbol":
-            lib_node = _first_child(node, "lib_id")
-            lib_id = lib_node[1] if lib_node is not None \
-                and len(lib_node) >= 2 \
-                and isinstance(lib_node[1], str) else ""
-            got = at_point(_first_child(node, "at"))
-            if got is None:
+            # 放置声明共享口径（Round VI，同
+            # check1）：见 _kicad_symbol_placement。
+            placement = _kicad_symbol_placement(node, bump)
+            if placement is None:
                 continue
-            (cx, cy), angle = got
-            mirror_node = _first_child(node, "mirror")
-            # mirror 多 token（Round UW，UV 交叉残
-            # 留）：规范单 token x/y；多 token 逐个
-            # 应用翻转（x y 同场等价双翻），未知
-            # token 计数不猜、额外 token 计数披露。
-            mirror_tokens = []
-            if mirror_node is not None:
-                for token in mirror_node[1:]:
-                    if token in ("x", "y"):
-                        mirror_tokens.append(token)
-                    else:
-                        bump("kicad_sch_malformed_mirror_inputs")
-                if len(mirror_tokens) > 1:
-                    bump("kicad_sch_malformed_mirror_inputs")
-            mirror = mirror_tokens[0] if mirror_tokens else None
-            unit = style = 1
-            for token in ("unit", "convert", "body_style"):
-                child = _first_child(node, token)
-                if child is not None and len(child) >= 2:
-                    # convert yes/no 映射（Round UW，
-                    # UV 交叉残留）：KiCad convert
-                    # yes 为备选 body style 2、no
-                    # 为 1；此前 int() 失败静默按
-                    # style 1 选引脚，备选符号引脚
-                    # 整组错位。数字形态照旧。
-                    if token != "unit" and child[1] in (
-                            "yes", "no"):
-                        value = 2 if child[1] == "yes" else 1
-                    else:
-                        try:
-                            value = int(child[1])
-                        except (TypeError, ValueError):
-                            continue
-                    if token == "unit":
-                        unit = value
-                    else:
-                        style = value
-            props: dict[str, str] = {}
-            for prop in _children(node, "property"):
-                if len(prop) >= 3 and isinstance(prop[1], str) \
-                        and isinstance(prop[2], str):
-                    # 重复 property 计数（Round UW，
-                    # UV 交叉残留）：首声明胜不变，
-                    # 后续同名逐条计数披露，不静默
-                    # 吞掉异值位号/型号。
-                    if prop[1] in props:
-                        bump("kicad_sch_duplicate_properties")
-                    else:
-                        props[prop[1]] = prop[2]
+            lib_id, cx, cy, angle, mirror_tokens = placement
+            unit, style = _kicad_unit_style(node, bump)
+            # property 重复畸形仲裁共享口径
+            # （Round VJ，同 check1）：见
+            # _kicad_symbol_properties。
+            props = _kicad_symbol_properties(node, bump)
             reference = props.get("Reference", "").strip()
-            value = props.get("Value", "").strip()
+            # Value 回退 lib 默认（Round VL，同
+            # check1）：型号仲裁与电源网名同源。
+            value = _kicad_property_fallback(
+                props, lib_properties.get(lib_id), "Value")
             uuid_node = _first_child(node, "uuid")
             inst_id = uuid_node[1] if uuid_node is not None \
                 and len(uuid_node) >= 2 \
@@ -1895,7 +2025,8 @@ def _load_kicad_sch_components(
             abs_points: list[tuple[float, float]] = []
             for pin_unit, pin_style, px, py, number, pname in \
                     lib_pins.get(lib_id, []):
-                if pin_unit not in (0, unit) \
+                if unit is None or style is None \
+                        or pin_unit not in (0, unit) \
                         or pin_style not in (0, style):
                     continue
                 for token in mirror_tokens:
@@ -1910,12 +2041,48 @@ def _load_kicad_sch_components(
                     pin_id=f"kicad:{len(components)}:{len(pins)}",
                     part_id=lib_id, number=number, name=pname,
                     x=ax - cx, y=ay - cy, rotation=0.0))
+            if lib_id in lib_pins and not pins:
+                # 空 lib 与选脚落空分账（Round VI，
+                # 同 check1）。
+                if lib_pin_nodes.get(lib_id, 0) == 0:
+                    bump("kicad_sch_empty_lib_symbols")
+                else:
+                    bump(
+                        "kicad_sch_symbol_without_selected_pins")
             is_power = reference.startswith(("#PWR", "#FLG")) \
                 or lib_id.startswith("power:")
             if is_power:
                 if value:
-                    for point in abs_points or [(cx, cy)]:
-                        net_points.append((point, value))
+                    # 电源网名点同标号路由（Round
+                    # VF，同 check1）：此前无条件
+                    # 入 net_points，落 bus 端点
+                    # 时不入 bus 侧直连候选、虚拟
+                    # 连接不建；现 wire/both 入
+                    # net_points，bus/both 计
+                    # bus_labels 入直连候选。
+                    power_kind, power_name = \
+                        _kicad_label_kind(value)
+                    # 多引脚电源同坐标叠脚去重
+                    # （Round VG，同 check1）：同一
+                    # 网名点逐脚路由重复计
+                    # bus_labels/net_points。
+                    for point in dict.fromkeys(
+                            abs_points
+                            or ([] if lib_id in lib_pins
+                                else [(cx, cy)])):
+                        route = _kicad_net_point_route(
+                            point, power_kind,
+                            bus_geometry, wire_geometry,
+                            entry_wire_pts, entry_bus_pts)
+                        if route in ("wire", "both"):
+                            net_points.append(
+                                (point, power_name))
+                        if route in ("bus", "both"):
+                            bump("kicad_sch_bus_labels")
+                            if power_kind != "bus":
+                                bus_direct_label_points \
+                                    .append(
+                                        (point, power_name))
                 else:
                     bump("kicad_sch_power_without_net_name")
             elif reference and not reference.startswith("#"):
@@ -1926,8 +2093,29 @@ def _load_kicad_sch_components(
                     model=value or None,
                     designator=reference,
                     x=cx, y=cy, rotation=0.0, mirror=False,
-                    pins=pins))
+                    pins=pins,
+                    footprint=_kicad_property_fallback(
+                        props, lib_properties.get(lib_id),
+                        "Footprint") or None,
+                    datasheet=_kicad_property_fallback(
+                        props, lib_properties.get(lib_id),
+                        "Datasheet") or None,
+                    description=_kicad_property_fallback(
+                        props, lib_properties.get(lib_id),
+                        "Description") or None))
 
+    # 同名标号经 bus 虚拟连接（Round UZ，同
+    # check1）：虚拟段入 segments 后再算连通
+    # 分量，异成员/无标号侧不连。虚拟段只按
+    # 端点并岛不作几何（Round VE）：此前直
+    # 线段身穿过中间 entry 桩把异成员并岛、
+    # 三桩网名全 None。
+    virtual_segments = _kicad_bus_virtual_segments(
+        segments, bus_geometry, bus_entries, net_points,
+        junction_points, bus_direct_label_points,
+        stats)
+    real_count = len(segments)
+    segments = segments + virtual_segments
     # 网络沿导线连通分量传播（同 LCEDA 口径）。
     parent = list(range(len(segments)))
 
@@ -1940,24 +2128,64 @@ def _load_kicad_sch_components(
     for i, (start_i, end_i) in enumerate(segments):
         for j in range(i + 1, len(segments)):
             start_j, end_j = segments[j]
-            if (max(start_i[0], end_i[0])
-                    < min(start_j[0], end_j[0]) - 1e-6
-                    or max(start_j[0], end_j[0])
-                    < min(start_i[0], end_i[0]) - 1e-6
-                    or max(start_i[1], end_i[1])
-                    < min(start_j[1], end_j[1]) - 1e-6
-                    or max(start_j[1], end_j[1])
-                    < min(start_i[1], end_i[1]) - 1e-6):
-                continue
-            if segments_touch(start_i, end_i, start_j, end_j):
+            if i >= real_count or j >= real_count:
+                # 虚拟段端点并岛（Round VE，同
+                # check1）：端点落真实段或两虚
+                # 拟段共端点才 union，段身接触
+                # 不连。包围盒预筛 + 虚拟-真实
+                # 0.01mm 容差统一（Round VF，
+                # 同 check1 共享判定）。
+                if _segments_bbox_disjoint(
+                        start_i, end_i, start_j, end_j,
+                        0.01):
+                    continue
+                if i >= real_count and j >= real_count:
+                    connect = any(
+                        abs(p[0] - q[0]) <= 0.01
+                        and abs(p[1] - q[1]) <= 0.01
+                        for p in (start_i, end_i)
+                        for q in (start_j, end_j))
+                else:
+                    virt = (start_i, end_i) \
+                        if i >= real_count \
+                        else (start_j, end_j)
+                    real = (start_j, end_j) \
+                        if i >= real_count \
+                        else (start_i, end_i)
+                    connect = _kicad_virtual_real_connect(
+                        virt, real)
+            else:
+                if (max(start_i[0], end_i[0])
+                        < min(start_j[0], end_j[0]) - 1e-6
+                        or max(start_j[0], end_j[0])
+                        < min(start_i[0], end_i[0]) - 1e-6
+                        or max(start_i[1], end_i[1])
+                        < min(start_j[1], end_j[1]) - 1e-6
+                        or max(start_j[1], end_j[1])
+                        < min(start_i[1], end_i[1]) - 1e-6):
+                    continue
+                connect = _segments_connect(
+                    start_i, end_i, start_j, end_j,
+                    junction_points)
+            if connect:
                 ri, rj = find(i), find(j)
                 if ri != rj:
                     parent[rj] = ri
 
+    def point_attaches(point, idx: int) -> bool:
+        # 虚拟段附着只认端点（Round VE）。
+        start, end = segments[idx]
+        if idx >= real_count:
+            return any(
+                abs(point[0] - q[0]) <= 0.01
+                and abs(point[1] - q[1]) <= 0.01
+                for q in (start, end))
+        return point_on_segment(point, start, end)
+
     names_by_root: dict[int, dict[str, str]] = {}
     for point, net_name in net_points:
-        for idx, (start, end) in enumerate(segments):
-            if point_on_segment(point, start, end):
+        for idx in range(len(segments)):
+            if point_attaches(point, idx):
                 names_by_root.setdefault(
                     find(idx), {}).setdefault(
                         net_name.casefold(), net_name)
@@ -1974,9 +2202,9 @@ def _load_kicad_sch_components(
         for pin in component.pins:
             point = (component.x + pin.x, component.y + pin.y)
             nets = {wire_net[i]
-                    for i, (start, end) in enumerate(segments)
+                    for i in range(len(segments))
                     if i in wire_net
-                    and point_on_segment(point, start, end)}
+                    and point_attaches(point, i)}
             # 标号/电源点直接与引脚重合（无导线）同
             # check1 口径不算附着，不赋网。
             pin.net = next(iter(nets)) if len(nets) == 1 else None
@@ -2471,6 +2699,7 @@ def _load_kicad_pcb_components(
             angle=fp.angle,
             mirror=fp.mirrored,
             pads=pads_by_footprint.get(index, {}),
+            footprint=fp.name.strip() or None,
         )
         for index, fp in enumerate(board.footprints)
     ]
@@ -2979,9 +3208,22 @@ def _detect_errors(sym: _SchematicComponent, pcb: _PcbComponent,
                 ))
 
 
+def _footprint_names_match(schematic: str, pcb: str) -> bool:
+    """封装名对账口径（Round VK）：去首尾空白后
+    精确比较（大小写敏感，KiCad 库名/封装名均
+    大小写敏感）；一侧无 ``Lib:`` 前缀时只比
+    封装名段（原理图常只写名、PCB 带库前缀，
+    反之亦然），两侧都有前缀时全名比较（同名
+    异库是不同封装，不放行）。"""
+    left, right = schematic.strip(), pcb.strip()
+    if ":" in left and ":" in right:
+        return left == right
+    return left.rsplit(":", 1)[-1] == right.rsplit(":", 1)[-1]
+
+
 def _component_summary(sym: _SchematicComponent, pcb: _PcbComponent,
                        reference: _Reference | None) -> dict:
-    return {
+    summary = {
         "designator": sym.designator,
         "model": sym.model or pcb.model,
         "schematic_model": sym.model,
@@ -3010,6 +3252,16 @@ def _component_summary(sym: _SchematicComponent, pcb: _PcbComponent,
             for pad in pcb.pads.values()
         ],
     }
+    # Footprint/Datasheet 动态披露（Round VK）：
+    # 任一侧在场才入摘要，LCEDA 零案例不变。
+    if sym.footprint or pcb.footprint:
+        summary["schematic_footprint"] = sym.footprint
+        summary["pcb_footprint"] = pcb.footprint
+    if sym.datasheet:
+        summary["datasheet"] = sym.datasheet
+    if sym.description:
+        summary["description"] = sym.description
+    return summary
 
 
 def check_pin_mapping(schematic_path: str | Path, pcb_path: str | Path,
@@ -3169,6 +3421,26 @@ def check_pin_mapping(schematic_path: str | Path, pcb_path: str | Path,
                     "designator": sym.designator,
                     "schematic_model": sym.model,
                     "pcb_model": pcb.model,
+                },
+            ))
+
+        # 封装对账（Round VK）：原理图 Footprint
+        # property 与 PCB 实际封装名此前从未比对，
+        # Value 一致时 0805 声明/0603 落板静默假
+        # 绿。两侧都在场且归一后不一致报
+        # FOOTPRINT_MISMATCH；一侧缺失不猜不报。
+        if (sym.footprint and pcb.footprint
+                and not _footprint_names_match(
+                    sym.footprint, pcb.footprint)):
+            findings.append(Finding(
+                "FOOTPRINT_MISMATCH",
+                f"器件 {sym.designator}：原理图封装 "
+                f"{sym.footprint!r} 与 PCB 封装 "
+                f"{pcb.footprint!r} 不一致",
+                detail={
+                    "designator": sym.designator,
+                    "schematic_footprint": sym.footprint,
+                    "pcb_footprint": pcb.footprint,
                 },
             ))
 
