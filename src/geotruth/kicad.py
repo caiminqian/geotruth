@@ -266,6 +266,13 @@ class Pad:
     # 实例焊盘会并成一组。现解析期记录实例序号，
     # 合成构造缺省 -1（未归属，不猜）。
     footprint_index: int = -1
+    # 焊盘类型（Round VR）：(pad "1" smd|thru_hole|
+    # connect|np_thru_hole ...) 此前只用于无层
+    # 通孔回退、本身不入模，未知类型 token 静默
+    # 按几何入判定。现绑定 pad_type 供 attr 安装
+    # 类型对账，未知类型计
+    # footprint_unknown_pad_type_count。
+    pad_type: str = ""
 
     @property
     def number(self) -> str:
@@ -492,6 +499,16 @@ class FootprintPlacement:
     dnp: bool = False
     exclude_from_bom: bool = False
     exclude_from_pos_files: bool = False
+    # 安装类型声明（Round VR）：(attr smd) /
+    # (attr through_hole) 此前只认 token 不绑定，
+    # 与 pad type 双向不一致（声明 smd 全通孔
+    # 焊盘、声明 through_hole 全贴片焊盘）零信
+    # 号，BOM 装配类型归因无从核对。现绑定
+    # mount_type，未声明/双 token 冲突为 None
+    # 不猜；不一致逐 footprint 计
+    # footprint_mount_type_mismatch_count 披露
+    # （只披露不报 finding：混合焊盘封装合法）。
+    mount_type: str | None = None
 
 
 @dataclass
@@ -751,6 +768,32 @@ class KicadBoard:
     netclass_unknown_count: int = 0
     netclass_unknown_by_net: dict[str, int] = field(
         default_factory=dict)
+    # board setup 全局设计规则（Round VR，mil）：
+    # (setup (min_clearance ..) (min_track_width ..)
+    # (min_via_diameter ..) (min_via_drill ..)) 此前
+    # 整段忽略——声明 0.3mm 间隙下 7.9mil 间距、
+    # 0.25mm 线宽下 0.1mm 走线、0.6/0.3mm via 下
+    # 0.4/0.2mm 过孔全假绿。现绑定入判定：间隙
+    # 入对阈值取大、线宽/via 入 required 取大
+    # （micro via 不受 min_via 约束，同 VQ 分流
+    # 口径）；未声明 None 口径不变。畸形/重复/
+    # 尺寸类零值/dia<drill 计 board_setup_
+    # unknown_count（min_clearance 零合法同 VC）。
+    setup_min_clearance: float | None = None
+    setup_min_track_width: float | None = None
+    setup_min_via_diameter: float | None = None
+    setup_min_via_drill: float | None = None
+    board_setup_unknown_count: int = 0
+    # attr 安装类型与 pad type 不一致计数（Round
+    # VR）：声明 smd 含 thru_hole 电镀焊盘、或
+    # 声明 through_hole 只有 smd/connect 焊盘无
+    # 通孔者逐 footprint 计一，只披露不报
+    # finding（混合封装/NPTH 定位孔合法不计）。
+    footprint_mount_type_mismatch_count: int = 0
+    # 未知 pad type token 计数（Round VR）：类型
+    # 不在 smd/thru_hole/connect/np_thru_hole 内
+    # 此前静默按几何入判定，逐焊盘计数披露。
+    footprint_unknown_pad_type_count: int = 0
     version: str = ""
     generator: str = ""
 
@@ -2214,6 +2257,11 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
     custom_primitive_unknown_count = 0
     netclass_unknown_count = 0
     netclass_unknown_by_net: dict[str, int] = {}
+    setup_rules: dict[str, float] = {}
+    board_setup_unknown_count = 0
+    seen_setup = False
+    footprint_mount_type_mismatch_count = 0
+    footprint_unknown_pad_type_count = 0
     # 内联网名空白形态逐处计数（Round VJ）：
     # body 解析期 _net_name/zone net_name 汇入，
     # 板构造前合并入 netclass unknown 同账。
@@ -2230,7 +2278,8 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
     netclass_seen_names: set[str] = set()
     # via_dia<via_drill 已计数网（Round VC）：
     # 类内组合已计者跨类合并后不重复计。
-    netclass_via_impossible_counted: set[str] = set()
+    netclass_via_impossible_counted: set[
+        tuple[str, str]] = set()
     # 网名集预扫（Round UZ）：add_net 网名不在
     # 网表判定须与 net/net_class 节点序无关。
     # 声明网名预扫同 net 表首胜口径（Round
@@ -2345,6 +2394,42 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
                     netclass_unknown_by_net.get(
                         net_name, 0) + 1
             nets[nid] = net_name
+        elif child[0] == "setup":
+            # board setup 全局规则（Round VR）：只认
+            # 四项 min_* 声明，其余 setup 子节点
+            # （stackup/pcbplotparams 等合法形态）
+            # 不计数不猜。规则首合法胜，重复/缺值/
+            # 多余 token/畸形值逐项计 board_setup_
+            # unknown_count；尺寸类零值畸形不阻断
+            # 后续合法（同 VA），min_clearance 零
+            # 合法绑定（同 VC）。重复 setup 节点
+            # 本身计一、其内规则同口径仲裁。
+            if seen_setup:
+                board_setup_unknown_count += 1
+            seen_setup = True
+            for item in child[1:]:
+                if not isinstance(item, list) or not item:
+                    continue
+                rule_name = str(item[0])
+                if rule_name not in (
+                        "min_clearance", "min_track_width",
+                        "min_via_diameter", "min_via_drill"):
+                    continue
+                if len(item) != 2:
+                    board_setup_unknown_count += max(
+                        1, len(item) - 2) if len(item) > 2 \
+                        else 1
+                    continue
+                value = _size_mm(item[1])
+                if value is None or (
+                        value == 0
+                        and rule_name != "min_clearance"):
+                    board_setup_unknown_count += 1
+                    continue
+                if rule_name in setup_rules:
+                    board_setup_unknown_count += 1
+                    continue
+                setup_rules[rule_name] = value * MIL_PER_MM
         elif child[0] == "net_class" and len(child) >= 2:
             # netclass 规则（Round TR clearance，TS 扩
             # diff_pair_gap/diff_pair_width/track_width）：
@@ -2463,13 +2548,21 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
                 # 旧版别名（Round VQ）：uvia_dia/
                 # uvia_drill 与 microvia_* 同规则，
                 # 两形态声明合并逐项校验、重复计
-                # 数同口径，首合法胜。
-                rule_children = _children(child, rule_name)
+                # 数同口径，首合法胜。别名同值重
+                # 复不计（Round VR，VQ 交叉残留）：
+                # 规范名与别名同值并存是版本迁移
+                # 形态、无歧义，仅值冲突时计重复；
+                # 同形态重复照常计数。
+                canonical_children = _children(
+                    child, rule_name)
+                rule_children = canonical_children
                 for alias in aliases:
                     rule_children = rule_children + \
                         _children(child, alias)
                 if len(rule_children) > 1:
                     class_unknown += len(rule_children) - 1
+                canonical_legal: float | None = None
+                alias_legal_values: list[float] = []
                 # 全声明校验（Round VF）：此前首合
                 # 法声明即 return，后续重复声明的
                 # 畸形值/额外 token 不再计数，额
@@ -2477,7 +2570,8 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
                 # 声明校验计数（重复本身另计，
                 # 同首畸形口径），绑定仍首合法胜。
                 first_value: float | None = None
-                for rule_child in rule_children:
+                for rule_index, rule_child in enumerate(
+                        rule_children):
                     if len(rule_child) <= 1:
                         class_unknown += 1
                         continue
@@ -2514,6 +2608,18 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
                         continue
                     if first_value is None:
                         first_value = value
+                    if rule_index < len(canonical_children):
+                        if canonical_legal is None:
+                            canonical_legal = value
+                    else:
+                        alias_legal_values.append(value)
+                if canonical_legal is not None and \
+                        canonical_legal in alias_legal_values:
+                    # 别名同值重复豁免一格（Round
+                    # VR）：上方重复计数含别名声明，
+                    # 同值无冲突不计；别名异值/同形
+                    # 态重复计数不变。
+                    class_unknown -= 1
                 return first_value
 
             via_rule_mm: dict[str, float] = {}
@@ -2664,6 +2770,15 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
                     netclass_unknown_by_net.get(
                         net_name, 0) + 1
 
+    if setup_rules.get("min_via_diameter", 0.0) \
+            and setup_rules.get("min_via_drill", 0.0) \
+            and setup_rules["min_via_diameter"] \
+            < setup_rules["min_via_drill"]:
+        # setup via 组合不可能（Round VR）：同
+        # netclass via_dia<via_drill 口径计数披露，
+        # 两声明照常入判定取大。
+        board_setup_unknown_count += 1
+
     all_copper_ids = tuple(layer.id for layer in layer_map.values()
                            if layer.is_copper)
 
@@ -2805,8 +2920,11 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
             # via 类型 token（Round VQ）：(via micro|
             # blind|buried ...) 首标量此前忽略。
             # 合法三值绑定供 microvia 规则分流，
-            # 未知标量逐个计数不猜（按通孔判定）；
-            # 多标量同计未知。
+            # 未知标量逐个计数不猜（按通孔判定）。
+            # 多合法 token 口径（Round VR，VQ 交
+            # 叉残留注释对齐）：首合法 token 胜，
+            # 后续合法 token 逐个计 unknown（同
+            # 值重复亦计，类型声明冗余披露）。
             via_type = ""
             for item in child[1:]:
                 if isinstance(item, list):
@@ -3891,8 +4009,21 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
             attr_children = _children(child, "attr")
             footprint_unknown_attr_count += max(
                 0, len(attr_children) - 1)
-            for attr_child in attr_children:
+            for attr_index, attr_child in enumerate(
+                    attr_children):
                 for token in attr_child[1:]:
+                    if attr_index > 0 and isinstance(
+                            token, str) and token in \
+                            seen_attr_tokens:
+                        # 重复 attr 节点去叠加（Round
+                        # VR，VQ 交叉残留）：重复节点
+                        # 本身已计一，其内已见合法
+                        # token 此前再逐个计重复，同
+                        # 一冗余双计。现重复节点内已
+                        # 见 token 不再计数（新 token
+                        # 照常绑定、未知 token 照计）；
+                        # 首节点内重复 token 照常计。
+                        continue
                     if not isinstance(token, str) \
                             or token not in \
                             known_attr_tokens \
@@ -3902,6 +4033,42 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
                     seen_attr_tokens.add(token)
                     if token in attr_flags:
                         attr_flags[token] = True
+            # 安装类型绑定（Round VR）：smd 与
+            # through_hole 双 token 冲突此前零信号
+            # （两 token 皆合法、seen 集不重），现
+            # 计 unknown 且 mount_type 不猜为
+            # None；单 token 绑定供 pad type 对账。
+            mount_tokens = seen_attr_tokens & {
+                "smd", "through_hole"}
+            if len(mount_tokens) > 1:
+                footprint_unknown_attr_count += 1
+                mount_type = None
+            elif mount_tokens:
+                mount_type = next(iter(mount_tokens))
+            else:
+                mount_type = None
+            # pad type 声明集预扫（Round VR）：对账
+            # 按声明焊盘计（含几何畸形被丢弃者，
+            # 声明一致性与几何可用性分开）；未知
+            # 类型逐焊盘计 unknown，几何口径不变。
+            declared_pad_types = []
+            for pad_child in _children(child, "pad"):
+                if len(pad_child) < 3:
+                    continue
+                declared_type = str(pad_child[2])
+                declared_pad_types.append(declared_type)
+                if declared_type not in (
+                        "smd", "thru_hole", "connect",
+                        "np_thru_hole"):
+                    footprint_unknown_pad_type_count += 1
+            if mount_type == "smd" and \
+                    "thru_hole" in declared_pad_types:
+                footprint_mount_type_mismatch_count += 1
+            elif mount_type == "through_hole" and \
+                    "thru_hole" not in declared_pad_types \
+                    and any(t in ("smd", "connect")
+                            for t in declared_pad_types):
+                footprint_mount_type_mismatch_count += 1
             footprints.append(FootprintPlacement(
                 reference=reference, name=fprint_name,
                 at=origin, angle=angle,
@@ -3914,7 +4081,8 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
                 exclude_from_bom=(
                     attr_flags["exclude_from_bom"]),
                 exclude_from_pos_files=(
-                    attr_flags["exclude_from_pos_files"])))
+                    attr_flags["exclude_from_pos_files"]),
+                mount_type=mount_type))
             for pad_child in _children(child, "pad"):
                 if len(pad_child) < 4:
                     malformed_footprint_pad_count += 1
@@ -4475,6 +4643,7 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
                     clearance_mm=pad_clearance,
                     reference=reference,
                     footprint_index=len(footprints) - 1,
+                    pad_type=pad_type,
                 ))
 
     # 内联网名空白计数合并（Round VJ）：逐处
@@ -4535,6 +4704,20 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
             custom_primitive_unknown_count),
         netclass_unknown_count=netclass_unknown_count,
         netclass_unknown_by_net=netclass_unknown_by_net,
+        setup_min_clearance=setup_rules.get(
+            "min_clearance"),
+        setup_min_track_width=setup_rules.get(
+            "min_track_width"),
+        setup_min_via_diameter=setup_rules.get(
+            "min_via_diameter"),
+        setup_min_via_drill=setup_rules.get(
+            "min_via_drill"),
+        board_setup_unknown_count=(
+            board_setup_unknown_count),
+        footprint_mount_type_mismatch_count=(
+            footprint_mount_type_mismatch_count),
+        footprint_unknown_pad_type_count=(
+            footprint_unknown_pad_type_count),
         version=version,
         generator=generator,
     )
@@ -4591,12 +4774,18 @@ def check_board(
             pad_clearances[primitive] = max(
                 pad_clearances.get(primitive, 0.0),
                 pad.clearance_mm * MIL_PER_MM)
+    # board setup min_clearance（Round VR）：全局
+    # 声明入对阈值取大，此前整段忽略假绿；未声
+    # 明/零声明口径不变（零不降低全局门槛）。
+    setup_clearance = board.setup_min_clearance or 0.0
     scan_threshold = max(
-        [min_spacing, *net_clearances.values(),
+        [min_spacing, setup_clearance,
+         *net_clearances.values(),
          *diff_pair_gaps.values(), *pad_clearances.values()])
     findings = scan_elements(
         elements, scan_threshold, pour_clearance)
-    if net_clearances or diff_pair_gaps or pad_clearances:
+    if net_clearances or diff_pair_gaps or pad_clearances \
+            or setup_clearance > min_spacing:
         kept = []
         for finding in findings:
             detail = finding.detail or {}
@@ -4618,8 +4807,8 @@ def check_board(
                     detail.get("primitive_id_b") or "", 0.0)
                 if detail.get("kind_b") == "PAD" else 0.0)
             pair_threshold = max(
-                min_spacing, netclass_value, pair_gap,
-                pad_value)
+                min_spacing, setup_clearance,
+                netclass_value, pair_gap, pad_value)
             if finding.kind == "SPACING_VIOLATION" and not (
                     detail.get("clearance", 0.0)
                     < pair_threshold):
@@ -4633,6 +4822,13 @@ def check_board(
                     netclass_value > 0 and pad_value > 0:
                 detail["netclass_clearance"] = netclass_value
                 detail["pad_clearance"] = pad_value
+            # setup 声明披露（Round VR）：setup 间隙
+            # 在场时逐项入 detail，阈值归因可区分
+            # 全局声明与 netclass/pad 声明。
+            if finding.kind == "SPACING_VIOLATION" and \
+                    setup_clearance > 0:
+                detail["board_min_clearance"] = \
+                    setup_clearance
             # zone priority 降级与声明组合披露
             # （Round UM）：priority WARN 此前 detail
             # 无 netclass/diff 声明值、message 又被
@@ -4678,7 +4874,8 @@ def check_board(
                         f"不同，fill 按优先级裁决、"
                         f"低优先级被切，待人工复核")
             elif "threshold" in detail:
-                detail["threshold"] = min_spacing
+                detail["threshold"] = max(
+                    min_spacing, setup_clearance)
             kept.append(finding)
         findings = kept
     # zone connect_pads clearance（Round TS）：POUR
@@ -4750,7 +4947,8 @@ def check_board(
         if not zone.filled and not zone.keepout}
     if zone_by_index and (
             net_clearances or diff_pair_gaps
-            or pad_clearances or any(
+            or pad_clearances
+            or setup_clearance > pour_clearance or any(
                 zone.connect_pads_clearance_mm is not None
                 for zone in zone_by_index.values())):
         for finding in findings:
@@ -4806,9 +5004,13 @@ def check_board(
                 diff_required = max(
                     diff_pair_gaps.get(net_a, 0.0),
                     diff_pair_gaps.get(net_b, 0.0))
+            # setup min_clearance 同入余量要求
+            # （Round VR）：全局声明大于 connect/
+            # 全局假设时余量不足此前降 WARN 假绿。
             required = max(
                 base_required, netclass_required,
-                pad_required, diff_required)
+                pad_required, diff_required,
+                setup_clearance)
             if connect_required is None and \
                     not pad_required and not diff_required \
                     and required == base_required:
@@ -4834,6 +5036,9 @@ def check_board(
                 detail["pad_clearance"] = pad_required
             if diff_required > 0:
                 detail["diff_pair_gap"] = diff_required
+            if setup_clearance > 0:
+                detail["board_min_clearance"] = \
+                    setup_clearance
             # 占优标签相等口径（Round UM，UL 交叉
             # 残留）：多声明相等同为 required 时
             # message 标签按 pad > diff_pair_gap >
@@ -4849,6 +5054,11 @@ def check_board(
                     and diff_required > 0:
                 required_label = (
                     f"diff_pair_gap 间隙 {required:g} mil")
+            elif setup_clearance >= required \
+                    and setup_clearance > base_required:
+                required_label = (
+                    f"board setup min_clearance 间隙 "
+                    f"{required:g} mil")
             elif netclass_required > base_required:
                 required_label = (
                     f"netclass 间隙 {required:g} mil")
@@ -5238,12 +5448,17 @@ def check_board(
     # TRACK_WIDTH_VIOLATION。等宽不报。
     track_widths = board.net_track_widths or {}
     diff_pair_widths = board.net_diff_pair_widths or {}
-    if track_widths or diff_pair_widths:
+    # setup min_track_width（Round VR）：全局线宽
+    # 下限入 required 取大，此前整段忽略假绿。
+    setup_track_width = board.setup_min_track_width or 0.0
+    if track_widths or diff_pair_widths \
+            or setup_track_width:
         seen_width = set()
         for trace in board.traces:
             required = max(
                 track_widths.get(trace.net, 0.0),
-                diff_pair_widths.get(trace.net, 0.0))
+                diff_pair_widths.get(trace.net, 0.0),
+                setup_track_width)
             if not required:
                 continue
             width_mil = trace.width_mm * MIL_PER_MM
@@ -5277,6 +5492,9 @@ def check_board(
             if diff_pair_widths.get(trace.net, 0.0) > 0:
                 width_detail["diff_pair_width"] = \
                     diff_pair_widths[trace.net]
+            if setup_track_width > 0:
+                width_detail["board_min_track_width"] = \
+                    setup_track_width
             netclass_unknown = \
                 board.netclass_unknown_by_net.get(
                     trace.net, 0)
@@ -5286,8 +5504,8 @@ def check_board(
             findings.append(PourFinding(
                 "TRACK_WIDTH_VIOLATION",
                 f"走线 {trace.identifier!r}（{trace.net!r}）"
-                f"线宽 {width_mil:.3f} mil 小于 netclass "
-                f"声明 {required:g} mil",
+                f"线宽 {width_mil:.3f} mil 小于声明 "
+                f"{required:g} mil",
                 net=trace.net,
                 x=trace.start.x * MIL_PER_MM,
                 y=trace.start.y * MIL_PER_MM,
@@ -5301,8 +5519,14 @@ def check_board(
     via_drills = board.net_via_drills or {}
     microvia_dias = board.net_microvia_dias or {}
     microvia_drills = board.net_microvia_drills or {}
+    # setup min_via_*（Round VR）：全局 via 下限
+    # 入 required 取大（micro via 不受约束，同
+    # VQ 分流），此前整段忽略假绿。
+    setup_via_dia = board.setup_min_via_diameter or 0.0
+    setup_via_drill = board.setup_min_via_drill or 0.0
     if via_dias or via_drills or microvia_dias \
-            or microvia_drills:
+            or microvia_drills or setup_via_dia \
+            or setup_via_drill:
         for via in board.vias:
             # micro 分流（Round VQ）：micro via 只
             # 按 microvia_* 判定（无声明不回退
@@ -5343,6 +5567,13 @@ def check_board(
                 if microvia_drills.get(via.net, 0.0) > 0:
                     detail["microvia_drill"] = \
                         microvia_drills[via.net]
+                if via.via_type != "micro":
+                    if setup_via_dia > 0:
+                        detail["board_min_via_diameter"] = \
+                            setup_via_dia
+                    if setup_via_drill > 0:
+                        detail["board_min_via_drill"] = \
+                            setup_via_drill
                 netclass_unknown = \
                     board.netclass_unknown_by_net.get(
                         via.net, 0)
@@ -5351,14 +5582,16 @@ def check_board(
                         netclass_unknown
                 return detail
 
-            required_dia = dia_table.get(via.net, 0.0)
+            required_dia = max(
+                dia_table.get(via.net, 0.0),
+                0.0 if is_micro else setup_via_dia)
             dia_mil = via.diameter_mm * MIL_PER_MM
             if required_dia and dia_mil < required_dia - 1e-6:
                 findings.append(PourFinding(
                     "VIA_DIAMETER_VIOLATION",
                     f"过孔（{via.net!r}）"
-                    f"外径 {dia_mil:.3f} mil 小于 netclass "
-                    f"声明 {required_dia:g} mil",
+                    f"外径 {dia_mil:.3f} mil 小于声明 "
+                    f"{required_dia:g} mil",
                     net=via.net,
                     x=via.center.x * MIL_PER_MM,
                     y=via.center.y * MIL_PER_MM,
@@ -5368,7 +5601,9 @@ def check_board(
                         "diameter": round(dia_mil, 3),
                         "threshold": required_dia,
                     }))
-            required_drill = drill_table.get(via.net, 0.0)
+            required_drill = max(
+                drill_table.get(via.net, 0.0),
+                0.0 if is_micro else setup_via_drill)
             if required_drill and via.drill_mm is not None:
                 drill_mil = via.drill_mm * MIL_PER_MM
                 if drill_mil < required_drill - 1e-6:
@@ -5592,6 +5827,9 @@ ZONE_DISCLOSURE_KEYS = (
     "custom_primitive_malformed_point_count",
     "custom_primitive_unknown_count",
     "netclass_unknown_count",
+    "board_setup_unknown_count",
+    "footprint_mount_type_mismatch_count",
+    "footprint_unknown_pad_type_count",
 )
 
 
