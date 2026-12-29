@@ -183,6 +183,12 @@ class Pad:
     rect_delta: tuple[float, float] | None = None
     custom_anchor: str = "rect"
     custom_primitives: tuple[CustomPrimitive, ...] = ()
+    # padstack 多层焊盘（Round TR）：逐层 (层名, 形状,
+    # (w, h) mm) 覆盖；此前整段忽略、每层都按基础
+    # size 判，F.Cu 小焊盘被 B.Cu 大尺寸冒充假报
+    # SHORT（反之漏报）。未列层回退基础形状/尺寸。
+    padstack_layers: tuple[
+        tuple[str, str, tuple[float, float]], ...] = ()
 
     @property
     def number(self) -> str:
@@ -255,6 +261,12 @@ class KicadBoard:
     zones: tuple[Zone, ...] = ()
     layers: tuple[KiCadLayer, ...] = ()
     nets: dict[int, str] = field(default_factory=dict)
+    # netclass 间距（Round TR）：网名 -> clearance
+    # (mil)。此前 (net_class ...) 整段忽略、只按全
+    # 局 6 mil 判，高压网 0.3mm 规则下 7.9 mil 间
+    # 距假绿。无 netclass 时为空、口径不变。
+    net_clearances: dict[str, float] = field(
+        default_factory=dict)
     version: str = ""
     generator: str = ""
 
@@ -307,24 +319,25 @@ class KicadBoard:
             return (pad.at.x * MIL_PER_MM + x * MIL_PER_MM,
                     pad.at.y * MIL_PER_MM + y * MIL_PER_MM)
 
-        def add_polygon(pad, points, primitive):
+        def add_polygon(pad, points, primitive, layer_ids=None):
             if len(points) < 3 or not all(
                     math.isfinite(axis)
                     for point in points for axis in point):
                 return
+            ids = tuple(layer_ids or pad.copper_layer_ids)
             elements.append(Check3Polygon(
                 pad.net,
                 tuple(transform(pad, point) for point in points),
-                pad.copper_layer_ids[0], primitive, "PAD",
-                tuple(pad.copper_layer_ids)))
+                ids[0], primitive, "PAD", ids))
 
-        def add_circle(pad, center, radius, primitive):
+        def add_circle(pad, center, radius, primitive,
+                       layer_ids=None):
             if radius > 0 and math.isfinite(radius):
+                ids = tuple(layer_ids or pad.copper_layer_ids)
                 elements.append(Check3Circle(
                     pad.net, transform(pad, center),
                     radius * MIL_PER_MM,
-                    pad.copper_layer_ids[0], primitive, "PAD",
-                    tuple(pad.copper_layer_ids)))
+                    ids[0], primitive, "PAD", ids))
 
         def line_rectangle(start, end, width):
             half = width / 2.0
@@ -341,176 +354,202 @@ class KicadBoard:
                     (end[0] - nx, end[1] - ny),
                     (start[0] - nx, start[1] - ny)]
 
+        layer_id_by_name_emit = {
+            layer.name: layer.id for layer in self.layers
+            if layer.is_copper}
         for pad in self.pads:
             if not pad.connected or not pad.copper_layer_ids:
                 continue
-            shape = pad.shape.lower()
-            width_mm, height_mm = pad.size
-            if not all(math.isfinite(value) and value > 0
-                       for value in pad.size):
-                continue
-            half_w, half_h = width_mm / 2.0, height_mm / 2.0
             primitive = f"pad:{pad.footprint or ''}:{pad.id}"
-            rect = [(-half_w, -half_h), (half_w, -half_h),
-                    (half_w, half_h), (-half_w, half_h)]
-            if shape == "rect":
-                add_polygon(pad, rect, primitive)
-            elif shape == "circle":
-                add_circle(pad, (0.0, 0.0),
-                           min(half_w, half_h), primitive)
-            elif shape == "oval":
-                if abs(width_mm - height_mm) <= 1e-9:
-                    add_circle(pad, (0.0, 0.0), half_w, primitive)
-                else:
-                    points = []
-                    if width_mm > height_mm:
-                        radius = half_h
-                        offset = half_w - radius
-                        for i in range(9):
-                            angle = -math.pi / 2 + i * math.pi / 8
-                            points.append((
-                                offset + radius * math.cos(angle),
-                                radius * math.sin(angle)))
-                        for i in range(9):
-                            angle = math.pi / 2 + i * math.pi / 8
-                            points.append((
-                                -offset + radius * math.cos(angle),
-                                radius * math.sin(angle)))
-                    else:
-                        radius = half_w
-                        offset = half_h - radius
-                        for i in range(9):
-                            angle = i * math.pi / 8
-                            points.append((
-                                radius * math.cos(angle),
-                                offset + radius * math.sin(angle)))
-                        for i in range(9):
-                            angle = math.pi + i * math.pi / 8
-                            points.append((
-                                radius * math.cos(angle),
-                                -offset + radius * math.sin(angle)))
-                    add_polygon(pad, points, primitive)
-            elif shape == "roundrect":
-                ratio = 0.25 if pad.roundrect_ratio is None \
-                    else pad.roundrect_ratio
-                if math.isfinite(ratio) and 0 <= ratio <= 0.5:
-                    radius = min(width_mm, height_mm) * ratio
-                    if radius == 0:
-                        add_polygon(pad, rect, primitive)
+
+            def emit(shape, width_mm, height_mm, layer_ids,
+                     pad=pad, primitive=primitive):
+                if not all(math.isfinite(value) and value > 0
+                           for value in (width_mm, height_mm)):
+                    return
+                half_w, half_h = width_mm / 2.0, height_mm / 2.0
+                primitive = f"pad:{pad.footprint or ''}:{pad.id}"
+                rect = [(-half_w, -half_h), (half_w, -half_h),
+                        (half_w, half_h), (-half_w, half_h)]
+                if shape == "rect":
+                    add_polygon(pad, rect, primitive, layer_ids)
+                elif shape == "circle":
+                    add_circle(pad, (0.0, 0.0),
+                               min(half_w, half_h), primitive, layer_ids)
+                elif shape == "oval":
+                    if abs(width_mm - height_mm) <= 1e-9:
+                        add_circle(pad, (0.0, 0.0), half_w, primitive, layer_ids)
                     else:
                         points = []
-                        for cx, cy, start in (
-                                (half_w - radius, -half_h + radius,
-                                 -math.pi / 2),
-                                (half_w - radius, half_h - radius, 0),
-                                (-half_w + radius, half_h - radius,
-                                 math.pi / 2),
-                                (-half_w + radius, -half_h + radius,
-                                 math.pi)):
-                            for i in range(5):
-                                angle = start + i * math.pi / 8
+                        if width_mm > height_mm:
+                            radius = half_h
+                            offset = half_w - radius
+                            for i in range(9):
+                                angle = -math.pi / 2 + i * math.pi / 8
                                 points.append((
-                                    cx + radius * math.cos(angle),
-                                    cy + radius * math.sin(angle)))
-                        add_polygon(pad, points, primitive)
-            elif shape == "trapezoid":
-                dx, dy = pad.rect_delta or (0.0, 0.0)
-                if all(math.isfinite(value) for value in (dx, dy)):
-                    # rect_delta 口径（Round TO）：dx 使
-                    # 上边内收/下边外扩各 dx/2，dy 使
-                    # 右边内收/左边外扩各 dy/2；镜像与
-                    # 旋转在 transform 统一施加。
-                    add_polygon(pad, [
-                        (-half_w - dx / 2, -half_h - dy / 2),
-                        (half_w + dx / 2, -half_h + dy / 2),
-                        (half_w - dx / 2, half_h - dy / 2),
-                        (-half_w + dx / 2, half_h + dy / 2),
-                    ], primitive)
-            elif shape == "custom":
-                if pad.custom_anchor == "circle":
-                    add_circle(pad, (0.0, 0.0),
-                               min(half_w, half_h), primitive)
-                else:
-                    add_polygon(pad, rect, primitive)
-                for item in pad.custom_primitives:
-                    pts = [(point.x, point.y)
-                           for point in item.points]
-                    if item.kind == "gr_line" and len(pts) == 2 \
-                            and item.width_mm > 0:
-                        add_polygon(pad, line_rectangle(
-                            pts[0], pts[1], item.width_mm),
-                            primitive)
-                    elif item.kind == "gr_rect" and len(pts) == 2:
-                        grow = item.width_mm / 2.0
-                        x1, x2 = sorted((pts[0][0], pts[1][0]))
-                        y1, y2 = sorted((pts[0][1], pts[1][1]))
+                                    offset + radius * math.cos(angle),
+                                    radius * math.sin(angle)))
+                            for i in range(9):
+                                angle = math.pi / 2 + i * math.pi / 8
+                                points.append((
+                                    -offset + radius * math.cos(angle),
+                                    radius * math.sin(angle)))
+                        else:
+                            radius = half_w
+                            offset = half_h - radius
+                            for i in range(9):
+                                angle = i * math.pi / 8
+                                points.append((
+                                    radius * math.cos(angle),
+                                    offset + radius * math.sin(angle)))
+                            for i in range(9):
+                                angle = math.pi + i * math.pi / 8
+                                points.append((
+                                    radius * math.cos(angle),
+                                    -offset + radius * math.sin(angle)))
+                        add_polygon(pad, points, primitive, layer_ids)
+                elif shape == "roundrect":
+                    ratio = 0.25 if pad.roundrect_ratio is None \
+                        else pad.roundrect_ratio
+                    if math.isfinite(ratio) and 0 <= ratio <= 0.5:
+                        radius = min(width_mm, height_mm) * ratio
+                        if radius == 0:
+                            add_polygon(pad, rect, primitive, layer_ids)
+                        else:
+                            points = []
+                            for cx, cy, start in (
+                                    (half_w - radius, -half_h + radius,
+                                     -math.pi / 2),
+                                    (half_w - radius, half_h - radius, 0),
+                                    (-half_w + radius, half_h - radius,
+                                     math.pi / 2),
+                                    (-half_w + radius, -half_h + radius,
+                                     math.pi)):
+                                for i in range(5):
+                                    angle = start + i * math.pi / 8
+                                    points.append((
+                                        cx + radius * math.cos(angle),
+                                        cy + radius * math.sin(angle)))
+                            add_polygon(pad, points, primitive, layer_ids)
+                elif shape == "trapezoid":
+                    dx, dy = pad.rect_delta or (0.0, 0.0)
+                    if all(math.isfinite(value) for value in (dx, dy)):
+                        # rect_delta 口径（Round TO）：dx 使
+                        # 上边内收/下边外扩各 dx/2，dy 使
+                        # 右边内收/左边外扩各 dy/2；镜像与
+                        # 旋转在 transform 统一施加。
                         add_polygon(pad, [
-                            (x1 - grow, y1 - grow),
-                            (x2 + grow, y1 - grow),
-                            (x2 + grow, y2 + grow),
-                            (x1 - grow, y2 + grow)], primitive)
-                    elif item.kind == "gr_circle" \
-                            and item.center is not None:
-                        add_circle(
-                            pad, (item.center.x, item.center.y),
-                            item.radius_mm + item.width_mm / 2.0,
-                            primitive)
-                    elif item.kind == "gr_poly" and len(pts) >= 3:
-                        add_polygon(pad, pts, primitive)
-                        if item.width_mm > 0:
-                            for i, start in enumerate(pts):
-                                add_polygon(pad, line_rectangle(
-                                    start, pts[(i + 1) % len(pts)],
-                                    item.width_mm), primitive)
-                    elif item.kind == "gr_arc" and len(pts) == 3 \
-                            and item.width_mm > 0:
-                        start, mid, end = pts
-                        d = 2 * (start[0] * (mid[1] - end[1])
-                                 + mid[0] * (end[1] - start[1])
-                                 + end[0] * (start[1] - mid[1]))
-                        if abs(d) > 1e-12:
-                            ux = ((start[0] ** 2 + start[1] ** 2)
-                                  * (mid[1] - end[1])
-                                  + (mid[0] ** 2 + mid[1] ** 2)
-                                  * (end[1] - start[1])
-                                  + (end[0] ** 2 + end[1] ** 2)
-                                  * (start[1] - mid[1])) / d
-                            uy = ((start[0] ** 2 + start[1] ** 2)
-                                  * (end[0] - mid[0])
-                                  + (mid[0] ** 2 + mid[1] ** 2)
-                                  * (start[0] - end[0])
-                                  + (end[0] ** 2 + end[1] ** 2)
-                                  * (mid[0] - start[0])) / d
-                            angles = [
-                                math.atan2(point[1] - uy,
-                                           point[0] - ux)
-                                for point in pts]
-                            sweep = angles[2] - angles[0]
-                            mid_sweep = angles[1] - angles[0]
-                            while sweep <= -math.pi:
-                                sweep += 2 * math.pi
-                            while sweep > math.pi:
-                                sweep -= 2 * math.pi
-                            while mid_sweep <= -math.pi:
-                                mid_sweep += 2 * math.pi
-                            while mid_sweep > math.pi:
-                                mid_sweep -= 2 * math.pi
-                            if (sweep > 0) != (mid_sweep > 0):
-                                sweep += 2 * math.pi \
-                                    if sweep < 0 else -2 * math.pi
-                            radius = math.hypot(
-                                start[0] - ux, start[1] - uy)
-                            samples = [(
-                                ux + radius * math.cos(
-                                    angles[0] + sweep * i / 16),
-                                uy + radius * math.sin(
-                                    angles[0] + sweep * i / 16))
-                                for i in range(17)]
-                            for first, second in zip(
-                                    samples, samples[1:]):
-                                add_polygon(pad, line_rectangle(
-                                    first, second, item.width_mm),
-                                    primitive)
+                            (-half_w - dx / 2, -half_h - dy / 2),
+                            (half_w + dx / 2, -half_h + dy / 2),
+                            (half_w - dx / 2, half_h - dy / 2),
+                            (-half_w + dx / 2, half_h + dy / 2),
+                        ], primitive, layer_ids)
+                elif shape == "custom":
+                    if pad.custom_anchor == "circle":
+                        add_circle(pad, (0.0, 0.0),
+                                   min(half_w, half_h), primitive, layer_ids)
+                    else:
+                        add_polygon(pad, rect, primitive, layer_ids)
+                    for item in pad.custom_primitives:
+                        pts = [(point.x, point.y)
+                               for point in item.points]
+                        if item.kind == "gr_line" and len(pts) == 2 \
+                                and item.width_mm > 0:
+                            add_polygon(pad, line_rectangle(
+                                pts[0], pts[1], item.width_mm),
+                                primitive, layer_ids)
+                        elif item.kind == "gr_rect" and len(pts) == 2:
+                            grow = item.width_mm / 2.0
+                            x1, x2 = sorted((pts[0][0], pts[1][0]))
+                            y1, y2 = sorted((pts[0][1], pts[1][1]))
+                            add_polygon(pad, [
+                                (x1 - grow, y1 - grow),
+                                (x2 + grow, y1 - grow),
+                                (x2 + grow, y2 + grow),
+                                (x1 - grow, y2 + grow)], primitive, layer_ids)
+                        elif item.kind == "gr_circle" \
+                                and item.center is not None:
+                            add_circle(
+                                pad, (item.center.x, item.center.y),
+                                item.radius_mm + item.width_mm / 2.0,
+                                primitive, layer_ids)
+                        elif item.kind == "gr_poly" and len(pts) >= 3:
+                            add_polygon(pad, pts, primitive, layer_ids)
+                            if item.width_mm > 0:
+                                for i, start in enumerate(pts):
+                                    add_polygon(pad, line_rectangle(
+                                        start, pts[(i + 1) % len(pts)],
+                                        item.width_mm), primitive, layer_ids)
+                        elif item.kind == "gr_arc" and len(pts) == 3 \
+                                and item.width_mm > 0:
+                            start, mid, end = pts
+                            d = 2 * (start[0] * (mid[1] - end[1])
+                                     + mid[0] * (end[1] - start[1])
+                                     + end[0] * (start[1] - mid[1]))
+                            if abs(d) > 1e-12:
+                                ux = ((start[0] ** 2 + start[1] ** 2)
+                                      * (mid[1] - end[1])
+                                      + (mid[0] ** 2 + mid[1] ** 2)
+                                      * (end[1] - start[1])
+                                      + (end[0] ** 2 + end[1] ** 2)
+                                      * (start[1] - mid[1])) / d
+                                uy = ((start[0] ** 2 + start[1] ** 2)
+                                      * (end[0] - mid[0])
+                                      + (mid[0] ** 2 + mid[1] ** 2)
+                                      * (start[0] - end[0])
+                                      + (end[0] ** 2 + end[1] ** 2)
+                                      * (mid[0] - start[0])) / d
+                                angles = [
+                                    math.atan2(point[1] - uy,
+                                               point[0] - ux)
+                                    for point in pts]
+                                sweep = angles[2] - angles[0]
+                                mid_sweep = angles[1] - angles[0]
+                                while sweep <= -math.pi:
+                                    sweep += 2 * math.pi
+                                while sweep > math.pi:
+                                    sweep -= 2 * math.pi
+                                while mid_sweep <= -math.pi:
+                                    mid_sweep += 2 * math.pi
+                                while mid_sweep > math.pi:
+                                    mid_sweep -= 2 * math.pi
+                                if (sweep > 0) != (mid_sweep > 0):
+                                    sweep += 2 * math.pi \
+                                        if sweep < 0 else -2 * math.pi
+                                radius = math.hypot(
+                                    start[0] - ux, start[1] - uy)
+                                samples = [(
+                                    ux + radius * math.cos(
+                                        angles[0] + sweep * i / 16),
+                                    uy + radius * math.sin(
+                                        angles[0] + sweep * i / 16))
+                                    for i in range(17)]
+                                for first, second in zip(
+                                        samples, samples[1:]):
+                                    add_polygon(pad, line_rectangle(
+                                        first, second, item.width_mm),
+                                        primitive, layer_ids)
+            if pad.padstack_layers:
+                covered = set()
+                for layer_name, layer_shape, layer_size \
+                        in pad.padstack_layers:
+                    layer_id = layer_id_by_name_emit.get(
+                        layer_name)
+                    if layer_id is None or \
+                            layer_id not in pad.copper_layer_ids:
+                        continue
+                    covered.add(layer_id)
+                    emit(layer_shape.lower(), layer_size[0],
+                         layer_size[1], (layer_id,))
+                remaining = tuple(
+                    layer_id for layer_id in pad.copper_layer_ids
+                    if layer_id not in covered)
+                if remaining:
+                    emit(pad.shape.lower(), pad.size[0],
+                         pad.size[1], remaining)
+            else:
+                emit(pad.shape.lower(), pad.size[0],
+                     pad.size[1], tuple(pad.copper_layer_ids))
         for via in self.vias:
             if (not via.net or via.diameter_mm <= 0.0
                     or not via.copper_layer_ids):
@@ -829,6 +868,7 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
     layer_map: dict[int, KiCadLayer] = {}
     name_to_layer: dict[str, KiCadLayer] = {}
     nets: dict[int, str] = {}
+    net_clearances: dict[str, float] = {}
     for child in root[1:]:
         if not child:
             continue
@@ -848,6 +888,21 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
             nid = _layer_id(child[1])
             if nid is not None:
                 nets[nid] = str(child[2]) if len(child) > 2 else ""
+        elif child[0] == "net_class" and len(child) >= 2:
+            # netclass clearance（Round TR）：逐网取
+            # 最大声明值（mil）；畸形 clearance 不猜、
+            # 整类跳过。add_net 缺失的类不绑定任何网。
+            clearance_child = _first_child(child, "clearance")
+            clearance_mm = _size_mm(clearance_child[1]) \
+                if clearance_child is not None \
+                and len(clearance_child) > 1 else None
+            if clearance_mm is not None:
+                for add_child in _children(child, "add_net"):
+                    if len(add_child) > 1:
+                        net_name = str(add_child[1])
+                        net_clearances[net_name] = max(
+                            net_clearances.get(net_name, 0.0),
+                            clearance_mm * MIL_PER_MM)
 
     all_copper_ids = tuple(layer.id for layer in layer_map.values()
                            if layer.is_copper)
@@ -963,6 +1018,14 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
             # 残留）：与 pad drill 口径一致；仅 diameter 畸形
             # 才整条跳过。
             drill = _size_mm(size_child[2]) if len(size_child) > 2 else None
+            if drill is None:
+                # KiCad 规范形态 (via (size d) (drill d2))
+                # （Round TR）：此前只认 size 第二值，
+                # 真实文件 drill_mm 恒 None。
+                drill_child = _first_child(child, "drill")
+                if drill_child is not None \
+                        and len(drill_child) > 1:
+                    drill = _size_mm(drill_child[1])
             nid = _net_id(net_child)
             net = _net_name(net_child, nets) if nid is not None else None
             if not net:
@@ -1175,6 +1238,32 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
                             custom_primitives.append(
                                 CustomPrimitive(
                                     kind, tuple(points), prim_width))
+                padstack_layers = []
+                padstack_child = _first_child(
+                    pad_child, "padstack")
+                if padstack_child is not None:
+                    for layer_entry in _children(
+                            padstack_child, "layer"):
+                        if len(layer_entry) < 2:
+                            continue
+                        shape_child = _first_child(
+                            layer_entry, "shape")
+                        psize_child = _first_child(
+                            layer_entry, "size")
+                        if shape_child is None \
+                                or len(shape_child) < 2 \
+                                or psize_child is None \
+                                or len(psize_child) < 3:
+                            continue
+                        pw = _size_mm(psize_child[1])
+                        ph = _size_mm(psize_child[2])
+                        if pw is None or ph is None \
+                                or pw <= 0 or ph <= 0:
+                            continue
+                        padstack_layers.append((
+                            str(layer_entry[1]),
+                            str(shape_child[1]).lower(),
+                            (pw, ph)))
                 pads.append(Pad(
                     id=pad_id,
                     shape=shape,
@@ -1195,6 +1284,7 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
                     rect_delta=rect_delta,
                     custom_anchor=custom_anchor,
                     custom_primitives=tuple(custom_primitives),
+                    padstack_layers=tuple(padstack_layers),
                 ))
 
     return KicadBoard(
@@ -1204,6 +1294,7 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
         zones=tuple(zones),
         layers=tuple(layer_map.values()),
         nets=nets,
+        net_clearances=net_clearances,
         version=version,
         generator=generator,
     )
@@ -1243,7 +1334,38 @@ def check_board(
     from .check3 import PourFinding, _anchor, _distance, scan_elements
 
     elements = board.to_check3_elements(track_width=track_width)
-    findings = scan_elements(elements, min_spacing, pour_clearance)
+    # netclass clearance（Round TR）：按最大规则阈值
+    # 扫描候选，再逐 finding 以两网规则阈值
+    # max(全局, 两网 netclass) 过滤间距项；接触
+    # SHORT 恒保留。无 netclass 时与此前逐字一致。
+    net_clearances = board.net_clearances or {}
+    scan_threshold = max(
+        [min_spacing, *net_clearances.values()])
+    findings = scan_elements(
+        elements, scan_threshold, pour_clearance)
+    if net_clearances:
+        kept = []
+        for finding in findings:
+            detail = finding.detail or {}
+            pair_threshold = max(
+                min_spacing,
+                net_clearances.get(detail.get("net_a") or "", 0.0),
+                net_clearances.get(detail.get("net_b") or "", 0.0))
+            if finding.kind == "SPACING_VIOLATION" and not (
+                    detail.get("clearance", 0.0)
+                    < pair_threshold):
+                continue
+            detail["threshold"] = pair_threshold
+            if finding.kind == "SPACING_VIOLATION":
+                finding.message = (
+                    f"异网间距 {detail.get('clearance', 0.0):.3f} "
+                    f"mil 小于阈值 {pair_threshold:g} mil："
+                    f"{detail.get('net_a')!r} 的 "
+                    f"{detail.get('kind_a')} 与 "
+                    f"{detail.get('net_b')!r} 的 "
+                    f"{detail.get('kind_b')}")
+            kept.append(finding)
+        findings = kept
     # keepout 区（Round TP）：限制项 not_allowed 的铜元素
     # 与区多边形同层接触/重叠即 KEEPOUT_VIOLATION；
     # 此前 keepout 整段不可见。footprints 限制以焊盘
@@ -1254,6 +1376,11 @@ def check_board(
     }
     layer_id_by_name = {layer.name: layer.id
                         for layer in board.layers if layer.is_copper}
+    # keepout 合并口径（Round TR 文档化，TQ 交叉
+    # 残留）：同一图元、同一限制集的多个 keepout
+    # 区（含通配多层展开、重复区）合并为一条
+    # KEEPOUT_VIOLATION，detail.layer 取首个命中
+    # 层；限制集不同才分开报。
     seen_keepout = set()
     for zone_index, zone in enumerate(board.zones):
         if not zone.keepout or len(zone.outline) < 3:
