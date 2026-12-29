@@ -11697,6 +11697,74 @@ def test_ty_sr_boundary_pad_via_stroke_crossing():
     assert layer.step_repeat_expanded_endpoints == (
         (25.0, 5.0),)
 
+
+def test_tz_ab_sr_region_stroke_bounds_malformed():
+    # Round TZ：%SR 边界 region/pad stroke 与 %AB
+    # 模板 bounds 跨界组合。模板内畸形极性/region
+    # 命令此前只计数不应用，bounds 却照常判尺寸：
+    # SR 块内 region 内 D03 flash 被丢弃时 bounds
+    # 系统性偏小、畸形 %LP 后 flash 按 dark 入
+    # bounds，极性/图元去向不可判。现两计数同入
+    # bounds 降级清单整块 unknown；干净 SR 模板
+    # 与跨界 region/draw 既有口径不变（TX/TY）。
+    base = "%FSLAX46Y46*%\n%MOMM*%\nG04 Pad Start*\n"
+    sr = "%SRX2Y1I10000000J0*%\n"
+    square = ("X0Y0D02*\nX5000000Y0D01*\n"
+              "X5000000Y5000000D01*\n"
+              "X0Y5000000D01*\nX0Y0D01*\n")
+
+    def template(body):
+        layer = parse_gerber(
+            base + "%ADD11C,1*%\n%ABD10*%\n" + body
+            + "%AB*%\nD10*\nX0Y0D03*\n", "top.gtl")
+        return _aperture_size_mm(layer, 10)
+
+    for body in (
+            # SR 内 region 内 D03：flash 丢弃不猜。
+            "D11*\n" + sr + "G36*\n" + square
+            + "X20000000Y20000000D03*\nG37*\n%SR*%\n",
+            # SR 内 region 内 %LP：极性不应用不猜。
+            "D11*\n" + sr + "G36*\n" + square
+            + "%LPC*%\nG37*\n%SR*%\n",
+            # SR 内畸形 %LP：flash 极性不可判。
+            "D11*\n" + sr + "%LP C*%\nX0Y0D03*\n%SR*%\n",
+            # SR 外畸形 %LP 同降级。
+            "D11*\n%LP C*%\n" + sr + "X0Y0D03*\n%SR*%\n"):
+        size = template(body)
+        assert size == (None, "unknown_aperture_shape"), size
+    # 干净对照：SR 内 region/flash 照常展开判尺寸。
+    size = template(
+        "D11*\n" + sr + "G36*\n" + square + "G37*\n%SR*%\n")
+    assert size == ((15.0, 5.0), ""), size
+    size = template("D11*\n" + sr + "X0Y0D03*\n%SR*%\n")
+    assert size == ((11.0, 1.0), ""), size
+    # TY 交叉残留：展开 via 点入账同步 region
+    # id。此前展开点只入 via_points、region id
+    # 序列失同步，第二 SR 块 via 点整段不展开；
+    # 撤回删除同同步。双块展开与撤回后第二块
+    # 展开均齐全。
+    via_base = ("%FSLAX46Y46*%\n%MOMM*%\n%ADD11C,1*%\n"
+                "G04 Via Start*\nD11*\n")
+    sr20 = "%SRX2Y1I20000000J0*%\n"
+    layer = parse_gerber(
+        via_base + sr20 + "X0Y0D02*\nX10000000Y0D01*\n"
+        "%SR*%\n" + sr20
+        + "X0Y10000000D02*\nX10000000Y10000000D01*\n"
+          "%SR*%\n", "top.gtl")
+    assert layer.via_points == (
+        (0.0, 0.0), (10.0, 0.0), (20.0, 0.0), (30.0, 0.0),
+        (0.0, 10.0), (10.0, 10.0), (20.0, 10.0),
+        (30.0, 10.0)), layer.via_points
+    assert layer.step_repeat_expanded_via_point_count == 4
+    layer = parse_gerber(
+        via_base + sr20 + "X0Y0D02*\nX10000000Y0D01*\n"
+        "%SR*%\nX10000000Y10000000D01*\n"
+        + sr20 + "X0Y20000000D02*\n"
+          "X10000000Y20000000D01*\n%SR*%\n", "top.gtl")
+    assert (20.0, 20.0) in layer.via_points, layer.via_points
+    assert (30.0, 20.0) in layer.via_points, layer.via_points
+    assert layer.step_repeat_expanded_via_point_count == 2
+
 if __name__ == "__main__":
     _tests = [
         fn for name, fn in sorted(globals().items())
