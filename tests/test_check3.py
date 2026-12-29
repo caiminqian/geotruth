@@ -7265,6 +7265,67 @@ def test_ua_annulus_circle_distance_and_margin():
         got = findings[0].detail["containment_margin"]
         assert abs(got - margin) < 0.01, (got, margin)
 
+
+def test_ub_annulus_arc_segment_polygon_hole_attribution():
+    # Round UB：环形圆与弧段/多边形洞环距离归因。
+    # 弧采样段落钻孔内按铜包络距内边计（包络压环
+    # SHORT、留隙 SPACING）；带洞多边形框落孔内按
+    # 外环顶点距内边计、包住环形圆的洞环边距计；
+    # hole_radius 不小于 radius 的无铜环此前仍报
+    # SPACING 1.0，现无铜无归因。
+    annulus = Circle("GND", (0.0, 0.0), 30.0, 1,
+                     "pad1", "PAD", (1,), hole_radius=20.0)
+    arc_gap = Segment("VCC", (-10.0, 0.0), (10.0, 0.0),
+                      1, "arc1", "LINE", (1,), width=10.0)
+    assert check3_mod._distance(annulus, arc_gap) == 5.0
+    arc_cross = Segment("VCC", (-10.0, 0.0), (10.0, 0.0),
+                        1, "arc2", "LINE", (1,), width=24.0)
+    assert check3_mod._distance(annulus, arc_cross) == -2.0
+    frame = Polygon(
+        "VCC", ((-14.0, -14.0), (14.0, -14.0),
+                (14.0, 14.0), (-14.0, 14.0)),
+        1, "f1", "PAD", (1,),
+        holes=(((-5.0, -5.0), (5.0, -5.0),
+                (5.0, 5.0), (-5.0, 5.0)),))
+    gap = check3_mod._distance(annulus, frame)
+    assert 0.0 < gap < 6.0, gap
+    surround = Polygon(
+        "VCC", ((-100.0, -100.0), (100.0, -100.0),
+                (100.0, 100.0), (-100.0, 100.0)),
+        1, "s1", "POUR", (1,),
+        holes=(((-40.0, -40.0), (40.0, -40.0),
+                (40.0, 40.0), (-40.0, 40.0)),))
+    assert check3_mod._distance(annulus, surround) == 10.0
+    # UA 交叉残留：负间距量级口径——只判符号、
+    # 量级非重叠深度。异网圆恰切铜环内外边负值
+    # -10、压内边 -7、外侧重叠 -3，皆 HARD。
+    for center, want in (((25.0, 0.0), -10.0),
+                         ((22.0, 0.0), -7.0),
+                         ((32.0, 0.0), -3.0)):
+        band = Circle("VCC", center, 5.0, 1,
+                      "band", "VIA", (1,))
+        assert check3_mod._distance(
+            annulus, band) == want, center
+        assert [(f.kind, f.level) for f in scan_elements(
+            [annulus, band], 6.0, 6.0)] == [
+            ("FOREIGN_NET_SHORT", "HARD")]
+    # 无铜环：对圆/线段/多边形皆无 finding。
+    copper_free = Circle("GND", (0.0, 0.0), 10.0, 1,
+                         "bad", "PAD", (1,),
+                         hole_radius=15.0)
+    for other in (
+            Circle("VCC", (12.0, 0.0), 2.0, 1,
+                   "in", "PAD", (1,)),
+            Segment("VCC", (12.0, -5.0), (12.0, 5.0),
+                    1, "s", "LINE", (1,), width=2.0),
+            Polygon("VCC", ((11.0, -2.0), (15.0, -2.0),
+                            (15.0, 2.0), (11.0, 2.0)),
+                    1, "p", "PAD", (1,))):
+        assert check3_mod._distance(
+            copper_free, other) == float("inf")
+        assert scan_elements(
+            [copper_free, other], 6.0, 6.0) == []
+
 if __name__ == "__main__":
     test_clean_fixture_has_no_foreign_net_short()
     test_clean_fixture_models_expected_elements()
@@ -7339,4 +7400,5 @@ if __name__ == "__main__":
     test_ty_pour_margin_multiring_attribution()
     test_tz_pour_margin_arc_circle_and_element_holes()
     test_ua_annulus_circle_distance_and_margin()
-    print("73 check3 tests passed")
+    test_ub_annulus_arc_segment_polygon_hole_attribution()
+    print("74 check3 tests passed")
