@@ -509,6 +509,15 @@ class FootprintPlacement:
     # footprint_mount_type_mismatch_count 披露
     # （只披露不报 finding：混合焊盘封装合法）。
     mount_type: str | None = None
+    # 容忍声明（Round VS）：(attr
+    # allow_soldermask_bridges
+    # allow_missing_courtyard) 此前只认 token
+    # 不绑定——封装声明允许阻焊桥/缺失庭院
+    # 时 scan 放置表与对账归因全不可见，误读
+    # 为未声明。现逐 token 绑定，scan 动态
+    # 披露（非默认才入表，同 VQ 装配标志）。
+    allow_soldermask_bridges: bool = False
+    allow_missing_courtyard: bool = False
 
 
 @dataclass
@@ -783,7 +792,34 @@ class KicadBoard:
     setup_min_track_width: float | None = None
     setup_min_via_diameter: float | None = None
     setup_min_via_drill: float | None = None
+    # setup microvia/铜到板边规则（Round VS，
+    # mil）：(min_microvia_diameter ..)
+    # (min_microvia_drill ..)
+    # (min_copper_edge_clearance ..) 此前不在
+    # VR 四规则名单、整段静默忽略——声明
+    # 0.5/0.25mm microvia 下 0.3/0.1mm 微孔、
+    # 声明 0.5mm 铜边距下焊盘压板边全假绿。
+    # 现绑定入判定：microvia 入 micro via
+    # required 取大（通孔不受约束，同 VQ
+    # 分流反向）；铜边距按 Edge.Cuts 板框段
+    # 与铜元素距离判定（POUR 外框意图不判、
+    # FILL 实铜照判），零声明合法同
+    # min_clearance。板框畸形/声明边距却无
+    # 板框段计 board_edge_unknown_count。
+    setup_min_microvia_diameter: float | None = None
+    setup_min_microvia_drill: float | None = None
+    setup_min_copper_edge_clearance: float | None = None
     board_setup_unknown_count: int = 0
+    # Edge.Cuts 板框段（Round VS，mm）：顶层
+    # gr_line/gr_rect/gr_arc/gr_circle/gr_poly
+    # 此前整段忽略，板边几何不可见。现逐段
+    # 绑定（弧/圆采样同 _arc_sample_points
+    # 弦高口径）；gr_curve 贝塞尔不猜、畸形
+    # 点逐项计 board_edge_unknown_count 入
+    # 披露白名单。非 Edge.Cuts 图形不计数。
+    board_edge_segments: tuple[
+        tuple[Point, Point], ...] = ()
+    board_edge_unknown_count: int = 0
     # attr 安装类型与 pad type 不一致计数（Round
     # VR）：声明 smd 含 thru_hole 电镀焊盘、或
     # 声明 through_hole 只有 smd/connect 焊盘无
@@ -2259,6 +2295,8 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
     netclass_unknown_by_net: dict[str, int] = {}
     setup_rules: dict[str, float] = {}
     board_setup_unknown_count = 0
+    board_edge_segments: list[tuple[Point, Point]] = []
+    board_edge_unknown_count = 0
     seen_setup = False
     footprint_mount_type_mismatch_count = 0
     footprint_unknown_pad_type_count = 0
@@ -2395,12 +2433,16 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
                         net_name, 0) + 1
             nets[nid] = net_name
         elif child[0] == "setup":
-            # board setup 全局规则（Round VR）：只认
-            # 四项 min_* 声明，其余 setup 子节点
+            # board setup 全局规则（Round VR/VS）：
+            # 只认七项 min_* 声明，其余 setup 子节点
             # （stackup/pcbplotparams 等合法形态）
             # 不计数不猜。规则首合法胜，重复/缺值/
             # 多余 token/畸形值逐项计 board_setup_
-            # unknown_count；尺寸类零值畸形不阻断
+            # unknown_count（多余 token 口径明示，
+            # Round VS，VR 交叉残留：整项不绑定、
+            # 合法值亦不取，后续合法同名声明照常
+            # 绑定，不猜哪项为真值）；尺寸类零值
+            # 畸形不阻断
             # 后续合法（同 VA），min_clearance 零
             # 合法绑定（同 VC）。重复 setup 节点
             # 本身计一、其内规则同口径仲裁。
@@ -2413,7 +2455,10 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
                 rule_name = str(item[0])
                 if rule_name not in (
                         "min_clearance", "min_track_width",
-                        "min_via_diameter", "min_via_drill"):
+                        "min_via_diameter", "min_via_drill",
+                        "min_microvia_diameter",
+                        "min_microvia_drill",
+                        "min_copper_edge_clearance"):
                     continue
                 if len(item) != 2:
                     board_setup_unknown_count += max(
@@ -2422,8 +2467,9 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
                     continue
                 value = _size_mm(item[1])
                 if value is None or (
-                        value == 0
-                        and rule_name != "min_clearance"):
+                        value == 0 and rule_name not in (
+                            "min_clearance",
+                            "min_copper_edge_clearance")):
                     board_setup_unknown_count += 1
                     continue
                 if rule_name in setup_rules:
@@ -2770,14 +2816,18 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
                     netclass_unknown_by_net.get(
                         net_name, 0) + 1
 
-    if setup_rules.get("min_via_diameter", 0.0) \
-            and setup_rules.get("min_via_drill", 0.0) \
-            and setup_rules["min_via_diameter"] \
-            < setup_rules["min_via_drill"]:
-        # setup via 组合不可能（Round VR）：同
-        # netclass via_dia<via_drill 口径计数披露，
-        # 两声明照常入判定取大。
-        board_setup_unknown_count += 1
+    for dia_rule, drill_rule in (
+            ("min_via_diameter", "min_via_drill"),
+            ("min_microvia_diameter",
+             "min_microvia_drill")):
+        if setup_rules.get(dia_rule, 0.0) \
+                and setup_rules.get(drill_rule, 0.0) \
+                and setup_rules[dia_rule] \
+                < setup_rules[drill_rule]:
+            # setup via 组合不可能（Round VR/VS）：
+            # 同 netclass via_dia<via_drill 口径计
+            # 数披露，两声明照常入判定取大。
+            board_setup_unknown_count += 1
 
     all_copper_ids = tuple(layer.id for layer in layer_map.values()
                            if layer.is_copper)
@@ -2941,6 +2991,110 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
                 drill_mm=(float(drill) if drill is not None else None),
                 via_type=via_type,
             ))
+        elif child[0] in (
+                "gr_line", "gr_rect", "gr_arc",
+                "gr_circle", "gr_poly", "gr_curve") \
+                and len(child) >= 2:
+            # Edge.Cuts 板框（Round VS）：顶层图形
+            # 此前整段忽略，setup 铜边距无从判定
+            # 假绿。只认 layer Edge.Cuts（丝印等
+            # 非板框图形不计数）；弧/圆采样弦高
+            # 口径同 _arc_sample_points，gr_curve
+            # 贝塞尔不猜计 unknown，畸形点逐项计
+            # board_edge_unknown_count、整图元不
+            # 猜几何。重复 layer 节点逐个计。
+            layer_children = _children(child, "layer")
+            board_edge_unknown_count += max(
+                0, len(layer_children) - 1) \
+                if layer_children and len(
+                    layer_children[0]) > 1 and str(
+                    layer_children[0][1]) == \
+                "Edge.Cuts" else 0
+            if not layer_children or len(
+                    layer_children[0]) < 2 or str(
+                    layer_children[0][1]) != "Edge.Cuts":
+                continue
+            kind = str(child[0])
+            if kind == "gr_curve":
+                board_edge_unknown_count += 1
+                continue
+            if kind == "gr_poly":
+                pts_child = _first_child(child, "pts")
+                points = []
+                bad = 0
+                for item in (pts_child[1:]
+                             if pts_child else []):
+                    point = _coord(item) if isinstance(
+                        item, list) and item and \
+                        item[0] == "xy" else None
+                    if point is None:
+                        bad += 1
+                    else:
+                        points.append(point)
+                board_edge_unknown_count += bad
+                if len(points) < 3:
+                    board_edge_unknown_count += 1
+                    continue
+                board_edge_segments.extend(zip(
+                    points, points[1:] + points[:1]))
+                continue
+            named = {
+                "gr_line": ("start", "end"),
+                "gr_rect": ("start", "end"),
+                "gr_arc": ("start", "mid", "end"),
+                "gr_circle": ("center", "end"),
+            }[kind]
+            coords = [_coord(_first_child(child, name))
+                      for name in named]
+            if any(point is None for point in coords):
+                board_edge_unknown_count += sum(
+                    1 for point in coords
+                    if point is None)
+                continue
+            if kind == "gr_line":
+                board_edge_segments.append(
+                    (coords[0], coords[1]))
+            elif kind == "gr_rect":
+                (x1, y1), (x2, y2) = (
+                    (coords[0].x, coords[0].y),
+                    (coords[1].x, coords[1].y))
+                if x1 == x2 or y1 == y2:
+                    board_edge_unknown_count += 1
+                    continue
+                corners = [Point(x1, y1), Point(x2, y1),
+                           Point(x2, y2), Point(x1, y2)]
+                board_edge_segments.extend(zip(
+                    corners, corners[1:] + corners[:1]))
+            elif kind == "gr_arc":
+                samples = _arc_sample_points(*coords)
+                board_edge_segments.extend(
+                    zip(samples, samples[1:]))
+            else:  # gr_circle
+                center, rim = coords
+                radius = math.hypot(
+                    rim.x - center.x, rim.y - center.y)
+                if radius <= 0:
+                    board_edge_unknown_count += 1
+                    continue
+                radius_mil = radius * MIL_PER_MM
+                steps = 16
+                if radius_mil > 0.02:
+                    seg_rad = 2.0 * math.acos(max(
+                        -1.0, 1.0 - 0.02 / radius_mil))
+                    if seg_rad > 0.0:
+                        steps = max(steps, int(math.ceil(
+                            2.0 * math.pi / seg_rad)))
+                steps = min(steps, 8192)
+                base = math.atan2(
+                    rim.y - center.y, rim.x - center.x)
+                samples = [Point(
+                    center.x + radius * math.cos(
+                        base + 2.0 * math.pi * i / steps),
+                    center.y + radius * math.sin(
+                        base + 2.0 * math.pi * i / steps))
+                    for i in range(steps + 1)]
+                board_edge_segments.extend(
+                    zip(samples, samples[1:]))
         elif child[0] == "zone" and len(child) >= 2:
             # zone（Round TP）：此前整段跳过，填充铜皮与
             # keepout 限制对判定完全不可见（异网焊盘落
@@ -3999,12 +4153,13 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
             attr_flags = {
                 "dnp": False,
                 "exclude_from_bom": False,
-                "exclude_from_pos_files": False}
+                "exclude_from_pos_files": False,
+                # 容忍声明绑定（Round VS）：此前两
+                # token 只认不绑、scan 不可见。
+                "allow_soldermask_bridges": False,
+                "allow_missing_courtyard": False}
             known_attr_tokens = {
-                "smd", "through_hole",
-                "allow_missing_courtyard",
-                "allow_soldermask_bridges",
-                *attr_flags}
+                "smd", "through_hole", *attr_flags}
             seen_attr_tokens: set[str] = set()
             attr_children = _children(child, "attr")
             footprint_unknown_attr_count += max(
@@ -4038,6 +4193,12 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
             # （两 token 皆合法、seen 集不重），现
             # 计 unknown 且 mount_type 不猜为
             # None；单 token 绑定供 pad type 对账。
+            # 双 attr 节点双 mount token 计数口径
+            # 明示（Round VS，VR 交叉残留）：
+            # (attr smd)(attr through_hole) 重复节
+            # 点计一 + mount 冲突计一共二，单节点
+            # 双 token 只计冲突一；两形态
+            # mount_type 皆 None 不猜。
             mount_tokens = seen_attr_tokens & {
                 "smd", "through_hole"}
             if len(mount_tokens) > 1:
@@ -4082,7 +4243,11 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
                     attr_flags["exclude_from_bom"]),
                 exclude_from_pos_files=(
                     attr_flags["exclude_from_pos_files"]),
-                mount_type=mount_type))
+                mount_type=mount_type,
+                allow_soldermask_bridges=attr_flags[
+                    "allow_soldermask_bridges"],
+                allow_missing_courtyard=attr_flags[
+                    "allow_missing_courtyard"]))
             for pad_child in _children(child, "pad"):
                 if len(pad_child) < 4:
                     malformed_footprint_pad_count += 1
@@ -4712,8 +4877,25 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
             "min_via_diameter"),
         setup_min_via_drill=setup_rules.get(
             "min_via_drill"),
+        setup_min_microvia_diameter=setup_rules.get(
+            "min_microvia_diameter"),
+        setup_min_microvia_drill=setup_rules.get(
+            "min_microvia_drill"),
+        setup_min_copper_edge_clearance=(
+            setup_rules.get(
+                "min_copper_edge_clearance")),
         board_setup_unknown_count=(
             board_setup_unknown_count),
+        board_edge_segments=tuple(board_edge_segments),
+        # 声明铜边距却无板框段（Round VS）：边
+        # 距判定无从执行此前假绿，现计 unknown
+        # 披露（板框在 footprint fp_line 等未
+        # 建模形态同此归因，不猜几何）。
+        board_edge_unknown_count=(
+            board_edge_unknown_count + (
+                1 if setup_rules.get(
+                    "min_copper_edge_clearance", 0.0)
+                and not board_edge_segments else 0)),
         footprint_mount_type_mismatch_count=(
             footprint_mount_type_mismatch_count),
         footprint_unknown_pad_type_count=(
@@ -4754,6 +4936,7 @@ def check_board(
 ) -> list:
     """对已解析的 :class:`KicadBoard` 跑同一套判定。"""
     from .check3 import Polygon as Check3Polygon
+    from .check3 import Segment as Check3Segment
     from .check3 import PourFinding, _anchor, _distance, scan_elements
 
     elements = board.to_check3_elements(track_width=track_width)
@@ -4784,8 +4967,14 @@ def check_board(
          *diff_pair_gaps.values(), *pad_clearances.values()])
     findings = scan_elements(
         elements, scan_threshold, pour_clearance)
+    # setup 声明在场即披露（Round VS，VR 交叉
+    # 残留）：此前 setup ≤ min_spacing 且无其
+    # 余声明时整块跳过，间距 detail 无
+    # board_min_clearance——声明在场却不可见，
+    # 与 POUR 处 >0 口径不一致。现 setup>0 即
+    # 入块披露（对阈值取大口径不变）。
     if net_clearances or diff_pair_gaps or pad_clearances \
-            or setup_clearance > min_spacing:
+            or setup_clearance > 0:
         kept = []
         for finding in findings:
             detail = finding.detail or {}
@@ -4948,7 +5137,10 @@ def check_board(
     if zone_by_index and (
             net_clearances or diff_pair_gaps
             or pad_clearances
-            or setup_clearance > pour_clearance or any(
+            # setup 在场即入遍披露（Round VS，VR
+            # 交叉残留：此前须 > pour_clearance
+            # 才入，setup ≤ base 时声明不可见）。
+            or setup_clearance > 0 or any(
                 zone.connect_pads_clearance_mm is not None
                 for zone in zone_by_index.values())):
         for finding in findings:
@@ -5016,7 +5208,13 @@ def check_board(
                     and required == base_required:
                 # 无 connect/pad/diff 声明且 netclass
                 # 不占优：check3 全局假设口径已判，
-                # 不改写。
+                # 不改写。setup 声明在场仍披露
+                # board_min_clearance（Round VS，VR
+                # 交叉残留：与间距处统一 >0 口径，
+                # 此前 setup ≤ base 时声明不可见）。
+                if setup_clearance > 0:
+                    detail["board_min_clearance"] = \
+                        setup_clearance
                 continue
             detail["pour_clearance"] = required
             if connect_required is not None:
@@ -5040,13 +5238,16 @@ def check_board(
                 detail["board_min_clearance"] = \
                     setup_clearance
             # 占优标签相等口径（Round UM，UL 交叉
-            # 残留）：多声明相等同为 required 时
-            # message 标签按 pad > diff_pair_gap >
-            # netclass > connect_pads > 全局假设
-            # 优先序取一（netclass 与 connect 相等
-            # 时标签归 connect，因 netclass 须严格
-            # 大于 base 才占优）；detail 逐项披露
-            # 全部声明值，标签不承载唯一归因。
+            # 残留；setup 位次 Round VS 明示，VR
+            # 交叉残留）：多声明相等同为 required
+            # 时 message 标签按 pad > diff_pair_gap
+            # > setup > netclass > connect_pads >
+            # 全局假设优先序取一（setup 与 netclass
+            # 相等同占优时标签归 setup；setup 须
+            # 严格大于 base 才入标签，等于 base
+            # 时归 connect/全局，同 netclass 口
+            # 径）；detail 逐项披露全部声明值，
+            # 标签不承载唯一归因。
             if pad_required >= required and pad_required > 0:
                 required_label = (
                     f"pad clearance 间隙 {required:g} mil")
@@ -5524,9 +5725,18 @@ def check_board(
     # VQ 分流），此前整段忽略假绿。
     setup_via_dia = board.setup_min_via_diameter or 0.0
     setup_via_drill = board.setup_min_via_drill or 0.0
+    # setup min_microvia_*（Round VS）：全局
+    # microvia 下限入 micro via required 取大
+    # （通孔不受约束，分流反向同 VQ），此前
+    # 整段忽略假绿。
+    setup_microvia_dia = \
+        board.setup_min_microvia_diameter or 0.0
+    setup_microvia_drill = \
+        board.setup_min_microvia_drill or 0.0
     if via_dias or via_drills or microvia_dias \
             or microvia_drills or setup_via_dia \
-            or setup_via_drill:
+            or setup_via_drill or setup_microvia_dia \
+            or setup_microvia_drill:
         for via in board.vias:
             # micro 分流（Round VQ）：micro via 只
             # 按 microvia_* 判定（无声明不回退
@@ -5574,6 +5784,15 @@ def check_board(
                     if setup_via_drill > 0:
                         detail["board_min_via_drill"] = \
                             setup_via_drill
+                else:
+                    if setup_microvia_dia > 0:
+                        detail[
+                            "board_min_microvia_diameter"
+                        ] = setup_microvia_dia
+                    if setup_microvia_drill > 0:
+                        detail[
+                            "board_min_microvia_drill"
+                        ] = setup_microvia_drill
                 netclass_unknown = \
                     board.netclass_unknown_by_net.get(
                         via.net, 0)
@@ -5584,7 +5803,8 @@ def check_board(
 
             required_dia = max(
                 dia_table.get(via.net, 0.0),
-                0.0 if is_micro else setup_via_dia)
+                setup_microvia_dia if is_micro
+                else setup_via_dia)
             dia_mil = via.diameter_mm * MIL_PER_MM
             if required_dia and dia_mil < required_dia - 1e-6:
                 findings.append(PourFinding(
@@ -5603,7 +5823,8 @@ def check_board(
                     }))
             required_drill = max(
                 drill_table.get(via.net, 0.0),
-                0.0 if is_micro else setup_via_drill)
+                setup_microvia_drill if is_micro
+                else setup_via_drill)
             if required_drill and via.drill_mm is not None:
                 drill_mil = via.drill_mm * MIL_PER_MM
                 if drill_mil < required_drill - 1e-6:
@@ -5794,6 +6015,69 @@ def check_board(
                                if element_priority
                                is not None else {}),
                         }))
+    # setup min_copper_edge_clearance（Round
+    # VS）：铜元素到 Edge.Cuts 板框段距离小
+    # 于声明边距此前整段忽略假绿（焊盘压板
+    # 边零 finding），现报
+    # COPPER_EDGE_CLEARANCE_VIOLATION。POUR
+    # 外框是意图轮廓（常贴板边）不判、FILL
+    # 实铜照判；同图元多层/弧段组去重同
+    # keepout 口径。无板框段时解析期已计
+    # board_edge_unknown_count 披露不猜。
+    edge_clearance = \
+        board.setup_min_copper_edge_clearance or 0.0
+    if edge_clearance > 0 and board.board_edge_segments:
+        edge_elements = [
+            Check3Segment(
+                "", (first.x * MIL_PER_MM,
+                     first.y * MIL_PER_MM),
+                (second.x * MIL_PER_MM,
+                 second.y * MIL_PER_MM),
+                None, f"edge:{index + 1}", "EDGE",
+                (), 0.0)
+            for index, (first, second) in enumerate(
+                board.board_edge_segments)]
+        seen_edge = set()
+        for element in elements:
+            if element.kind == "POUR":
+                continue
+            gap = min(
+                _distance(element, edge)
+                for edge in edge_elements)
+            if not math.isfinite(gap) \
+                    or gap >= edge_clearance - 1e-6:
+                continue
+            anchor = _anchor(element)
+            group = element.primitive_id.rsplit(
+                ":", 1)[0] \
+                if element.primitive_id.startswith(
+                    "arc:") else element.primitive_id
+            dedup_key = (
+                element.kind, group,
+                None if element.kind == "FILL" else (
+                    element.net, anchor[0], anchor[1]))
+            if dedup_key in seen_edge:
+                continue
+            seen_edge.add(dedup_key)
+            findings.append(PourFinding(
+                "COPPER_EDGE_CLEARANCE_VIOLATION",
+                f"{element.kind} "
+                f"{element.primitive_id!r}"
+                f"（{element.net!r}）铜到板边距离 "
+                f"{gap:.3f} mil 小于声明 "
+                f"{edge_clearance:g} mil",
+                net=element.net, x=anchor[0],
+                y=anchor[1], level="HARD",
+                detail={
+                    "kind_a": element.kind,
+                    "primitive_id_a": group,
+                    "net_a": element.net,
+                    "layer": element.layer,
+                    "gap": round(gap, 3),
+                    "threshold": edge_clearance,
+                    "board_min_copper_edge_clearance":
+                        edge_clearance,
+                }))
     return findings
 
 
@@ -5828,6 +6112,7 @@ ZONE_DISCLOSURE_KEYS = (
     "custom_primitive_unknown_count",
     "netclass_unknown_count",
     "board_setup_unknown_count",
+    "board_edge_unknown_count",
     "footprint_mount_type_mismatch_count",
     "footprint_unknown_pad_type_count",
 )
