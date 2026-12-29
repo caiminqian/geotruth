@@ -357,7 +357,7 @@ def scan(path: str) -> dict:
                      pad.solder_paste_margin_mm),
                     ("solder_paste_margin_ratios",
                      pad.solder_paste_margin_ratio)):
-                if value:
+                if value is not None and value != 0.0:
                     pad_margins.setdefault(
                         pad.footprint_index, {}
                     ).setdefault(key, set()).add(value)
@@ -405,8 +405,25 @@ def scan(path: str) -> dict:
                     **({"allow_missing_courtyard": True}
                        if fp.allow_missing_courtyard
                        else {}),
+                    # footprint 级余量默认非零披露
+                    # （Round VX）：默认声明与逐焊
+                    # 盘有效值分开归因，零/未声明
+                    # 不虚构键（声明计数入板级键）。
+                    **({"footprint_solder_mask_margin_mm":
+                        fp.solder_mask_margin_mm}
+                       if fp.solder_mask_margin_mm
+                       else {}),
+                    **({"footprint_solder_paste_margin_mm":
+                        fp.solder_paste_margin_mm}
+                       if fp.solder_paste_margin_mm
+                       else {}),
+                    **({"footprint_solder_paste_margin_ratio":
+                        fp.solder_paste_margin_ratio}
+                       if fp.solder_paste_margin_ratio
+                       else {}),
                     # 逐焊盘余量非零值去重披露
-                    # （Round VW，mm/比值）。
+                    # （Round VW，mm/比值；Round
+                    # VX 起为覆盖仲裁后有效值）。
                     **{key: sorted(values)
                        for key, values in pad_margins.get(
                            fp_index, {}).items()},
