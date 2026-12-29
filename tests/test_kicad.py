@@ -1612,5 +1612,134 @@ def test_tt_via_thermal_and_residual_sweep():
         board.padstack_unrecognized_layer_count
 
 
+def test_tu_zone_priority_and_filled_keyhole_holes():
+    # Round TU：(priority N) 此前整段忽略，异网
+    # zone 外框重叠一律 HARD——KiCad fill 按优先
+    # 级裁决、低优先级被切，重叠是正常意图。现
+    # 优先级不同且至少一侧未填充外框时降 WARN
+    # 披露；同优先级与 filled-filled 实际铜皮
+    # 相交维持 HARD。filled_polygon keyhole 带
+    # 洞环此前整环单多边形、桥段成幻影铜边，
+    # 现切分子环按深度分类洞环进 holes。
+    head = ('(kicad_pcb (version 1) '
+            '(layers (0 "F.Cu" signal) (31 "B.Cu" signal)) '
+            '(net 1 "GND") (net 2 "VCC") ')
+
+    def findings(text):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "b.kicad_pcb"
+            path.write_text(head + text, encoding="utf-8")
+            board = kicad.parse_kicad_pcb(path)
+            return board, kicad.check_board(board)
+
+    overlap = (
+        '(zone (net 1) (net_name "GND") (layer "F.Cu") '
+        '(priority {p1}) (polygon (pts (xy 0 0) (xy 10 0) '
+        '(xy 10 10) (xy 0 10)))) '
+        '(zone (net 2) (net_name "VCC") (layer "F.Cu") '
+        '(priority {p2}) (polygon (pts (xy 5 0) (xy 15 0) '
+        '(xy 15 10) (xy 5 10)))))')
+    board, found = findings(overlap.format(p1=1, p2=2))
+    assert [zone.priority for zone in board.zones] == [1, 2]
+    assert [(f.kind, f.level) for f in found] == [
+        ("FOREIGN_NET_SHORT", "WARN")], found
+    assert found[0].detail["tag"] == "zone-priority-resolved"
+    board, found = findings(overlap.format(p1=0, p2=0))
+    assert [(f.kind, f.level) for f in found] == [
+        ("FOREIGN_NET_SHORT", "HARD")], found
+    # filled 高优先级 vs outline 低优先级：外框
+    # 意图被实际铜皮裁决，同样 WARN。
+    board, found = findings(
+        '(zone (net 1) (net_name "GND") (layer "F.Cu") '
+        '(priority 2) (polygon (pts (xy 0 0) (xy 10 0) '
+        '(xy 10 10) (xy 0 10))) '
+        '(filled_polygon (layer "F.Cu") (pts (xy 0 0) '
+        '(xy 10 0) (xy 10 10) (xy 0 10)))) '
+        '(zone (net 2) (net_name "VCC") (layer "F.Cu") '
+        '(priority 1) (polygon (pts (xy 5 0) (xy 15 0) '
+        '(xy 15 10) (xy 5 10)))))')
+    assert [(f.kind, f.level) for f in found] == [
+        ("FOREIGN_NET_SHORT", "WARN")], found
+    # filled-filled 实际铜皮相交不因优先级降级。
+    board, found = findings(
+        '(zone (net 1) (net_name "GND") (layer "F.Cu") '
+        '(priority 2) (polygon (pts (xy 0 0) (xy 10 0) '
+        '(xy 10 10) (xy 0 10))) '
+        '(filled_polygon (layer "F.Cu") (pts (xy 0 0) '
+        '(xy 10 0) (xy 10 10) (xy 0 10)))) '
+        '(zone (net 2) (net_name "VCC") (layer "F.Cu") '
+        '(priority 1) (polygon (pts (xy 5 0) (xy 15 0) '
+        '(xy 15 10) (xy 5 10))) '
+        '(filled_polygon (layer "F.Cu") (pts (xy 5 0) '
+        '(xy 15 0) (xy 15 10) (xy 5 10)))))')
+    assert [(f.kind, f.level) for f in found] == [
+        ("FOREIGN_NET_SHORT", "HARD")], found
+    # keyhole 带洞 filled：洞环进 holes，落洞心
+    # 异网焊盘不报；洞内岛 filled 仍是实际铜。
+    board, found = findings(
+        '(zone (net 1) (net_name "GND") (layer "F.Cu") '
+        '(polygon (pts (xy 0 0) (xy 20 0) (xy 20 20) '
+        '(xy 0 20))) '
+        '(filled_polygon (layer "F.Cu") (pts (xy 0 0) '
+        '(xy 20 0) (xy 20 20) (xy 0 20) (xy 0 0) '
+        '(xy 5 5) (xy 15 5) (xy 15 15) (xy 5 15) '
+        '(xy 5 5)))) '
+        '(footprint "X" (layer "F.Cu") (at 0 0) '
+        '(pad "1" smd rect (at 10 10) (size 1 1) '
+        '(layers "F.Cu") (net 2 "VCC"))))')
+    fills = [e for e in board.to_check3_elements()
+             if e.kind == "FILL"]
+    assert len(fills) == 1 and len(fills[0].holes) == 1, fills
+    assert found == [], found
+    board, found = findings(
+        '(zone (net 1) (net_name "GND") (layer "F.Cu") '
+        '(polygon (pts (xy 0 0) (xy 20 0) (xy 20 20) '
+        '(xy 0 20))) '
+        '(filled_polygon (layer "F.Cu") (pts (xy 0 0) '
+        '(xy 20 0) (xy 20 20) (xy 0 20) (xy 0 0) '
+        '(xy 5 5) (xy 15 5) (xy 15 15) (xy 5 15) '
+        '(xy 5 5))) '
+        '(filled_polygon (layer "F.Cu") (pts (xy 8 8) '
+        '(xy 12 8) (xy 12 12) (xy 8 12)))) '
+        '(footprint "X" (layer "F.Cu") (at 0 0) '
+        '(pad "1" smd rect (at 10 10) (size 1 1) '
+        '(layers "F.Cu") (net 2 "VCC"))))')
+    assert [(f.kind, f.level) for f in found] == [
+        ("FOREIGN_NET_SHORT", "HARD")], found
+    # TT 交叉残留：zone 规则多处冲突声明计数
+    # 披露（取值优先级不变）；thermal detail
+    # 单位键统一（mm/mil 后缀）。
+    board, found = findings(
+        '(zone (net 1) (net_name "GND") (layer "F.Cu") '
+        '(min_thickness 0.25) '
+        '(connect_pads (clearance 0.5) '
+        '(thermal_bridge_width 0.1)) '
+        '(fill yes (thermal_gap 0.5) '
+        '(thermal_bridge_width 0.2)) '
+        '(polygon (pts (xy 0 0) (xy 10 0) (xy 10 10) '
+        '(xy 0 10)))))')
+    assert board.zone_rule_conflict_count == 1, \
+        board.zone_rule_conflict_count
+    assert board.zones[0].thermal_bridge_width_mm == 0.2
+    thermal = [f for f in found
+               if f.kind == "THERMAL_BRIDGE_WIDTH_VIOLATION"]
+    assert len(thermal) == 1, found
+    detail = thermal[0].detail
+    assert detail["thermal_bridge_width_mm"] == 0.2
+    assert detail["min_thickness_mm"] == 0.25
+    assert abs(detail["threshold_mil"]
+               - 0.25 * kicad.MIL_PER_MM) < 1e-9
+    assert "thermal_bridge_width" not in detail
+    assert "threshold" not in detail
+    # 同值多处声明不计冲突。
+    board, found = findings(
+        '(zone (net 1) (net_name "GND") (layer "F.Cu") '
+        '(thermal_bridge_width 0.2) '
+        '(fill yes (thermal_bridge_width 0.2)) '
+        '(polygon (pts (xy 0 0) (xy 10 0) (xy 10 10) '
+        '(xy 0 10)))))')
+    assert board.zone_rule_conflict_count == 0
+
+
 if __name__ == "__main__":
     _run_all()
