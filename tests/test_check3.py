@@ -11411,6 +11411,105 @@ def test_vx_roundrect_pad_corner_tongue_gap():
     assert len(board.to_check3_elements()) == 1
 
 
+
+def test_vy_trapezoid_pad_rect_delta_tongue_gap():
+    # Round VY：check3 trapezoid 焊盘 rect_delta
+    # 舌形 gap。合成复核几何 sound pin 锁定：
+    # dx 外扩底边/内收顶边舌尖精确 0.5、斜边
+    # 外矩形角无幻影铜、双轴 delta/负 delta
+    # 外扩侧舌尖 0.5、delta=宽退化三角顶舌
+    # 尖 0.5、旋转随转、文件解析零 unknown
+    # 一元素。畸形/超范围计数见 test_kicad
+    # test_vy_trapezoid_rect_delta_unknown。
+    from geotruth import kicad, cli
+    mil = kicad.MIL_PER_MM
+
+    def elements(delta=(20.0, 0.0), size=(40.0, 20.0),
+                 angle=0.0):
+        pad = kicad.Pad(
+            "1", "trapezoid", kicad.Point(0.0, 0.0),
+            (size[0] / mil, size[1] / mil),
+            net="GND", copper_layer_ids=(0,),
+            rect_delta=(delta[0] / mil, delta[1] / mil),
+            pad_angle=angle)
+        return kicad.KicadBoard(
+            pads=(pad,)).to_check3_elements()
+
+    def min_gap(els, center):
+        return min(
+            check3_mod._distance(
+                el, check3_mod.Circle(
+                    "VCC", center, 2.0, 0,
+                    "tongue", "VIA", (0,)))
+            for el in els)
+
+    # 40x20、dx=20：底半宽 30、顶半宽 10、
+    # 半高 10，四边形精确无采样。
+    els = elements()
+    assert len(els) == 1 and len(els[0].points) == 4
+    assert abs(min_gap(els, (0.0, -12.5)) - 0.5) < 1e-9
+    assert abs(min_gap(els, (32.5, -10.0)) - 0.5) < 1e-9
+    assert abs(min_gap(els, (0.0, 12.5)) - 0.5) < 1e-9
+    # 顶角舌心沿外角平分线（22.5 度方向）。
+    import math
+    bx, by = math.sin(math.radians(22.5)), \
+        math.cos(math.radians(22.5))
+    assert abs(min_gap(
+        els, (10.0 + 2.5 * bx, 10.0 + 2.5 * by))
+        - 0.5) < 1e-9
+    # 矩形角 (20, 10) 外舌：斜边 x+y=20 切除，
+    # gap 大正无幻影铜（rect 同位为负）；斜边
+    # 内舌负 gap。
+    assert min_gap(els, (20.5, 10.5)) > 0.5
+    assert min_gap(els, (15.0, 0.0)) < 0
+    # 双轴 delta (20, 10)：四角 (-30,-15)
+    # (30,-5) (10,5) (-10,15)，外扩角舌尖
+    # 精确 0.5。
+    els2 = elements(delta=(20.0, 10.0))
+    assert abs(min_gap(els2, (-32.5, -15.0)) - 0.5) < 1e-9
+    # 顶边中点外法向舌尖精确 0.5。
+    assert abs(min_gap(
+        els2, (2.5 / math.sqrt(5.0),
+               10.0 + 5.0 / math.sqrt(5.0)))
+        - 0.5) < 1e-9
+    # 负 delta 外扩侧翻转：顶半宽 30、底半宽
+    # 10，舌尖随侧。
+    elsn = elements(delta=(-20.0, 0.0))
+    assert abs(min_gap(elsn, (32.5, 10.0)) - 0.5) < 1e-9
+    assert abs(min_gap(
+        elsn, (10.0 + 2.5 * bx, -10.0 - 2.5 * by))
+        - 0.5) < 1e-9
+    # delta=宽退化三角顶 (0, 10)：顶舌尖 0.5。
+    elst = elements(delta=(40.0, 0.0))
+    assert abs(min_gap(elst, (0.0, 12.5)) - 0.5) < 1e-9
+    # 旋转 90 度：外扩底边转竖，包络长轴随转
+    # （一轴达 30、另一轴不超 10）。
+    elsr = elements(angle=90.0)
+    xs = [x for x, _y in elsr[0].points]
+    ys = [y for _x, y in elsr[0].points]
+    assert abs(max(max(xs), max(ys)) - 30.0) < 1e-6
+    assert abs(min(min(xs), min(ys)) + 30.0) < 1e-6
+    # 文件解析：trapezoid + rect_delta 零
+    # unknown、一元素。
+    text = (
+        '(kicad_pcb (version 20240108) '
+        '(layers (0 "F.Cu" signal)) (net 0 "") '
+        '(net 1 "GND") (footprint "X" '
+        '(layer "F.Cu") (at 0 0) (pad "1" smd '
+        'trapezoid (at 0 0) (size 2 1) '
+        '(layers "F.Cu") (net 1 "GND") '
+        "(rect_delta 0.5 0))))")
+    with tempfile.TemporaryDirectory() as tmp:
+        path = Path(tmp) / "probe.kicad_pcb"
+        path.write_text(text, encoding="utf-8")
+        board = kicad.parse_kicad_pcb(str(path))
+        scan = cli.scan(str(path))
+    assert board.pads[0].rect_delta == (0.5, 0.0)
+    assert board.pad_rect_delta_unknown_count == 0
+    assert "pad_rect_delta_unknown_count" not in scan
+    assert len(board.to_check3_elements()) == 1
+
+
 if __name__ == "__main__":
     test_clean_fixture_has_no_foreign_net_short()
     test_clean_fixture_models_expected_elements()
@@ -11535,4 +11634,5 @@ if __name__ == "__main__":
     test_vv_annulus_custom_anchor_oval_gr_circle_fill_solid_gap()
     test_vw_annulus_custom_anchor_oval_gr_rect_fill_solid_gap()
     test_vx_roundrect_pad_corner_tongue_gap()
-    print("123 check3 tests passed")
+    test_vy_trapezoid_pad_rect_delta_tongue_gap()
+    print("124 check3 tests passed")
