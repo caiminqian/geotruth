@@ -2308,5 +2308,63 @@ def test_ua_keepout_unknown_restriction_and_layer():
              if f.kind == "KEEPOUT_VIOLATION"]
     assert len(found) == 2, found
 
+def test_ub_zone_unknown_fill_connect_pads():
+    # Round UB：zone 未知 fill/connect_pads 形态披露。
+    # fill 未知值此前当 yes、畸形 clearance 静默回退
+    # 全局余量、未知模式/嵌套项/重复声明全无信号。
+    # 现逐项计数入 summary，判定口径不变；已知
+    # smoothing/island 选项与 thru_hole_only 不计数。
+    head = ('(kicad_pcb (version 1) '
+            '(layers (0 "F.Cu" signal) (31 "B.Cu" signal)) '
+            '(net 1 "GND") ')
+    outline = ('(polygon (pts (xy 0 0) (xy 10 0) '
+               '(xy 10 10) (xy 0 10)))')
+
+    def board_of(zone):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "b.kicad_pcb"
+            path.write_text(head + zone + ")",
+                            encoding="utf-8")
+            return kicad.parse_kicad_pcb(path)
+
+    def zone(extra):
+        return (f'(zone (net 1) (layer "F.Cu") {extra} '
+                f'{outline})')
+
+    for extra, fill_count, connect_count in (
+            ("(fill maybe)", 1, 0),
+            ("(fill)", 1, 0),
+            ("(fill yes) (fill no)", 1, 0),
+            ("(fill yes (bogus 1))", 1, 0),
+            ("(fill yes (smoothing fillet) "
+             "(island_removal_mode 1))", 0, 0),
+            ("(connect_pads (clearance abc))", 0, 1),
+            ("(connect_pads (clearance))", 0, 1),
+            ("(connect_pads bogus (clearance 0.5))", 0, 1),
+            ("(connect_pads yes (clearance 0.5) "
+             "(clearance 0.9))", 0, 1),
+            ("(connect_pads yes (bogus 1) "
+             "(clearance 0.5))", 0, 1),
+            ("(connect_pads thru_hole_only "
+             "(clearance 0.5))", 0, 0),
+            ("(fill no) (connect_pads no "
+             "(clearance 0.5))", 0, 0)):
+        board = board_of(zone(extra))
+        summary = kicad.summarize_board(board)
+        assert summary.get(
+            "zone_unknown_fill_count", 0) == fill_count, \
+            (extra, summary)
+        assert summary.get(
+            "zone_unknown_connect_pads_count", 0) \
+            == connect_count, (extra, summary)
+    # 判定口径不变：未知 fill 保守按有铜、首声明胜。
+    board = board_of(zone("(fill maybe)"))
+    assert board.zones[0].fill is True
+    board = board_of(zone(
+        "(connect_pads yes (clearance 0.5) "
+        "(clearance 0.9))"))
+    assert board.zones[0].connect_pads_clearance_mm == 0.5
+
+
 if __name__ == "__main__":
     _run_all()
