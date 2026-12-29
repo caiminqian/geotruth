@@ -298,6 +298,15 @@ def _annulus_sample_inside(center, mid, boundary_distance,
     时返回的是已取样部分计数、非全量 72 点计
     数——调用方只许以 ``> 36`` 判过半，不得把
     返回值当全量在铜区点数/比例引用。
+
+    近半加密（Round UN）：椭圆洞环舌形旋转
+    45° 时环带真铜占比约 50.5% 过半，72 点
+    取样相位却恰得 36.0 判未包住，margin 随
+    旋转在负值/None 间跳变。计数落近半带
+    [30, 36] 时以 720 点错相位加密复核，加密
+    过半返 36.5（只承载过半决策）；恰半形态
+    加密仍恰半、不过半口径不变。计数 >36 已
+    确定过半不加密，远离半数不加密保性能。
     """
     inside = 0.0
     for step in range(72):
@@ -310,6 +319,21 @@ def _annulus_sample_inside(center, mid, boundary_distance,
             inside += 1.0
         if inside > 36 or inside + (71 - step) <= 36:
             break
+    if 30.0 <= inside <= 36.0:
+        refined = 0.0
+        for step in range(720):
+            angle = (step + 0.5) * math.pi / 360.0
+            sample = (
+                center[0] + mid * math.cos(angle),
+                center[1] + mid * math.sin(angle))
+            if boundary_distance(sample) <= _TOUCH_EPS:
+                refined += 0.5
+            elif point_inside(sample):
+                refined += 1.0
+            if refined > 360 or refined + (719 - step) <= 360:
+                break
+        if refined > 360:
+            return 36.5
     return inside
 
 
