@@ -97,12 +97,20 @@ COPPER_TRACKS = "copper"
 # None、超界角回退 0，不猜几何。
 _VALUE_BOUND = 1e9
 
+# custom pad anchor 合法集（Round WX，WW 交叉残留抽常量）：
+# 首 options 绑定与非首 options 值核查共用，防两处漂移。
+_CUSTOM_ANCHOR_SHAPES = ("rect", "circle", "oval")
+
 
 def _size_mm(value: object) -> float | None:
     """尺寸只认有限、非负、界内数；畸形返回 None。
 
     bool 显式拒绝（Round TG，TF 交叉残留）：float(True)=1.0
     此前被当 1mm 尺寸静默入几何，与全仓 bool 非数字口径一致。
+    非数值约定明示（Round WX，WW 交叉残留）：list/dict/None
+    等非数值对象与非数值字符串一律返回 None 不抛错（调用方
+    据 None 计畸形披露）；数值字符串照常解析（sexpr 原子皆
+    字符串），nan/inf 经有限性检查返回 None。
     """
     if isinstance(value, bool):
         return None
@@ -2977,13 +2985,22 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
         # board_edge_unknown 同账；节点在场
         # 畸形已由 _edge_stroke_width/
         # _edge_fill 计数不叠加，段表绑定口
-        # 径不变。gr_curve 几何不猜另账，
-        # 不虚构必备性。
+        # 径不变。gr_curve/fp_curve 必备性
+        # （Round WX）：几何不猜另账一不
+        # 变，但 stroke/fill/pts 节点整体
+        # 缺失此前与合法形态同计一、无从
+        # 归因——现无 width 计一、无 fill
+        # 计一（同 arc/circle 口径），pts
+        # 缺失计一、首 pts 内 xy 数非四
+        # （贝塞尔四控制点，空 pts 含）计
+        # 一；重复 pts 已由未知子节点账计
+        # 不叠加，非板框不计数。
         if kind not in ("gr_arc", "gr_circle",
                         "fp_arc", "fp_circle",
                         "gr_rect", "gr_poly",
                         "fp_rect", "fp_poly",
-                        "gr_line", "fp_line"):
+                        "gr_line", "fp_line",
+                        "gr_curve", "fp_curve"):
             return 0
         unknown = 0
         width_nodes = [
@@ -2996,6 +3013,15 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
         if kind not in ("gr_line", "fp_line") \
                 and not _children(item, "fill"):
             unknown += 1
+        if kind in ("gr_curve", "fp_curve"):
+            pts_nodes = _children(item, "pts")
+            if not pts_nodes:
+                unknown += 1
+            elif sum(
+                    1 for sub in pts_nodes[0][1:]
+                    if isinstance(sub, list) and sub
+                    and str(sub[0]) == "xy") != 4:
+                unknown += 1
         return unknown
 
     def _edge_hide_value_unknown(sub):
@@ -5021,13 +5047,41 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
                 unknown += 1
                 continue
             if name not in ("uuid", "locked",
-                            "tstamp"):
+                            "tstamp", "zone_connect",
+                            "thermal_width",
+                            "thermal_gap"):
                 continue
             seen[name] = seen.get(name, 0) + 1
             if seen[name] > 1:
                 unknown += 1
             vals = sub[1:]
-            if name == "uuid":
+            if name == "zone_connect":
+                # pad zone_connect/thermal 值槽
+                # 完整性（Round WX）：三节点此
+                # 前只在白名单、值槽畸形整段静
+                # 默（footprint 级 WT 已核、pad
+                # 级未扩）。现同 WT 口径逐项计
+                # pad_unknown：zone_connect 只
+                # 认单 0-3 整数模式（整值形态
+                # 1.0/1e0 合法不收紧），thermal_
+                # width/thermal_gap 只认单非负
+                # 有限数；缺槽/畸形计一、多余
+                # 逐个计，重复计一且内部照核。
+                # 绑定口径不变（pad 级覆铜连接
+                # 模式不入几何判定）。
+                mode = _signed_mm(vals[0]) \
+                    if vals else None
+                if mode is None or mode != int(mode) \
+                        or not 0 <= mode <= 3:
+                    unknown += 1
+                unknown += max(0, len(vals) - 1)
+            elif name in ("thermal_width",
+                          "thermal_gap"):
+                if not vals or _size_mm(
+                        vals[0]) is None:
+                    unknown += 1
+                unknown += max(0, len(vals) - 1)
+            elif name == "uuid":
                 if not vals or not isinstance(
                         vals[0], str) \
                         or not vals[0].strip() \
@@ -8176,7 +8230,7 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
                         custom_primitive_unknown_count += 1
                         if len(_anchor) < 2 or str(
                                 _anchor[1]) not in (
-                                "rect", "circle", "oval"):
+                                _CUSTOM_ANCHOR_SHAPES):
                             custom_primitive_unknown_count \
                                 += 1
                         custom_primitive_unknown_count \
@@ -8233,7 +8287,7 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
                     for anchor_child in anchor_children:
                         if len(anchor_child) < 2 or str(
                                 anchor_child[1]) not in (
-                                "rect", "circle", "oval"):
+                                _CUSTOM_ANCHOR_SHAPES):
                             custom_primitive_unknown_count += 1
                             continue
                         if len(anchor_child) > 2:
@@ -8709,8 +8763,19 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
                 # size 缺失计一、重复计一且内部
                 # 照核，两槽须有限正数（缺槽/畸
                 # 形/非正逐槽计、多余逐个计）。
-                # 绑定口径不变：首 shape/size 胜，
-                # 畸形条目不入 padstack_layers。
+                # 绑定口径不变：首合法 shape/size
+                # 胜，畸形条目不入 padstack_
+                # layers。三处口径明示（Round WX，
+                # WW 交叉残留）：重复叠加——重复
+                # padstack/shape/size 的重复计数
+                # 与其内部畸形计数叠加（各计各
+                # 的偏差，不合并去重）；首畸形不
+                # 阻断——首 shape/size 畸形只计
+                # 披露，后续合法声明照常绑定
+                # （首合法胜）；缺名仍审计——
+                # layer 名缺失/畸形的条目只不绑
+                # 定，其 shape/size 仍逐项审计
+                # 计数，不因缺名整条跳过。
                 _padstack_nodes = _children(
                     pad_child, "padstack")
                 padstack_unknown_count += max(
