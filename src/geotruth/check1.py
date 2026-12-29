@@ -734,21 +734,32 @@ def _load_kicad_sch(path: str | Path,
             continue
         kind = node[0]
         if kind == "wire" or kind == "bus":
+            # 畸形 xy 计数并断开折线（Round UW，UV
+            # 交叉残留）：此前静默删点、跨畸形点
+            # 直连成幻影段（连接关系伪造）。现逐
+            # 畸形点计 kicad_sch_malformed_wire_
+            # points，折线在该处断开不跨连。
             pts_node = _first_child(node, "pts")
-            points = []
-            if pts_node is not None:
+            prev = None
+            if pts_node is None:
+                bump("kicad_sch_malformed_wire_points")
+            else:
                 for xy in _children(pts_node, "xy"):
                     got = at_point(xy)
-                    if got is not None:
-                        points.append(got[0])
-            for first, second in zip(points, points[1:]):
-                if kind == "bus":
-                    bump("kicad_sch_bus_segments")
-                elif first == second:
-                    bump("malformed_check1_degenerate_line_inputs")
-                else:
-                    segments.append(_Segment(
-                        wire_id="", a=first, b=second))
+                    if got is None:
+                        bump("kicad_sch_malformed_wire_points")
+                        prev = None
+                        continue
+                    point = got[0]
+                    if prev is not None:
+                        if kind == "bus":
+                            bump("kicad_sch_bus_segments")
+                        elif prev == point:
+                            bump("malformed_check1_degenerate_line_inputs")
+                        else:
+                            segments.append(_Segment(
+                                wire_id="", a=prev, b=point))
+                    prev = point
         elif kind in ("label", "global_label",
                       "hierarchical_label"):
             if len(node) < 2 or not isinstance(node[1], str):
@@ -757,7 +768,14 @@ def _load_kicad_sch(path: str | Path,
             got = at_point(_first_child(node, "at"))
             if not name or got is None:
                 continue
-            add_instance("", kind, None, name, [], got[0])
+            # label inst_id 取 uuid（Round UW，UV 交
+            # 叉残留）：此前恒空串，finding detail
+            # component_id 无从定位标号实例。
+            uuid_node = _first_child(node, "uuid")
+            label_id = uuid_node[1] if uuid_node is not None \
+                and len(uuid_node) >= 2 \
+                and isinstance(uuid_node[1], str) else ""
+            add_instance(label_id, kind, None, name, [], got[0])
         elif kind == "no_connect":
             got = at_point(_first_child(node, "at"))
             if got is not None:
@@ -775,17 +793,39 @@ def _load_kicad_sch(path: str | Path,
                 continue
             (cx, cy), angle = got
             mirror_node = _first_child(node, "mirror")
-            mirror = mirror_node[1] if mirror_node is not None \
-                and len(mirror_node) >= 2 else None
+            # mirror 多 token（Round UW，UV 交叉残
+            # 留）：规范单 token x/y；多 token 逐个
+            # 应用翻转（x y 同场等价双翻），未知
+            # token 计数不猜、额外 token 计数披露。
+            mirror_tokens = []
+            if mirror_node is not None:
+                for token in mirror_node[1:]:
+                    if token in ("x", "y"):
+                        mirror_tokens.append(token)
+                    else:
+                        bump("kicad_sch_malformed_mirror_inputs")
+                if len(mirror_tokens) > 1:
+                    bump("kicad_sch_malformed_mirror_inputs")
+            mirror = mirror_tokens[0] if mirror_tokens else None
             unit = 1
             style = 1
             for token in ("unit", "convert", "body_style"):
                 child = _first_child(node, token)
                 if child is not None and len(child) >= 2:
-                    try:
-                        value = int(child[1])
-                    except (TypeError, ValueError):
-                        continue
+                    # convert yes/no 映射（Round UW，
+                    # UV 交叉残留）：KiCad convert
+                    # yes 为备选 body style 2、no
+                    # 为 1；此前 int() 失败静默按
+                    # style 1 选引脚，备选符号引脚
+                    # 整组错位。数字形态照旧。
+                    if token != "unit" and child[1] in (
+                            "yes", "no"):
+                        value = 2 if child[1] == "yes" else 1
+                    else:
+                        try:
+                            value = int(child[1])
+                        except (TypeError, ValueError):
+                            continue
                     if token == "unit":
                         unit = value
                     else:
@@ -793,9 +833,15 @@ def _load_kicad_sch(path: str | Path,
             props: dict[str, str] = {}
             for prop in _children(node, "property"):
                 if len(prop) >= 3 and isinstance(prop[1], str) \
-                        and isinstance(prop[2], str) \
-                        and prop[1] not in props:
-                    props[prop[1]] = prop[2]
+                        and isinstance(prop[2], str):
+                    # 重复 property 计数（Round UW，
+                    # UV 交叉残留）：首声明胜不变，
+                    # 后续同名逐条计数披露，不静默
+                    # 吞掉异值位号/型号。
+                    if prop[1] in props:
+                        bump("kicad_sch_duplicate_properties")
+                    else:
+                        props[prop[1]] = prop[2]
             reference = props.get("Reference", "").strip()
             value = props.get("Value", "").strip()
             uuid_node = _first_child(node, "uuid")
@@ -810,10 +856,11 @@ def _load_kicad_sch(path: str | Path,
                 if pin_unit not in (0, unit) \
                         or pin_style not in (0, style):
                     continue
-                if mirror == "x":
-                    py = -py
-                elif mirror == "y":
-                    px = -px
+                for token in mirror_tokens:
+                    if token == "x":
+                        py = -py
+                    else:
+                        px = -px
                 points.append((
                     cx + px * cosr - py * sinr,
                     cy - px * sinr - py * cosr))
@@ -823,6 +870,11 @@ def _load_kicad_sch(path: str | Path,
                 if value:
                     add_instance(inst_id, lib_id, None, value,
                                  points, (cx, cy))
+                else:
+                    # 电源符号空 Value 计数（Round UW，
+                    # UV 交叉残留）：网名缺失此前整
+                    # 符号静默消失，导线网名无从归因。
+                    bump("kicad_sch_power_without_net_name")
             elif reference and not reference.startswith("#"):
                 add_instance(inst_id, lib_id, reference, None,
                              points, (cx, cy))
@@ -910,8 +962,14 @@ def _check_model(instances: list[_Instance],
             # 显式声明不连接，不报 PIN_UNCONNECTED，
             # 亦不作 near-miss/悬空附着点。LCEDA 路
             # no_connect 恒空，口径不变。
-            if (round(point[0], 6), round(point[1], 6)) \
-                    in no_connect:
+            # no_connect 容差匹配（Round UW，UV 交
+            # 叉残留）：标记坐标与引脚点浮点尾差
+            # （旋转变换）此前精确相等漏抑制、误
+            # 报 PIN_UNCONNECTED。0.01mm 容差内
+            # 抑制，格栅级偏移（1.27mm）不误伤。
+            if any(abs(point[0] - nc[0]) <= 0.01
+                   and abs(point[1] - nc[1]) <= 0.01
+                   for nc in no_connect):
                 continue
             pin_points.append((point, inst))
     # 标号连接点取引脚模板（Round TN）：此前恒取实例原点，
