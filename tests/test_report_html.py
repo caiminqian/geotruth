@@ -658,6 +658,33 @@ def test_tg_render_html_malformed_inputs():
     assert "<script>alert(1)</script>" not in html
     assert "<svg onload" not in html
 
+
+def test_ti_injection_surfaces_escaped():
+    # Round TI：report_html 注入面复核。kind/message/detail
+    # 网络名/路径/title/source_path 全字段转义，属性上下文
+    # 引号与 javascript: 伪协议不得原样进 HTML。
+    result = {
+        "file": 'x" onerror="alert(8)',
+        "title": "</title><script>alert(9)</script>",
+        "findings": [{
+            "kind": "K<script>alert(1)</script>",
+            "severity": "HARD",
+            "message": '"><img src=x onerror=alert(2)>',
+            "net": 'A" onmouseover="alert(3)',
+            "x": 0.0, "y": 0.0,
+            "detail": {"url": "javascript:alert(7)",
+                       "path": "</script><script>alert(6)</script>"},
+        }],
+    }
+    text = render_html(result)
+    for probe in ("<script>alert(1)", "<img src=x onerror",
+                  'onmouseover="alert(3)', 'onerror="alert(8)',
+                  "</title><script>alert(9)", "javascript:alert(7)",
+                  "<script>alert(6)"):
+        assert probe not in text, probe
+    assert text.count("<script>") == 1
+
+
 if __name__ == "__main__":
     import traceback
 
