@@ -7728,4 +7728,4 @@ if __name__ == "__main__":
     test_vn_vm_residual_pin_unknown_empty_lib_id_arbitration()
     test_vo_footprint_empty_ki_locked_arbitration()
     test_vp_symbol_flags_arbitration_disclosure()
-    print("69 check2 tests passed")
+    print(f"{sum(1 for _n, _v in list(globals().items()) if _n.startswith('test_') and callable(_v))} check2 tests passed")
