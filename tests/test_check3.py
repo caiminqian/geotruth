@@ -6941,6 +6941,63 @@ def test_tv_arc_poly_ring_parity_and_key():
         f.detail["layer_a"] for f in findings) == [1, 2]
 
 
+def test_tw_intersecting_ring_disclosure():
+    # Round TW：check3 相交（非嵌套）多环奇偶
+    # 复核。部分重叠环包含深度分类不可靠（第二
+    # 环既非洞亦非岛、按并集铜判），此前零披
+    # 露；现逐对严格边交叉计动态键
+    # intersecting_polygon_ring_inputs 并接 cli
+    # 输出，判定口径不变。嵌套洞环、共享边环、
+    # 并列岛不计。
+    def ring(x0, y0, x1, y1):
+        return [x0, y0, "L", x1, y0, "L", x1, y1, "L", x0, y1]
+
+    def doc(kind, rings, via_xy):
+        return [
+            _join({"type": "DOCHEAD", "ticket": 1},
+                  {"docType": "PCB", "uuid": "u"}),
+            _join({"type": "LAYER", "ticket": 2,
+                   "id": '["LAYER",1]'}, {"layerType": "TOP"}),
+            _join({"type": kind, "ticket": 3, "id": "p1"},
+                  {"netName": "GND", "layerId": 1,
+                   "path": rings}),
+            _join({"type": "VIA", "ticket": 4, "id": "v1"},
+                  {"netName": "VCC", "layerId": 1,
+                   "centerX": via_xy[0], "centerY": via_xy[1],
+                   "viaDiameter": 10, "holeDiameter": 4})]
+
+    from geotruth.check3 import load_elements, scan_elements
+    outer = ring(0, 0, 100, 100)
+    for kind in ("POUR", "POLY", "FILL"):
+        # 部分重叠第二环：计一对，重叠区 via 并
+        # 集口径只报一条（TU 去重 pin 不变）。
+        stats = {}
+        elements = load_elements(
+            _write_tmp(doc(kind, [outer, ring(40, 40, 160, 60)],
+                           (50, 50))), stats)
+        assert stats == {
+            "intersecting_polygon_ring_inputs": 1}, stats
+        findings = scan_elements(elements, 6.0, 6.0)
+        assert len([f for f in findings
+                    if f.kind == "FOREIGN_NET_SHORT"]) == 1, \
+            findings
+        # 洞环跨外环边界（部分在外）：同样计一。
+        stats = {}
+        load_elements(
+            _write_tmp(doc(kind, [outer, ring(80, 40, 140, 60)],
+                           (50, 50))), stats)
+        assert stats == {
+            "intersecting_polygon_ring_inputs": 1}, stats
+    # 嵌套洞环/共享边环/并列岛不计。
+    for rings in ([outer, ring(40, 40, 60, 60)],
+                  [outer, ring(100, 0, 200, 100)],
+                  [outer, ring(200, 0, 260, 60)]):
+        stats = {}
+        load_elements(
+            _write_tmp(doc("POUR", rings, (50, 50))), stats)
+        assert stats == {}, stats
+
+
 if __name__ == "__main__":
     test_clean_fixture_has_no_foreign_net_short()
     test_clean_fixture_models_expected_elements()
@@ -7010,4 +7067,5 @@ if __name__ == "__main__":
     test_tt_pour_hole_and_island_rings()
     test_tu_poly_fill_duplicate_ring_parity()
     test_tv_arc_poly_ring_parity_and_key()
-    print("68 check3 tests passed")
+    test_tw_intersecting_ring_disclosure()
+    print("69 check3 tests passed")
