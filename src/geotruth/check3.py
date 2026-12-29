@@ -1011,6 +1011,60 @@ def _point_in_polygon(p: Point, poly: Sequence[Point]) -> bool:
     return inside
 
 
+def _ring_contains_all(ring: Sequence[Point],
+                       other: Sequence[Point]) -> bool:
+    """环全部顶点在另一环内（含边界，Round TV）。
+
+    与逐点 ``_point_in_polygon`` 语义逐字一致（边
+    界视为内部、奇偶规则），但弧线 POLY path 采样
+    环可达 8192 点，逐点全边扫描是 O(n·m)——大弧
+    洞环分类实测秒级、封顶形态十秒级。现先以包
+    围盒预筛（环包围盒不落入对方包围盒即不可能
+    全内），再按边 y 区间扫掠：每点只查 y 区间覆
+    盖该点的边（边界判定与射线穿越的候选边必在
+    其中），弧采样短边使候选集恒小。KiCad filled
+    多环分类同用。
+    """
+    if not ring or not other:
+        return False
+    ring_xs = [point[0] for point in ring]
+    ring_ys = [point[1] for point in ring]
+    other_xs = [point[0] for point in other]
+    other_ys = [point[1] for point in other]
+    if (min(ring_xs) < min(other_xs) - EPS
+            or max(ring_xs) > max(other_xs) + EPS
+            or min(ring_ys) < min(other_ys) - EPS
+            or max(ring_ys) > max(other_ys) + EPS):
+        return False
+    edges = [
+        (a, b, min(a[1], b[1]), max(a[1], b[1]))
+        for a, b in zip(other, other[1:] + other[:1])
+    ]
+    edges.sort(key=lambda edge: edge[2])
+    active: list[tuple[Point, Point, float, float]] = []
+    edge_index = 0
+    for point in sorted(ring, key=lambda item: item[1]):
+        while edge_index < len(edges) and \
+                edges[edge_index][2] <= point[1] + EPS:
+            active.append(edges[edge_index])
+            edge_index += 1
+        active = [edge for edge in active
+                  if edge[3] >= point[1] - EPS]
+        inside = False
+        for a, b, _miny, _maxy in active:
+            if _point_on_segment(point, a, b):
+                inside = True
+                break
+            if (a[1] > point[1]) != (b[1] > point[1]):
+                x_int = a[0] + (point[1] - a[1]) * \
+                    (b[0] - a[0]) / (b[1] - a[1])
+                if point[0] < x_int:
+                    inside = not inside
+        if not inside:
+            return False
+    return True
+
+
 def _point_in_polygon_region(
         p: Point, poly: Sequence[Point],
         holes: Sequence[Sequence[Point]] = ()) -> bool:
@@ -3094,20 +3148,50 @@ def _load_elements(path: str | Path,
                 def ring_depth(index: int) -> int:
                     return sum(
                         1 for other, ring in enumerate(valid)
-                        if other != index and all(
-                            _point_in_polygon(point, ring)
-                            for point in valid[index]))
+                        if other != index
+                        and _ring_contains_all(
+                            valid[index], ring))
 
                 depths = [ring_depth(i) for i in range(len(valid))]
+                # 洞环只挂最近偶深度祖先（Round TV，
+                # TU 交叉残留）：四层嵌套岛洞此前按
+                # depth+1 过滤，严格嵌套时等价；环
+                # 相交/多父时同一洞环可双挂外环与岛
+                # 环，岛洞内异网假 SHORT、岛铜重复
+                # HARD。现逐洞环在包含它的偶深度环
+                # 中取深度最大者（同深度取面积最小
+                # 者），只挂一处。
+                def ring_area(index: int) -> float:
+                    pts = valid[index]
+                    return abs(sum(
+                        pts[i][0] * pts[(i + 1) % len(pts)][1]
+                        - pts[(i + 1) % len(pts)][0] * pts[i][1]
+                        for i in range(len(pts)))) / 2.0
+
+                holes_by_parent: dict[int, list[int]] = {}
+                for hole_index in range(len(valid)):
+                    if not depths[hole_index] % 2:
+                        continue
+                    parents = [
+                        index for index in range(len(valid))
+                        if not depths[index] % 2
+                        and _ring_contains_all(
+                            valid[hole_index], valid[index])]
+                    if not parents:
+                        continue
+                    parent = min(
+                        parents,
+                        key=lambda index: (
+                            -depths[index], ring_area(index)))
+                    holes_by_parent.setdefault(
+                        parent, []).append(hole_index)
                 for index, ring in enumerate(valid):
                     if depths[index] % 2:
                         continue
                     holes = tuple(
                         tuple(valid[hole_index])
-                        for hole_index in range(len(valid))
-                        if depths[hole_index] == depths[index] + 1
-                        and all(_point_in_polygon(point, ring)
-                                for point in valid[hole_index]))
+                        for hole_index
+                        in holes_by_parent.get(index, ()))
                     elements.append(Polygon(
                         net, tuple(ring), layer_i, poly_id,
                         kind, (layer_i,), holes=holes))
@@ -3326,14 +3410,41 @@ def _point_key(point: Point) -> tuple[float, float]:
 
 
 def _polygon_key(points: tuple[Point, ...]) -> tuple:
-    """Order-invariant polygon signature (rotation + reversal)."""
+    """Order-invariant polygon signature (rotation + reversal).
+
+    Booth 最小旋转（Round TV）：此前枚举全部 n 个
+    旋转变体 O(n²) 时间/内存，弧采样环 8192 点时
+    签名构造秒级且变体集 67M 元组。Booth 线性求
+    字典序最小旋转，与枚举 min 逐字等价，正/反
+    两向取小口径不变。
+    """
     pts = [_point_key(p) for p in points]
     if not pts:
         return ()
-    variants = []
-    for seq in (pts, list(reversed(pts))):
-        variants.extend(tuple(seq[k:] + seq[:k]) for k in range(len(seq)))
-    return min(variants)
+
+    def min_rotation(seq: list) -> tuple:
+        n = len(seq)
+        i, j, k = 0, 1, 0
+        while i < n and j < n and k < n:
+            a = seq[(i + k) % n]
+            b = seq[(j + k) % n]
+            if a == b:
+                k += 1
+            elif a > b:
+                i = i + k + 1
+                if i <= j:
+                    i = j + 1
+                k = 0
+            else:
+                j = j + k + 1
+                if j <= i:
+                    j = i + 1
+                k = 0
+        start = min(i, j)
+        return tuple(seq[start:] + seq[:start])
+
+    return min(min_rotation(pts),
+               min_rotation(list(reversed(pts))))
 
 
 def _element_identity_key(element) -> tuple:
@@ -3554,10 +3665,18 @@ def scan_elements(elements: Sequence,
             foreign_center = tuple(sorted((
                 tuple(detail.get("center_a") or ()),
                 tuple(detail.get("center_b") or ()))))
+        # 去重键带层标识（Round TV，TU 交叉残
+        # 留）：同 primitive_id 记录复用在两铜
+        # 层时，此前两层 finding 被吞成一条，
+        # 另一层短路无披露。层对入键后同层相
+        # 交环仍去重、跨层各报一条。
         key = (finding.kind,
                tuple(sorted((id_a, id_b))),
                tuple(sorted((detail.get("net_a") or "",
                              detail.get("net_b") or ""))),
+               tuple(sorted((
+                   tuple(detail.get("layers_a") or ()),
+                   tuple(detail.get("layers_b") or ())))),
                foreign_center)
         existing = record_pair_index.get(key)
         if existing is None:
