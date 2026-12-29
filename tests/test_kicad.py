@@ -1047,6 +1047,48 @@ def test_rq_pad_via_drill_inf_and_huge_fall_back_none():
         (5.0, 0.6, None), (6.0, 0.6, None), (7.0, 0.6, 0.3)]
 
 
+def test_tf_malformed_sizes_and_angles_not_crash_or_silent():
+    # Round TF 横扫：segment width inf/nan/1e308 在 copper
+    # 口径让 check3 崩溃、负宽/负直径/负 pad 尺寸静默
+    # 缩小包络漏报、pad size 缺高 IndexError、超大角双角
+    # 相加溢出、非法 UTF-8 崩溃。现尺寸统一有限非负界内
+    # （畸形整元素跳过、负 drill 回退 None）、角超界回退
+    # 0、解码 replace；合法宽 3mm 的 HARD 不受影响。
+    tmpl = """(kicad_pcb (version 1)
+  (layers (0 "F.Cu" signal) (31 "B.Cu" signal))
+  (net 1 "A") (net 2 "B")
+  (segment (start 0 0) (end 10 0) (width {w}) (layer "F.Cu") (net 1))
+  (segment (start 0 1) (end 10 1) (width 0.25) (layer "F.Cu") (net 2))
+  (via (at 5 5) (size {s} -0.3) (layers "F.Cu" "B.Cu") (net 1))
+  (footprint "X" (at 0 0 1e308)
+    (pad "1" smd rect (at 1 1 1e308) (size {ps}) (net 1 "A")
+      (layers "F.Cu"))))
+"""
+    cases = [
+        # (width, via size, pad size, traces, vias, pads, hard)
+        ("3", "0.6", "1 1", 2, [(0.6, None)], [((1.0, 1.0), 0.0, 0.0)], True),
+        ("inf", "0.6", "1 1", 1, [(0.6, None)], [((1.0, 1.0), 0.0, 0.0)], True),
+        ("nan", "-0.6", "-1 1", 1, [], [], False),
+        ("-3", "0.6", "1", 1, [(0.6, None)], [], False),
+        ("1e308", "0.6", "1e308 1", 1, [(0.6, None)], [], False),
+    ]
+    with tempfile.TemporaryDirectory() as tmp:
+        path = Path(tmp) / "bad.kicad_pcb"
+        for w, s, ps, ntr, vias, pads, hard in cases:
+            path.write_text(tmpl.format(w=w, s=s, ps=ps),
+                            encoding="utf-8")
+            board = kicad.parse_kicad_pcb(path)
+            assert len(board.traces) == ntr, (w, board.traces)
+            assert [(v.diameter_mm, v.drill_mm)
+                    for v in board.vias] == vias, (w, s)
+            assert [(p.size, p.pad_angle, p.footprint_angle)
+                    for p in board.pads] == pads, (w, ps)
+            findings = kicad.check_kicad_pcb(path, track_width="copper")
+            assert any(f.level == "HARD" for f in findings) == hard, w
+        path.write_bytes(b"(kicad_pcb (version 1) \xff)")
+        assert kicad.parse_kicad_pcb(path).version == "1"
+
+
 def _run_all():
     tests = sorted(name for name, value in globals().items()
                    if name.startswith("test_") and callable(value))
