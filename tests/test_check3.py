@@ -6577,6 +6577,30 @@ def test_tk_layer_table_order_and_stackup_sweep():
     assert [e.layers for e in els] == [(1,), (1,)], els
 
 
+
+def test_tl_layer_before_dochead():
+    # Round TL（TK 交叉残留）：LAYER 在 PCB DOCHEAD 之前此前
+    # 被层表预扫跳过，丝印层经回退按铜假报 SHORT；现位置无关。
+    pcb = _join({"type": "DOCHEAD"}, {"docType": "PCB"})
+
+    def layer(i, ty):
+        return _join({"type": "LAYER", "id": f'["LAYER",{i}]'},
+                     {"layerId": i, "layerType": ty})
+
+    def line(i, net, lay):
+        return _join({"type": "LINE", "id": i},
+                     {"netName": net, "layerId": lay, "startX": 0,
+                      "startY": 50, "endX": 100, "endY": 50,
+                      "width": 10})
+
+    recs = [layer(3, "TOP_SILK"), pcb,
+            line("a", "GND", 3), line("b", "VCC", 3)]
+    assert check_spacing(_write_tmp(recs)) == []
+    recs = [layer(1, "TOP"), pcb, line("a", "GND", 1), line("b", "VCC", 1)]
+    assert _kinds(check_spacing(_write_tmp(recs))) == \
+        ["FOREIGN_NET_SHORT"]
+
+
 if __name__ == "__main__":
     test_clean_fixture_has_no_foreign_net_short()
     test_clean_fixture_models_expected_elements()
@@ -6640,4 +6664,5 @@ if __name__ == "__main__":
     test_ru_malformed_via_center_skips_via()
     test_ti_degenerate_geometry_sweep()
     test_tk_layer_table_order_and_stackup_sweep()
-    print("62 check3 tests passed")
+    test_tl_layer_before_dochead()
+    print("63 check3 tests passed")
