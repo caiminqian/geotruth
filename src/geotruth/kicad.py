@@ -858,6 +858,17 @@ class KicadBoard:
     # 内联名冲突/空白形态计 netclass unknown
     # 同账不叠加。
     via_net_unknown_count: int = 0
+    # via at/size 声明畸形计数（Round WL）：
+    # (at x y)/(size d [d2]) 此前只取首节点
+    # ——重复静默、畸形首节点阻断后续合法整
+    # via 消失（铜/孔判定假绿）、多余 token/
+    # 缺节点零信号。现首合法胜逐项计数入披
+    # 露白名单（同 WF/WG pad at/size 口径）；
+    # size 直径槽畸形计 via_size 账，重复节
+    # 点/多余 token/第二值（钻孔）仍计
+    # via_drill 账分账不叠加。
+    via_at_unknown_count: int = 0
+    via_size_unknown_count: int = 0
     # segment/arc net 声明畸形计数（Round
     # WJ）：走线 (net id "name") 此前只取首节
     # 点——重复静默、畸形首节点阻断后续合法
@@ -2459,7 +2470,13 @@ def _strict_net_id(net_node: Sequence) -> int | None:
     # 号/首尾空白/全角/下划线/十六进制/
     # inf/nan 一律不匹配畸形不猜，无异常兜
     # 底。非字符串数值 token（程序构造）只
-    # 认非 bool 有限非负整数值。
+    # 认非 bool 有限非负整数值。整数形态位
+    # 数上限 32 位（Round WL，WK 交叉残
+    # 留）：逐位累乘对超长数字串是平方级大
+    # 整数运算，恶意/损坏文件可拖慢解析
+    # （DoS）；超 32 位计畸形不绑（真实 net
+    # id 远不及此，超 2^53 精确绑定口径在
+    # 上限内不变）。
     token = net_node[1]
     if isinstance(token, bool):
         return None
@@ -2474,9 +2491,12 @@ def _strict_net_id(net_node: Sequence) -> int | None:
     if not isinstance(token, str):
         return None
     if re.fullmatch(r"-?[0-9]+", token):
+        digits = token.lstrip("-")
+        if len(digits) > 32:
+            return None
         negative = token.startswith("-")
         value = 0
-        for char in token.lstrip("-"):
+        for char in digits:
             value = value * 10 + (ord(char) - 48)
         if negative and value:
             return None
@@ -2732,6 +2752,8 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
     via_drill_unknown_count = 0
     via_layers_unknown_count = 0
     via_net_unknown_count = 0
+    via_at_unknown_count = 0
+    via_size_unknown_count = 0
     trace_net_unknown_count = 0
     trace_width_unknown_count = 0
     trace_layer_unknown_count = 0
@@ -3548,6 +3570,68 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
                     "fp_text_box") \
                 and scalars == 0:
             unknown += 1
+        if kind == "dimension":
+            # dimension 专属值槽随 type 必备性
+            # （Round WL）：WD 只核各值槽形态，
+            # leader/center/radial 的专属槽缺失
+            # 或错挂整段静默——radial 无
+            # leader_length（引线长无从归因）、
+            # leader/center 挂 height/
+            # orientation/leader_length（线性/
+            # radial 专属槽）、三类 pts 缺失或
+            # 合法点不足（center 须中心点、
+            # leader/radial 须起终两点）均零
+            # 计数。现按首合法 type 逐项计同
+            # 账：radial 缺 leader_length 计
+            # 一，非专属槽逐个计一，pts 缺失
+            # 计一、合法点不足计一（空 pts 已
+            # 计一不叠加）；aligned/orthogonal
+            # 口径不变（height/orientation 必
+            # 备性不虚构，WD 明示），无合法
+            # type 不猜专属集。条数/段表不变。
+            dim_type = None
+            for sub in item[1:]:
+                if isinstance(sub, list) and sub \
+                        and str(sub[0]) == "type" \
+                        and len(sub) > 1 \
+                        and str(sub[1]) in (
+                            "aligned", "orthogonal",
+                            "leader", "center",
+                            "radial", "diameter"):
+                    dim_type = str(sub[1])
+                    break
+            if dim_type in ("leader", "center",
+                            "radial"):
+                if dim_type == "radial" and not seen.get(
+                        "leader_length"):
+                    unknown += 1
+                nonspecific = (
+                    ("height", "orientation")
+                    if dim_type == "radial" else
+                    ("height", "orientation",
+                     "leader_length"))
+                unknown += sum(
+                    1 for slot in nonspecific
+                    if seen.get(slot))
+                pts_nodes = _children(item, "pts")
+                if not pts_nodes:
+                    unknown += 1
+                else:
+                    valid_pts = sum(
+                        1 for point_item
+                        in pts_nodes[0][1:]
+                        if isinstance(point_item, list)
+                        and len(point_item) == 3
+                        and str(point_item[0]) == "xy"
+                        and _signed_mm(
+                            point_item[1]) is not None
+                        and _signed_mm(
+                            point_item[2]) is not None)
+                    need_pts = (
+                        1 if dim_type == "center"
+                        else 2)
+                    if 0 < valid_pts < need_pts:
+                        unknown += 1
         return unknown
     # 内联网名空白形态逐处计数（Round VJ）：
     # body 解析期 _net_name/zone net_name 汇入，
@@ -4154,6 +4238,17 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
         # 核，偏差只计 trace_net 账（畸形一+
         # 多余逐个）；合法重复节点内联名照经
         # _net_name 计 netclass 同账。
+        # 重复+多余/空白叠加口径明示（Round
+        # WL，WK 交叉残留）：合法重复节点计
+        # trace_net 重复一，其多余 token/内
+        # 联名冲突/空白形态另经 _net_name 计
+        # netclass unknown，两账叠加不合并抵
+        # 销（重复+多余 = trace 一 + netclass
+        # 一，重复+冲突+多余 = trace 一 +
+        # netclass 二）；首节点空白内联名计
+        # netclass 一、后续合法重复计 trace
+        # 一，同样跨账叠加。pad/via net 同口
+        # 径。
         unknown = 0
         nid = None
         net = None
@@ -4507,12 +4602,61 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
                 net = _net_name(
                     net_node, nets,
                     inline_blank_by_net)
-            center = _coord(_first_child(child, "at"))
-            size_child = _first_child(child, "size")
-            if center is None or size_child is None or len(size_child) < 2:
-                continue
-            diameter = _size_mm(size_child[1])
-            if diameter is None:
+            # via at/size 声明仲裁（Round WL）：
+            # 此前只取首个 (at ...)/(size ...)
+            # 节点——重复静默首胜，畸形首节点
+            # (at bogus 10)/(size bogus) 阻断
+            # 后续合法整 via 消失（铜元素/孔判
+            # 定假绿），多余 token/缺节点零信
+            # 号。现按文档序首合法胜逐项计
+            # via_at/via_size_unknown_count：
+            # at 坐标分量缺失/畸形/超界逐槽计
+            # 且不阻断后续合法，多余 token
+            # （含角度槽，via 无角度语义）逐
+            # 个计，重复计一且内部照核，缺节
+            # 点计一；size 直径槽缺失/畸形/负
+            # 值/超界逐节点计一且不阻断后续
+            # 合法（零直径同 _size_mm 非负口
+            # 径合法），缺节点计一，重复节点/
+            # 多余 token/第二值钻孔偏差仍计
+            # via_drill 账（WA/WB）分账不叠
+            # 加。仲裁先于 net 空名丢弃，整
+            # via 丢弃时 at/size 偏差仍有信号
+            # （同 WA drill 口径）；无合法坐标/
+            # 直径仍整条丢弃不猜。
+            center = None
+            at_nodes = _children(child, "at")
+            if not at_nodes:
+                via_at_unknown_count += 1
+            for at_node in at_nodes:
+                if center is not None:
+                    via_at_unknown_count += 1
+                vals = at_node[1:]
+                coords = [
+                    _signed_mm(vals[i])
+                    if i < len(vals) else None
+                    for i in (0, 1)]
+                bad = sum(1 for c in coords
+                          if c is None)
+                via_at_unknown_count += bad
+                via_at_unknown_count += max(
+                    0, len(vals) - 2)
+                if not bad and center is None:
+                    center = Point(
+                        coords[0], coords[1])
+            diameter = None
+            size_nodes = _children(child, "size")
+            if not size_nodes:
+                via_size_unknown_count += 1
+            for size_node in size_nodes:
+                parsed_dia = (
+                    _size_mm(size_node[1])
+                    if len(size_node) > 1 else None)
+                if parsed_dia is None:
+                    via_size_unknown_count += 1
+                elif diameter is None:
+                    diameter = parsed_dia
+            if center is None or diameter is None:
                 continue
             if not net:
                 continue
@@ -7475,6 +7619,8 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
         via_layers_unknown_count=(
             via_layers_unknown_count),
         via_net_unknown_count=via_net_unknown_count,
+        via_at_unknown_count=via_at_unknown_count,
+        via_size_unknown_count=via_size_unknown_count,
         trace_net_unknown_count=(
             trace_net_unknown_count),
         trace_width_unknown_count=(
@@ -9148,6 +9294,8 @@ ZONE_DISCLOSURE_KEYS = (
     "via_drill_unknown_count",
     "via_layers_unknown_count",
     "via_net_unknown_count",
+    "via_at_unknown_count",
+    "via_size_unknown_count",
     "trace_net_unknown_count",
     "trace_width_unknown_count",
     "trace_layer_unknown_count",
