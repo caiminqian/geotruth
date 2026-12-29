@@ -8130,6 +8130,67 @@ def test_uo_annulus_ellipse_hole_element_tongue_gap_sampling():
     assert gap(big, (ell(0, 0, 76, 76),)) > 7.9
 
 
+def test_up_annulus_ellipse_outer_element_tongue_gap_sampling():
+    # Round UP：环形圆与椭圆外框元素舌形 gap
+    # 取样边界复核。椭圆外框舌形旋转全角度
+    # gap 恒负半环宽、无旋转跳变；边净距为正
+    # 时环带中圆不与铜边相交、整圈同侧，现精
+    # 确单点判定替代 72 点取样（椭圆采样环逐
+    # 点全边扫描成本免除），决策不变——以禁用
+    # 取样函数证明正净距路径不走取样。边穿环
+    # 带的近半形态维持取样口径。
+    def ell(cx, cy, w, h, rot=0.0):
+        return check3_mod._ellipse_polygon(
+            (float(cx), float(cy)), float(w), float(h),
+            float(rot))
+
+    def gap(poly, holes=()):
+        return check3_mod._polygon_circle_annulus_gap(
+            poly, (0.0, 0.0), 30.0, 20.0, holes=holes)
+
+    for rot in range(0, 180, 15):
+        assert gap(ell(25, 0, 90, 50, rot)) == -5.0, rot
+        assert gap(ell(0, 0, 90, 50, rot)) == -5.0, rot
+    # 正净距整环包住/整环在外：单点判定，不
+    # 调用 72 点取样。
+    original = check3_mod._annulus_sample_inside
+
+    def forbidden(*args, **kwargs):
+        raise AssertionError("sampling on positive clearance")
+
+    check3_mod._annulus_sample_inside = forbidden
+    try:
+        assert gap(ell(0, 0, 90, 70)) == -5.0
+        assert gap(ell(100, 0, 40, 30)) > 0
+        pour = Polygon(net="GND", points=ell(0, 0, 90, 70))
+        element = Circle(
+            net="VCC", center=(0.0, 0.0), radius=30.0,
+            hole_radius=20.0)
+        assert check3_mod._pour_containment_margin(
+            element, pour) > 4.9
+        pour_far = Polygon(
+            net="GND", points=ell(100, 0, 40, 30))
+        assert check3_mod._pour_containment_margin(
+            element, pour_far) is None
+    finally:
+        check3_mod._annulus_sample_inside = original
+    # 边穿环带近半形态维持取样：椭圆外框 POUR
+    # 舌形多数在铜内返负 margin、大部在外返
+    # None，旋转口径 pin。
+    element = Circle(
+        net="VCC", center=(0.0, 0.0), radius=30.0,
+        hole_radius=20.0)
+    margins = []
+    for rot in range(0, 180, 15):
+        pour = Polygon(
+            net="GND", points=ell(25, 0, 90, 50, rot))
+        margins.append(
+            check3_mod._pour_containment_margin(
+                element, pour))
+    assert margins[2] == -5.0 and margins[10] == -5.0
+    assert margins[0] is None and margins[6] is None
+
+
 
 if __name__ == "__main__":
     test_clean_fixture_has_no_foreign_net_short()
@@ -8219,4 +8280,5 @@ if __name__ == "__main__":
     test_um_annulus_ellipse_sampled_tongue_margin_boundary()
     test_un_annulus_ellipse_hole_pour_tongue_margin_sampling()
     test_uo_annulus_ellipse_hole_element_tongue_gap_sampling()
-    print("87 check3 tests passed")
+    test_up_annulus_ellipse_outer_element_tongue_gap_sampling()
+    print("88 check3 tests passed")
