@@ -135,7 +135,10 @@ _MODEL_ILLEGAL_CHARS = '<>"|?*'
 # 字符集（ASCII 字母数字下划线），防两处正则漂移致豁免
 # 宽于/窄于本体；%VAR% 环境变量名（Unicode 字母/下划线
 # 起、词字符/连字符续，XW 口径）闭合/未闭合/相邻判定
-# 三处共用同一常量。
+# 三处共用同一常量。Unicode 模式明示（YD，YC 交叉残
+# 留）：str 正则默认 Unicode 模式、未加 re.ASCII，
+# \w/[^\W\d] 按 Unicode 词字符判定（中文/café 名同
+# 计），与 ${NAME} 的 ASCII 字符集分账不混。
 _MODEL_DOLLAR_VAR_NAME = r"[A-Za-z0-9_]+"
 _MODEL_ENV_VAR_NAME = r"[^\W\d][\w-]*"
 
@@ -3497,13 +3500,39 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
                             unknown += 1
                     unknown += max(0, len(sub_vals) - 2)
                 elif sub_name == "color":
+                    # color 通道整数值域
+                    # （Round YD）：WB 只核四槽
+                    # 数值在 0..255，(color 1.5
+                    # 0 0 255) 非整数通道、alpha
+                    # 254.5 与整数形态同零计数
+                    # 静默——KiCad 写出四通道恒
+                    # 为 0..255 整数，分数通道
+                    # 声明偏差无从归因。现逐槽
+                    # 计一入同账：只认规范整数
+                    # 形态 0 或非零起 ASCII 数字
+                    # 串且值在 0..255（1.0/1e2/
+                    # +1/01/1_0/全角数字等整数
+                    # 值非规范形态同计一，披露
+                    # 口径宽于值域本身）；畸形/
+                    # 缺槽/超界既有计一不双计
+                    # （256.5 单槽只计一），多余
+                    # token 逐个计，重复 color
+                    # 逐个判。共享口径同
+                    # justify/hide，适用于板框
+                    # 标注与 footprint property
+                    # effects。只入披露账、非
+                    # finding。
                     for index in range(4):
                         parsed = _signed_mm(
                             sub_vals[index]) \
                             if index < len(sub_vals) \
                             else None
                         if parsed is None or not (
-                                0 <= parsed <= 255):
+                                0 <= parsed <= 255) \
+                                or not re.fullmatch(
+                                    r"0|[1-9][0-9]*",
+                                    str(sub_vals[
+                                        index])):
                             unknown += 1
                     unknown += max(0, len(sub_vals) - 4)
                 else:
@@ -6637,7 +6666,20 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
                 # 基名扩展名账逐项叠加共二）；
                 # .hidden 隐藏段非点段合法不
                 # 变。与既有各账逐项叠加。只
-                # 入披露账、非 finding。
+                # 入披露账、非 finding。首段
+                # 口径明示（YD，YC 交叉残
+                # 留）：pos 为剥离后 dir_path
+                # 的段序——/./ 首分隔符生空
+                # 首段、点段 pos=1 照计与绝
+                # 对账共二，C:/./ 盘符剥离
+                # 后同 pos=1 与盘符账共二，
+                # 唯 C:./ 点段 pos=0 豁免只
+                # 计盘符一。device_dot_pos
+                # 等价：其值 lead 为首部分隔
+                # 符字符数，每分隔符生一空
+                # 段，设备点段段序恰等于
+                # lead（//./ pos=2、///./
+                # pos=3），两量同值非巧合。
                 if segment == "." and pos > 0 \
                         and pos != device_dot_pos:
                     unknown += 1
@@ -6770,13 +6812,43 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
             # 计）；尾段尾随空格已由 XM 路
             # 径尾空白账计一（path 已
             # strip，尾段不再以空格结尾，
-            # 不双计）；段内普通空格与段首
-            # 空格合法不收紧。与既有各账逐
-            # 项叠加不合并（CON /a.step 保
-            # 留名一与尾随空格一共二）。只
-            # 入披露账、非 finding。
+            # 不双计）；段内普通空格合法不
+            # 收紧（段首空格 YD 起计披露，
+            # 见下）。与既有各账逐项叠加不
+            # 合并（CON /a.step 保留名一与
+            # 尾随空格一共二）。只入披露
+            # 账、非 finding。
             for segment in segments:
                 if segment.endswith(" "):
+                    unknown += 1
+            # model 路径段首空格形态
+            # （Round YD）：XT 只计段尾随
+            # 空格并明示段首空格合法，
+            # dir/ a.step、dir/ sub/ a.step
+            # 段首普通空格（分隔符后）与
+            # 合法段内空格（my model.step/
+            # dir name/a.step）同零计数静
+            # 默——KiCad 写出相对路径段首
+            # 不带空格，段首空格在多数字
+            # 段/路径处理中被 trim 吞没、
+            # 声明不可复现、偏差无从归
+            # 因。现逐段计一入同账：段以
+            # 普通空格起且非纯空格段计一
+            # （多空格仍一；纯空格段已由
+            # XT 尾随账计一不双计）；首
+            # 段段首空格已由 XM 路径首空
+            # 白账计一（path 已 strip，
+            # 首段不再以空格起，盘符/
+            # scheme 剥离后段首空格照计
+            # 与盘符/协议账叠加）；段内普
+            # 通空格合法不变。与既有各账
+            # 逐项叠加不合并（dir/ sub /
+            # a.step 段首一与段尾一共
+            # 二）。只入披露账、非
+            # finding。
+            for segment in segments:
+                if segment.startswith(" ") \
+                        and segment.strip(" "):
                     unknown += 1
             # model 路径 8.3 短文件名波浪号
             # 形态（Round XW）：此前
