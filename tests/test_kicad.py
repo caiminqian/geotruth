@@ -8688,19 +8688,19 @@ def test_wa_board_edge_annotation_unknown_subnodes():
     text = _VW_HEAD + (
         '(gr_text "EDGE" (uuid "t-xn") (at 0 0) '
         '(layer "Edge.Cuts") '
-        '(effects (font (size 1 1)) '
+        '(effects (font (face "KiCad Font") (size 1 1) (thickness 0.15)) '
         '(justify left)) (render_cache "T" 0)) '
         '(dimension (type aligned) '
         '(layer "Edge.Cuts") (uuid "d-wa") '
         '(pts (xy 0 0) (xy 10 0)) (height 2) '
         '(gr_text "10" (uuid "t-xn") (at 5 2) '
-        '(layer "Edge.Cuts") (effects (font (size 1 1))) (render_cache "T" 0)) '
+        '(layer "Edge.Cuts") (effects (font (face "KiCad Font") (size 1 1) (thickness 0.15))) (render_cache "T" 0)) '
         '(format (prefix "") (suffix "") (units 2) (units_format 1) (precision 2) (suppress_zeroes yes)) '
         '(style (thickness 0.1) (arrow_length 1) (arrow_direction inward) (text_position_mode 0) (keep_text_aligned yes) (extension_height 0.5) (extension_offset 0.5))) '
         '(footprint "R" (layer "F.Cu") (at 0 0) '
         '(fp_text user "EDGE" (uuid "t-xn") (at 0 0) '
         '(layer "Edge.Cuts") '
-        '(effects (font (size 1 1))) (render_cache "T" 0))))')
+        '(effects (font (face "KiCad Font") (size 1 1) (thickness 0.15))) (render_cache "T" 0))))')
     board, scan = _vw_parse(text)
     assert board.board_edge_text_count == 2
     assert board.board_edge_dimension_count == 1
@@ -8713,13 +8713,13 @@ def test_wa_board_edge_annotation_unknown_subnodes():
         '(gr_text "EDGE" (uuid "t-xn") (at 0 0) (at 1 1) '
         '(layer "Edge.Cuts") (layer "Edge.Cuts") '
         '(bogus 1) stray '
-        '(effects (font (size 1 1)) (bogus x))) '
+        '(effects (font (face "KiCad Font") (size 1 1) (thickness 0.15)) (bogus x))) '
         '(dimension (type aligned) (height 2) '
         '(type orthogonal) (layer "Edge.Cuts") '
         '(uuid "d-wa") '
         '(pts (xy 0 0)) (pts (xy 1 1)) '
         '(gr_text "10" (uuid "t-xn") (at 5 2) '
-        '(layer "Edge.Cuts") (bogus 1) (effects (font (size 1 1))) (render_cache "T" 0)) '
+        '(layer "Edge.Cuts") (bogus 1) (effects (font (face "KiCad Font") (size 1 1) (thickness 0.15))) (render_cache "T" 0)) '
         '(format (units 2) (bogus x)) extra) '
         '(footprint "R" (layer "F.Cu") (at 0 0) '
         '(fp_text user "EDGE" (uuid "t-xn") (at 0 0) '
@@ -8929,14 +8929,14 @@ def test_wb_board_edge_effects_internal():
         '(pts (xy 0 0) (xy 10 0)) '
         '(gr_text "10" (uuid "t-xn") (at 5 2) '
         '(layer "Edge.Cuts") '
-        '(effects (font (size 1 1) (bold)) '
+        '(effects (font (face "KiCad Font") (size 1 1) (thickness 0.15) (bold)) '
         '(justify right bottom)) (render_cache "T" 0)) '
         '(format (prefix "") (suffix "") (units 2) (units_format 1) (precision 2) (suppress_zeroes yes)) '
         '(style (thickness 0.1) (arrow_length 1) (arrow_direction inward) (text_position_mode 0) (keep_text_aligned yes) (extension_height 0.5) (extension_offset 0.5))) '
         '(footprint "R" (layer "F.Cu") (at 0 0) '
         '(fp_text user "EDGE" (uuid "t-xn") (at 0 0) '
         '(layer "Edge.Cuts") '
-        '(effects (font (size 1 1) '
+        '(effects (font (face "KiCad Font") (size 1 1) '
         '(thickness 0))) (render_cache "T" 0))))')
     board, scan = _vw_parse(text)
     assert board.board_edge_text_count == 2
@@ -8957,11 +8957,12 @@ def test_wb_board_edge_effects_internal():
     assert board.board_edge_text_count == 1
     # font：bogus 一 + size 双畸形槽二 + 裸标
     # 量一 + 重复 size 一 + 缺槽一 + thickness
-    # 负一 + bold 畸形一共八；justify 未知/
-    # 重复/列表三；hide 畸形+多余二；缺
+    # 负一 + bold 畸形一 + 缺 face 一
+    # （XR）共九；justify 未知/重复/列表
+    # 三；hide 畸形+多余二；缺
     # render_cache 一（XQ）。
-    assert board.board_edge_unknown_count == 14
-    assert scan["board_edge_unknown_count"] == 14
+    assert board.board_edge_unknown_count == 15
+    assert scan["board_edge_unknown_count"] == 15
     # 空 effects/font/justify 各计一；justify
     # 对向并存逐项计；size 多余槽计一；重复
     # font/justify 声明计一且内部照核。
@@ -8973,12 +8974,12 @@ def test_wb_board_edge_effects_internal():
         '(effects (font) (justify))) '
         '(gr_text "C" (uuid "t-xn") (at 0 0) '
         '(layer "Edge.Cuts") '
-        '(effects stray (font (size 1 1 1)) '
+        '(effects stray (font (face "KiCad Font") (size 1 1 1) (thickness 0.15)) '
         '(justify left right top bottom))) '
         '(gr_text "D" (uuid "t-xn") (at 0 0) '
         '(layer "Edge.Cuts") '
-        '(effects (font (size 1 1)) '
-        '(font (size 1 1)) (justify left) '
+        '(effects (font (face "KiCad Font") (size 1 1) (thickness 0.15)) '
+        '(font (face "KiCad Font") (size 1 1) (thickness 0.15)) (justify left) '
         '(justify top))))')
     board, _scan = _vw_parse(text)
     assert board.board_edge_text_count == 4
@@ -9053,17 +9054,17 @@ def test_wb_wa_cross_residuals():
         '(dimension (type aligned) (height 2) '
         '(layer "Edge.Cuts") (uuid "d-wb") '
         '(pts (xy 0 0) (xy 10 0)) '
-        '(gr_text "10" (uuid "t-xn") (at 5 2) (bogus 1) (effects (font (size 1 1))) (render_cache "T" 0))) '
+        '(gr_text "10" (uuid "t-xn") (at 5 2) (bogus 1) (effects (font (face "KiCad Font") (size 1 1) (thickness 0.15))) (render_cache "T" 0))) '
         '(dimension (type aligned) (height 2) '
         '(layer "Edge.Cuts") (uuid "d-wb") '
         '(pts (xy 0 0) (xy 10 0)) '
         '(gr_text "10" (uuid "t-xn") (at 5 2) (layer) '
-        '(bogus 1) (effects (font (size 1 1))) (render_cache "T" 0))) '
+        '(bogus 1) (effects (font (face "KiCad Font") (size 1 1) (thickness 0.15))) (render_cache "T" 0))) '
         '(dimension (type aligned) (height 2) '
         '(layer "Edge.Cuts") (uuid "d-wb") '
         '(pts (xy 0 0) (xy 10 0)) '
         '(gr_text "10" (uuid "t-xn") (at 5 2) '
-        '(layer "Edge.Cuts") (bogus 1) (effects (font (size 1 1))) (render_cache "T" 0))))')
+        '(layer "Edge.Cuts") (bogus 1) (effects (font (face "KiCad Font") (size 1 1) (thickness 0.15))) (render_cache "T" 0))))')
     board, scan = _vw_parse(text)
     assert board.board_edge_dimension_count == 4
     # 非 Edge.Cuts 嵌套零 + 无 layer bogus 一
@@ -9212,7 +9213,7 @@ def test_wc_board_edge_dimension_format_style():
             f'(layer "{layer}") (uuid "d-wc") '
             '(pts (xy 0 0) (xy 10 0)) '
             '(gr_text "T" (uuid "t-xn") (at 0 0) (layer "Edge.Cuts") '
-            '(effects (font (size 1 1))) (render_cache "T" 0)) '
+            '(effects (font (face "KiCad Font") (size 1 1) (thickness 0.15))) (render_cache "T" 0)) '
             + inner + ')')
 
     # 合法全形态含 override_value 零计数。
@@ -9322,7 +9323,7 @@ def test_wc_wb_cross_residuals():
 
     text = dim(
         '(gr_text "10" (uuid "t-xn") (at 5 2) '
-        '(layer "F.SilkS" "Edge.Cuts") (effects (font (size 1 1))) (render_cache "T" 0))')
+        '(layer "F.SilkS" "Edge.Cuts") (effects (font (face "KiCad Font") (size 1 1) (thickness 0.15))) (render_cache "T" 0))')
     board, _scan = _vw_parse(text)
     assert board.board_edge_dimension_count == 1
     assert board.board_edge_unknown_count == 1
@@ -9331,7 +9332,7 @@ def test_wc_wb_cross_residuals():
         '(layer "F.SilkS" 44) (bogus 1))')
     board, _scan = _vw_parse(text)
     assert board.board_edge_unknown_count == 1
-    text = dim('(gr_text "10" (uuid "t-xn") (at 5 2) (layer 44) (effects (font (size 1 1))) (render_cache "T" 0))')
+    text = dim('(gr_text "10" (uuid "t-xn") (at 5 2) (layer 44) (effects (font (face "KiCad Font") (size 1 1) (thickness 0.15))) (render_cache "T" 0))')
     board, _scan = _vw_parse(text)
     assert board.board_edge_unknown_count == 1
     # font size 零值计 unknown（双正数口径），
@@ -9339,11 +9340,11 @@ def test_wc_wb_cross_residuals():
     text = _VW_HEAD + (
         '(gr_text "A" (uuid "t-xn") (at 0 0) '
         '(layer "Edge.Cuts") '
-        '(effects (font (size 0 1) '
+        '(effects (font (face "KiCad Font") (size 0 1) '
         '(thickness 0))) (render_cache "T" 0)) '
         '(gr_text "B" (uuid "t-xn") (at 0 0) '
         '(layer "Edge.Cuts") '
-        '(effects (font (size 1 0))) (render_cache "T" 0)))')
+        '(effects (font (face "KiCad Font") (size 1 0) (thickness 0.15))) (render_cache "T" 0)))')
     board, _scan = _vw_parse(text)
     assert board.board_edge_text_count == 2
     assert board.board_edge_unknown_count == 2
@@ -9430,7 +9431,7 @@ def test_wd_board_edge_dimension_value_slots():
             '(format (prefix "") (suffix "") (units 2) (units_format 1) (precision 2) (suppress_zeroes yes)) '
             '(style (thickness 0.1) (arrow_length 1) (arrow_direction inward) (text_position_mode 0) (keep_text_aligned yes) (extension_height 0.5) (extension_offset 0.5)) '
             '(gr_text "T" (uuid "t-xn") (at 0 0) (layer "Edge.Cuts") '
-            '(effects (font (size 1 1))) (render_cache "T" 0)) '
+            '(effects (font (face "KiCad Font") (size 1 1) (thickness 0.15))) (render_cache "T" 0)) '
             f'(layer "{layer}")))')
 
     # 合法全形态零计数（height 带符号、
@@ -9560,7 +9561,7 @@ def test_we_board_edge_dimension_uuid_nested_at():
     text = dim(
         '(type aligned) (uuid "abc-123") '
         '(gr_text "1" (uuid "t-xn") (at 1 2 90) '
-        '(layer "Edge.Cuts") (effects (font (size 1 1))) (render_cache "T" 0))')
+        '(layer "Edge.Cuts") (effects (font (face "KiCad Font") (size 1 1) (thickness 0.15))) (render_cache "T" 0))')
     board, scan = _vw_parse(text)
     assert board.board_edge_dimension_count == 1
     assert board.board_edge_unknown_count == 0
@@ -9582,32 +9583,32 @@ def test_we_board_edge_dimension_uuid_nested_at():
     # 不计数。
     text = dim(
         '(type aligned) (uuid "d-we") (gr_text "1" (uuid "t-xn") '
-        '(at bogus 2) (layer "Edge.Cuts") (effects (font (size 1 1))) (render_cache "T" 0))')
+        '(at bogus 2) (layer "Edge.Cuts") (effects (font (face "KiCad Font") (size 1 1) (thickness 0.15))) (render_cache "T" 0))')
     board, _scan = _vw_parse(text)
     assert board.board_edge_unknown_count == 1
     text = dim(
         '(type aligned) (uuid "d-we") (gr_text "1" (uuid "t-xn") '
-        '(at 1 2 90 extra) (layer "Edge.Cuts") (effects (font (size 1 1))) (render_cache "T" 0))')
+        '(at 1 2 90 extra) (layer "Edge.Cuts") (effects (font (face "KiCad Font") (size 1 1) (thickness 0.15))) (render_cache "T" 0))')
     board, _scan = _vw_parse(text)
     assert board.board_edge_unknown_count == 1
     text = dim(
         '(type aligned) (uuid "d-we") (gr_text "1" (uuid "t-xn") (at 1 2) '
-        '(at bogus bogus) (layer "Edge.Cuts") (effects (font (size 1 1))) (render_cache "T" 0))')
+        '(at bogus bogus) (layer "Edge.Cuts") (effects (font (face "KiCad Font") (size 1 1) (thickness 0.15))) (render_cache "T" 0))')
     board, _scan = _vw_parse(text)
     assert board.board_edge_unknown_count == 3
     text = dim(
         '(type aligned) (uuid "d-we") '
         '(gr_text "1" (uuid "t-xn") (at bogus 2) '
-        '(layer "Edge.Cuts") (effects (font (size 1 1))) (render_cache "T" 0)) '
+        '(layer "Edge.Cuts") (effects (font (face "KiCad Font") (size 1 1) (thickness 0.15))) (render_cache "T" 0)) '
         '(gr_text "2" (uuid "t-xn") (at bogus 2) '
-        '(layer "Edge.Cuts") (effects (font (size 1 1))) (render_cache "T" 0))')
+        '(layer "Edge.Cuts") (effects (font (face "KiCad Font") (size 1 1) (thickness 0.15))) (render_cache "T" 0))')
     board, _scan = _vw_parse(text)
     assert board.board_edge_unknown_count == 3
     # 嵌套 gr_text 缺 at 计一（WT 必备性，
     # WE 时缺失不计口径已 supersede）。
     text = dim(
         '(type aligned) (uuid "d-we") (gr_text "1" (uuid "t-xn") '
-        '(layer "Edge.Cuts") (effects (font (size 1 1))) (render_cache "T" 0))')
+        '(layer "Edge.Cuts") (effects (font (face "KiCad Font") (size 1 1) (thickness 0.15))) (render_cache "T" 0))')
     board, _scan = _vw_parse(text)
     assert board.board_edge_unknown_count == 1
     # 非 Edge.Cuts dimension uuid/at 畸形不
@@ -9715,7 +9716,7 @@ def test_wf_board_edge_dimension_render_cache():
     def nested(cache):
         return dim(
             '(gr_text "1" (uuid "t-xn") (at 1 2) '
-            '(layer "Edge.Cuts") (effects (font (size 1 1))) '
+            '(layer "Edge.Cuts") (effects (font (face "KiCad Font") (size 1 1) (thickness 0.15))) '
             f'{cache})')
 
     # 合法数值形文本+角度+polygon 零计数；
@@ -9768,7 +9769,7 @@ def test_wf_board_edge_dimension_render_cache():
         '(layer "Edge.Cuts") '
         '(render_cache "1" 0) '
         '(render_cache "1" bogus) '
-        '(effects (font (size 1 1))))'))
+        '(effects (font (face "KiCad Font") (size 1 1) (thickness 0.15))))'))
     assert board.board_edge_unknown_count == 2
     # dimension 直挂 render_cache 非合法附属
     # （字形缓存只在嵌套 gr_text 内）计一
@@ -9864,7 +9865,7 @@ def test_wg_board_edge_gr_text_box():
             + body + "))")
     # 合法形态零 unknown、条数一、scan 披露。
     board, scan = _vw_parse(box(
-        '(uuid "u1") (effects (font '
+        '(uuid "u1") (effects (font (face "KiCad Font") '
         '(size 1 1) (thickness 0.15))) '
         '(render_cache "T" 0)'))
     assert board.board_edge_text_count == 1
@@ -9899,9 +9900,10 @@ def test_wg_board_edge_gr_text_box():
     assert board.board_edge_unknown_count == 4
     board, _scan = _vw_parse(box(
         '(effects (font (size 0 1)))'))
-    # size 畸形一 + 缺 uuid 一（XO）+
-    # 缺 render_cache 一（XQ）。
-    assert board.board_edge_unknown_count == 3
+    # size 畸形一 + 缺 face/thickness 二
+    # （XR）+ 缺 uuid 一（XO）+ 缺
+    # render_cache 一（XQ）。
+    assert board.board_edge_unknown_count == 5
     # 非 Edge.Cuts 文本框内部畸形不计数。
     board, _scan = _vw_parse(box(
         '(bogus 1)', layer="F.SilkS"))
@@ -10008,7 +10010,7 @@ def test_wh_board_edge_fp_text_box():
     # scan 披露。
     board, scan = _vw_parse(box(
         '(uuid "u1") (hide yes) (effects '
-        '(font (size 1 1) (thickness 0.15))) '
+        '(font (face "KiCad Font") (size 1 1) (thickness 0.15))) '
         '(render_cache "T" 0)'))
     assert board.board_edge_text_count == 1
     assert board.board_edge_unknown_count == 0
@@ -10044,9 +10046,10 @@ def test_wh_board_edge_fp_text_box():
     assert board.board_edge_unknown_count == 4
     board, _scan = _vw_parse(box(
         '(effects (font (size 0 1)))'))
-    # size 畸形一 + 缺 uuid 一（XO）+
-    # 缺 render_cache 一（XQ）。
-    assert board.board_edge_unknown_count == 3
+    # size 畸形一 + 缺 face/thickness 二
+    # （XR）+ 缺 uuid 一（XO）+ 缺
+    # render_cache 一（XQ）。
+    assert board.board_edge_unknown_count == 5
     # 非 Edge.Cuts 文本框内部畸形不计数。
     board, _scan = _vw_parse(box(
         '(bogus 1)', layer="F.SilkS"))
@@ -10130,14 +10133,14 @@ def test_wi_board_edge_text_hide_value():
         return _VW_HEAD + (
             '(gr_text "T" (uuid "t-xn") (at 0 0) (layer "'
             + layer + '") '
-            '(effects (font (size 1 1))) (render_cache "T" 0) '
+            '(effects (font (face "KiCad Font") (size 1 1) (thickness 0.15))) (render_cache "T" 0) '
             + body + '))')
     def fp(body, layer="Edge.Cuts"):
         return _VW_HEAD + (
             '(footprint "R" (layer "F.Cu") (at 0 0) '
             '(fp_text reference "R1" (uuid "t-xn") (at 0 0) '
             '(layer "' + layer + '") '
-            '(effects (font (size 1 1))) (render_cache "T" 0) ' + body
+            '(effects (font (face "KiCad Font") (size 1 1) (thickness 0.15))) (render_cache "T" 0) ' + body
             + ')))')
     # 合法形态（裸/yes/no、gr_text_box/
     # fp_text_box 同）零 unknown、条数一。
@@ -10148,7 +10151,7 @@ def test_wi_board_edge_text_hide_value():
                 '(gr_text_box "T" (start 0 0) '
                 '(end 10 5) (layer "Edge.Cuts") '
                 '(uuid "t-xo") '
-                '(effects (font (size 1 1))) (render_cache "T" 0) '
+                '(effects (font (face "KiCad Font") (size 1 1) (thickness 0.15))) (render_cache "T" 0) '
                 '(hide yes)))'),
             _VW_HEAD + (
                 '(footprint "R" (layer "F.Cu") '
@@ -10156,7 +10159,7 @@ def test_wi_board_edge_text_hide_value():
                 '(start 0 0) (end 10 5) '
                 '(layer "Edge.Cuts") '
                 '(uuid "t-xo") '
-                '(effects (font (size 1 1))) (render_cache "T" 0) '
+                '(effects (font (face "KiCad Font") (size 1 1) (thickness 0.15))) (render_cache "T" 0) '
                 '(hide no))))')):
         board, _scan = _vw_parse(text)
         assert board.board_edge_text_count == 1
@@ -10204,7 +10207,7 @@ def test_wi_cross_residuals():
             + layer + ') (uuid "d-wi") '
             '(pts (xy 0 0) (xy 1 1)) '
             '(gr_text "T" (uuid "t-xn") (at 0 0) (layer "Edge.Cuts") '
-            '(effects (font (size 1 1))) (render_cache "T" 0)) '
+            '(effects (font (face "KiCad Font") (size 1 1) (thickness 0.15))) (render_cache "T" 0)) '
             + body + '))')
     # int_slots 分开：串槽按未知计一，合法
     # 槽零计数（缺另一节点另计一，WM；缺
@@ -10247,8 +10250,8 @@ def test_wi_cross_residuals():
             (_VW_HEAD + (
                 '(gr_text "T" (uuid "t-xn") (at 0 0) '
                 '(layer "Edge.Cuts") '
-                '(effects (font (size 1 1))) (render_cache "T" 0) '
-                '(effects (font (size 0 1)))))'), 2)):
+                '(effects (font (face "KiCad Font") (size 1 1) (thickness 0.15))) (render_cache "T" 0) '
+                '(effects (font (face "KiCad Font") (size 0 1) (thickness 0.15)))))'), 2)):
         board, _scan = _vw_parse(text)
         assert board.board_edge_unknown_count == expected
     # text_box 等标注 layer 全 token 判定：
@@ -10259,18 +10262,18 @@ def test_wi_cross_residuals():
                 '(gr_text_box "T" (start 0 0) '
                 '(end 10 5) (layer "F.SilkS" '
                 '"Edge.Cuts") (uuid "t-xo") '
-                '(effects (font (size 1 1))) (render_cache "T" 0)))'),
+                '(effects (font (face "KiCad Font") (size 1 1) (thickness 0.15))) (render_cache "T" 0)))'),
             _VW_HEAD + (
                 '(gr_text "T" (uuid "t-xn") (at 0 0) '
                 '(layer "F.SilkS" "Edge.Cuts") '
-                '(effects (font (size 1 1))) (render_cache "T" 0)))'),
+                '(effects (font (face "KiCad Font") (size 1 1) (thickness 0.15))) (render_cache "T" 0)))'),
             _VW_HEAD + (
                 '(footprint "R" (layer "F.Cu") '
                 '(at 0 0) (fp_text_box "T" '
                 '(start 0 0) (end 10 5) '
                 '(layer "F.SilkS" '
                 '"Edge.Cuts") (uuid "t-xo") '
-                '(effects (font (size 1 1))) (render_cache "T" 0))))')):
+                '(effects (font (face "KiCad Font") (size 1 1) (thickness 0.15))) (render_cache "T" 0))))')):
         board, _scan = _vw_parse(text)
         assert board.board_edge_text_count == 1
         assert board.board_edge_unknown_count == 1
@@ -10498,9 +10501,11 @@ def test_wj_cross_residuals():
     assert board.via_net_unknown_count == 0
     # hide 共用校验三处同账：effects 内/标注
     # 直挂/图形直挂 (hide bogus extra) 均计
-    # 二（XM 起 effects 内案缺 font 另计
-    # 一、共三），合法 (hide yes) 均零
-    # 计数。
+    # 二，合法 (hide yes) 均零计数。effects
+    # 内案期望变更注释（XR，XQ 交叉残留）：
+    # hide 畸形+多余二 + 缺 font 一（XM）
+    # + 缺 render_cache 一（XQ）共四，
+    # XQ 由三变四即 render_cache 必备账。
     for text, want in (
             (_VW_HEAD + (
                 '(gr_text "T" (uuid "t-xn") (at 0 0) '
@@ -10509,7 +10514,7 @@ def test_wj_cross_residuals():
             (_VW_HEAD + (
                 '(gr_text "T" (uuid "t-xn") (at 0 0) '
                 '(layer "Edge.Cuts") '
-                '(effects (font (size 1 1))) (render_cache "T" 0) '
+                '(effects (font (face "KiCad Font") (size 1 1) (thickness 0.15))) (render_cache "T" 0) '
                 '(hide bogus extra)))'), 2),
             (_VW_HEAD + (
                 '(gr_line (start 0 0) (end 10 0) '
@@ -10691,7 +10696,7 @@ def test_wk_board_edge_dimension_hide_value():
             '(format (prefix "") (suffix "") (units 2) (units_format 1) (precision 2) (suppress_zeroes yes)) '
             '(style (thickness 0.1) (arrow_length 1) (arrow_direction inward) (text_position_mode 0) (keep_text_aligned yes) (extension_height 0.5) (extension_offset 0.5)) '
             '(gr_text "T" (uuid "t-xn") (at 0 0) (layer "Edge.Cuts") '
-            '(effects (font (size 1 1))) (render_cache "T" 0)) ' + body
+            '(effects (font (face "KiCad Font") (size 1 1) (thickness 0.15))) (render_cache "T" 0)) ' + body
             + '))')
     for text in (dim('(hide yes)'), dim('(hide)'),
                  dim('(hide no)')):
@@ -10972,7 +10977,7 @@ def test_wl_via_at_size_arbitration():
         '(leader_length (bogus)) '
         '(height (x)) '
         '(gr_text "T" (uuid "t-xn") (at 0 0) (layer "Edge.Cuts") '
-        '(effects (font (size 1 1))) (render_cache "T" 0))))'))
+        '(effects (font (face "KiCad Font") (size 1 1) (thickness 0.15))) (render_cache "T" 0))))'))
     assert [(v.center.x, v.diameter_mm)
             for v in board.vias] == [
         (5.0, 0.8), (6.0, 0.8)]
@@ -11004,7 +11009,7 @@ def test_wl_board_edge_dimension_type_slots():
             '(format (prefix "") (suffix "") (units 2) (units_format 1) (precision 2) (suppress_zeroes yes)) '
             '(style (thickness 0.1) (arrow_length 1) (arrow_direction inward) (text_position_mode 0) (keep_text_aligned yes) (extension_height 0.5) (extension_offset 0.5)) '
             '(gr_text "T" (uuid "t-xn") (at 0 0) (layer "Edge.Cuts") '
-            '(effects (font (size 1 1))) (render_cache "T" 0)) '
+            '(effects (font (face "KiCad Font") (size 1 1) (thickness 0.15))) (render_cache "T" 0)) '
             f'(layer "{layer}")))')
 
     # 合法三形态零计数：radial 带
@@ -11247,7 +11252,7 @@ def test_wm_board_edge_dimension_format_style_necessity():
             f'(layer "{layer}") (uuid "d-wm") '
             '(pts (xy 0 0) (xy 10 0)) '
             '(gr_text "T" (uuid "t-xn") (at 0 0) (layer "Edge.Cuts") '
-            '(effects (font (size 1 1))) (render_cache "T" 0)) '
+            '(effects (font (face "KiCad Font") (size 1 1) (thickness 0.15))) (render_cache "T" 0)) '
             + inner + '))')
 
     board, scan = _vw_parse(dim(
@@ -11289,7 +11294,7 @@ def test_wm_board_edge_dimension_format_style_necessity():
         '(format (prefix "") (suffix "") (units 2) (units_format 1) (precision 2) (suppress_zeroes yes)) '
         '(style (thickness 0.1) (arrow_length 1) (arrow_direction inward) (text_position_mode 0) (keep_text_aligned yes) (extension_height 0.5) (extension_offset 0.5)) '
         '(gr_text "T" (uuid "t-xn") (at 0 0) (layer "Edge.Cuts") '
-        '(effects (font (size 1 1))) (render_cache "T" 0))))'))
+        '(effects (font (face "KiCad Font") (size 1 1) (thickness 0.15))) (render_cache "T" 0))))'))
     assert board.board_edge_unknown_count == 2
     board, _scan = _vw_parse(_VW_HEAD + (
         '(dimension (type radial) '
@@ -11299,7 +11304,7 @@ def test_wm_board_edge_dimension_format_style_necessity():
         '(format (prefix "") (suffix "") (units 2) (units_format 1) (precision 2) (suppress_zeroes yes)) '
         '(style (thickness 0.1) (arrow_length 1) (arrow_direction inward) (text_position_mode 0) (keep_text_aligned yes) (extension_height 0.5) (extension_offset 0.5)) '
         '(gr_text "T" (uuid "t-xn") (at 0 0) (layer "Edge.Cuts") '
-        '(effects (font (size 1 1))) (render_cache "T" 0))))'))
+        '(effects (font (face "KiCad Font") (size 1 1) (thickness 0.15))) (render_cache "T" 0))))'))
     assert board.board_edge_unknown_count == 1
     board, _scan = _vw_parse(_VW_HEAD + (
         '(dimension (type leader) '
@@ -11308,7 +11313,7 @@ def test_wm_board_edge_dimension_format_style_necessity():
         '(format (prefix "") (suffix "") (units 2) (units_format 1) (precision 2) (suppress_zeroes yes)) '
         '(style (thickness 0.1) (arrow_length 1) (arrow_direction inward) (text_position_mode 0) (keep_text_aligned yes) (extension_height 0.5) (extension_offset 0.5)) '
         '(gr_text "T" (uuid "t-xn") (at 0 0) (layer "Edge.Cuts") '
-        '(effects (font (size 1 1))) (render_cache "T" 0))))'))
+        '(effects (font (face "KiCad Font") (size 1 1) (thickness 0.15))) (render_cache "T" 0))))'))
     assert board.board_edge_unknown_count == 2
     # B11 gr_text_box 真实语法：首裸标量文本
     # + margins 四边距合法零计数；(text ..)
@@ -11318,23 +11323,23 @@ def test_wm_board_edge_dimension_format_style_necessity():
         '(gr_text_box "T" (start 0 0) '
         '(end 10 5) (margins 0.5 0.5 0.5 0.5) '
         '(layer "Edge.Cuts") (uuid "t-xo") '
-        '(effects (font (size 1 1))) (render_cache "T" 0))'
+        '(effects (font (face "KiCad Font") (size 1 1) (thickness 0.15))) (render_cache "T" 0))'
         '(footprint "R" (layer "F.Cu") (at 0 0) '
         '(fp_text_box "T" (start 0 0) '
         '(end 10 5) (margins 0 0 0 0) '
         '(layer "Edge.Cuts") (uuid "t-xo") '
-        '(effects (font (size 1 1))) (render_cache "T" 0))))'))
+        '(effects (font (face "KiCad Font") (size 1 1) (thickness 0.15))) (render_cache "T" 0))))'))
     assert board.board_edge_text_count == 2
     assert board.board_edge_unknown_count == 0
     board, _scan = _vw_parse(_VW_HEAD + (
         '(gr_text_box (text "T") (start 0 0) '
         '(end 10 5) (layer "Edge.Cuts") '
         '(uuid "t-xo") '
-        '(effects (font (size 1 1))) (render_cache "T" 0))'
+        '(effects (font (face "KiCad Font") (size 1 1) (thickness 0.15))) (render_cache "T" 0))'
         '(gr_text_box "T" (start 0 0) '
         '(end 10 5) (margins -1 bogus 0) '
         '(layer "Edge.Cuts") (uuid "t-xo") '
-        '(effects (font (size 1 1))) (render_cache "T" 0)))'))
+        '(effects (font (face "KiCad Font") (size 1 1) (thickness 0.15))) (render_cache "T" 0)))'))
     # text 子节点未知一 + 文本缺失一 +
     # margins 负/畸形/缺槽三。
     assert board.board_edge_unknown_count == 5
@@ -11413,13 +11418,13 @@ def test_wn_trace_unknown_subnodes():
             '(gr_text_box "T" (start 0 0) '
             '(end 10 5) (layer "Edge.Cuts") '
             '(uuid "t-xo") '
-            '(effects (font (size 1 1))) (render_cache "T" 0) '
+            '(effects (font (face "KiCad Font") (size 1 1) (thickness 0.15))) (render_cache "T" 0) '
             '(hide bogus extra))',
             '(footprint "R" (layer "F.Cu") (at 0 0) '
             '(fp_text_box "T" (start 0 0) '
             '(end 10 5) (layer "Edge.Cuts") '
             '(uuid "t-xo") '
-            '(effects (font (size 1 1))) (render_cache "T" 0) '
+            '(effects (font (face "KiCad Font") (size 1 1) (thickness 0.15))) (render_cache "T" 0) '
             '(hide bogus extra)))',
             '(gr_line (start 0 0) (end 10 0) '
             '(stroke (width 0)) (uuid "t-xp") '
@@ -11447,7 +11452,7 @@ def test_wn_trace_unknown_subnodes():
         '(gr_text_box "T" (start 0 0) '
         '(end 10 5) (layer "Edge.Cuts") '
         '(uuid "t-xo") '
-        '(effects (font (size 1 1))) (render_cache "T" 0) '
+        '(effects (font (face "KiCad Font") (size 1 1) (thickness 0.15))) (render_cache "T" 0) '
         '(hide yes)))'))
     assert board.board_edge_unknown_count == 0
 
@@ -11470,7 +11475,7 @@ def test_wn_board_edge_dimension_gr_text_necessity():
 
     board, scan = _vw_parse(dim(
         '(gr_text "T" (uuid "t-xn") (at 0 0) '
-        '(layer "Edge.Cuts") (effects (font (size 1 1))) (render_cache "T" 0))'))
+        '(layer "Edge.Cuts") (effects (font (face "KiCad Font") (size 1 1) (thickness 0.15))) (render_cache "T" 0))'))
     assert board.board_edge_dimension_count == 1
     assert board.board_edge_unknown_count == 0
     assert "board_edge_unknown_count" not in scan
@@ -11486,9 +11491,9 @@ def test_wn_board_edge_dimension_gr_text_necessity():
     assert board.board_edge_unknown_count == 5
     board, _scan = _vw_parse(dim(
         '(gr_text "T" (uuid "t-xn") (at 0 0) '
-        '(layer "Edge.Cuts") (effects (font (size 1 1))) (render_cache "T" 0)) '
+        '(layer "Edge.Cuts") (effects (font (face "KiCad Font") (size 1 1) (thickness 0.15))) (render_cache "T" 0)) '
         '(gr_text "U" (uuid "t-xn") (at bogus 0) '
-        '(layer "Edge.Cuts") (effects (font (size 1 1))) (render_cache "T" 0))'))
+        '(layer "Edge.Cuts") (effects (font (face "KiCad Font") (size 1 1) (thickness 0.15))) (render_cache "T" 0))'))
     assert board.board_edge_unknown_count == 2
     board, _scan = _vw_parse(dim(
         '(gr_text "T" (uuid "t-xn") (at 0 0) '
@@ -11509,7 +11514,7 @@ def test_wn_board_edge_dimension_gr_text_necessity():
             '(format (prefix "") (suffix "") (units 2) (units_format 1) (precision 2) (suppress_zeroes yes)) '
             '(style (thickness 0.1) (arrow_length 1) (arrow_direction inward) (text_position_mode 0) (keep_text_aligned yes) (extension_height 0.5) (extension_offset 0.5)) '
             '(gr_text "T" (uuid "t-xn") (at 0 0) '
-            '(layer "Edge.Cuts") (effects (font (size 1 1))) (render_cache "T" 0))))')
+            '(layer "Edge.Cuts") (effects (font (face "KiCad Font") (size 1 1) (thickness 0.15))) (render_cache "T" 0))))')
 
     # 畸形点一 + 重复 pts 一 + 点不足一。
     board, _scan = _vw_parse(leader(
@@ -11626,7 +11631,7 @@ def test_wo_board_edge_dimension_layer_uuid_necessity():
             '(format (prefix "") (suffix "") (units 2) (units_format 1) (precision 2) (suppress_zeroes yes)) '
             '(style (thickness 0.1) (arrow_length 1) (arrow_direction inward) (text_position_mode 0) (keep_text_aligned yes) (extension_height 0.5) (extension_offset 0.5)) '
             '(gr_text "T" (uuid "t-xn") (at 0 0) '
-            '(layer "Edge.Cuts") (effects (font (size 1 1))) (render_cache "T" 0))))')
+            '(layer "Edge.Cuts") (effects (font (face "KiCad Font") (size 1 1) (thickness 0.15))) (render_cache "T" 0))))')
 
     board, scan = _vw_parse(dim())
     assert board.board_edge_dimension_count == 1
@@ -11759,7 +11764,7 @@ def test_wp_board_edge_dimension_type_pts_necessity():
             '(format (prefix "") (suffix "") (units 2) (units_format 1) (precision 2) (suppress_zeroes yes)) '
             '(style (thickness 0.1) (arrow_length 1) (arrow_direction inward) (text_position_mode 0) (keep_text_aligned yes) (extension_height 0.5) (extension_offset 0.5)) '
             '(gr_text "T" (uuid "t-xn") (at 0 0) '
-            '(layer "Edge.Cuts") (effects (font (size 1 1))) (render_cache "T" 0)) '
+            '(layer "Edge.Cuts") (effects (font (face "KiCad Font") (size 1 1) (thickness 0.15))) (render_cache "T" 0)) '
             f'(layer "{layer}")))')
 
     # 合法 aligned 两点零计数。
@@ -11824,7 +11829,7 @@ def test_wp_board_edge_dimension_type_pts_necessity():
             '(format (prefix "") (suffix "") (units 2) (units_format 1) (precision 2) (suppress_zeroes yes)) '
             '(style (thickness 0.1) (arrow_length 1) (arrow_direction inward) (text_position_mode 0) (keep_text_aligned yes) (extension_height 0.5) (extension_offset 0.5)) '
             '(gr_text "T" (uuid "t-xn") (at 0 0) '
-            '(layer "Edge.Cuts") (effects (font (size 1 1))) (render_cache "T" 0))))')
+            '(layer "Edge.Cuts") (effects (font (face "KiCad Font") (size 1 1) (thickness 0.15))) (render_cache "T" 0))))')
 
     for uuid, want in (("(uuid)", 2),
                        ("(uuid 42)", 2),
@@ -11869,7 +11874,7 @@ def test_wq_footprint_unknown_subnodes():
         # 全形态保零计数（必备性披露）。
         '(property "Reference" "R1" (at 0 1) '
         '(layer "F.SilkS") '
-        '(effects (font (size 1 1)))) '
+        '(effects (font (face "KiCad Font") (size 1 1) (thickness 0.15)))) '
         '(fp_text user "U" (at 0 0) '
         '(layer "F.SilkS")) '
         '(pad "1" smd rect (at 0 0) (size 1 1) '
@@ -11948,7 +11953,7 @@ def test_wq_board_edge_dimension_effects_necessity():
     board, scan = _vw_parse(dim(
         '(gr_text "T" (uuid "t-xn") (at 0 0) '
         '(layer "Edge.Cuts") '
-        '(effects (font (size 1 1))) (render_cache "T" 0))'))
+        '(effects (font (face "KiCad Font") (size 1 1) (thickness 0.15))) (render_cache "T" 0))'))
     assert board.board_edge_dimension_count == 1
     assert board.board_edge_unknown_count == 0
     assert "board_edge_unknown_count" not in scan
@@ -12013,7 +12018,7 @@ def test_wr_footprint_descr_tags_model():
         '(component_classes "power" "analog") '
         '(property "Reference" "R1" (at 0 1 0) '
         '(layer "F.SilkS") (hide no) '
-        '(effects (font (size 1 1))) '
+        '(effects (font (face "KiCad Font") (size 1 1) (thickness 0.15))) '
         '(uuid "p-wr") (show_name yes)) '
         '(model "a.step" (hide yes) '
         '(offset (xyz 0 0 1)) '
@@ -12111,7 +12116,7 @@ def test_wr_board_edge_dimension_height_orientation():
             '(style (thickness 0.1) (arrow_length 1) (arrow_direction inward) (text_position_mode 0) (keep_text_aligned yes) (extension_height 0.5) (extension_offset 0.5)) '
             '(gr_text "T" (uuid "t-xn") (at 0 0) '
             '(layer "Edge.Cuts") '
-            '(effects (font (size 1 1))) (render_cache "T" 0))))')
+            '(effects (font (face "KiCad Font") (size 1 1) (thickness 0.15))) (render_cache "T" 0))))')
 
     # 合法三形态零计数：aligned 带
     # height、orthogonal 带 height+
@@ -12198,7 +12203,7 @@ def test_wr_board_edge_dimension_height_orientation():
     for layer in ('(layer 123)', '(layer "")'):
         board, _scan = _vw_parse(dim_nested(
             '(gr_text "T" (uuid "t-xn") (at 0 0) ' + layer +
-            ' (effects (font (size 1 1))) (render_cache "T" 0))'))
+            ' (effects (font (face "KiCad Font") (size 1 1) (thickness 0.15))) (render_cache "T" 0))'))
         assert board.board_edge_unknown_count \
             == 1, layer
     for layer in ('(layer "F.SilkS" 123)',
@@ -12206,7 +12211,7 @@ def test_wr_board_edge_dimension_height_orientation():
         board, _scan = _vw_parse(dim_nested(
             '(gr_text "T" (uuid "t-xn") (at 0 0) ' + layer +
             ' (bogus 1) '
-            '(effects (font (size 1 1))) (render_cache "T" 0))'))
+            '(effects (font (face "KiCad Font") (size 1 1) (thickness 0.15))) (render_cache "T" 0))'))
         assert board.board_edge_unknown_count \
             == 1, layer
 
@@ -12227,7 +12232,7 @@ def test_wr_deepseek_wm_wq_residuals():
             '(gr_text "T" (uuid "t-xn") (at 0 0) '
             '(layer "Edge.Cuts") '
             '(margins 1 2 3 4) '
-            '(effects (font (size 1 1))) (render_cache "T" 0))',
+            '(effects (font (face "KiCad Font") (size 1 1) (thickness 0.15))) (render_cache "T" 0))',
             '(dimension (type aligned) '
             '(height 2) (layer "Edge.Cuts") '
             '(uuid "d") (pts (xy 0 0) (xy 1 1)) '
@@ -12236,7 +12241,7 @@ def test_wr_deepseek_wm_wq_residuals():
             '(style (thickness 0.1) (arrow_length 1) (arrow_direction inward) (text_position_mode 0) (keep_text_aligned yes) (extension_height 0.5) (extension_offset 0.5)) '
             '(gr_text "T" (uuid "t-xn") (at 0 0) '
             '(layer "Edge.Cuts") '
-            '(effects (font (size 1 1))) (render_cache "T" 0)))',
+            '(effects (font (face "KiCad Font") (size 1 1) (thickness 0.15))) (render_cache "T" 0)))',
             '(gr_line (start 0 0) (end 1 1) '
             '(layer "Edge.Cuts") (uuid "t-xp") '
             '(margins 1 2 3 4) '
@@ -12248,7 +12253,7 @@ def test_wr_deepseek_wm_wq_residuals():
         '(gr_text_box "T" (start 0 0) '
         '(end 10 5) (layer "Edge.Cuts") '
         '(uuid "t-xo") (margins 1 2 3 4) '
-        '(effects (font (size 1 1))) (render_cache "T" 0))'
+        '(effects (font (face "KiCad Font") (size 1 1) (thickness 0.15))) (render_cache "T" 0))'
         ')'))
     assert board.board_edge_unknown_count == 0
     board, _scan = _vw_parse(_VW_HEAD + (
@@ -12256,7 +12261,7 @@ def test_wr_deepseek_wm_wq_residuals():
         '(end 10 5) (layer "Edge.Cuts") '
         '(uuid "t-xo") '
         '(margins 1 2 3 4) (margins x) '
-        '(effects (font (size 1 1))) (render_cache "T" 0))'
+        '(effects (font (face "KiCad Font") (size 1 1) (thickness 0.15))) (render_cache "T" 0))'
         ')'))
     # 重复一 + 第二 margins 畸形槽一 +
     # 缺三槽三，共五。
@@ -12400,12 +12405,12 @@ def test_ws_board_edge_text_box_necessity():
         '(gr_text_box "hi" (start 0 0) '
         '(end 10 5) (layer "Edge.Cuts") '
         '(uuid "t-xo") '
-        '(effects (font (size 1 1))) (render_cache "T" 0)) '
+        '(effects (font (face "KiCad Font") (size 1 1) (thickness 0.15))) (render_cache "T" 0)) '
         '(footprint "R" (layer "F.Cu") (at 0 0) '
         '(fp_text_box "hi" (start 0 0) '
         '(end 10 5) (layer "Edge.Cuts") '
         '(uuid "t-xo") '
-        '(effects (font (size 1 1))) (render_cache "T" 0))))')
+        '(effects (font (face "KiCad Font") (size 1 1) (thickness 0.15))) (render_cache "T" 0))))')
     board, _scan = _vw_parse(text)
     assert board.board_edge_text_count == 2
     assert board.board_edge_unknown_count == 0
@@ -12432,11 +12437,11 @@ def test_ws_board_edge_text_box_necessity():
     text = _VW_HEAD + (
         '(gr_text_box "hi" (start) (end) '
         '(layer "Edge.Cuts") '
-        '(effects (font (size 1 1))) (render_cache "T" 0)) '
+        '(effects (font (face "KiCad Font") (size 1 1) (thickness 0.15))) (render_cache "T" 0)) '
         '(gr_text_box "hi" (start 0 0) '
         '(start bogus 0) (end 10 5) '
         '(layer "Edge.Cuts") '
-        '(effects (font (size 1 1))) (render_cache "T" 0)))')
+        '(effects (font (face "KiCad Font") (size 1 1) (thickness 0.15))) (render_cache "T" 0)))')
     board, _scan = _vw_parse(text)
     assert board.board_edge_text_count == 2
     assert board.board_edge_unknown_count == 8
@@ -12466,7 +12471,7 @@ def test_ws_wr_kimi_residuals():
         "gr_text": (
             '(gr_text "T" (uuid "t-xn") (at 0 0) '
             '(layer "Edge.Cuts") '
-            '(effects (font (size 1 1))) (render_cache "T" 0))')}
+            '(effects (font (face "KiCad Font") (size 1 1) (thickness 0.15))) (render_cache "T" 0))')}
 
     def dim(**kw):
         merged = dict(parts)
@@ -12622,11 +12627,11 @@ def test_wt_board_edge_text_at_effects_necessity():
     text = _VW_HEAD + (
         '(gr_text "hi" (uuid "t-xn") (at 0 0) '
         '(layer "Edge.Cuts") '
-        '(effects (font (size 1 1))) (render_cache "T" 0)) '
+        '(effects (font (face "KiCad Font") (size 1 1) (thickness 0.15))) (render_cache "T" 0)) '
         '(footprint "R" (layer "F.Cu") (at 0 0) '
         '(fp_text reference "R1" (uuid "t-xn") (at 0 0) '
         '(layer "Edge.Cuts") '
-        '(effects (font (size 1 1))) (render_cache "T" 0))))')
+        '(effects (font (face "KiCad Font") (size 1 1) (thickness 0.15))) (render_cache "T" 0))))')
     board, _scan = _vw_parse(text)
     assert board.board_edge_text_count == 2
     assert board.board_edge_unknown_count == 0
@@ -12654,12 +12659,12 @@ def test_wt_board_edge_text_at_effects_necessity():
     text = _VW_HEAD + (
         '(gr_text "hi" (uuid "t-xn") (at) '
         '(layer "Edge.Cuts") '
-        '(effects (font (size 1 1))) (render_cache "T" 0)) '
+        '(effects (font (face "KiCad Font") (size 1 1) (thickness 0.15))) (render_cache "T" 0)) '
         '(gr_text "hi" (uuid "t-xn") (at 0 0) '
         '(layer "Edge.Cuts") (effects)) '
         '(gr_text "hi" (uuid "t-xn") (at 0 0) (at bogus 0) '
         '(layer "Edge.Cuts") '
-        '(effects (font (size 1 1))) (render_cache "T" 0)))')
+        '(effects (font (face "KiCad Font") (size 1 1) (thickness 0.15))) (render_cache "T" 0)))')
     board, _scan = _vw_parse(text)
     assert board.board_edge_text_count == 3
     assert board.board_edge_unknown_count == 6
@@ -12810,7 +12815,7 @@ def test_wu_board_edge_dimension_format_style_inner_necessity():
             '(pts (xy 0 0) (xy 10 0)) '
             '(gr_text "T" (uuid "t-xn") (at 0 0) '
             '(layer "Edge.Cuts") '
-            '(effects (font (size 1 1))) (render_cache "T" 0)) '
+            '(effects (font (face "KiCad Font") (size 1 1) (thickness 0.15))) (render_cache "T" 0)) '
             + fmt + ' ' + style + '))')
     board, _scan = _vw_parse(dim(
         '(format (prefix "") (suffix "") (units 2) (units_format 1) (precision 2) (suppress_zeroes yes))',
@@ -13773,7 +13778,7 @@ def test_xa_dimension_leader_center_radial_slots():
             '(keep_text_aligned yes)) '
             '(gr_text "1" (uuid "t-xn") (at 5 0) '
             '(layer "Edge.Cuts") '
-            '(effects (font (size 1 1))) (render_cache "T" 0))))'))[0]
+            '(effects (font (face "KiCad Font") (size 1 1) (thickness 0.15))) (render_cache "T" 0))))'))[0]
 
     assert dim("center", pts='(pts (xy 0 0))') \
         .board_edge_unknown_count == 0
@@ -13883,7 +13888,7 @@ def test_xb_property_necessity_pad_property_slots():
         '(footprint "R" (layer "F.Cu") (at 0 0) '
         '(property "Reference" "R1" (at 0 1) '
         '(layer "F.SilkS") '
-        '(effects (font (size 1 1)))) '
+        '(effects (font (face "KiCad Font") (size 1 1) (thickness 0.15)))) '
         '(pad "1" smd rect (at 0 0) (size 1 1) '
         '(layers "F.Cu") (net 1 "GND") '
         '(property pad_prop_bga))))')
@@ -13906,7 +13911,7 @@ def test_xb_property_necessity_pad_property_slots():
             ('(property "Reference" "R1" '
              '(at 0 0) (at 1 1) '
              '(layer "F.SilkS") '
-             '(effects (font (size 1 1))))', 1)):
+             '(effects (font (face "KiCad Font") (size 1 1) (thickness 0.15))))', 1)):
         board, _scan = _vw_parse(_VW_HEAD + (
             '(footprint "R" (layer "F.Cu") '
             f'(at 0 0) {frag}))'))
@@ -13959,7 +13964,7 @@ def test_xb_dimension_override_value_slots():
             '(style (thickness 0.1) (arrow_length 1) (arrow_direction inward) (text_position_mode 0) (keep_text_aligned yes) (extension_height 0.5) (extension_offset 0.5)) '
             '(gr_text "10" (uuid "t-xn") (at 5 5) '
             '(layer "Edge.Cuts") '
-            '(effects (font (size 1 1))) (render_cache "T" 0))))')
+            '(effects (font (face "KiCad Font") (size 1 1) (thickness 0.15))) (render_cache "T" 0))))')
 
     # 合法覆盖 + 空 prefix/suffix 零计
     # 数、scan 不虚构键；纯数值文本合法。
@@ -14018,7 +14023,7 @@ def test_xb_dimension_override_value_slots():
             '(style (thickness 0.1) (arrow_length 1) (arrow_direction inward) (text_position_mode 0) (keep_text_aligned yes) (extension_height 0.5) (extension_offset 0.5)) '
             '(gr_text "1" (uuid "t-xn") (at 5 0) '
             '(layer "Edge.Cuts") '
-            '(effects (font (size 1 1))) (render_cache "T" 0))))'))[0]
+            '(effects (font (face "KiCad Font") (size 1 1) (thickness 0.15))) (render_cache "T" 0))))'))[0]
 
     assert dim_pts(
         "aligned",
@@ -14105,7 +14110,7 @@ def test_xc_footprint_attr_value_slots_and_xb_residuals():
             '(at 0 0) (property "Reference" '
             f'"R1" {extra} (at 0 1) '
             '(layer "F.SilkS") '
-            '(effects (font (size 1 1))))))'))
+            '(effects (font (face "KiCad Font") (size 1 1) (thickness 0.15))))))'))
         assert board.footprint_unknown_count == 0
         assert board.footprint_property_conflict_count \
             == want, extra
@@ -14132,7 +14137,7 @@ def test_xc_dimension_format_enum_ranges():
             '(style (thickness 0.1) (arrow_length 1) (arrow_direction inward) (text_position_mode 0) (keep_text_aligned yes) (extension_height 0.5) (extension_offset 0.5)) '
             '(gr_text "10" (uuid "t-xn") (at 5 5) '
             '(layer "Edge.Cuts") '
-            '(effects (font (size 1 1))) (render_cache "T" 0))))')
+            '(effects (font (face "KiCad Font") (size 1 1) (thickness 0.15))) (render_cache "T" 0))))')
 
     # XL：units_format/precision 必备，
     # 合法形态补全其余两槽保零计数。
@@ -14269,7 +14274,7 @@ def test_xd_dimension_style_enum_ranges():
             '(extension_offset 0.5)) '
             '(gr_text "10" (uuid "t-xn") (at 5 5) '
             '(layer "Edge.Cuts") '
-            '(effects (font (size 1 1))) (render_cache "T" 0))))')
+            '(effects (font (face "KiCad Font") (size 1 1) (thickness 0.15))) (render_cache "T" 0))))')
 
     for mode in ("0", "1", "2", "2.0"):
         board, scan = _vw_parse(
@@ -14411,7 +14416,7 @@ def test_xe_dimension_height_leader_length_ranges():
             '(style (thickness 0.1) (arrow_length 1) (arrow_direction inward) (text_position_mode 0) (keep_text_aligned yes) (extension_height 0.5) (extension_offset 0.5)) '
             '(gr_text "10" (uuid "t-xn") (at 5 5) '
             '(layer "Edge.Cuts") '
-            '(effects (font (size 1 1))) (render_cache "T" 0))))')
+            '(effects (font (face "KiCad Font") (size 1 1) (thickness 0.15))) (render_cache "T" 0))))')
 
     for extra, typ in (
             ("(height 5)", "aligned"),
@@ -14541,7 +14546,7 @@ def test_xf_dimension_extension_ranges():
             '(keep_text_aligned yes)) '
             '(gr_text "10" (uuid "t-xn") (at 5 5) '
             '(layer "Edge.Cuts") '
-            '(effects (font (size 1 1))) (render_cache "T" 0))))')
+            '(effects (font (face "KiCad Font") (size 1 1) (thickness 0.15))) (render_cache "T" 0))))')
 
     board, scan = _vw_parse(dim(
         '(extension_height 0.5) '
@@ -14660,7 +14665,7 @@ def test_xg_dimension_style_thickness_arrow_ranges():
             '(keep_text_aligned yes)) '
             '(gr_text "10" (uuid "t-xn") (at 5 5) '
             '(layer "Edge.Cuts") '
-            '(effects (font (size 1 1))) (render_cache "T" 0))))')
+            '(effects (font (face "KiCad Font") (size 1 1) (thickness 0.15))) (render_cache "T" 0))))')
 
     board, scan = _vw_parse(dim(
         '(thickness 0.1) (arrow_length 1)'))
@@ -14793,7 +14798,7 @@ def test_xh_dimension_style_arrow_text_necessity():
             f'(style {style}) '
             '(gr_text "10" (uuid "t-xn") (at 5 5) '
             '(layer "Edge.Cuts") '
-            '(effects (font (size 1 1))) (render_cache "T" 0))))')
+            '(effects (font (face "KiCad Font") (size 1 1) (thickness 0.15))) (render_cache "T" 0))))')
 
     board, scan = _vw_parse(dim(
         '(thickness 0.1) (arrow_length 1) '
@@ -14945,7 +14950,7 @@ def test_xi_dimension_style_keep_arrow_necessity():
             f'(style {style}) '
             '(gr_text "10" (uuid "t-xn") (at 5 5) '
             '(layer "Edge.Cuts") '
-            '(effects (font (size 1 1))) (render_cache "T" 0))))')
+            '(effects (font (face "KiCad Font") (size 1 1) (thickness 0.15))) (render_cache "T" 0))))')
 
     full = ('(thickness 0.1) '
             '(arrow_length 1) '
@@ -15098,7 +15103,7 @@ def test_xj_dimension_style_extension_necessity():
             f'(style {style}) '
             '(gr_text "10" (uuid "t-xn") (at 5 5) '
             '(layer "Edge.Cuts") '
-            '(effects (font (size 1 1))) (render_cache "T" 0))))')
+            '(effects (font (face "KiCad Font") (size 1 1) (thickness 0.15))) (render_cache "T" 0))))')
 
     full = ('(thickness 0.1) '
             '(arrow_length 1) '
@@ -15253,7 +15258,7 @@ def test_xk_dimension_format_prefix_suffix_suppress_necessity():
             '(extension_offset 0.5)) '
             '(gr_text "10" (uuid "t-xn") (at 5 5) '
             '(layer "Edge.Cuts") '
-            '(effects (font (size 1 1))) (render_cache "T" 0))))')
+            '(effects (font (face "KiCad Font") (size 1 1) (thickness 0.15))) (render_cache "T" 0))))')
 
     # XL：units_format/precision 必备，
     # 全形态补两槽保零计数，下案缺槽
@@ -15418,7 +15423,7 @@ def test_xl_dimension_format_units_format_precision_necessity():
             '(extension_offset 0.5)) '
             '(gr_text "10" (uuid "t-xn") (at 5 5) '
             '(layer "Edge.Cuts") '
-            '(effects (font (size 1 1))) (render_cache "T" 0))))')
+            '(effects (font (face "KiCad Font") (size 1 1) (thickness 0.15))) (render_cache "T" 0))))')
 
     full = ('(prefix "") (suffix "") '
             '(units 2) (units_format 1) '
@@ -15606,24 +15611,24 @@ def test_xm_dimension_gr_text_effects_font_size_necessity():
             f'{eff} (render_cache "T" 0))))')
 
     board, scan = _vw_parse(dim(
-        '(effects (font (size 1 1)))'))
+        '(effects (font (face "KiCad Font") (size 1 1) (thickness 0.15)))'))
     assert board.board_edge_unknown_count == 0
     assert "board_edge_unknown_count" not in scan
     for eff, want in (
             ('(effects (justify left))', 1),
             ('(effects (hide yes))', 1),
             ('(effects (font (thickness 0.15)))',
-             1),
-            ('(effects (font (face "x")))', 1),
-            ('(effects (font (bold)))', 1),
+             2),
+            ('(effects (font (face "x")))', 2),
+            ('(effects (font (bold)))', 3),
             ('(effects (font))', 1),
             ('(effects)', 1),
             ('', 1),
-            ('(effects (font (size 0 1)))', 1),
+            ('(effects (font (size 0 1)))', 3),
             ('(effects (bogus 1))', 2),
-            ('(effects (font (bogus 1)))', 2),
-            ('(effects (font (size 1 1)) '
-             '(font (thickness 0.15)))', 2)):
+            ('(effects (font (bogus 1)))', 4),
+            ('(effects (font (face "KiCad Font") (size 1 1) (thickness 0.15)) '
+             '(font (thickness 0.15)))', 3)):
         board, scan = _vw_parse(dim(eff))
         assert board.board_edge_unknown_count \
             == want, eff
@@ -15634,7 +15639,7 @@ def test_xm_dimension_gr_text_effects_font_size_necessity():
     # 非板框不计数（子串断言防 replace
     # 静默失效）。
     board, _scan = _vw_parse(dim(
-        '(effects (font (size 1 1))) '
+        '(effects (font (face "KiCad Font") (size 1 1) (thickness 0.15))) '
         '(effects (justify left))'))
     assert board.board_edge_unknown_count == 2
     _text = dim('(effects (justify left))')
@@ -15754,7 +15759,7 @@ def test_xn_dimension_gr_text_uuid_necessity():
             '(extension_offset 0.5)) '
             f'{gr}))')
 
-    eff = ('(effects (font (size 1 1))) '
+    eff = ('(effects (font (face "KiCad Font") (size 1 1) (thickness 0.15))) '
            '(render_cache "T" 0)')
     board, scan = _vw_parse(dim(
         f'(gr_text "10" (at 5 5) '
@@ -15765,9 +15770,9 @@ def test_xn_dimension_gr_text_uuid_necessity():
     # XM 残留：hide/justify 与完整
     # font/size 并存零计数。
     for eff_full in (
-            '(effects (font (size 1 1)) '
+            '(effects (font (face "KiCad Font") (size 1 1) (thickness 0.15)) '
             '(hide yes)) (render_cache "T" 0)',
-            '(effects (font (size 1 1)) '
+            '(effects (font (face "KiCad Font") (size 1 1) (thickness 0.15)) '
             '(justify left) (hide no)) (render_cache "T" 0)'):
         board, _scan = _vw_parse(dim(
             f'(gr_text "10" (at 5 5) '
@@ -15802,7 +15807,7 @@ def test_xn_dimension_gr_text_uuid_necessity():
              f'(layer "Edge.Cuts") {eff})', 3),
             ('(gr_text "10" (at 5 5) '
              '(layer "Edge.Cuts") (uuid "t-1") '
-             '(effects (font (size 0 1))) '
+             '(effects (font (face "x") (size 0 1) (thickness 0.15))) '
              '(render_cache "T" 0))',
              1)):
         board, scan = _vw_parse(dim(gr))
@@ -15948,7 +15953,7 @@ def test_xo_text_box_uuid_necessity():
     # uuid 唯一性不在判定口径内，只核
     # 在场与值槽形态）；WG/WH/WS 畸形
     # 计数案期望 +缺 uuid 逐项注明。
-    eff = ('(effects (font (size 1 1))) '
+    eff = ('(effects (font (face "KiCad Font") (size 1 1) (thickness 0.15))) '
            '(render_cache "T" 0)')
     for kind in ("gr_text_box", "fp_text_box"):
         def wrap(node):
@@ -16296,7 +16301,7 @@ def test_xq_board_edge_annotation_render_cache_necessity():
     # 不计数，条数不变；旧版缺失只计
     # 披露。XP 残留：图形 uuid 重复
     # 路径逐个深核 pin。
-    eff = ('(effects (font (size 1 1)))')
+    eff = ('(effects (font (face "KiCad Font") (size 1 1) (thickness 0.15)))')
     rc = '(render_cache "T" 0)'
     for frag, want in (
             (f'(gr_text "T" (uuid "u1") '
@@ -16391,6 +16396,161 @@ def test_xq_board_edge_annotation_render_cache_necessity():
         '(uuid "u-xq") (uuid 42)))'))
     assert board.board_edge_unknown_count == 2
     assert len(board.board_edge_segments) == 1
+
+
+def test_xr_footprint_model_path_segment_total_length():
+    # Round XR：footprint model 路径段长/
+    # 总长上限形态完整性披露。合成证明改
+    # 前真洞：单段 256 字节、总长 312 字
+    # 路径全零计数静默，常见文件系统单分
+    # 量 255 字节/Win32 MAX_PATH 259 字
+    # 上限下声明不可落盘。现超长段逐段计
+    # 一（UTF-8 字节）、总长超 259 计一，
+    # 逐项叠加；界内合法。XQ 残留：上标
+    # 只认 ¹²³、纯点段豁免 pin。
+    def fp(model):
+        return _VW_HEAD + (
+            '(footprint "R" (layer "F.Cu") '
+            f'(at 0 0) {model} '
+            '(pad "1" smd rect (at 0 0) '
+            '(size 1 1) (layers "F.Cu") '
+            '(net 1 "GND"))))')
+
+    full = ('(offset (xyz 0 0 0)) '
+            '(scale (xyz 1 1 1)) '
+            '(rotate (xyz 0 0 0)) '
+            '(hide no) (opacity 1)')
+    for raw in (
+            "a.step",
+            "a" * 250 + ".step",
+            "d" * 252 + "/a.step",
+            chr(0xe9) * 125 + ".step",
+            # 上标 ⁴ 不归一、纯点段豁免。
+            "com" + chr(0x2074) + ".step",
+            "./a.step", "a/./b.step"):
+        board, scan = _vw_parse(
+            fp(f'(model "{raw}" {full})'))
+        assert len(board.pads) == 1, raw
+        assert board.footprint_unknown_count \
+            == 0, raw
+        assert "footprint_unknown_count" \
+            not in scan, raw
+    for raw, want in (
+            ("a" * 251 + ".step", 1),
+            ("dir/" + "a" * 251 + ".step", 2),
+            ("d" * 253 + "/a.step", 1),
+            (chr(0xe9) * 126 + ".step", 1),
+            ("a" * 256 + "/" + "b" * 256
+             + ".step", 3),
+            ("com" + chr(0xb3) + ".step", 1),
+            ("../a.step", 1),
+            ("a/.../b.step", 1)):
+        board, scan = _vw_parse(
+            fp(f'(model "{raw}" {full})'))
+        assert board.footprint_unknown_count \
+            == want, (len(raw), want)
+        assert scan["footprint_unknown_count"] \
+            == want, (len(raw), want)
+    # 路径畸形只计路径一；重复 model
+    # 逐个判（干净一 + 超长一共二）。
+    board, _scan = _vw_parse(fp(
+        f'(model 42 {full})'))
+    assert board.footprint_unknown_count == 1
+    board, _scan = _vw_parse(fp(
+        f'(model "a.step" {full}) '
+        f'(model "{"a" * 251}.step" {full})'))
+    assert board.footprint_unknown_count == 1
+
+
+def test_xr_board_edge_annotation_effects_font_face_thickness_necessity():
+    # Round XR：板框标注 effects font
+    # face/thickness 必备性披露。合成证明
+    # 改前真洞：font 只挂 size、face+size、
+    # size+thickness 全零计数静默（XM 只
+    # 扩 size 必备）。现非空 font 缺失逐个
+    # 计一入 board_edge_unknown（空 font
+    # 不叠加、畸形在场不叠加缺失、重复
+    # 逐个判），非 Edge.Cuts 不计数。XQ
+    # 残留：render_cache 官方仅 outline
+    # 字体写出、stroke 缺失合法，披露口径
+    # 宽于写出条件 pin（缺失照计一）。
+    rc = '(render_cache "T" 0)'
+    full = ('(effects (font (face "KiCad Font") '
+            '(size 1 1) (thickness 0.15)))')
+    for eff, cache, want in (
+            (full, rc, 0),
+            ('(effects (font (size 1 1)))',
+             rc, 2),
+            ('(effects (font (face "x") '
+             '(size 1 1)))', rc, 1),
+            ('(effects (font (size 1 1) '
+             '(thickness 0.15)))', rc, 1),
+            ('(effects (font (face "") '
+             '(size 1 1) (thickness 0.15)))',
+             rc, 1),
+            ('(effects (font (face "x") '
+             '(size 1 1) (thickness -1)))',
+             rc, 1),
+            ('(effects (font))', rc, 1),
+            (full + ' (effects (font '
+             '(size 1 1)))', rc, 3),
+            # render_cache 披露口径 pin：
+            # stroke/TTF face 缺失均计一。
+            (full, '', 1),
+            ('(effects (font (face "Arial") '
+             '(size 1 1) (thickness 0.15)))',
+             '', 1)):
+        frag = (
+            f'(gr_text "T" (uuid "u1") '
+            f'(at 0 0) (layer "Edge.Cuts") '
+            f'{eff} {cache})')
+        board, scan = _vw_parse(
+            _VW_HEAD + frag + ')')
+        assert board.board_edge_unknown_count \
+            == want, eff
+        if want:
+            assert scan[
+                "board_edge_unknown_count"] \
+                == want, eff
+        else:
+            assert "board_edge_unknown_count" \
+                not in scan
+    # 非 Edge.Cuts 缺 face/thickness 不
+    # 计数；dimension 嵌套 gr_text 缺
+    # face 计一、全形态零计。
+    board, _scan = _vw_parse(_VW_HEAD + (
+        '(gr_text "T" (uuid "u1") (at 0 0) '
+        '(layer "F.SilkS") '
+        '(effects (font (size 1 1)))))'))
+    assert board.board_edge_unknown_count == 0
+
+    def dim(eff):
+        return _VW_HEAD + (
+            '(dimension (type aligned) '
+            '(height 2) (layer "Edge.Cuts") '
+            '(uuid "d-xr") '
+            '(pts (xy 0 0) (xy 10 0)) '
+            '(format (prefix "") (suffix "") '
+            '(units 2) (units_format 1) '
+            '(precision 2) '
+            '(suppress_zeroes yes)) '
+            '(style (thickness 0.1) '
+            '(arrow_length 1) '
+            '(arrow_direction inward) '
+            '(text_position_mode 0) '
+            '(keep_text_aligned yes) '
+            '(extension_height 0.5) '
+            '(extension_offset 0.5)) '
+            '(gr_text "10" (uuid "t-xr") '
+            '(at 5 2) (layer "Edge.Cuts") '
+            f'{eff} {rc})))')
+    board, _scan = _vw_parse(dim(full))
+    assert board.board_edge_dimension_count == 1
+    assert board.board_edge_unknown_count == 0
+    board, _scan = _vw_parse(dim(
+        '(effects (font (size 1 1) '
+        '(thickness 0.15)))'))
+    assert board.board_edge_unknown_count == 1
 
 if __name__ == "__main__":
     _run_all()
