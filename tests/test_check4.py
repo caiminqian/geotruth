@@ -11114,6 +11114,69 @@ def test_tr_tq_residuals_arc_clear_bbox_extra_middle():
         layer.unreconciled_counts, layer.unreconciled_counts
 
 
+def test_ts_sr_ab_aperture_selection_scope():
+    # Round TS：%SR 内 Dnn 选光圈此前泄漏块后，
+    # 未重选 flash 按块内光圈判（与 TR 极性泄漏
+    # 同族）；%AB 模板内选择本不泄漏，一并 pin
+    # 作用域组合。
+    base = ("%FSLAX46Y46*%\n%MOMM*%\n%ADD10C,1.0*%\n"
+            "%ADD11C,2.0*%\n%ADD12C,3.0*%\n")
+    layer = parse_gerber(
+        base + "D10*\nX0Y0D03*\n%SRX2Y1I10.0J0*%\n"
+        "D11*\nX5000000Y0D03*\n%SR*%\n"
+        "X20000000Y0D03*\nM02*\n", "top.gtl")
+    assert [op[1] for op in layer.flash_operations] == [
+        10, 11, 10], layer.flash_operations
+    # 嵌套 SR：内层闭合恢复外层块内选择，外层
+    # 闭合恢复块前选择；畸形块同一 pop 路径恢复；
+    # 孤立闭块不恢复任何状态。
+    layer = parse_gerber(
+        base + "D10*\n%SRX1Y1I0J0*%\nD11*\nX0Y0D03*\n"
+        "%SRX1Y1I0J0*%\nD12*\nX5000000Y0D03*\n%SR*%\n"
+        "X10000000Y0D03*\n%SR*%\nX20000000Y0D03*\n"
+        "M02*\n", "top.gtl")
+    assert [op[1] for op in layer.flash_operations] == [
+        11, 12, 11, 10], layer.flash_operations
+    layer = parse_gerber(
+        base + "D10*\n%SRX0Y1I0J0*%\nD11*\nX0Y0D03*\n"
+        "%SR*%\nX20000000Y0D03*\nM02*\n", "top.gtl")
+    assert [op[1] for op in layer.flash_operations] == [
+        11, 10], layer.flash_operations
+    layer = parse_gerber(
+        base + "D10*\n%SR*%\nX0Y0D03*\nM02*\n", "top.gtl")
+    assert [op[1] for op in layer.flash_operations] == [
+        10], layer.flash_operations
+    # %AB 模板内选择不泄漏主层；AB 定义在 SR 内
+    # 时块后 flash 用恢复的块前光圈，模板随后
+    # 显式 D20 flash 展开几何不变。
+    layer = parse_gerber(
+        base + "%ABD20*%\nD11*\nX0Y0D03*\n%AB*%\n"
+        "D10*\nX0Y0D03*\nD20*\nX10000000Y0D03*\n"
+        "X20000000Y0D03*\nM02*\n", "top.gtl")
+    assert [op[1] for op in layer.flash_operations] == [
+        10, 20, 20], layer.flash_operations
+    layer = parse_gerber(
+        base + "D10*\n%SRX1Y1I0J0*%\n%ABD20*%\n"
+        "D11*\nX0Y0D03*\n%AB*%\n%SR*%\nX0Y0D03*\n"
+        "D20*\nX10000000Y0D03*\nM02*\n", "top.gtl")
+    assert [op[1] for op in layer.flash_operations] == [
+        10, 20], layer.flash_operations
+    assert layer.aperture_geometry_bbox_points == (
+        (9.0, -1.0), (9.0, 1.0), (11.0, -1.0),
+        (11.0, 1.0)), layer.aperture_geometry_bbox_points
+    # SR 在 %AB 模板内：模板内 SR 闭合恢复模板
+    # 块前选择（x=10 处 D10 半径 0.5，bbox 右界
+    # 10.5 而非泄漏 D11 的 11.5）。
+    layer = parse_gerber(
+        base + "%ABD20*%\nD10*\nX0Y0D03*\n"
+        "%SRX1Y1I0J0*%\nD11*\nX5000000Y0D03*\n%SR*%\n"
+        "X10000000Y0D03*\n%AB*%\nD20*\nX0Y0D03*\n"
+        "M02*\n", "top.gtl")
+    assert layer.aperture_geometry_bbox_points == (
+        (-0.5, -1.0), (-0.5, 1.0), (10.5, -1.0),
+        (10.5, 1.0)), layer.aperture_geometry_bbox_points
+
+
 if __name__ == "__main__":
     _tests = [
         fn for name, fn in sorted(globals().items())
