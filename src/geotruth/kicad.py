@@ -3516,7 +3516,7 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
         # 一入同账（空 effects 已计一不
         # 叠加、重复 effects 逐个判）；
         # 本函数为标注/property effects
-        # 共享口径，hide 可选不虚构。只
+        # 共享口径，hide 必备性见 XU。只
         # 入披露账、非 finding。
         if not seen.get("font"):
             unknown += 1
@@ -3530,7 +3530,7 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
         # effects 已计一不叠加、畸形
         # justify 在场只计值槽畸形不叠
         # 加缺失、重复 effects 逐个
-        # 判）；hide 可选不虚构。写出条
+        # 判）；hide 必备性见 XU。写出条
         # 件明示：KiCad justify 为可选
         # 节点、默认居中时可省略（同
         # render_cache 先例），本账披露
@@ -3546,6 +3546,27 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
         # 板框专属。只入披露账、非
         # finding。
         if not seen.get("justify"):
+            unknown += 1
+        # effects hide 必备性（Round
+        # XU）：XM/XS 只扩 font/justify，
+        # effects 只挂 font+justify 缺
+        # hide 与全形态同零计数静默，
+        # 可见性声明缺失无从归因（此前
+        # 注释「hide 可选不虚构」本轮
+        # 收回）。现非空 effects 缺 hide
+        # 计一入同账（空 effects 已计一
+        # 不叠加、畸形 hide 在场只计值
+        # 槽畸形不叠加缺失、重复
+        # effects 逐个判）。写出条件明
+        # 示：KiCad hide 为可选节点、默
+        # 认可见时可省略，本账披露口径
+        # 宽于写出条件、缺失照计一（同
+        # XS justify/XQ render_cache 先
+        # 例）；共享口径同 justify，适
+        # 用于板框标注与 footprint
+        # property effects。只入披露账、
+        # 非 finding。
+        if not seen.get("hide"):
             unknown += 1
         return unknown
 
@@ -6011,9 +6032,66 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
                         and dir_path[0] in "/\\" \
                         and dir_path[1] in "/\\":
                     dir_path = dir_path[2:]
-            elif path[:1] in ("/", "\\") \
-                    or colon_accounted:
+            elif colon_accounted:
                 unknown += 1
+                # 盘符段剥离（XU，XT 交叉残
+                # 留）：单字母盘符此前不剥
+                # 离、首段含盘符参与逐段判定
+                # （C:CON.step 保留名漏计、
+                # C:./a.step 尾随点误账），与
+                # 协议剥离口径不一致。现盘符
+                # 前缀同协议剥离后再逐段判
+                # 定（保留名/尾随点空格/段长/
+                # 空段/上跳只核真实段），盘符
+                # 本身仍只计一、余冒号账不变。
+                dir_path = path[scheme.end():]
+            elif path[:1] in ("/", "\\"):
+                unknown += 1
+            # model 路径 UNC/设备路径前缀
+            # 形态（Round XU）：此前
+            # \\server\share\a.step 与
+            # //server/share/a.step 只按普
+            # 通绝对路径计一、与
+            # /server/share/a.step 本地绝对
+            # 不可区分，\\?\C:\a.step 设备
+            # 前缀靠 ? 非法字符账误账、
+            # \\.\C:\a.step 只剩冒号账，
+            # 网络共享/设备命名空间声明偏
+            # 差无从归因。现无 scheme 时首
+            # 部双分隔符（/ \ 任意组合、含
+            # 三个以上）后跟服务器段计
+            # UNC 一（与绝对账叠加共二，
+            # XK //server/a.step 期望
+            # 1→2 注明）；双分隔符后
+            # ?/. 段为设备前缀
+            # （\\?\、\\.\、//?/、//./）
+            # 计设备一、不再计 UNC，?
+            # 非法字符/冒号账逐项叠加不合
+            # 并（\\?\UNC\server\share\
+            # a.step 只计设备一不叠 UNC
+            # 关键词）；.. 首段非服务器段
+            # 不计 UNC（//../a.step 仍绝
+            # 对一+上跳一共二），单分隔符
+            # 本地绝对不收紧，scheme 权威
+            # （file://server/）已入协议账
+            # 不另计 UNC。只入披露账、非
+            # finding。
+            if not colon_accounted:
+                lead = len(path) - len(
+                    path.lstrip("/\\"))
+                if lead >= 2:
+                    rest = path[lead:]
+                    first = re.split(
+                        r"[/\\]", rest)[0] \
+                        if rest else ""
+                    if lead == 2 and first in (
+                            "?", ".") \
+                            and len(rest) > 1 \
+                            and rest[1] in "/\\":
+                        unknown += 1
+                    elif first and first not in (
+                            "?", ".", ".."):
+                        unknown += 1
             segments = re.split(r"[/\\]", dir_path)
             seen_nonempty = False
             for pos, segment in enumerate(segments):
