@@ -3548,23 +3548,28 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
                     unknown += 1
             unknown += max(0, len(vals) - 1)
         # format/style 内部必备槽（WU 起
-        # 逐轮扩至 XJ style 七槽、XK
+        # 逐轮扩至 XJ style 七槽、XL
         # format prefix/suffix/units/
-        # suppress_zeroes 四槽必备，注释
+        # units_format/precision/
+        # suppress_zeroes 六槽必备，注释
         # 去重）：此前只核在场槽值，
-        # format 缺 prefix/suffix/
-        # suppress_zeroes、style 缺任一槽
-        # 与 KiCad 写出全形态同零计数静
-        # 默。现非空节点缺必备槽逐个计一
-        # 入同账（空节点已计一不叠加、畸
-        # 形在场不叠加缺失、重复节点逐个
-        # 判；override_value 可选不虚
-        # 构）；旧版/第三方缺槽只计披露
+        # format 缺任一必备槽、style 缺
+        # 任一槽与 KiCad 写出全形态同零
+        # 计数静默（XL 前 units_format/
+        # precision 只核在场枚举范围、
+        # 缺失静默）。现非空节点缺必备
+        # 槽逐个计一入同账（空节点已计
+        # 一不叠加、畸形在场不叠加缺
+        # 失、重复节点逐个判；
+        # override_value 可选不虚构）；
+        # 旧版/第三方缺槽只计披露
         # unknown、非 finding（同 WM 版
         # 本口径）。
         required_inner = {
             "format": ("prefix", "suffix",
-                       "units", "suppress_zeroes"),
+                       "units", "units_format",
+                       "precision",
+                       "suppress_zeroes"),
             "style": ("thickness",
                       "arrow_direction",
                       "text_position_mode",
@@ -5600,10 +5605,46 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
             # 计）；./a.step 点段与 dir\a.step
             # 反斜杠相对合法不收紧。只入披
             # 露账、非 finding。
-            if path[:1] in ("/", "\\") or re.match(
-                    r"[A-Za-z]:", path):
+            # model 路径 URL/协议形态（Round
+            # XL）：此前协议形态只靠目录空段
+            # 误账——http://host/a.step 空段
+            # 计一（归因错）、file:///home/
+            # a.step 空段计二（双计）、
+            # http:a.step/mailto:a.step 无 //
+            # 形态零计数静默。现 scheme 前缀
+            # （字母起、字母数字 +.- 续、冒
+            # 号结，长度大于一以区别盘符
+            # X: 绝对账）逐项计一入同账，
+            # 协议后的 // 权威分隔空段不再
+            # 另计（file:/// 只计协议一）；
+            # 权威后内部空段、.. 段、坏扩
+            # 展名、畸形变量仍逐项叠加不合
+            # 并。只入披露账、非 finding。
+            # 盘符口径明示（XK 交叉残留）：
+            # 单字母冒号前缀一律按盘符形态
+            # 计一，含盘符相对 X:rel.step 与
+            # a:b.step（与单字母 scheme 不可
+            # 分、均非可移植相对路径），不
+            # 与协议账双计。尾空段口径：尾
+            # 斜杠使基名为空、已由扩展名账
+            # 计一，目录账不另计尾空段
+            # （dir/ 与 a.step/ 各共一）。
+            scheme = re.match(
+                r"([A-Za-z][A-Za-z0-9+.-]*):",
+                path)
+            dir_path = path
+            if scheme is not None \
+                    and len(scheme.group(1)) > 1:
                 unknown += 1
-            segments = re.split(r"[/\\]", path)
+                dir_path = path[scheme.end():]
+                if len(dir_path) >= 2 \
+                        and dir_path[0] in "/\\" \
+                        and dir_path[1] in "/\\":
+                    dir_path = dir_path[2:]
+            elif path[:1] in ("/", "\\") \
+                    or re.match(r"[A-Za-z]:", path):
+                unknown += 1
+            segments = re.split(r"[/\\]", dir_path)
             seen_nonempty = False
             for pos, segment in enumerate(segments):
                 if segment == "..":
