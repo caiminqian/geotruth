@@ -2189,5 +2189,57 @@ def test_ty_filled_keepout_and_priority_direction():
         keyhole((5, 5, 15, 15))
         + keyhole((5, 5, 15, 15))) == 0
 
+
+def test_tz_keepout_multi_instance_attribution():
+    # Round TZ：zone filled 岛组与 keepout 多层/
+    # 通配归因。pad primitive_id 是
+    # pad:<封装名>:<脚号>，同封装多实例同脚号
+    # 此前共用 keepout 去重键——第二实例落另一
+    # keepout 区的违规被吞。现去重键带网名与锚
+    # 点：多实例各报一条；同焊盘通配 "*.Cu" 多
+    # 层与重复区仍合并一条（TQ/TR 口径不变）。
+    head = ('(kicad_pcb (version 1) '
+            '(layers (0 "F.Cu" signal) (31 "B.Cu" signal)) '
+            '(net 1 "GND") (net 2 "VCC") ')
+
+    def findings(text):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "b.kicad_pcb"
+            path.write_text(head + text + ")",
+                            encoding="utf-8")
+            board = kicad.parse_kicad_pcb(path)
+            return kicad.check_board(board)
+
+    def pad(x, y, net, name, layers='"F.Cu"'):
+        return (f'(footprint "R_0603" (layer "F.Cu") '
+                f'(at {x} {y}) (pad "1" smd rect '
+                f'(at {x} {y}) (size 1 1) '
+                f'(layers {layers}) (net {net} "{name}")))')
+
+    def keepout(x0, y0, x1, y1, layer='"F.Cu"',
+                layers_node="layer"):
+        return (f'(zone (net 0) ({layers_node} {layer}) '
+                '(keepout (pads not_allowed)) '
+                f'(polygon (pts (xy {x0} {y0}) '
+                f'(xy {x1} {y0}) (xy {x1} {y1}) '
+                f'(xy {x0} {y1}))))')
+
+    found = findings(
+        pad(10, 10, 1, "GND") + pad(50, 50, 2, "VCC")
+        + keepout(5, 5, 15, 15)
+        + keepout(45, 45, 55, 55))
+    assert [(f.kind, f.detail["net_a"]) for f in found] == [
+        ("KEEPOUT_VIOLATION", "GND"),
+        ("KEEPOUT_VIOLATION", "VCC")], found
+    # 同焊盘通配多层 + 重复区：仍合并一条。
+    found = findings(
+        pad(10, 10, 1, "GND", layers='"F.Cu" "B.Cu"')
+        + keepout(5, 5, 15, 15, layer='"*.Cu"',
+                  layers_node="layers")
+        + keepout(5, 5, 15, 15, layer='"*.Cu"',
+                  layers_node="layers"))
+    assert [(f.kind, f.detail["layer"]) for f in found] == [
+        ("KEEPOUT_VIOLATION", "F.Cu")], found
+
 if __name__ == "__main__":
     _run_all()
