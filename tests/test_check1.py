@@ -396,19 +396,24 @@ def test_malformed_transform_inputs_counted_not_guessed():
         check_connectivity(tmp, stats)  # 此前 "abc" 在此抛 ValueError
         # 变异给空 COMPONENT 墓碑补了非空 body（仍缺 x/y）：Round QW
         # 起按非空坐标畸形记录计一次，rotation/mirror 计数不变。
-        assert stats == {"malformed_rotation_inputs": n,
-                         "malformed_mirror_inputs": n,
-                         "malformed_check1_component_coordinate_inputs": 1}, \
-            (bad_angle, stats)
+        # Round TI：NaN/Infinity 常量另计非有限常量（n+1 含墓碑）。
+        expected = {"malformed_rotation_inputs": n,
+                    "malformed_mirror_inputs": n,
+                    "malformed_check1_component_coordinate_inputs": 1}
+        if isinstance(bad_angle, float):
+            expected["malformed_record_nonfinite_constants"] = n + 1
+        assert stats == expected, (bad_angle, stats)
         stats2 = {"malformed_rotation_inputs": 0,
                   "malformed_mirror_inputs": 0}
         got = placements(tmp, stats2)
         # Round QX：同一墓碑补 body 记录在 placements 侧亦计一次
         # 坐标畸形，rotation/mirror 计数不变。
-        assert stats2 == {"malformed_rotation_inputs": n,
-                          "malformed_mirror_inputs": n,
-                          "malformed_placement_coordinate_inputs": 1}, \
-            (bad_angle, stats2)
+        expected2 = {"malformed_rotation_inputs": n,
+                     "malformed_mirror_inputs": n,
+                     "malformed_placement_coordinate_inputs": 1}
+        if isinstance(bad_angle, float):
+            expected2["malformed_record_nonfinite_constants"] = n + 1
+        assert stats2 == expected2, (bad_angle, stats2)
         assert all(p.rotation == 0.0 and p.mirror is False
                    for p in got), got
     # None 视为未设：不计数、不抛错（此前 float(None) 抛 TypeError）。
@@ -833,7 +838,11 @@ def test_qt_line_endpoint_inputs_counted_not_guessed():
     ]
     for bad in bads:
         segs, st = probe(bad)
-        assert segs == [] and st == {key: 1}, (bad, segs, st)
+        # Round TI：NaN/Infinity 常量另计非有限常量一次。
+        expected = {key: 1}
+        if any(isinstance(v, float) for v in bad.values()):
+            expected["malformed_record_nonfinite_constants"] = 1
+        assert segs == [] and st == expected, (bad, segs, st)
 
     # 多条畸形 LINE 逐条计数（l2 不参与几何，l1 仍解码）。
     segs, st = probe(
@@ -939,7 +948,10 @@ def test_qw_pin_component_coordinate_inputs_counted_not_guessed():
         for bad in bads:
             insts, pins, st = probe(typ, bad)
             assert insts == [] and pins == {}, (typ, bad, insts, pins)
-            assert st == {key: 1}, (typ, bad, st)
+            expected = {key: 1}
+            if any(isinstance(v, float) for v in bad.values()):
+                expected["malformed_record_nonfinite_constants"] = 1
+            assert st == expected, (typ, bad, st)
 
     # 多条畸形逐条计数；合法记录仍解码（PIN/COMPONENT 混合各计各键）。
     insts, pins, st = probe(
@@ -1214,6 +1226,70 @@ def test_tf_malformed_record_head_skipped_not_crash():
         assert [p.part_id for p in placements(path)] == ["P"]
 
 
+
+def test_ti_container_malformed_sweep():
+    # Round TI：源工程容器面横扫。深嵌套 JSON RecursionError、
+    # 超长整数 ValueError 此前裸崩全部入口；UTF-8 BOM 首条
+    # 记录静默丢失、UTF-16 整文件静默零记录；截断行/重复键/
+    # NaN 常量静默无披露。现救援编码、畸形行跳过计数、
+    # 重复键/非有限常量计数，合法记录不受影响。
+    from geotruth.parse import inventory, iter_records
+    good = ('{"type":"COMPONENT","id":"c1"}||'
+            '{"partId":"P","x":1,"y":2}|\n')
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+
+        def write(name, data):
+            path = root / name
+            path.write_bytes(data if isinstance(data, bytes)
+                             else data.encode("utf-8"))
+            return path
+
+        # 编码救援：BOM / UTF-16 带与不带 BOM 均读出记录。
+        for name, data in (
+                ("bom.esch2", b"\xef\xbb\xbf" + good.encode()),
+                ("u16.esch2", good.encode("utf-16")),
+                ("u16le.esch2", good.encode("utf-16-le")),
+                ("u16be.esch2", good.encode("utf-16-be"))):
+            assert inventory(write(name, data)) == {"COMPONENT": 1}, name
+
+        # 崩溃面：深嵌套 / 超长整数行跳过计数，合法行保留。
+        deep = '{"type":"X"}||' + '{"a":' * 20000 + "1" + "}" * 20000
+        huge = ('{"type":"COMPONENT"}||{"partId":"P","x":1'
+                 + "0" * 5000 + ',"y":2}|')
+        stats = {}
+        path = write("crash.esch2", deep + "|\n" + huge + "\n" + good)
+        assert [r.type for r in iter_records(path, stats)] == ["COMPONENT"]
+        assert stats == {"malformed_record_lines": 2}, stats
+        assert cli.check1(str(path))["malformed_record_lines"] == 2
+        assert cli.scan(str(path))["malformed_record_lines"] == 2
+
+        # 截断尾行 / 无分隔垃圾行计数披露，不静默少报。
+        stats = {}
+        path = write("trunc.esch2",
+                     good + '{"type":"COMPONENT"}||{"partId":"Q"\n'
+                     + "garbage-line\n\n")
+        assert len(list(iter_records(path, stats))) == 1
+        assert stats == {"malformed_record_lines": 2}, stats
+
+        # 重复键保留后值并计数；NaN/Infinity 保留值并计数。
+        stats = {}
+        path = write(
+            "dup.esch2",
+            '{"type":"COMPONENT","type":"PIN"}||'
+            '{"x":NaN,"y":Infinity,"x":3}|\n')
+        records = list(iter_records(path, stats))
+        assert records[0].type == "PIN" and records[0].body["x"] == 3
+        assert stats == {"malformed_record_duplicate_keys": 2,
+                         "malformed_record_nonfinite_constants": 2}, stats
+
+        # 干净输入零计数、cli 无动态键（零案例逐字节不变）。
+        stats = {}
+        path = write("clean.esch2", good)
+        assert len(list(iter_records(path, stats))) == 1 and stats == {}
+        assert "malformed_record_lines" not in cli.check1(str(path))
+
+
 if __name__ == "__main__":
     test_good_fixture_zero_findings()
     test_missing_vcc_stub_flag_unattached()
@@ -1242,4 +1318,5 @@ if __name__ == "__main__":
     test_rp_coordinate_bound_entry_clamp()
     test_rr_extract_coordinate_and_rotation_bound_clamp()
     test_tf_malformed_record_head_skipped_not_crash()
-    print("27 check1 tests passed")
+    test_ti_container_malformed_sweep()
+    print("28 check1 tests passed")
