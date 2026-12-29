@@ -18,7 +18,9 @@ from __future__ import annotations
 
 import json
 import math
+import os
 import sys
+import tempfile
 from pathlib import Path
 
 from .check1 import check_connectivity
@@ -325,9 +327,15 @@ def report(path: str, output: str,
         out.parent.mkdir(parents=True, exist_ok=True)
     # 原子写：同目录临时文件 + replace，中途失败不截断
     # 既有报告；编码恒 UTF-8（与 report_html 声明一致）。
-    tmp = out.with_name(out.name + ".tmp")
+    # 临时名 mkstemp 唯一（Round TL，TK 交叉残留）：固定
+    # "<out>.tmp" 此前可被预置符号链接劫持、写穿目标文件，
+    # 并发同输出亦互相截断。
+    fd, tmp_name = tempfile.mkstemp(
+        dir=str(out.parent), prefix=out.name + ".", suffix=".tmp")
+    tmp = Path(tmp_name)
     try:
-        tmp.write_text(text, encoding="utf-8")
+        with os.fdopen(fd, "w", encoding="utf-8") as stream:
+            stream.write(text)
         tmp.replace(out)
     except OSError:
         tmp.unlink(missing_ok=True)
