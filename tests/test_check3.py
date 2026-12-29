@@ -8237,6 +8237,59 @@ def test_uq_annulus_roundrect_sampled_element_tongue_gap_sampling():
         pads=(pad,)).to_check3_elements()[0]
     assert len(small.points) == 20
 
+def test_ur_annulus_oval_sampled_element_tongue_gap_sampling():
+    # Round UR：环形圆与 oval 采样元素舌形 gap
+    # 取样边界复核。真洞：KiCad oval 半圆弧此
+    # 前每半圆固定 9 点（22.5° 步），弦切内缩
+    # radius*(1-cos11.25°)——半径 25mil 时约
+    # 0.48mil，舌形 gap 对密集采样偏大同量级
+    # （合成坐实 17.44 对真 16.96），间距阈值
+    # 附近可假绿。现半圆弧步数按弦高 ≤0.02mil
+    # 自适应（同 roundrect/椭圆口径），gap 与
+    # 密集采样差 ≤0.02mil 量级；舌形旋转全角
+    # 度 gap 恒负半环宽，小半径维持 18 点。
+    from geotruth import kicad
+
+    def element(cx_mil, rot=0.0):
+        pad = kicad.Pad(
+            "1", "oval",
+            kicad.Point(cx_mil / kicad.MIL_PER_MM, 0.0),
+            (90.0 / kicad.MIL_PER_MM,
+             50.0 / kicad.MIL_PER_MM),
+            net="GND", copper_layer_ids=(0,),
+            footprint_angle=float(rot))
+        return kicad.KicadBoard(
+            pads=(pad,)).to_check3_elements()[0]
+
+    def gap(el):
+        return check3_mod._polygon_circle_annulus_gap(
+            el.points, (0.0, 0.0), 30.0, 20.0)
+
+    for rot in range(0, 180, 15):
+        assert gap(element(25, rot)) == -5.0, rot
+    # 半径 25mil 半圆弧加密：82 点（每半圆 40
+    # 步），舌尖 gap 与密集采样真值 16.96 差
+    # <0.03，不再偏大 0.48。
+    el = element(84.7, 45.0)
+    assert len(el.points) == 82
+    assert abs(gap(el) - 16.9611855508605) < 0.03
+    # 纵向 oval（高>宽）同口径加密。
+    pad = kicad.Pad(
+        "1", "oval", kicad.Point(0.0, 0.0),
+        (50.0 / kicad.MIL_PER_MM,
+         90.0 / kicad.MIL_PER_MM),
+        net="GND", copper_layer_ids=(0,))
+    vertical = kicad.KicadBoard(
+        pads=(pad,)).to_check3_elements()[0]
+    assert len(vertical.points) == 82
+    # 小半径弦高本就达标，维持每半圆 8 步 18 点。
+    pad = kicad.Pad(
+        "1", "oval", kicad.Point(0.0, 0.0),
+        (0.04, 0.02), net="GND", copper_layer_ids=(0,))
+    small = kicad.KicadBoard(
+        pads=(pad,)).to_check3_elements()[0]
+    assert len(small.points) == 18
+
 
 
 if __name__ == "__main__":
@@ -8329,4 +8382,5 @@ if __name__ == "__main__":
     test_uo_annulus_ellipse_hole_element_tongue_gap_sampling()
     test_up_annulus_ellipse_outer_element_tongue_gap_sampling()
     test_uq_annulus_roundrect_sampled_element_tongue_gap_sampling()
-    print("89 check3 tests passed")
+    test_ur_annulus_oval_sampled_element_tongue_gap_sampling()
+    print("90 check3 tests passed")
