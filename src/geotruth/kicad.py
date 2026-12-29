@@ -3479,7 +3479,30 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
             elif inner_name in int_slots:
                 parsed = _size_mm(vals[0]) \
                     if vals else None
-                if parsed is None or parsed != int(parsed):
+                # format 枚举范围（Round XC）：
+                # 此前 units/units_format/
+                # precision 只认非负整数，
+                # (units 99)/(units_format 3)/
+                # (precision 99) 越界枚举与合
+                # 法值同零计数静默。现按 KiCad
+                # 枚举集逐槽核范围：units
+                # 0..3（inch/mils/mm/auto）、
+                # units_format 0..2（无后缀/
+                # 裸后缀/括号后缀）、precision
+                # 0..9（X..X_XXXXX/V_VV..
+                # V_VVVVV），越界计一入同账；
+                # 整值小数形态（2.0）合法口径
+                # 不变，style text_position_
+                # mode 不在此面不收紧。
+                enum_max = {
+                    "units": 3,
+                    "units_format": 2,
+                    "precision": 9,
+                }.get(inner_name)
+                if parsed is None \
+                        or parsed != int(parsed) \
+                        or (enum_max is not None
+                            and parsed > enum_max):
                     unknown += 1
             else:
                 parsed = _size_mm(vals[0]) \
@@ -5293,17 +5316,28 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
                 # 节点/多余/重复/列表槽均零
                 # 计数。现只认单 pad_prop_*
                 # 枚举 token（bga/fiducial_
-                # glob/fiducial_local/
+                # glob/fiducial_loc/
                 # testpoint/heatsink/
                 # castellated，none 为无属
                 # 性声明同合法），缺槽/未知/
                 # 列表槽计一、多余逐个计，
                 # 重复计一且内部照核；绑定
                 # 口径不变（不入几何判定）。
+                # 枚举集按 KiCad 官方文件格
+                # 式文档核对（Round XC，XB
+                # 交叉残留）：本地基准 token
+                # 为 pad_prop_fiducial_loc
+                # （XB 误写 fiducial_local，
+                # 现修正、误写形态计未知），
+                # pad_prop_mechanical 不在官
+                # 方枚举集、计未知一。列表槽
+                # 经 str() 形态与枚举集必不
+                # 等、计一，无需 isinstance
+                # 前置守卫（同账口径）。
                 if not vals or str(vals[0]) not in (
                         "pad_prop_bga",
                         "pad_prop_fiducial_glob",
-                        "pad_prop_fiducial_local",
+                        "pad_prop_fiducial_loc",
                         "pad_prop_testpoint",
                         "pad_prop_heatsink",
                         "pad_prop_castellated",
@@ -7874,14 +7908,29 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
                 # token 只认不绑、scan 不可见。
                 "allow_soldermask_bridges": False,
                 "allow_missing_courtyard": False}
+            # board_only 为官方 attr token
+            # （Round XC 官方文档核对）：此前
+            # 不在已知集、合法声明反计未知一。
+            # 现入已知集只认不绑（无原理图参
+            # 照声明不入几何判定，重复照计）。
             known_attr_tokens = {
-                "smd", "through_hole", *attr_flags}
+                "smd", "through_hole", "board_only",
+                *attr_flags}
             seen_attr_tokens: set[str] = set()
             attr_children = _children(child, "attr")
             footprint_unknown_attr_count += max(
                 0, len(attr_children) - 1)
             for attr_index, attr_child in enumerate(
                     attr_children):
+                if len(attr_child) <= 1:
+                    # 空 attr 节点披露（Round XC）：
+                    # 此前空 (attr) 无 token 可核、
+                    # 与合法声明同零计数静默（KiCad
+                    # 写出 attr 恒带至少一 token，
+                    # 无属性时整节点省略）。现逐空
+                    # 节点计一入同账，重复空节点
+                    # 另计重复一不合并；绑定不变。
+                    footprint_unknown_attr_count += 1
                 for token in attr_child[1:]:
                     if attr_index > 0 and isinstance(
                             token, str) and token in \
