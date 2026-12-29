@@ -1226,8 +1226,8 @@ class KicadBoard:
                                     # 绿。现圆心+外半径
                                     # （半径+半宽，同描边
                                     # 外包络）采样扇区多边
-                                    # 形入判定；整圆扇区退
-                                    # 化为外采样多边形。fill
+                                    # 形入判定；整圆走下方精
+                                    # 确圆/环分支（VM）。fill
                                     # none 只描边不变，未知
                                     # fill 保守扇区（解析期
                                     # 已计数）。
@@ -1252,80 +1252,50 @@ class KicadBoard:
                                         pad, sector, primitive,
                                         layer_ids)
                             elif start == end and mid != start:
-                                # 整圆扇区（Round VL）：
-                                # start==end 且 mid 对径
+                                # 整圆扇区（Round VL/VM）：
+                                # start==end 且 mid 相异
                                 # 三点行列式为零落共线分
                                 # 支，fill solid 整圆盘/
                                 # 描边圆环静默消失只剩锚
-                                # 点。圆心为 start-mid 中
-                                # 点、半径半距，整圆采样
-                                # 同扇区口径（弦高步数、
-                                # 外半径含半宽）。
+                                # 点。口径明示（VM，VL 交
+                                # 叉残留）：gr_arc 无独立
+                                # 圆心声明，start-mid 即
+                                # 直径、mid 按构造对径，
+                                # 任意方向/偏心 mid 均定
+                                # 义同一整圆，不存在"非对
+                                # 径 mid"可判畸形；mid 与
+                                # start 重合才退化（解析
+                                # 期计 malformed 丢弃）。
+                                # VM 改精确圆/环元素（同
+                                # gr_circle）：fill solid
+                                # 圆盘半径+半宽、fill none
+                                # 环带外半径+半宽/内半径
+                                # -半宽，消除 VL 采样多边
+                                # 形/矩形串弦切误差（对侧
+                                # 舌尖 gap 偏大至 0.02mil）
+                                # 与数十元素膨胀；anchor
+                                # circle 舌形 gap 精确。
                                 ux = (start[0] + mid[0]) / 2.0
                                 uy = (start[1] + mid[1]) / 2.0
                                 radius = math.hypot(
                                     start[0] - ux,
                                     start[1] - uy)
-                                radius_mil = (
-                                    radius
-                                    + item.width_mm / 2.0) \
-                                    * MIL_PER_MM
-                                arc_steps = 16
-                                if radius_mil > 0.02:
-                                    seg_rad = 2.0 * math.acos(
-                                        max(-1.0, 1.0
-                                            - 0.02
-                                            / radius_mil))
-                                    if seg_rad > 0.0:
-                                        arc_steps = max(
-                                            arc_steps, int(
-                                                math.ceil(
-                                                    2.0 * math.pi
-                                                    / seg_rad)))
-                                arc_steps = min(arc_steps, 8192)
-                                base = math.atan2(
-                                    start[1] - uy,
-                                    start[0] - ux)
-                                samples = [(
-                                    ux + radius * math.cos(
-                                        base + 2.0 * math.pi
-                                        * i / arc_steps),
-                                    uy + radius * math.sin(
-                                        base + 2.0 * math.pi
-                                        * i / arc_steps))
-                                    for i in range(arc_steps)]
-                                if item.width_mm > 0:
-                                    for i in range(arc_steps):
-                                        add_polygon(
-                                            pad,
-                                            line_rectangle(
-                                                samples[i],
-                                                samples[
-                                                    (i + 1)
-                                                    % arc_steps],
-                                                item.width_mm),
-                                            primitive,
-                                            layer_ids)
                                 if item.fill:
-                                    outer = radius \
-                                        + item.width_mm / 2.0
-                                    add_polygon(
-                                        pad, [(
-                                            ux + outer
-                                            * math.cos(
-                                                base
-                                                + 2.0 * math.pi
-                                                * i
-                                                / arc_steps),
-                                            uy + outer
-                                            * math.sin(
-                                                base
-                                                + 2.0 * math.pi
-                                                * i
-                                                / arc_steps))
-                                            for i in range(
-                                                arc_steps)],
+                                    add_circle(
+                                        pad, (ux, uy),
+                                        radius
+                                        + item.width_mm / 2.0,
                                         primitive, layer_ids)
+                                elif item.width_mm > 0:
+                                    add_circle(
+                                        pad, (ux, uy),
+                                        radius
+                                        + item.width_mm / 2.0,
+                                        primitive, layer_ids,
+                                        hole_radius=max(
+                                            0.0, radius
+                                            - item.width_mm
+                                            / 2.0))
                             else:
                                 # 共线极值端点（Round UW，
                                 # UV 交叉残留）：mid 落
@@ -2055,10 +2025,13 @@ def _arc_sample_points(start: Point, mid: Point,
     if abs(d) <= 1e-12:
         if start == end and mid != start:
             # 整圆 arc（Round VL，同 custom
-            # gr_arc）：start==end 且 mid 对径
+            # gr_arc）：start==end 且 mid 相异
             # 此前退化为同点弦、整圆走线铜静默
-            # 消失。圆心 start-mid 中点整圆采样
-            # （弦高口径同下、闭合回 start）。
+            # 消失。口径明示（VM）：无独立圆心
+            # 声明，start-mid 即直径、mid 按构
+            # 造对径，任意方向 mid 均定义整圆；
+            # 圆心 start-mid 中点整圆采样（弦高
+            # 口径同下、闭合回 start）。
             ux = (start.x + mid.x) / 2.0
             uy = (start.y + mid.y) / 2.0
             radius = math.hypot(start.x - ux, start.y - uy)
@@ -3967,6 +3940,47 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
                             0, len(stroke_children) - 1)
                         if width_children and stroke_children:
                             custom_primitive_unknown_count += 1
+                        # stroke 子节点仲裁（Round VM）：
+                        # 合法子节点仅 width/type/color，
+                        # 此前 (stroke bogus ...)、未知
+                        # type 值、type 多 token、color
+                        # 分量数畸形全静默，描边声明形态
+                        # 无从归因。现逐项计 unknown，
+                        # width 取值口径不变；重复
+                        # type/color 逐个计、首声明胜。
+                        if stroke_children:
+                            seen_stroke_kinds = set()
+                            for sub in stroke_children[0][1:]:
+                                if not isinstance(sub, list) \
+                                        or not sub:
+                                    custom_primitive_unknown_count += 1
+                                    continue
+                                sub_kind = str(sub[0])
+                                if sub_kind not in (
+                                        "width", "type",
+                                        "color"):
+                                    custom_primitive_unknown_count += 1
+                                    continue
+                                if sub_kind in seen_stroke_kinds:
+                                    if sub_kind != "width":
+                                        custom_primitive_unknown_count += 1
+                                    continue
+                                seen_stroke_kinds.add(sub_kind)
+                                if sub_kind == "type" and (
+                                        len(sub) != 2
+                                        or str(sub[1]) not in (
+                                            "solid", "dash",
+                                            "dot", "dash_dot",
+                                            "dash_dot_dot",
+                                            "default")):
+                                    custom_primitive_unknown_count += 1
+                                elif sub_kind == "color" and (
+                                        len(sub) != 5
+                                        or any(
+                                            _size_mm(token)
+                                            is None
+                                            for token in sub[1:])):
+                                    custom_primitive_unknown_count += 1
                         width_child = width_children[0] \
                             if width_children else None
                         if width_child is None \
@@ -4919,6 +4933,14 @@ def check_board(
     # 均为 zone 者逐侧补 priority、差分对
     # diff_pair_gap、netclass unknown（非零），
     # 只披露不改判；已披露键不覆写。
+    # 账本语义（VM，VL 交叉残留注释）：zone_
+    # netclass_unknown_count_{a,b} 是该网的
+    # per-net 总账（内联空白/空名回退绑定、
+    # netclass 声明畸形摊派、跨类冲突精确归
+    # 因之和），不是本 zone 单次出现计数；同
+    # 网多条 finding 重复带同一总账，跨 finding
+    # 求和会重复计。diff_pair_width 同理为差
+    # 分对声明值披露（VM），不参与间距判定。
     for finding in findings:
         detail = finding.detail or {}
         zone_a = _zone_from_primitive(
@@ -4945,6 +4967,14 @@ def check_board(
                 diff_pair_gaps.get(net_b, 0.0))
             if pair_gap > 0:
                 detail.setdefault("diff_pair_gap", pair_gap)
+            pair_width = max(
+                (board.net_diff_pair_widths or {}).get(
+                    net_a, 0.0),
+                (board.net_diff_pair_widths or {}).get(
+                    net_b, 0.0))
+            if pair_width > 0:
+                detail.setdefault(
+                    "diff_pair_width", pair_width)
     # netclass 线宽（Round TS）：走线（含 arc 采样段，
     # 同 identifier 前缀只报一条）窄于声明
     # track_width（差分对网另比 diff_pair_width 取
@@ -4969,6 +4999,34 @@ def check_board(
             if group in seen_width:
                 continue
             seen_width.add(group)
+            # 声明逐项披露（Round VM）：threshold
+            # 此前只剩 track_width/diff_pair_width
+            # 取大结果，内联空白网名回退绑定计数
+            # 只在板级——哪项声明抬高门槛、该网
+            # 有无空白名回退无从归因。现非零逐项
+            # 入 detail（netclass_unknown_count
+            # 同 zone 账本 per-net 总账语义），判
+            # 定与 threshold 不变。
+            width_detail = {
+                "kind_a": "LINE",
+                "primitive_id_a": trace.identifier,
+                "net_a": trace.net,
+                "layer": trace.layer,
+                "width": round(width_mil, 3),
+                "threshold": required,
+            }
+            if track_widths.get(trace.net, 0.0) > 0:
+                width_detail["track_width"] = \
+                    track_widths[trace.net]
+            if diff_pair_widths.get(trace.net, 0.0) > 0:
+                width_detail["diff_pair_width"] = \
+                    diff_pair_widths[trace.net]
+            netclass_unknown = \
+                board.netclass_unknown_by_net.get(
+                    trace.net, 0)
+            if netclass_unknown:
+                width_detail["netclass_unknown_count"] = \
+                    netclass_unknown
             findings.append(PourFinding(
                 "TRACK_WIDTH_VIOLATION",
                 f"走线 {trace.identifier!r}（{trace.net!r}）"
@@ -4978,14 +5036,7 @@ def check_board(
                 x=trace.start.x * MIL_PER_MM,
                 y=trace.start.y * MIL_PER_MM,
                 level="HARD",
-                detail={
-                    "kind_a": "LINE",
-                    "primitive_id_a": trace.identifier,
-                    "net_a": trace.net,
-                    "layer": trace.layer,
-                    "width": round(width_mil, 3),
-                    "threshold": required,
-                }))
+                detail=width_detail))
     # netclass via 规则（Round TT）：via_dia /
     # via_drill 声明此前整段忽略，小于声明的过孔
     # 外径/钻孔假绿，现报 VIA_DIAMETER_VIOLATION /
