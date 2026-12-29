@@ -1903,7 +1903,9 @@ def test_tw_zone_fill_area_ratio_mismatch():
         + '(filled_polygon (layer "F.Cu") (pts (xy 0 0) '
           '(xy 10 0) (xy 10 10) (xy 0 10)))))')
     assert board.zone_fill_area_mismatch_count == 1, board
-    # 重复 filled 岛：面积和 200 > outline 100。
+    # 重复 filled 岛：Round TX 起跨条目去重，
+    # 面积比按单岛 1.0 不计 mismatch（此前双计
+    # 200 > outline 100 误计）。
     board = board_of(
         '(zone (net 1) (net_name "GND") (layer "F.Cu") '
         + outline
@@ -1911,7 +1913,7 @@ def test_tw_zone_fill_area_ratio_mismatch():
           '(xy 10 0) (xy 10 10) (xy 0 10))) '
           '(filled_polygon (layer "F.Cu") (pts (xy 0 0) '
           '(xy 10 0) (xy 10 10) (xy 0 10)))))')
-    assert board.zone_fill_area_mismatch_count == 1, board
+    assert board.zone_fill_area_mismatch_count == 0, board
     # 正常内缩填充（比值 0.81）与带洞填充（净
     # 面积比 0.75）不计。
     board = board_of(
@@ -1935,6 +1937,113 @@ def test_tw_zone_fill_area_ratio_mismatch():
         + outline + '))')
     assert board.zone_fill_area_mismatch_count == 0, board
 
+
+
+def test_tx_zone_fill_island_overlap_and_self_intersect():
+    # Round TX：filled 岛间重叠/自交环面积与判定
+    # 复核。同 zone 同层岛部分重叠此前零披露、异
+    # 网焊盘落重叠区逐岛重复 HARD、面积双计掩盖
+    # mismatch；现计 zone_fill_island_overlap_count
+    # 且共享 primitive_id 去重只报一条。重复岛跨
+    # 条目去重。自交 bowtie 环计
+    # zone_fill_self_intersecting_count，奇偶判定
+    # 不变（叶内报、腰外不报）。岛落洞内不计重叠。
+    head = ('(kicad_pcb (version 1) '
+            '(layers (0 "F.Cu" signal) (31 "B.Cu" signal)) '
+            '(net 1 "GND") (net 2 "VCC") '
+            '(footprint "R" (layer "F.Cu") (at 0 0) '
+            '(pad "1" smd rect (at PADXY) (size 1 1) '
+            '(layers "F.Cu") (net 2 "VCC"))) ')
+
+    def board_of(pad_xy, zone):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "b.kicad_pcb"
+            path.write_text(
+                head.replace("PADXY", pad_xy) + zone + ")",
+                encoding="utf-8")
+            board = kicad.parse_kicad_pcb(path)
+            findings = kicad.check_board(board)
+            return board, findings
+
+    outline20 = ('(polygon (pts (xy 0 0) (xy 20 0) '
+                 '(xy 20 20) (xy 0 20))) ')
+    zone_head = ('(zone (net 1) (net_name "GND") '
+                 '(layer "F.Cu") ' + outline20)
+    sq1 = ('(filled_polygon (layer "F.Cu") (pts (xy 0 0) '
+           '(xy 10 0) (xy 10 10) (xy 0 10))) ')
+    sq2 = ('(filled_polygon (layer "F.Cu") (pts (xy 5 0) '
+           '(xy 15 0) (xy 15 10) (xy 5 10)))')
+    # 重叠岛：计一对，焊盘落重叠区只报一条 HARD。
+    board, findings = board_of(
+        "7.5 5", zone_head + sq1 + sq2 + ")")
+    assert board.zone_fill_island_overlap_count == 1, board
+    assert [(f.kind, f.level) for f in findings] == [
+        ("FOREIGN_NET_SHORT", "HARD")], findings
+    # 重复岛：去重后面积比 100/400=0.25 计
+    # mismatch（此前双计 0.5 掩盖），不计重叠。
+    board, findings = board_of(
+        "5 5", zone_head + sq1 + sq1 + ")")
+    assert board.zone_fill_island_overlap_count == 0, board
+    assert board.zone_fill_area_mismatch_count == 1, board
+    assert [(f.kind, f.level) for f in findings] == [
+        ("FOREIGN_NET_SHORT", "HARD")], findings
+    # bowtie 自交环：计自交，叶内焊盘报、腰外不报。
+    bowtie = ('(zone (net 1) (net_name "GND") '
+              '(layer "F.Cu") '
+              '(polygon (pts (xy 0 0) (xy 10 0) '
+              '(xy 10 10) (xy 0 10))) '
+              '(filled_polygon (layer "F.Cu") (pts (xy 0 0) '
+              '(xy 10 10) (xy 10 0) (xy 0 10))))')
+    board, findings = board_of("2 5", bowtie)
+    assert board.zone_fill_self_intersecting_count == 1, board
+    assert [(f.kind, f.level) for f in findings] == [
+        ("FOREIGN_NET_SHORT", "HARD")], findings
+    board, findings = board_of("5 1", bowtie)
+    assert findings == [], findings
+    # 岛落洞内：不计重叠，洞内焊盘不报。
+    keyhole = ('(filled_polygon (layer "F.Cu") (pts '
+               '(xy 0 0) (xy 20 0) (xy 20 20) (xy 0 20) '
+               '(xy 0 0) (xy 5 5) (xy 15 5) (xy 15 15) '
+               '(xy 5 15) (xy 5 5))) ')
+    island = ('(filled_polygon (layer "F.Cu") (pts '
+              '(xy 8 8) (xy 12 8) (xy 12 12) (xy 8 12)))')
+    board, findings = board_of(
+        "6.5 10", zone_head + keyhole + island + ")")
+    assert board.zone_fill_island_overlap_count == 0, board
+    assert findings == [], findings
+    # 披露计数接 summary 输出（TW 交叉残留）：
+    # 非零动态键入 summarize_board，全零不加键。
+    board, _findings = board_of(
+        "7.5 5", zone_head + sq1 + sq2 + ")")
+    summary = kicad.summarize_board(board)
+    assert summary["zone_fill_island_overlap_count"] == 1, \
+        summary
+    board, _findings = board_of(
+        "6.5 10", zone_head + keyhole + island + ")")
+    summary = kicad.summarize_board(board)
+    assert "zone_fill_island_overlap_count" not in summary
+    assert "stale_zone_fill_count" not in summary
+    assert "malformed_zone_priority_count" not in summary
+    # 面积比阈值对称容差（TW 交叉残留）：比值
+    # 0.5-5e-10 与 1+5e-10 均在容差内不计，
+    # 0.499 计。
+    def area_board(width):
+        return board_of(
+            "15 15",
+            '(zone (net 1) (net_name "GND") '
+            '(layer "F.Cu") '
+            '(polygon (pts (xy 0 0) (xy 10 0) '
+            '(xy 10 10) (xy 0 10))) '
+            f'(filled_polygon (layer "F.Cu") (pts (xy 0 0) '
+            f'(xy {width} 0) (xy {width} 10) '
+            '(xy 0 10))))')[0]
+
+    assert area_board(
+        "4.999999995").zone_fill_area_mismatch_count == 0
+    assert area_board(
+        "10.000000005").zone_fill_area_mismatch_count == 0
+    assert area_board(
+        "4.99").zone_fill_area_mismatch_count == 1
 
 if __name__ == "__main__":
     _run_all()
