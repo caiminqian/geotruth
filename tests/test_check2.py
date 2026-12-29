@@ -7184,8 +7184,9 @@ def test_vm_ki_keywords_alternate_pin_function_arbitration():
             "kicad_sch_malformed_pin_alternates"] == 2, out
         assert out["kicad_sch_unregistered_lib_ids"] == 1
     assert "kicad_sch_malformed_properties" not in result1
-    # 实例 ki_keywords 非空胜；未知选择 + 重复
-    # 选择各计 1，基础名不被未知选择改写。
+    # 实例 ki_keywords 非空胜；首选未知计 1
+    # 不阻断次选合法（VN，VM 交叉残留统一
+    # 仲裁），PWM1 胜入功能对账。
     result, result1, scan = run(
         '(property "Reference" "U1") '
         '(property "ki_keywords" "inst kw") '
@@ -7196,12 +7197,174 @@ def test_vm_ki_keywords_alternate_pin_function_arbitration():
     assert scan["placements"][0]["ki_keywords"] == \
         "inst kw"
     assert result["components"][0][
-        "symbol_pins"][0]["name"] == "GPIO1"
+        "symbol_pins"][0]["name"] == "PWM1"
     assert "PIN_FUNCTION_MISMATCH" in [
         f["kind"] for f in result["findings"]]
     for out in (result["coverage"], result1, scan):
         assert out[
-            "kicad_sch_malformed_pin_alternates"] == 4, out
+            "kicad_sch_malformed_pin_alternates"] == 3, out
+
+
+def test_vn_ki_fp_filters_locked_description_arbitration():
+    # Round VN：KiCad lib ki_fp_filters/
+    # ki_locked/ki_description 保留 property
+    # 回退与 footprint 过滤器匹配仲裁。合成证
+    # 明改前：三名不在已知名集（异写不归一、
+    # 不计数），解析入表无出口，声明过滤器
+    # R_0603*/R_0805* 而落板 LQFP-48 整段静
+    # 默。现实例非空胜、空/缺失回退 lib，
+    # ki_locked 存在即锁定，scan/check2 摘要
+    # 动态披露；实际封装（PCB 优先）不在任
+    # 一通配模式内报 FOOTPRINT_FILTER_
+    # MISMATCH，无声明/两侧皆缺不猜。
+    lib = ('(lib_symbols (symbol "Device:R" '
+           '(property "Reference" "R") '
+           '(property "Value" "10k") '
+           '(property "Footprint" "Resistor_SMD:R_0603") '
+           '(property "ki_fp_filters" "R_0603* R_0805*") '
+           '(property "ki_locked" "") '
+           '(property "ki_description" "chip resistor") '
+           '(symbol "R_1_1" '
+           '(pin passive line (at 0 0 0) (length 1) '
+           '(name "~") (number "1")) '
+           '(pin passive line (at 0 5 0) (length 1) '
+           '(name "~") (number "2"))))) ')
+
+    def run(inst, pcb_fp):
+        sch = (f'(kicad_sch (version 20230121) {lib}'
+               f'(symbol (lib_id "Device:R") '
+               f'(at 100 100 0) (unit 1) {inst})'
+               ')')
+        pcb = (
+            '(kicad_pcb (version 20240108) '
+            '(layers (0 "F.Cu" signal)) (net 0 "") '
+            '(net 1 "GND") (net 2 "VCC") '
+            f'(footprint "{pcb_fp}" (layer "F.Cu") '
+            '(at 100 100) '
+            '(property "Reference" "R1") '
+            '(property "Value" "10k") '
+            '(pad "1" smd rect (at -1 0) (size 0.5 0.5) '
+            '(layers "F.Cu") (net 2 "VCC")) '
+            '(pad "2" smd rect (at 1 0) (size 0.5 0.5) '
+            '(layers "F.Cu") (net 1 "GND"))))')
+        with tempfile.TemporaryDirectory() as tmp:
+            sp = Path(tmp) / "a.kicad_sch"
+            pp = Path(tmp) / "b.kicad_pcb"
+            sp.write_text(sch, encoding="utf-8")
+            pp.write_text(pcb, encoding="utf-8")
+            return (check_pin_mapping(str(sp), str(pp)),
+                    cli.scan(str(sp)))
+
+    # lib 回退 + 落板封装越界：过滤器不匹配
+    # 与封装不一致分开报，摘要/scan 三键披露。
+    result, scan = run('(property "Reference" "R1")',
+                       "Package_QFP:LQFP-48")
+    kinds = [f["kind"] for f in result["findings"]]
+    assert "FOOTPRINT_FILTER_MISMATCH" in kinds, result
+    assert "FOOTPRINT_MISMATCH" in kinds
+    detail = next(f["detail"] for f in result["findings"]
+                  if f["kind"]
+                  == "FOOTPRINT_FILTER_MISMATCH")
+    assert detail["footprint_source"] == "pcb"
+    assert detail["ki_locked"] is True
+    comp = result["components"][0]
+    assert comp["ki_fp_filters"] == "R_0603* R_0805*"
+    assert comp["ki_locked"] is True
+    assert comp["ki_description"] == "chip resistor"
+    place = scan["placements"][0]
+    assert place["ki_fp_filters"] == "R_0603* R_0805*"
+    assert place["ki_locked"] is True
+    assert place["ki_description"] == "chip resistor"
+    # 模式命中名段（带库前缀、大小写不敏感）：
+    # 零过滤器 finding。
+    result, _scan = run('(property "Reference" "R1")',
+                        "Resistor_SMD:r_0805_2012metric")
+    assert "FOOTPRINT_FILTER_MISMATCH" not in [
+        f["kind"] for f in result["findings"]]
+    # 实例过滤器非空胜 lib：实例放宽后 LQFP
+    # 命中，不报；实例空值回退 lib 照报。
+    result, _scan = run(
+        '(property "Reference" "R1") '
+        '(property "ki_fp_filters" "LQFP*")',
+        "Package_QFP:LQFP-48")
+    assert "FOOTPRINT_FILTER_MISMATCH" not in [
+        f["kind"] for f in result["findings"]]
+    assert result["components"][0][
+        "ki_fp_filters"] == "LQFP*"
+    result, _scan = run(
+        '(property "Reference" "R1") '
+        '(property "ki_fp_filters" "")',
+        "Package_QFP:LQFP-48")
+    assert "FOOTPRINT_FILTER_MISMATCH" in [
+        f["kind"] for f in result["findings"]]
+
+
+def test_vn_vm_residual_pin_unknown_empty_lib_id_arbitration():
+    # VM 交叉验证窄残留（Round VN）：
+    # 1 实例 pin 未知子节点计数口径明示：无
+    #   alternate 的 pin 内未知子节点/裸 token
+    #   照常计数（与 docstring 对齐），普通
+    #   pin（仅 uuid）不计数；
+    # 2 空/缺失 lib_id 回退计 unregistered
+    #   （此前守卫短路零信号）；
+    # 3 首选未知时次选合法胜（首选未知计数、
+    #   不阻断），胜者后多余候选计数。
+    lib = ('(lib_symbols (symbol "MCU:X" '
+           '(property "Reference" "U") '
+           '(symbol "X_1_1" '
+           '(pin bidirectional line (at -5 0 0) '
+           '(length 2.54) (name "GPIO1") '
+           '(number "1") '
+           '(alternate "ADC1" input line) '
+           '(alternate "PWM1" output line))))) ')
+
+    def run(body):
+        sch = (f'(kicad_sch (version 20230121) {lib}'
+               f'{body})')
+        with tempfile.TemporaryDirectory() as tmp:
+            sp = Path(tmp) / "a.kicad_sch"
+            sp.write_text(sch, encoding="utf-8")
+            return cli.check1(str(sp)), cli.scan(str(sp))
+
+    def inst(pin):
+        return ('(symbol (lib_id "MCU:X") '
+                '(at 100 100 0) (unit 1) '
+                '(property "Reference" "U1") '
+                + pin + ')')
+
+    result1, scan = run(inst('(pin "1" (uuid "u"))'))
+    assert "kicad_sch_malformed_pin_alternates" \
+        not in result1
+    for pin in ('(pin "1" (uuid "u") (bogus 1))',
+                '(pin "1" bogus)'):
+        result1, scan = run(inst(pin))
+        assert result1[
+            "kicad_sch_malformed_pin_alternates"] == 1
+        assert scan[
+            "kicad_sch_malformed_pin_alternates"] == 1
+    for body in (
+            '(symbol (lib_id "") (at 10 10 0) '
+            '(property "Reference" "R1"))',
+            '(symbol (at 10 10 0) '
+            '(property "Reference" "R1"))'):
+        result1, scan = run(body)
+        assert result1[
+            "kicad_sch_unregistered_lib_ids"] == 1
+        assert scan[
+            "kicad_sch_unregistered_lib_ids"] == 1
+    # 首选未知、次选合法：未知计 1，合法胜
+    # （功能名经 check2 摘要验证见 VM 测试
+    # 更新）；胜者后多余候选再计 1。
+    result1, scan = run(inst(
+        '(pin "1" (alternate "BOGUS")) '
+        '(pin "1" (alternate "PWM1"))'))
+    assert result1[
+        "kicad_sch_malformed_pin_alternates"] == 1
+    result1, scan = run(inst(
+        '(pin "1" (alternate "PWM1")) '
+        '(pin "1" (alternate "ADC1"))'))
+    assert result1[
+        "kicad_sch_malformed_pin_alternates"] == 1
 
 
 if __name__ == "__main__":
@@ -7270,4 +7433,6 @@ if __name__ == "__main__":
     test_vk_footprint_datasheet_property_model_arbitration()
     test_vl_description_lib_property_fallback_arbitration()
     test_vm_ki_keywords_alternate_pin_function_arbitration()
-    print("65 check2 tests passed")
+    test_vn_ki_fp_filters_locked_description_arbitration()
+    test_vn_vm_residual_pin_unknown_empty_lib_id_arbitration()
+    print("67 check2 tests passed")
