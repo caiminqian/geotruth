@@ -4411,11 +4411,11 @@ def _parse_drill_text(text: str, source: str) -> list[DrillPoint]:
             r"(?<![A-Za-z])R(\d+)((?:\s*"
             r"(?:G(?!0*85(?!\d))\d+\s*)*[XY]\s*"
             r"[+-]?(?:\d+(?:\.\d*)?|\.\d+)"
-            r"(?:[eE][+-]?\d*)?){0,4})"
+            r"(?:[eE][+-]?\d+)?){0,4})"
             r"(?:\s*G0*85(?!\d)\s*((?:\s*"
             r"(?:G(?!0*85(?!\d))\d+\s*)*[XY]\s*"
             r"[+-]?(?:\d+(?:\.\d*)?|\.\d+)"
-            r"(?:[eE][+-]?\d*)?){1,2}))?"
+            r"(?:[eE][+-]?\d+)?){1,2}))?"
             # R 尾段任意 G 码（Round SN）：此前尾段只认
             # G90/G91/G93，X10Y10R2X5Y0G05T2 的非模式
             # G 码使 repeat_match 整式不匹配，重复点与
@@ -4452,7 +4452,18 @@ def _parse_drill_text(text: str, source: str) -> list[DrillPoint]:
             if not coord_specs:
                 coord_specs.append({})
                 coord_start = token.start()
-            coord_specs[-1][axis] = token.group(2)
+            raw_value = token.group(2)
+            if len(coord_specs) > 1:
+                # 裸槽空指数端点（Round SV，SU 交叉
+                # 验证）：X10Y10G85X3eY3 此前槽 token
+                # 值 "3e" float 失败整组丢基点。现槽
+                # 端点空指数截尾数（端点 (3,3) 同 ZZ
+                # 垃圾口径）；首组空指数维持 RQ 整行
+                # 不入账。R 槽同形态见 repeat 指数
+                # \d+ 与尾段救援分隔前段可空。
+                raw_value = re.sub(
+                    r"[eE][+-]?$", "", raw_value)
+            coord_specs[-1][axis] = raw_value
             coord_end = token.end()
         # 坐标段轴间模式码（Round SP）：此前
         # X1G91Y1/Y1G91X1/X1G90Y1/X5G93Y5 及槽孔
@@ -4544,7 +4555,16 @@ def _parse_drill_text(text: str, source: str) -> list[DrillPoint]:
                 tail_group = repeat_match.group(4)
                 sep = re.search(
                     r"G0*85(?!\d)", tail_group, re.IGNORECASE)
-                if sep and tail_group[:sep.start()].strip():
+                # 无分隔前段空指数槽（Round SV，SU 交
+                # 叉验证）：X10Y10R2X5Y0G85X3eY3 此前
+                # 外层 repeat 指数 \d* 认槽 token 值
+                # "3e"、float 失败整组丢基点；指数改
+                # \d+ 后槽组不匹配落尾段、分隔前段空
+                # 不救援，槽端点静默丢失。现分隔前段
+                # 可空同救援，落 SU 单轴端点+余段畸
+                # 形尾降级口径；裸槽 X10Y10G85X3eY3
+                # 轴扫描端点 (3,3) 同 ZZ 垃圾口径。
+                if sep:
                     axis_seg = re.match(
                         r"(?:\s*(?:G(?!0*85(?!\d))\d+\s*)*"
                         r"[XY]\s*[+-]?(?:\d+(?:\.\d*)?"
