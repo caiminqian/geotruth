@@ -6659,6 +6659,131 @@ def test_tr_hierarchy_sheet_port_net_propagation():
                 ("S1", [None]), ("R1", [None])], components
 
 
+
+def test_uu_cli_check2_kicad_pcb_routing():
+    # Round UU：cli check2 PCB 侧 .kicad_pcb 此前
+    # 落入记录解析，器件静默为零、matched=0 只带
+    # malformed_record_lines。现按位号/焊盘号路由
+    # 进同一对账：footprint 位号配对、pad id 为焊
+    # 盘号、pad net 对账、value 为型号。
+    head = ('(kicad_pcb (version 20240108) '
+            '(layers (0 "F.Cu" signal) (31 "B.Cu" signal)) '
+            '(net 0 "") (net 1 "GND") (net 2 "VCC") ')
+
+    def board(text):
+        return _write_tmp([head + text + ")"], ".kicad_pcb")
+
+    def footprint(ref, value, pads, x=0):
+        pad_text = "".join(
+            f'(pad "{num}" smd rect (at {x + i} 0) '
+            f'(size 1 1) (net {net} "{name}") '
+            f'(layers "F.Cu"))'
+            for i, (num, net, name) in enumerate(pads))
+        return (f'(footprint "PKG" (layer "F.Cu") '
+                f'(at {x} 0) '
+                f'(fp_text reference "{ref}" (at {x} -2)) '
+                f'(fp_text value "{value}" (at {x} 2)) '
+                f'{pad_text})')
+
+    path = board(
+        footprint("R1", "0603WAF1002T5E",
+                  [("1", 2, "VCC"), ("2", 1, "GND")])
+        + footprint("D1", "KT-0603R",
+                    [("1", 2, "VCC"), ("2", 1, "GND")], x=10)
+        # 无焊盘封装入账 unmatched；无位号封装不猜。
+        + footprint("TP1", "TEST", [], x=20)
+        + '(footprint "PKG" (layer "F.Cu") (at 30 0) '
+          '(pad "1" smd rect (at 30 0) (size 1 1) '
+          '(net 1 "GND") (layers "F.Cu")))')
+    result = cli.check2(str(SCHEMATIC), str(path))
+    assert "malformed_record_lines" not in result["coverage"]
+    assert result["matched"] == 2, result["summary"]
+    by_ref = {c["designator"]: c for c in result["components"]}
+    assert by_ref["R1"]["pcb_model"] == "0603WAF1002T5E"
+    assert [(p["number"], p["net"])
+            for p in by_ref["R1"]["pcb_pads"]] == [
+                ("1", "VCC"), ("2", "GND")]
+    assert [(p["number"], p["net"])
+            for p in by_ref["D1"]["pcb_pads"]] == [
+                ("1", "VCC"), ("2", "GND")]
+    assert {u["designator"]
+            for u in result["unmatched_pcb"]} == {"TP1", None}
+    # 同位号多实例焊盘不并组：重复位号走既有
+    # DUPLICATE_DESIGNATOR，实例焊盘各自归属。
+    dup = board(
+        footprint("R1", "0603WAF1002T5E", [("1", 2, "VCC")])
+        + footprint("R1", "0603WAF1002T5E",
+                    [("2", 1, "GND")], x=10))
+    components = _load_pcb_components(dup)
+    assert [[pad.number for pad in c.pads.values()]
+            for c in components] == [["1"], ["2"]]
+    result = cli.check2(str(SCHEMATIC), str(dup))
+    assert [f["kind"] for f in result["findings"]
+            if f["kind"] == "DUPLICATE_DESIGNATOR"]
+    # 同封装重复焊盘号保留两条，DUPLICATE_PAD_NUMBER
+    # 可检（此前按 pad id 建 dict 会静默覆盖）。
+    dup_pad = board(footprint(
+        "R1", "0603WAF1002T5E",
+        [("1", 2, "VCC"), ("1", 1, "GND"), ("2", 1, "GND")]))
+    result = cli.check2(str(SCHEMATIC), str(dup_pad))
+    assert [f["kind"] for f in result["findings"]
+            if f["kind"] == "DUPLICATE_PAD_NUMBER"]
+    # property Reference/Value 形态同口径。
+    prop = board(
+        '(footprint "PKG" (layer "F.Cu") (at 0 0) '
+        '(property "Reference" "R1") '
+        '(property "Value" "0603WAF1002T5E") '
+        '(pad "1" smd rect (at 0 0) (size 1 1) '
+        '(net 2 "VCC") (layers "F.Cu")))')
+    components = _load_pcb_components(prop)
+    assert [(c.designator, c.model) for c in components] == [
+        ("R1", "0603WAF1002T5E")]
+    # UT 交叉残留：check4 pad_id 纳入位号/实例/
+    # 层唯一，同封装多实例同号焊盘尺寸核查去重
+    # 不再碰撞；via drill=0 孔径不回退外径。
+    from geotruth import check4 as check4_mod
+    multi = board(
+        footprint("U1", "A", [("1", 2, "VCC")])
+        + footprint("U2", "A", [("1", 2, "VCC")], x=10)
+        + '(via (at 20 0) (size 0.8) (drill 0) '
+          '(layers "F.Cu" "B.Cu") (net 1))'
+        + '(via (at 25 0) (size 0.8) '
+          '(layers "F.Cu" "B.Cu") (net 1))')
+    model = check4_mod.load_pcb(str(multi))
+    pad_ids = [pad.pad_id for pad in model.pads]
+    assert len(pad_ids) == len(set(pad_ids)) == 2, pad_ids
+    assert pad_ids[0].startswith("pad:U1:0:")
+    assert pad_ids[1].startswith("pad:U2:1:")
+    via_holes = [hole for hole in model.holes
+                 if hole[0] == ""]
+    assert [hole[3] for hole in via_holes] == [0.0, 0.8]
+    # UT 交叉残留：类型回退绑 header_type↔层名，
+    # B.Cu 标 top 时 TopLayer 头不误映射，F.Cu
+    # 标 top 照常映射；bottom 同理绑 bcu。
+    def map_layer(layer_name, layers):
+        gerber = check4_mod.GerberLayer(
+            path="", display_name="", units="mm",
+            decimal_places=6, apertures={},
+            pad_strokes=(), pad_section_present=False,
+            layer_name=layer_name)
+        pcb_model = check4_mod.PcbModel(
+            path="", components={}, pads=[], holes=[],
+            layers=layers)
+        return check4_mod._map_copper_layer(
+            pcb_model, gerber)[0]
+    assert map_layer("TopLayer", {
+        "31": {"layerType": "top",
+               "layerName": "B.Cu"}}) is None
+    assert map_layer("TopLayer", {
+        "0": {"layerType": "top",
+              "layerName": "F.Cu"}}) == "0"
+    assert map_layer("BottomLayer", {
+        "0": {"layerType": "bottom",
+              "layerName": "F.Cu"}}) is None
+    assert map_layer("BottomLayer", {
+        "31": {"layerType": "bottom",
+               "layerName": "B.Cu"}}) == "31"
+
 if __name__ == "__main__":
     test_baseline_is_handoff_clean()
     test_duplicate_designator_is_reported_not_silently_skipped()
@@ -6720,4 +6845,5 @@ if __name__ == "__main__":
     test_tp_net_propagation_chain_port_and_casefold()
     test_tq_symbol_fallback_and_undesignated_conflict_disclosed()
     test_tr_hierarchy_sheet_port_net_propagation()
-    print("60 check2 tests passed")
+    test_uu_cli_check2_kicad_pcb_routing()
+    print("61 check2 tests passed")
