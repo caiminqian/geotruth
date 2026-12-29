@@ -123,6 +123,56 @@ def _angle_deg(value: object) -> float:
 # ---------------------------------------------------------------------------
 
 
+def oval_stadium_points(width_mm, height_mm):
+    # oval 胶囊采样（Round UR 口径，VN 抽
+    # 共用）：半圆弧步数按弦高 ≤0.02mil
+    # 自适应、每半圆封顶 4096 步；小半径
+    # 维持 8 步。shape oval 焊盘与 custom
+    # anchor oval 共用同一构造；VO 提升模块
+    # 级供 pin 直测（此前嵌套闭包不可达）。
+    half_w, half_h = width_mm / 2.0, height_mm / 2.0
+    radius = min(half_w, half_h)
+    radius_mil = radius * MIL_PER_MM
+    arc_steps = 8
+    if radius_mil > 0.02:
+        seg_rad = 2.0 * math.acos(
+            max(-1.0, 1.0 - 0.02 / radius_mil))
+        if seg_rad > 0.0:
+            arc_steps = max(
+                arc_steps, int(math.ceil(
+                    math.pi / seg_rad)))
+    arc_steps = min(arc_steps, 4096)
+    points = []
+    if width_mm > height_mm:
+        offset = half_w - radius
+        for i in range(arc_steps + 1):
+            angle = -math.pi / 2 + i * (
+                math.pi / arc_steps)
+            points.append((
+                offset + radius * math.cos(angle),
+                radius * math.sin(angle)))
+        for i in range(arc_steps + 1):
+            angle = math.pi / 2 + i * (
+                math.pi / arc_steps)
+            points.append((
+                -offset + radius * math.cos(angle),
+                radius * math.sin(angle)))
+    else:
+        offset = half_h - radius
+        for i in range(arc_steps + 1):
+            angle = i * (math.pi / arc_steps)
+            points.append((
+                radius * math.cos(angle),
+                offset + radius * math.sin(angle)))
+        for i in range(arc_steps + 1):
+            angle = math.pi + i * (
+                math.pi / arc_steps)
+            points.append((
+                radius * math.cos(angle),
+                -offset + radius * math.sin(angle)))
+    return points
+
+
 @dataclass(frozen=True)
 class Point:
     """KiCad 源文件中的毫米坐标。"""
@@ -756,54 +806,6 @@ class KicadBoard:
         layer_id_by_name_emit = {
             layer.name: layer.id for layer in self.layers
             if layer.is_copper}
-        def oval_stadium_points(width_mm, height_mm):
-            # oval 胶囊采样（Round UR 口径，VN 抽
-            # 共用）：半圆弧步数按弦高 ≤0.02mil
-            # 自适应、每半圆封顶 4096 步；小半径
-            # 维持 8 步。shape oval 焊盘与 custom
-            # anchor oval 共用同一构造。
-            half_w, half_h = width_mm / 2.0, height_mm / 2.0
-            radius = min(half_w, half_h)
-            radius_mil = radius * MIL_PER_MM
-            arc_steps = 8
-            if radius_mil > 0.02:
-                seg_rad = 2.0 * math.acos(
-                    max(-1.0, 1.0 - 0.02 / radius_mil))
-                if seg_rad > 0.0:
-                    arc_steps = max(
-                        arc_steps, int(math.ceil(
-                            math.pi / seg_rad)))
-            arc_steps = min(arc_steps, 4096)
-            points = []
-            if width_mm > height_mm:
-                offset = half_w - radius
-                for i in range(arc_steps + 1):
-                    angle = -math.pi / 2 + i * (
-                        math.pi / arc_steps)
-                    points.append((
-                        offset + radius * math.cos(angle),
-                        radius * math.sin(angle)))
-                for i in range(arc_steps + 1):
-                    angle = math.pi / 2 + i * (
-                        math.pi / arc_steps)
-                    points.append((
-                        -offset + radius * math.cos(angle),
-                        radius * math.sin(angle)))
-            else:
-                offset = half_h - radius
-                for i in range(arc_steps + 1):
-                    angle = i * (math.pi / arc_steps)
-                    points.append((
-                        radius * math.cos(angle),
-                        offset + radius * math.sin(angle)))
-                for i in range(arc_steps + 1):
-                    angle = math.pi + i * (
-                        math.pi / arc_steps)
-                    points.append((
-                        radius * math.cos(angle),
-                        -offset + radius * math.sin(angle)))
-            return points
-
 
         for pad in self.pads:
             if not pad.connected or not pad.copper_layer_ids:
@@ -4009,10 +4011,21 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
                                             "default")):
                                     custom_primitive_unknown_count += 1
                                 elif sub_kind == "color":
+                                    # 显式长度守卫（Round
+                                    # VO，VN 交叉残留）：
+                                    # 此前 len!=5 与
+                                    # components[3] 靠 or
+                                    # 短路耦合防越界，重排
+                                    # 条件即 IndexError。
+                                    # 现长度先判、合规才
+                                    # 查分量，计数口径不变
+                                    # （畸形每节点计一）。
                                     components = [
                                         _size_mm(token)
                                         for token in sub[1:]]
-                                    if len(sub) != 5 or any(
+                                    if len(components) != 4:
+                                        custom_primitive_unknown_count += 1
+                                    elif any(
                                             value is None
                                             for value
                                             in components) \
@@ -5016,6 +5029,24 @@ def check_board(
             if via_drill > 0:
                 detail.setdefault(
                     f"via_drill_{side}", via_drill)
+            # clearance 逐侧披露（Round VO）：同
+            # via/diff_pair_width 口径，zone 网
+            # 声明 netclass clearance 时逐侧带
+            # 值。此前 zone-zone 间距 detail 只
+            # 剩取大 threshold（netclass_
+            # clearance 最大值仅 pad 共存或
+            # priority 裁决时披露），两网声明
+            # 不对称（HV 0.5/GND 0.2）时哪侧
+            # 抬高门槛、内联空白回退绑定后规
+            # 则是否生效逐区查无。只披露不改
+            # 判；零声明不虚构键（clearance 零
+            # 为合法最小值、与未声明同不带键，
+            # threshold 口径不变）。
+            clearance = net_clearances.get(
+                zone.net or "", 0.0)
+            if clearance > 0:
+                detail.setdefault(
+                    f"clearance_{side}", clearance)
         net_a = detail.get("net_a") or ""
         net_b = detail.get("net_b") or ""
         if net_a and _diff_pair_counterpart(net_a) == net_b:
