@@ -472,6 +472,7 @@ from .check1 import _kicad_at_entry_point, \
     _kicad_label_kind, _kicad_lib_pin_alternates, \
     _kicad_net_point_route, \
     _kicad_pin_alternate_selections, \
+        _kicad_resolve_pin_alternates, \
     _kicad_property_fallback, \
     _kicad_symbol_placement, _kicad_symbol_properties, \
     _kicad_unit_style, \
@@ -558,6 +559,17 @@ class _SchematicComponent:
     # 例省略时 lib 默认不回退。实例非空胜、空/
     # 缺失回退 lib，摘要动态披露。
     ki_keywords: str | None = None
+    # ki_fp_filters/ki_locked/ki_description
+    # （Round VN）：KiCad 保留 property 此前不
+    # 在已知名集内，空白/大小写异写不归一、
+    # 解析入表无出口，声明的封装过滤器与实际
+    # 封装不匹配整段静默。现同 ki_keywords
+    # 回退口径（实例非空胜、空/缺失回退
+    # lib）；ki_locked 值恒空、存在即锁定，
+    # 实例或 lib 任一侧声明即 True。
+    ki_fp_filters: str | None = None
+    ki_locked: bool = False
+    ki_description: str | None = None
 
 
 @dataclass
@@ -2017,10 +2029,11 @@ def _load_kicad_sch_components(
                 continue
             lib_id, cx, cy, angle, mirror_tokens = placement
             unit, style = _kicad_unit_style(node, bump)
-            if lib_id and lib_id not in lib_pins:
+            if lib_id not in lib_pins:
                 # lib_id 未注册回退披露（VM，同
                 # check1）：逐实例计数，无引脚组件
-                # 不再静默。
+                # 不再静默；空/缺失 lib_id 同计
+                # （VN，VM 交叉残留）。
                 bump("kicad_sch_unregistered_lib_ids")
             selections = _kicad_pin_alternate_selections(
                 node, bump)
@@ -2042,6 +2055,26 @@ def _load_kicad_sch_components(
             pins: list[_SchematicPin] = []
             abs_points: list[tuple[float, float]] = []
             selected_alternates: dict[str, tuple] = {}
+            # alternate 候选预仲裁（Round VN）：先
+            # 按所选 unit/style 建 alternate 表并
+            # resolve 胜者（首选未知不阻断次选合
+            # 法），主循环只用胜者改名；未知/多余
+            # 候选计数同 check1。
+            for pin_unit, pin_style, _px, _py, number, \
+                    _pname, pin_alternates in \
+                    lib_pins.get(lib_id, []):
+                if unit is None or style is None \
+                        or pin_unit not in (0, unit) \
+                        or pin_style not in (0, style):
+                    continue
+                if number:
+                    selected_alternates[number] = \
+                        selected_alternates.get(
+                            number, ()) + pin_alternates
+            alternate_winners = \
+                _kicad_resolve_pin_alternates(
+                    selections, selected_alternates, bump)
+            selected_alternates = {}
             for pin_unit, pin_style, px, py, number, \
                     pname, pin_alternates in \
                     lib_pins.get(lib_id, []):
@@ -2057,9 +2090,10 @@ def _load_kicad_sch_components(
                 # 实例选定名在所选 unit/style 的
                 # lib alternate 表内时替代基础名入
                 # 功能对账；不在表内下方计数忽略。
-                if number in selections and \
-                        selections[number] in pin_alternates:
-                    pname = selections[number]
+                if number in alternate_winners and \
+                        alternate_winners[number] \
+                        in pin_alternates:
+                    pname = alternate_winners[number]
                 for token in mirror_tokens:
                     if token == "x":
                         py = -py
@@ -2072,11 +2106,6 @@ def _load_kicad_sch_components(
                     pin_id=f"kicad:{len(components)}:{len(pins)}",
                     part_id=lib_id, number=number, name=pname,
                     x=ax - cx, y=ay - cy, rotation=0.0))
-            for sel_number, sel_name in selections.items():
-                if sel_name not in selected_alternates.get(
-                        sel_number, ()):
-                    bump(
-                        "kicad_sch_malformed_pin_alternates")
             if lib_id in lib_pins and not pins:
                 # 空 lib 与选脚落空分账（Round VI，
                 # 同 check1）。
@@ -2141,7 +2170,17 @@ def _load_kicad_sch_components(
                         "Description") or None,
                     ki_keywords=_kicad_property_fallback(
                         props, lib_properties.get(lib_id),
-                        "ki_keywords") or None))
+                        "ki_keywords") or None,
+                    ki_fp_filters=_kicad_property_fallback(
+                        props, lib_properties.get(lib_id),
+                        "ki_fp_filters") or None,
+                    ki_locked=(
+                        "ki_locked" in props or "ki_locked"
+                        in (lib_properties.get(lib_id)
+                            or {})),
+                    ki_description=_kicad_property_fallback(
+                        props, lib_properties.get(lib_id),
+                        "ki_description") or None))
 
     # 同名标号经 bus 虚拟连接（Round UZ，同
     # check1）：虚拟段入 segments 后再算连通
@@ -3260,6 +3299,26 @@ def _footprint_names_match(schematic: str, pcb: str) -> bool:
     return left.rsplit(":", 1)[-1] == right.rsplit(":", 1)[-1]
 
 
+def _footprint_filter_matches(filters: str,
+                              footprint: str) -> bool:
+    """ki_fp_filters 匹配口径（Round VN）：空白
+    分隔的通配模式逐个试，模式对封装全名或
+    ``Lib:`` 后名段任一命中即通过（KiCad 过滤
+    器按封装名匹配、模式可带库前缀）；大小写
+    不敏感（同 CvPcb 通配口径）。空模式表不
+    调用本函数（无声明不猜）。"""
+    import fnmatch
+    name = footprint.strip()
+    segment = name.rsplit(":", 1)[-1]
+    for pattern in filters.split():
+        folded = pattern.casefold()
+        if fnmatch.fnmatchcase(name.casefold(), folded) \
+                or fnmatch.fnmatchcase(
+                    segment.casefold(), folded):
+            return True
+    return False
+
+
 def _component_summary(sym: _SchematicComponent, pcb: _PcbComponent,
                        reference: _Reference | None) -> dict:
     summary = {
@@ -3302,6 +3361,12 @@ def _component_summary(sym: _SchematicComponent, pcb: _PcbComponent,
         summary["description"] = sym.description
     if sym.ki_keywords:
         summary["ki_keywords"] = sym.ki_keywords
+    if sym.ki_fp_filters:
+        summary["ki_fp_filters"] = sym.ki_fp_filters
+    if sym.ki_locked:
+        summary["ki_locked"] = True
+    if sym.ki_description:
+        summary["ki_description"] = sym.ki_description
     return summary
 
 
@@ -3484,6 +3549,35 @@ def check_pin_mapping(schematic_path: str | Path, pcb_path: str | Path,
                     "pcb_footprint": pcb.footprint,
                 },
             ))
+
+        # 封装过滤器对账（Round VN）：lib/实例声
+        # 明 ki_fp_filters 时，实际封装（PCB 侧
+        # 优先、缺失回退原理图声明）不在任一通
+        # 配模式内此前整段静默——原理图与 PCB
+        # 封装一致但双双落在过滤器外、或原理图
+        # 未声明封装而落板封装越界均假绿。现报
+        # FOOTPRINT_FILTER_MISMATCH；无过滤器声
+        # 明或两侧封装皆缺失不猜不报。
+        if sym.ki_fp_filters:
+            target = pcb.footprint or sym.footprint
+            if target and not _footprint_filter_matches(
+                    sym.ki_fp_filters, target):
+                findings.append(Finding(
+                    "FOOTPRINT_FILTER_MISMATCH",
+                    f"器件 {sym.designator}：封装 "
+                    f"{target!r} 不在 ki_fp_filters "
+                    f"{sym.ki_fp_filters!r} 任一模式内",
+                    detail={
+                        "designator": sym.designator,
+                        "ki_fp_filters": sym.ki_fp_filters,
+                        "footprint": target,
+                        "footprint_source": (
+                            "pcb" if pcb.footprint
+                            else "schematic"),
+                        **({"ki_locked": True}
+                           if sym.ki_locked else {}),
+                    },
+                ))
 
         reference = _lookup_reference(sym.model)
         if reference is None:
