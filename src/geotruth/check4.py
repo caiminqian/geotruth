@@ -3980,6 +3980,12 @@ def parse_gerber(text: str, path: str,
                         elif m.group(2) == "C":
                             extra_aperture_parameter_count += max(
                                 0, param_count - 2)
+                        elif m.group(2) == "O":
+                            extra_aperture_parameter_count += max(
+                                0, param_count - 3)
+                        elif m.group(2) == "P":
+                            extra_aperture_parameter_count += max(
+                                0, param_count - 4)
                     except ValueError:
                         # 超长光圈编号 int() 抛 ValueError（Round RG）：
                         # 跳过该定义（后续 undefined_aperture 降级），
@@ -4141,7 +4147,7 @@ def parse_gerber(text: str, path: str,
                     (point, current_aperture, polarity_clear))
                 if not polarity_clear and current_aperture is not None:
                     aperture = apertures.get(current_aperture, {})
-                    if aperture.get("shape") == "AB" or \
+                    if aperture.get("shape") in ("AB", "O", "P") or \
                             current_aperture in aperture_macro_bodies:
                         if current_aperture not in \
                                 aperture_bounds_cache:
@@ -6470,13 +6476,16 @@ def _macro_aperture_bounds_mm(
     """展开宏图元包围盒（Round TN/TO，mm，含中心偏移）。
 
     支持图元 1 圆 / 2·20 向量线 / 21 中心矩形 / 22 左下矩形 /
-    4 轮廓多边形，变量 $n 由 %ADD 参数代入，宏内 $n= 赋值
-    与四则表达式求值，旋转只认 90 度倍数（尺寸比较按排序
-    维度，任意角包围盒与源焊盘宽高不可比）。曝光关闭图元
-    （挖孔/切边改变外形语义）、5 正多边形 / 6 莫尔 / 7 热
-    焊盘、未知图元、参数缺失/畸形、非正尺寸一律 None
-    降级（unknown_aperture_shape 计数口径不变）。尺寸
-    判定只用宽高，flash bbox 用完整 bounds 含图元偏移。
+    4 轮廓多边形 / 5 正多边形 / 6 莫尔 / 7 热焊盘（Round
+    TP），变量 $n 由 %ADD 参数代入，宏内 $n= 赋值与四则
+    表达式求值。图元 1/2/4/20/21/22 旋转只认 90 度倍数
+    （尺寸比较按排序维度，任意角包围盒与源焊盘宽高不可
+    比）；5/6 的旋转是图元自身朝向，顶点/十字线包围盒
+    精确计算，任意角可判。6/7 无曝光字段（恒曝光）；
+    曝光关闭图元（挖孔/切边改变外形语义）、未知图元、
+    参数缺失/畸形、非正尺寸一律 None 降级
+    （unknown_aperture_shape 计数口径不变）。尺寸判定只
+    用宽高，flash bbox 用完整 bounds 含图元偏移。
     """
     variables: dict[int, float] = {}
     if raw_params.strip():
@@ -6524,8 +6533,46 @@ def _macro_aperture_bounds_mm(
             if value is None:
                 return None
             values.append(value)
-        if code not in (1, 2, 4, 20, 21, 22):
+        if code not in (1, 2, 4, 5, 6, 7, 20, 21, 22):
             return None
+        if code in (6, 7):
+            # 莫尔/热焊盘无曝光字段，首参即中心坐标
+            # （Round TP）；其余图元首参为曝光。
+            rotation = 0.0
+            if code == 6:
+                if len(values) not in (8, 9):
+                    return None
+                (cx, cy, outer, ring_t, gap, max_rings,
+                 cross_t, cross_len) = values[:8]
+                rotation = values[8] if len(values) == 9 else 0.0
+                if (outer <= 0 or ring_t < 0 or gap < 0
+                        or max_rings < 0 or cross_t < 0
+                        or cross_len < 0):
+                    return None
+                # 外径圆与十字线（长 cross_len、宽 cross_t，
+                # 旋转 rotation）包围盒并集，精确计算。
+                rad = math.radians(rotation)
+                cos_r, sin_r = abs(math.cos(rad)), abs(math.sin(rad))
+                half = max(
+                    outer / 2,
+                    (cross_len * cos_r + cross_t * sin_r) / 2,
+                    (cross_len * sin_r + cross_t * cos_r) / 2)
+                corners = [(cx - half, cy - half),
+                           (cx + half, cy + half)]
+            else:
+                if len(values) not in (5, 6):
+                    return None
+                cx, cy, outer, inner, gap_t = values[:5]
+                if outer <= 0 or inner < 0 or inner >= outer \
+                        or gap_t < 0:
+                    return None
+                corners = [(cx - outer / 2, cy - outer / 2),
+                           (cx + outer / 2, cy + outer / 2)]
+            for corner in corners:
+                if not all(math.isfinite(axis) for axis in corner):
+                    return None
+                points.append(corner)
+            continue
         if not values or values[0] != 1:
             # 曝光关闭/畸形曝光：外形语义不可靠，降级。
             return None
@@ -6584,6 +6631,30 @@ def _macro_aperture_bounds_mm(
             corners = [(xll, yll), (xll + width, yll),
                        (xll + width, yll + height),
                        (xll, yll + height)]
+        elif code == 5:
+            # 正多边形（Round TP）：曝光、顶点数、中心、
+            # 外接圆直径、旋转（可省略缺省 0）。首顶点在
+            # rotation 方向，顶点包围盒精确计算。
+            if len(values) not in (5, 6):
+                return None
+            _, vertex_count, cx, cy, diameter = values[:5]
+            rotation = values[5] if len(values) == 6 else 0.0
+            if (vertex_count != int(vertex_count)
+                    or not 3 <= vertex_count <= 10000
+                    or diameter <= 0):
+                return None
+            radius = diameter / 2
+            corners = [
+                (cx + radius * math.cos(math.radians(
+                    rotation + 360.0 * i / vertex_count)),
+                 cy + radius * math.sin(math.radians(
+                     rotation + 360.0 * i / vertex_count)))
+                for i in range(int(vertex_count))]
+            for corner in corners:
+                if not all(math.isfinite(axis) for axis in corner):
+                    return None
+                points.append(corner)
+            continue
         else:  # code == 4 轮廓
             if len(values) < 4:
                 return None
@@ -6635,6 +6706,56 @@ def _macro_aperture_size_mm(
     return size if all(value > 0 for value in size) else None
 
 
+def _standard_aperture_bounds_mm(
+    shape: str, raw: str, scale: float
+) -> tuple[float, float, float, float] | None:
+    """标准光圈 R/C/O/P 展开 bounds（mm，中心原点）。
+
+    O  obround 取宽 X 高；P 正多边形取外接圆直径 X
+    顶点数 [X 旋转 [X 孔径]]，顶点包围盒精确计算
+    （Round TP：此前 O/P 一律 unknown_aperture_shape
+    降级，obround/多边形焊盘尺寸错配不可检）。参数
+    缺失/非正/顶点数非 3–12 整数一律 None 降级。
+    """
+    params: list[float] = []
+    for part in re.split(r"[Xx]", raw):
+        try:
+            params.append(float(part))
+        except ValueError:
+            break
+    needed = {"R": 2, "C": 1, "O": 2, "P": 2}.get(shape)
+    if needed is None or len(params) < needed or any(
+            not math.isfinite(value) or value <= 0
+            for value in params[:needed]):
+        return None
+    if shape == "P":
+        diameter, vertex_count = params[0], params[1]
+        if vertex_count != int(vertex_count) \
+                or not 3 <= vertex_count <= 12:
+            return None
+        rotation = params[2] if len(params) > 2 else 0.0
+        if not math.isfinite(rotation):
+            return None
+        radius = diameter / 2 * scale
+        xs = [radius * math.cos(math.radians(
+            rotation + 360.0 * i / vertex_count))
+            for i in range(int(vertex_count))]
+        ys = [radius * math.sin(math.radians(
+            rotation + 360.0 * i / vertex_count))
+            for i in range(int(vertex_count))]
+        bounds = (min(xs), min(ys), max(xs), max(ys))
+    else:
+        width = params[0] * scale
+        height = (params[1] if shape in ("R", "O")
+                  else params[0]) * scale
+        bounds = (-width / 2, -height / 2, width / 2, height / 2)
+    if not all(math.isfinite(value)
+               and abs(value) <= _COORDINATE_BOUND
+               for value in bounds):
+        return None
+    return bounds
+
+
 def _expanded_aperture_bounds_mm(
     apertures: dict[int, dict[str, object]],
     aperture_units: dict[int, str],
@@ -6662,26 +6783,9 @@ def _expanded_aperture_bounds_mm(
     shape = str(aperture.get("shape", ""))
     defined_units = aperture_units.get(code, fallback_units)
     scale = 25.4 if defined_units == "inch" else 1.0
-    if shape in ("R", "C"):
-        params: list[float] = []
-        for part in re.split(
-                r"[Xx]", str(aperture.get("raw", ""))):
-            try:
-                params.append(float(part))
-            except ValueError:
-                break
-        needed = 2 if shape == "R" else 1
-        if len(params) < needed or any(
-                not math.isfinite(value) or value <= 0
-                for value in params[:needed]):
-            return None
-        width = params[0] * scale
-        height = (params[1] if shape == "R" else params[0]) * scale
-        if not all(math.isfinite(value)
-                   and value <= _COORDINATE_BOUND
-                   for value in (width, height)):
-            return None
-        return (-width / 2, -height / 2, width / 2, height / 2)
+    if shape in ("R", "C", "O", "P"):
+        return _standard_aperture_bounds_mm(
+            shape, str(aperture.get("raw", "")), scale)
     if shape != "AB":
         macro_body = aperture_macro_bodies.get(code) or \
             macro_definitions.get(shape)
@@ -6784,7 +6888,8 @@ def _aperture_size_mm(
     """解析标准光圈尺寸（mm）；不可靠时返回 (None, 降级原因)，不猜测。
 
     R 取宽 X 高、C 取直径（按 (直径, 直径) 返回），其后孔径参数忽略；
-    宏光圈与 O/P 等其他形状、未定义光圈、参数缺失/非正一律降级。
+    O 取宽 X 高、P 取正多边形顶点包围盒（Round TP）；宏光圈
+    展开 bounds 判尺寸；未定义光圈、参数缺失/非正一律降级。
     """
     if code is None:
         return None, "missing_aperture"
@@ -6792,6 +6897,17 @@ def _aperture_size_mm(
     if aperture is None:
         return None, "undefined_aperture"
     shape = str(aperture.get("shape", ""))
+    if shape in ("O", "P"):
+        defined_units = layer.aperture_units.get(code, layer.units)
+        scale = 25.4 if defined_units == "inch" else 1.0
+        bounds = _standard_aperture_bounds_mm(
+            shape, str(aperture.get("raw", "")), scale)
+        if bounds is None:
+            return None, "unparsable_aperture_params"
+        size = (bounds[2] - bounds[0], bounds[3] - bounds[1])
+        if all(value > 0 for value in size):
+            return size, ""
+        return None, "unparsable_aperture_params"
     if shape not in ("R", "C"):
         # 宏/%AB 光圈展开（Round TN/TO）：按展开 bounds
         # 宽高判尺寸；未定义/展开降级维持
