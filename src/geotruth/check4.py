@@ -7630,6 +7630,62 @@ def _macro_aperture_size_mm(
     return size if all(value > 0 for value in size) else None
 
 
+def _standard_aperture_params(
+    shape: str, raw: str
+) -> list[float] | None:
+    """标准光圈 R/C/O/P 参数严格解析（Round UF）。
+
+    此前只解析到首个畸形段即截断：孔径位/旋转位
+    畸形（``C,1Xabc``、``P,2X6Xabc``）被静默忽略、
+    旋转按缺省 0 猜几何照常判尺寸，孔径吞全铜
+    （``C,1X2``）同样照常判外尺寸，%AB 模板引用
+    时 bounds 幻影展开。现合法位内每段须严格十进
+    制（拒下划线/inf/nan 字面量）且有限：必需位
+    为正、孔径位非负（0 为无孔）且不吞全铜（C/P
+    孔径 < 直径、R 孔径 < 对角线、O 孔径 < 长边，
+    等号即无铜），畸形一律 None 降级不猜。合法位
+    之外多余参数维持既有口径（ADD 时计
+    extra_aperture_parameters 披露、尺寸照常判）；
+    尾部空段维持 TR 口径不计参数。
+    """
+    caps = {"R": 3, "C": 2, "O": 3, "P": 4}
+    needed = {"R": 2, "C": 1, "O": 2, "P": 2}
+    if shape not in caps:
+        return None
+    parts = re.split(r"[Xx]", raw)
+    while parts and not parts[-1].strip():
+        parts.pop()
+    if len(parts) < needed[shape]:
+        return None
+    params: list[float] = []
+    for part in parts[:caps[shape]]:
+        text = part.strip()
+        if not re.fullmatch(
+                r"[+-]?(?:\d+(?:\.\d*)?|\.\d+)"
+                r"(?:[eE][+-]?\d+)?", text):
+            return None
+        value = float(text)
+        if not math.isfinite(value):
+            return None
+        params.append(value)
+    if any(value <= 0 for value in params[:needed[shape]]):
+        return None
+    hole_index = {"C": 1, "R": 2, "O": 2, "P": 3}[shape]
+    if len(params) > hole_index:
+        hole = params[hole_index]
+        if hole < 0:
+            return None
+        if shape in ("C", "P"):
+            swallow = params[0]
+        elif shape == "R":
+            swallow = math.hypot(params[0], params[1])
+        else:
+            swallow = max(params[0], params[1])
+        if hole >= swallow:
+            return None
+    return params
+
+
 def _standard_aperture_bounds_mm(
     shape: str, raw: str, scale: float
 ) -> tuple[float, float, float, float] | None:
@@ -7639,18 +7695,12 @@ def _standard_aperture_bounds_mm(
     顶点数 [X 旋转 [X 孔径]]，顶点包围盒精确计算
     （Round TP：此前 O/P 一律 unknown_aperture_shape
     降级，obround/多边形焊盘尺寸错配不可检）。参数
-    缺失/非正/顶点数非 3–12 整数一律 None 降级。
+    缺失/非正/顶点数非 3–12 整数一律 None 降级；
+    孔径/旋转位畸形与吞铜孔径同降级（Round UF，
+    见 _standard_aperture_params）。
     """
-    params: list[float] = []
-    for part in re.split(r"[Xx]", raw):
-        try:
-            params.append(float(part))
-        except ValueError:
-            break
-    needed = {"R": 2, "C": 1, "O": 2, "P": 2}.get(shape)
-    if needed is None or len(params) < needed or any(
-            not math.isfinite(value) or value <= 0
-            for value in params[:needed]):
+    params = _standard_aperture_params(shape, raw)
+    if params is None:
         return None
     if shape == "P":
         diameter, vertex_count = params[0], params[1]
@@ -7822,7 +7872,8 @@ def _aperture_size_mm(
 ) -> tuple[tuple[float, float] | None, str]:
     """解析标准光圈尺寸（mm）；不可靠时返回 (None, 降级原因)，不猜测。
 
-    R 取宽 X 高、C 取直径（按 (直径, 直径) 返回），其后孔径参数忽略；
+    R 取宽 X 高、C 取直径（按 (直径, 直径) 返回），孔径位
+    严格校验（Round UF：畸形/吞铜降级，不再忽略）；
     O 取宽 X 高、P 取正多边形顶点包围盒（Round TP）；宏光圈
     展开 bounds 判尺寸；未定义光圈、参数缺失/非正一律降级。
     """
@@ -7863,17 +7914,9 @@ def _aperture_size_mm(
             if all(value > 0 for value in size):
                 return size, ""
         return None, "unknown_aperture_shape"
-    params: list[float] = []
-    for part in re.split(r"[Xx]", str(aperture.get("raw", ""))):
-        try:
-            params.append(float(part))
-        except ValueError:
-            break
-    needed = 2 if shape == "R" else 1
-    if len(params) < needed or any(
-        not math.isfinite(value) or value <= 0
-        for value in params[:needed]
-    ):
+    params = _standard_aperture_params(
+        shape, str(aperture.get("raw", "")))
+    if params is None:
         return None, "unparsable_aperture_params"
     # 按定义时单位缩放（Round RW）：%ADD 后中途 %MO 切换不
     # 回溯先定义光圈；未入表（手工构造）回退 layer 最终 units。
