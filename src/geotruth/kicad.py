@@ -3017,11 +3017,33 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
             pts_nodes = _children(item, "pts")
             if not pts_nodes:
                 unknown += 1
-            elif sum(
-                    1 for sub in pts_nodes[0][1:]
-                    if isinstance(sub, list) and sub
-                    and str(sub[0]) == "xy") != 4:
-                unknown += 1
+            # curve pts 内部完整性（Round WY，
+            # WX 交叉残留）：此前只核首 pts
+            # xy 个数，xy 槽位个数/坐标可解
+            # 析性、pts 内非 xy 子节点/裸
+            # token 整段静默。现逐 pts 节点
+            # 审计（重复 pts 内部照核口径明
+            # 示：重复本身已由未知子节点账
+            # 计一，其内部偏差逐项另计不合
+            # 并）：xy 数非四计一，xy 坐标
+            # 缺槽/不可解析计一、多余 token
+            # 逐个计，非 xy 子节点/裸 token
+            # 逐个计；几何不猜一不变。
+            for pts_node in pts_nodes:
+                xy_nodes = []
+                for sub in pts_node[1:]:
+                    if isinstance(sub, list) and sub \
+                            and str(sub[0]) == "xy":
+                        xy_nodes.append(sub)
+                    else:
+                        unknown += 1
+                if len(xy_nodes) != 4:
+                    unknown += 1
+                for xy_node in xy_nodes:
+                    if _coord(xy_node) is None:
+                        unknown += 1
+                    unknown += max(
+                        0, len(xy_node) - 3)
         return unknown
 
     def _edge_hide_value_unknown(sub):
@@ -3084,6 +3106,24 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
                 seen[name] = seen.get(name, 0) + 1
                 if seen[name] > 1:
                     unknown += 1
+                if name in ("start", "mid", "end",
+                            "center"):
+                    # 几何点节点内部完整性
+                    # （Round WY，gr_arc/gr_circle
+                    # 几何点必备性复核）：点节点
+                    # 整体缺失/首点畸形已在绑定
+                    # 处逐点计一，但点内多余
+                    # token 与重复点内部畸形此
+                    # 前整段静默（重复只计重复
+                    # 一）。现多余 token 逐个计，
+                    # 重复点坐标畸形再计一（首
+                    # 点畸形绑定账已计不叠加）；
+                    # pts 节点不适用（多 xy 合
+                    # 法），段表绑定口径不变。
+                    unknown += max(0, len(sub) - 3)
+                    if seen[name] > 1 and _coord(
+                            sub) is None:
+                        unknown += 1
             elif name == "hide":
                 # 图形图元 hide 值槽深核（Round
                 # WJ）：gr_*/fp_* 板框图元直挂
@@ -5049,7 +5089,10 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
             if name not in ("uuid", "locked",
                             "tstamp", "zone_connect",
                             "thermal_width",
-                            "thermal_gap"):
+                            "thermal_gap",
+                            "remove_unused_layers",
+                            "keep_end_layers",
+                            "pinfunction", "pintype"):
                 continue
             seen[name] = seen.get(name, 0) + 1
             if seen[name] > 1:
@@ -5063,7 +5106,9 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
                 # 级未扩）。现同 WT 口径逐项计
                 # pad_unknown：zone_connect 只
                 # 认单 0-3 整数模式（整值形态
-                # 1.0/1e0 合法不收紧），thermal_
+                # 1.0/1e0 合法不收紧，-0.0 与
+                # 模式 0 等值合法明示，WY WX
+                # 交叉残留），thermal_
                 # width/thermal_gap 只认单非负
                 # 有限数；缺槽/畸形计一、多余
                 # 逐个计，重复计一且内部照核。
@@ -5079,6 +5124,31 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
                           "thermal_gap"):
                 if not vals or _size_mm(
                         vals[0]) is None:
+                    unknown += 1
+                unknown += max(0, len(vals) - 1)
+            elif name in ("remove_unused_layers",
+                          "keep_end_layers"):
+                # pad 层保留旗标值槽完整性
+                # （Round WY）：两节点此前只在
+                # 白名单、值槽畸形整段静默。同
+                # locked/旗标口径只认裸声明或
+                # 单 yes/no，畸形值计一、多余
+                # 逐个计，重复计一且内部照核；
+                # 绑定口径不变（不入几何判定）。
+                if vals and str(vals[0]) not in (
+                        "yes", "no"):
+                    unknown += 1
+                unknown += max(0, len(vals) - 1)
+            elif name in ("pinfunction", "pintype"):
+                # pad pinfunction/pintype 值槽
+                # 完整性（Round WY）：两节点此
+                # 前只在白名单、值槽畸形整段静
+                # 默。现只认单字符串槽（空串/
+                # 纯数值文本合法，缺槽/列表槽计
+                # 一、多余逐个计），重复计一且
+                # 内部照核；绑定口径不变。
+                if not vals or isinstance(
+                        vals[0], list):
                     unknown += 1
                 unknown += max(0, len(vals) - 1)
             elif name == "uuid":
@@ -5434,7 +5504,9 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
             # 项计同账：zone_connect 只认单
             # 0-3 整数模式（整值形态 1.0/1e0
             # 同 dimension 整数槽口径合法不
-            # 收紧，WU WT 交叉残留明示），
+            # 收紧，WU WT 交叉残留明示；
+            # -0.0 与模式 0 等值合法，WY WX
+            # 交叉残留明示），
             # thermal_width/thermal_gap 只认
             # 单非负有限数，net_tie_pad_
             # groups 只认一至多非空字符串组
