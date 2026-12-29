@@ -12925,6 +12925,111 @@ def test_un_ab_template_macro_forward_snapshot_sr_expansion_timing():
     assert _aperture_size_mm(layer, 11) == ((2.0, 2.0), "")
 
 
+def test_uo_forward_macro_draw_region_sr_expansion_timing():
+    # Round UO：Gerber 前向宏 draw/region 几何
+    # 与 %SR 实例展开时序组合复核。模板内
+    # draw/region 前向/首定义/重定义/SR 内外
+    # 全口径正确 pin（draw 按首定义快照判宽，
+    # region 轮廓与光圈无关）；真洞在 SR 展开
+    # 上限——region 整环只计 1 个对象，2 万点
+    # 环 x 256 实例展开 512 万环点绕过 8192
+    # 上限。现 region 按环点数计入展开上限，
+    # 超限整块降级披露不展开。
+    from geotruth.check4 import _top_layer_summary
+    base = "%FSLAX46Y46*%\n%MOMM*%\nG04 Pad Start*\n"
+    sr = "%SRX2Y1I20000000J0*%\n"
+    draw = "D11*\nX0Y0D02*\nX10000000Y0D01*\n"
+    region = ("D11*\nG36*\nX0Y0D02*\nX10000000Y0D01*\n"
+              "X10000000Y10000000D01*\nX0Y10000000D01*\n"
+              "X0Y0D01*\nG37*\n")
+
+    def tpl(inner):
+        return ("%ABD10*%\n" + inner
+                + "%AB*%\nD10*\nX0Y0D03*\n")
+
+    for op, want, want_sr in (
+            (draw, (12.0, 2.0), (32.0, 2.0)),
+            (region, (10.0, 10.0), (30.0, 10.0))):
+        for wrapped, size in ((op, want),
+                              (sr + op + "%SR*%\n", want_sr)):
+            for inner in (
+                    "%AMM1*1,1,2,0,0,0*%\n%ADD11M1*%\n"
+                    + wrapped,
+                    "%ADD11M1*%\n" + wrapped
+                    + "%AMM1*1,1,2,0,0,0*%\n",
+                    "%ADD11M1*%\n" + wrapped
+                    + "%AMM1*1,1,2,0,0,0*%\n"
+                    "%AMM1*1,1,8,0,0,0*%\n"):
+                layer = parse_gerber(
+                    base + tpl(inner), "top.gtl")
+                assert _aperture_size_mm(layer, 10) == (
+                    size, ""), inner
+    # draw 先于 %ADD 定义：时序歧义整块降级；
+    # region 先于定义轮廓照常判（光圈不参与）。
+    layer = parse_gerber(
+        base + tpl(draw + "%ADD11M1*%\n"
+                   "%AMM1*1,1,2,0,0,0*%\n"), "top.gtl")
+    assert _aperture_size_mm(layer, 10) == (
+        None, "unknown_aperture_shape")
+    layer = parse_gerber(
+        base + tpl(region + "%ADD11M1*%\n"
+                   "%AMM1*1,1,2,0,0,0*%\n"), "top.gtl")
+    assert _aperture_size_mm(layer, 10) == ((10.0, 10.0), "")
+    # 主层 region SR 展开与前向宏选择时序无关，
+    # 环集平移复制；嵌套 SR 畸形计数不展开。
+    layer = parse_gerber(
+        base + "%ADD11M1*%\n" + sr + region + "%SR*%\n"
+        "%AMM1*1,1,2,0,0,0*%\n", "top.gtl")
+    assert len(layer.regions) == 2
+    assert layer.regions[1].rings[0][1] == (30.0, 0.0)
+    layer = parse_gerber(
+        base + "%ADD11C,1*%\n%SRX1Y2I0J20000000*%\n"
+        "%SRX2Y1I20000000J0*%\nD11*\nX0Y0D03*\n"
+        "%SR*%\n%SR*%\n", "top.gtl")
+    assert layer.unreconciled_counts[
+        "step_repeat_malformed_blocks"] == 2
+    assert _top_layer_summary(layer)["bbox_mm"] == [
+        0.0, 0.0, 0.0, 0.0]
+    # SR 展开上限按环点计：大环超限降级披露，
+    # 基础 region 保留、实例不展开；小环同实例
+    # 数照常展开。
+    points = "".join(
+        f"X{i * 1000}Y{(i % 2) * 1000000}D01*\n"
+        for i in range(5000))
+    layer = parse_gerber(
+        base + "%ADD11C,1*%\n%SRX256Y1I20000000J0*%\n"
+        "D11*\nG36*\nX0Y0D02*\n" + points
+        + "G37*\n%SR*%\n", "top.gtl")
+    assert len(layer.regions) == 1
+    assert layer.step_repeat_expanded_region_count == 0
+    assert layer.step_repeat_expansion_downgraded_block_count == 1
+    layer = parse_gerber(
+        base + "%ADD11C,1*%\n%SRX2Y1I20000000J0*%\n"
+        + region.replace("D11", "D11") + "%SR*%\n",
+        "top.gtl")
+    assert len(layer.regions) == 2
+    assert layer.step_repeat_expansion_downgraded_block_count == 0
+    # UN 交叉残留：宏已定义但 bounds 不可判
+    # （曝光关/未知图元）不登记待回填，后续
+    # 重定义不回填，unknown 降级与中心点
+    # bbox 口径不变。
+    for body in (
+            "%AMM1*1,0,2,0,0,0*%\n%ADD11M1*%\n"
+            "D11*\nX0Y0D03*\n"
+            "%AMM1*1,1,8,0,0,0*%\n"
+            "D11*\nX20000000Y0D03*\n",
+            "%AMM1*99,1,2*%\n%ADD11M1*%\n"
+            "D11*\nX0Y0D03*\n"
+            "%AMM1*1,1,8,0,0,0*%\n"
+            "D11*\nX20000000Y0D03*\n"):
+        layer = parse_gerber(base + body, "top.gtl")
+        assert _aperture_size_mm(layer, 11) == (
+            None, "unknown_aperture_shape"), body
+        assert _top_layer_summary(layer)["bbox_mm"] == [
+            0.0, 0.0, 20.0, 0.0], body
+        assert layer.expanded_aperture_flash_count == 0
+
+
 
 if __name__ == "__main__":
     _tests = [
