@@ -7601,5 +7601,231 @@ def test_vv_setup_mask_dimension_edge_self_intersection():
     assert board.board_edge_open_endpoint_count == 2
 
 
+def _vw_parse(text):
+    from geotruth import cli
+    with tempfile.TemporaryDirectory() as tmp:
+        path = Path(tmp) / "b.kicad_pcb"
+        path.write_text(text, encoding="utf-8")
+        return kicad.parse_kicad_pcb(path), \
+            cli.scan(str(path))
+
+
+_VW_HEAD = (
+    "(kicad_pcb (version 20240108) "
+    '(layers (0 "F.Cu" signal) (31 "B.Cu" signal) '
+    '(44 "Edge.Cuts" user)) '
+    '(net 0 "") (net 1 "GND") (net 2 "VCC") ')
+
+
+def test_vw_pad_solder_margins_disclosure():
+    # Round VW：pad solder_mask_margin /
+    # solder_paste_margin（/ratio）逐焊盘声明
+    # 解析披露。合成证明改前整段忽略（畸形
+    # 重复亦零计数）。正/负值绑定入 Pad 与
+    # scan 放置表（mm），计数入板级披露键，
+    # 重复畸形声明计一首合法胜。
+    text = _VW_HEAD + (
+        '(footprint "R" (layer "F.Cu") (at 20 10) '
+        '(pad "1" smd rect (at 20 10) (size 1 1) '
+        '(layers "F.Cu") (net 1 "GND") '
+        "(solder_mask_margin 0.05) "
+        "(solder_paste_margin -0.02) "
+        "(solder_paste_margin_ratio -0.1) "
+        "(solder_mask_margin bogus)) "
+        '(pad "2" smd rect (at 22 10) (size 1 1) '
+        '(layers "F.Cu") (net 2 "VCC"))))')
+    board, scan = _vw_parse(text)
+    pad = board.pads[0]
+    assert pad.solder_mask_margin_mm == 0.05
+    assert pad.solder_paste_margin_mm == -0.02
+    assert pad.solder_paste_margin_ratio == -0.1
+    assert board.pads[1].solder_mask_margin_mm \
+        is None
+    assert board.pad_solder_mask_margin_count == 1
+    assert board.pad_solder_paste_margin_count == 1
+    assert board.pad_solder_paste_margin_ratio_count \
+        == 1
+    assert board.pad_margin_unknown_count == 1
+    assert scan["pad_solder_mask_margin_count"] == 1
+    assert scan["pad_margin_unknown_count"] == 1
+    placement = scan["placements"][0]
+    assert placement["solder_mask_margins_mm"] == [0.05]
+    assert placement["solder_paste_margins_mm"] \
+        == [-0.02]
+    assert placement["solder_paste_margin_ratios"] \
+        == [-0.1]
+    # 畸形首声明不阻断后续合法；多余 token
+    # 整项不绑定；零声明绑定计数在场、放置
+    # 表不虚构值键。
+    text = _VW_HEAD + (
+        '(footprint "R" (layer "F.Cu") (at 20 10) '
+        '(pad "1" smd rect (at 20 10) (size 1 1) '
+        '(layers "F.Cu") (net 1 "GND") '
+        "(solder_mask_margin bogus) "
+        "(solder_mask_margin 0.03) "
+        "(solder_paste_margin 0.01 extra) "
+        "(solder_paste_margin_ratio 0))))")
+    board, scan = _vw_parse(text)
+    pad = board.pads[0]
+    assert pad.solder_mask_margin_mm == 0.03
+    assert pad.solder_paste_margin_mm is None
+    assert pad.solder_paste_margin_ratio == 0.0
+    assert board.pad_margin_unknown_count == 2
+    assert board.pad_solder_paste_margin_count == 0
+    assert board.pad_solder_paste_margin_ratio_count \
+        == 1
+    placement = scan["placements"][0]
+    assert placement["solder_mask_margins_mm"] == [0.03]
+    assert "solder_paste_margins_mm" not in placement
+    assert "solder_paste_margin_ratios" \
+        not in placement
+    # 未声明：计数全零、scan 无键。
+    text = _VW_HEAD + (
+        '(footprint "R" (layer "F.Cu") (at 20 10) '
+        '(pad "1" smd rect (at 20 10) (size 1 1) '
+        '(layers "F.Cu") (net 1 "GND"))))')
+    board, scan = _vw_parse(text)
+    assert board.pad_solder_mask_margin_count == 0
+    assert board.pad_margin_unknown_count == 0
+    assert "pad_solder_mask_margin_count" not in scan
+    assert "pad_margin_unknown_count" not in scan
+
+
+def test_vw_board_edge_duplicate_collinear_overlap():
+    # Round VW：板框重复/共线重叠段完整性披
+    # 露。合成证明改前整框复制端点全偶自交
+    # 为零与完好单环不可区分，单边重复/共
+    # 线重叠只表现为未闭合端点误读缺边。
+    rect = ('(gr_rect (start 0 0) (end 20 20) '
+            '(layer "Edge.Cuts")) ')
+    board, scan = _vw_parse(_VW_HEAD + rect + rect + ")")
+    assert board.board_edge_duplicate_segment_count \
+        == 4
+    assert board.board_edge_collinear_overlap_count \
+        == 0
+    assert board.board_edge_open_endpoint_count == 0
+    assert board.board_edge_self_intersection_count \
+        == 0
+    assert scan["board_edge_duplicate_segment_count"] \
+        == 4
+    board, _scan = _vw_parse(_VW_HEAD + rect + (
+        '(gr_line (start 20 0) (end 0 0) '
+        '(layer "Edge.Cuts")))'))
+    assert board.board_edge_duplicate_segment_count \
+        == 1
+    assert board.board_edge_collinear_overlap_count \
+        == 0
+    for segment in (
+            '(gr_line (start 5 0) (end 25 0) '
+            '(layer "Edge.Cuts"))',
+            '(gr_line (start 5 0) (end 15 0) '
+            '(layer "Edge.Cuts"))',
+            '(gr_line (start 0 5) (end 0 25) '
+            '(layer "Edge.Cuts"))'):
+        board, scan = _vw_parse(
+            _VW_HEAD + rect + segment + ")")
+        assert board.board_edge_duplicate_segment_count \
+            == 0, segment
+        assert board.board_edge_collinear_overlap_count \
+            == 1, segment
+        assert scan[
+            "board_edge_collinear_overlap_count"] == 1
+    for segment in (
+            '(gr_line (start 20 0) (end 40 0) '
+            '(layer "Edge.Cuts"))',
+            '(gr_line (start 10 0) (end 10 20) '
+            '(layer "Edge.Cuts"))'):
+        board, _scan = _vw_parse(
+            _VW_HEAD + rect + segment + ")")
+        assert board.board_edge_duplicate_segment_count \
+            == 0, segment
+        assert board.board_edge_collinear_overlap_count \
+            == 0, segment
+    board, scan = _vw_parse(_VW_HEAD + rect + ")")
+    assert board.board_edge_duplicate_segment_count \
+        == 0
+    assert board.board_edge_collinear_overlap_count \
+        == 0
+    assert "board_edge_duplicate_segment_count" \
+        not in scan
+    assert "board_edge_collinear_overlap_count" \
+        not in scan
+
+
+def test_vw_edge_endpoint_clustering_caliber():
+    # VV 交叉残留：端点聚类传递性与切比雪夫
+    # 口径。旧并查集链式合并：端点沿边每步
+    # 0.09um 链移可把相距任意远的端点并成
+    # 一簇、掩盖真悬空；切比雪夫方形容差对
+    # 角 0.127um 亦合并。现代表点（首点）+
+    # 欧氏 0.1um 判定，链移不传递、对角不合
+    # 并，轴向 0.09um 照常合并（跨舍入边界
+    # 口径不变）。
+    # 链移区分形态：底端点 x=0 一次、0.09um
+    # 两次、0.18um 一次，顶端点全重合偶度。
+    # 代表点聚类底得度 3+1 两奇簇悬空二；
+    # 旧传递合并底一簇度 4 悬空零（掩盖）。
+    text = _VW_HEAD + (
+        '(gr_line (start 0 0) (end 10 20) '
+        '(layer "Edge.Cuts")) '
+        '(gr_line (start 0.00009 0) (end 10 20) '
+        '(layer "Edge.Cuts")) '
+        '(gr_line (start 0.00009 0) (end 10 20) '
+        '(layer "Edge.Cuts")) '
+        '(gr_line (start 0.00018 0) (end 10 20) '
+        '(layer "Edge.Cuts")))')
+    board, _scan = _vw_parse(text)
+    assert board.board_edge_open_endpoint_count == 2
+    # 对角偏移 (0.09, 0.09)um：欧氏 0.127um
+    # 超容差不合并，两悬空端照计（切比雪夫
+    # 旧口径误合并为零）。
+    text = _VW_HEAD + (
+        '(gr_line (start 0 0) (end 20 0) '
+        '(layer "Edge.Cuts")) '
+        '(gr_line (start 20 0) (end 20 20) '
+        '(layer "Edge.Cuts")) '
+        '(gr_line (start 20 20) (end 0.00009 20.00009) '
+        '(layer "Edge.Cuts")) '
+        '(gr_line (start 0 20) (end 0 0) '
+        '(layer "Edge.Cuts")))')
+    board, _scan = _vw_parse(text)
+    assert board.board_edge_open_endpoint_count == 2
+    # 轴向 0.09um 偏移照常合并闭合。
+    text = _VW_HEAD + (
+        '(gr_line (start 0 0) (end 20 0) '
+        '(layer "Edge.Cuts")) '
+        '(gr_line (start 20 0) (end 20 20) '
+        '(layer "Edge.Cuts")) '
+        '(gr_line (start 20 20) (end 0.00009 20) '
+        '(layer "Edge.Cuts")) '
+        '(gr_line (start 0 20) (end 0 0) '
+        '(layer "Edge.Cuts")))')
+    board, _scan = _vw_parse(text)
+    assert board.board_edge_open_endpoint_count == 0
+
+
+def test_vw_edge_self_intersection_same_x_sweep():
+    # VV 交叉残留：自交 x 预筛 y 方向最坏复
+    # 杂度。注释降级明示：预筛只剪 x 不交
+    # 叠对，同 x 区间密集段（竖线阵）仍逐对
+    # 比较 O(n^2)，正确性不依赖预筛。pin：
+    # 五十条同 x 区间竖线零自交，混入一条
+    # 斜穿线真交叉逐条计数不漏。
+    lines = "".join(
+        f'(gr_line (start {i} 0) (end {i} 20) '
+        '(layer "Edge.Cuts")) '
+        for i in range(50))
+    board, _scan = _vw_parse(_VW_HEAD + lines + ")")
+    assert board.board_edge_self_intersection_count \
+        == 0
+    board, _scan = _vw_parse(_VW_HEAD + lines + (
+        '(gr_line (start -1 10) (end 50 10) '
+        '(layer "Edge.Cuts")))'))
+    # 横线穿五十竖线内部真交叉五十处（端点
+    # 在阵外不相接）。
+    assert board.board_edge_self_intersection_count \
+        == 50
+
+
 if __name__ == "__main__":
     _run_all()
