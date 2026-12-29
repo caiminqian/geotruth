@@ -7961,6 +7961,80 @@ def test_ul_annulus_arc_sampled_tongue_margin_sample_boundary():
             brute(boundary, inside_fn) > 36)
 
 
+def test_um_annulus_ellipse_sampled_tongue_margin_boundary():
+    # Round UM：环形圆与椭圆采样元素凹舌
+    # margin 取样边界复核。合成探针全口径正
+    # 确 pin 锁定：椭圆尖舌入钻孔/压环带/切
+    # 外边在旋转与长宽比下判定一致，椭圆洞环
+    # 与椭圆外框 POUR margin 按采样边距计
+    # （弦内切保守方向），极端长宽比步数自适
+    # 应不退化。
+    annulus = Circle("VCC", (0.0, 0.0), 30.0, 1,
+                     "pad1", "PAD", (1,), hole_radius=20.0)
+    big = ((-100., -100.), (100., -100.),
+           (100., 100.), (-100., 100.))
+
+    def gap(poly, holes=()):
+        return check3_mod._polygon_circle_annulus_gap(
+            poly, (0., 0.), 30., 20., holes)
+
+    # 椭圆尖舌：尖 x=15 入钻孔、x=20/25 压环
+    # 带恒负半环宽，x=30 切外边判接触 0，旋
+    # 转 90° 长轴转竖、x 向半宽 10 切外边。
+    for cx, rot, want in ((40, 0, -5.0), (45, 0, -5.0),
+                          (50, 0, -5.0), (40, 30, -5.0),
+                          (25, 45, -5.0)):
+        poly = check3_mod._ellipse_polygon(
+            (float(cx), 0.), 50., 20., float(rot))
+        assert gap(poly) == want, (cx, rot)
+    for cx, rot in ((55, 0), (40, 90)):
+        poly = check3_mod._ellipse_polygon(
+            (float(cx), 0.), 50., 20., float(rot))
+        assert abs(gap(poly)) < 1e-9, (cx, rot, gap(poly))
+    # 同心椭圆洞环压环带恒负半环宽；洞环
+    # r=35 整环落洞内间隙按洞边距计约 5。
+    for w, h in ((50, 20), (70, 20)):
+        poly = check3_mod._ellipse_polygon(
+            (0., 0.), float(w), float(h), 0.)
+        assert gap(big, (poly,)) == -5.0, (w, h)
+    poly = check3_mod._ellipse_polygon(
+        (0., 0.), 70., 70., 0.)
+    assert 4.98 < gap(big, (poly,)) <= 5.0
+    # 椭圆外框 POUR 包环：margin 按短半轴边距
+    # （40-30=10、35-30=5）采样弦内切略偏小
+    # 保守，旋转一致；椭圆洞环整环落洞内
+    # margin None 未包住。
+    for w, h, rot, want in ((100, 80, 0, 10.0),
+                            (80, 100, 0, 10.0),
+                            (100, 80, 90, 10.0),
+                            (200, 70, 0, 5.0)):
+        poly = check3_mod._ellipse_polygon(
+            (0., 0.), float(w), float(h), float(rot))
+        pour = Polygon(
+            "GND", poly, 1, "pour1", "POUR", (1,))
+        margin = check3_mod._pour_containment_margin(
+            annulus, pour)
+        assert want - 0.02 < margin <= want, (
+            w, h, rot, margin)
+    hole = check3_mod._ellipse_polygon(
+        (0., 0.), 76., 76., 0.)
+    pour = Polygon(
+        "GND", big, 1, "pour1", "POUR", (1,),
+        holes=(hole,))
+    assert check3_mod._pour_containment_margin(
+        annulus, pour) is None
+    # 极端长宽比步数自适应：长半轴 500/5000
+    # 步数随半径增、四象限轴端点必采样。
+    for w, h, min_steps in ((1000, 2, 300),
+                            (1000, 0.2, 300),
+                            (10000, 10, 1000)):
+        poly = check3_mod._ellipse_polygon(
+            (0., 0.), float(w), float(h), 0.)
+        assert len(poly) >= min_steps, (w, h, len(poly))
+        assert len(poly) % 4 == 0
+        assert (w / 2.0, 0.0) in poly
+
+
 if __name__ == "__main__":
     test_clean_fixture_has_no_foreign_net_short()
     test_clean_fixture_models_expected_elements()
@@ -8046,4 +8120,5 @@ if __name__ == "__main__":
     test_uj_annulus_concave_outer_tongue_sample_boundary()
     test_uk_annulus_polygon_element_concave_tongue_sample_boundary()
     test_ul_annulus_arc_sampled_tongue_margin_sample_boundary()
-    print("84 check3 tests passed")
+    test_um_annulus_ellipse_sampled_tongue_margin_boundary()
+    print("85 check3 tests passed")
