@@ -807,11 +807,12 @@ def test_qt_line_endpoint_inputs_counted_not_guessed():
         assert segs == want, (legal, segs)
         assert key not in st, (legal, st)
 
-    # 退化线段 start == end：保持 check1 现状（仍入几何、不计数）。
+    # 退化线段 start == end：Round TJ 起与 check2 同口径，
+    # 不入几何并计数披露（零长段曾压掉标号/引脚未附着判定）。
     segs, st = probe({"startX": 5, "startY": 0,
                       "endX": 5, "endY": 0})
-    assert segs == [("", (5.0, 0.0), (5.0, 0.0))], segs
-    assert key not in st, st
+    assert segs == [], segs
+    assert st == {"malformed_check1_degenerate_line_inputs": 1}, st
 
     # 畸形端点：整条 LINE 跳过并逐记录计数一次；多端点同时畸形
     # 也只计一次；bool 明确拒绝（True/False 均计数）。
@@ -1290,6 +1291,113 @@ def test_ti_container_malformed_sweep():
         assert "malformed_record_lines" not in cli.check1(str(path))
 
 
+def test_tj_schematic_geometry_sweep():
+    # Round TJ：退化线段桥、双属性实例、重复引脚、长线容差、
+    # 共线重叠/T 形/交叉口径、镜像旋转组合、TI 容器残留。
+    flag = ({"type": "COMPONENT", "id": "f1"},
+            {"partId": "flag", "x": 10, "y": 10})
+    flag_attr = ({"type": "ATTR", "id": "a1"},
+                 {"parentId": "f1", "key": "Global Net Name",
+                  "value": "GND"})
+    comp = ({"type": "COMPONENT", "id": "c1"},
+            {"partId": "p1", "x": 0, "y": 10})
+    comp_attr = ({"type": "ATTR", "id": "a2"},
+                 {"parentId": "c1", "key": "Designator", "value": "R1"})
+    pin = ({"type": "PIN", "id": "pin1"}, {"partId": "p1", "x": 10, "y": 0})
+    degenerate = ({"type": "LINE", "id": "l1"},
+                  {"lineGroup": "w1", "startX": 10, "startY": 10,
+                   "endX": 10, "endY": 10})
+    # 零长段落在引脚/标号重合点不再压掉未附着判定，计数披露。
+    st = {}
+    findings = check_connectivity(
+        _write_records([flag, flag_attr, comp, comp_attr, pin,
+                        degenerate]), st)
+    assert _kinds(findings) == ["NET_FLAG_UNATTACHED",
+                                "PIN_UNCONNECTED"], findings
+    assert st == {"malformed_check1_degenerate_line_inputs": 1}, st
+    # 重复引脚模板同坐标只报一次。
+    pin2 = ({"type": "PIN", "id": "pin2"}, {"partId": "p1", "x": 10, "y": 0})
+    findings = check_connectivity(
+        _write_records([flag, flag_attr, comp, comp_attr, pin, pin2]))
+    assert _kinds(findings) == ["NET_FLAG_UNATTACHED",
+                                "PIN_UNCONNECTED"], findings
+    # 同时带 Designator 与 Global Net Name：引脚照检。
+    both = [({"type": "COMPONENT", "id": "c1"},
+             {"partId": "p1", "x": 0, "y": 0}),
+            ({"type": "ATTR", "id": "a1"},
+             {"parentId": "c1", "key": "Designator", "value": "U1"}),
+            ({"type": "ATTR", "id": "a2"},
+             {"parentId": "c1", "key": "Global Net Name",
+              "value": "GND"}),
+            ({"type": "PIN", "id": "pin1"},
+             {"partId": "p1", "x": 10, "y": 0}),
+            ({"type": "LINE", "id": "l1"},
+             {"lineGroup": "w1", "startX": 0, "startY": 0,
+              "endX": 0, "endY": 50})]
+    assert _kinds(check_connectivity(_write_records(both))) == \
+        ["PIN_UNCONNECTED", "WIRE_ENDPOINT_NEAR_MISS"]
+    # 长段共线点垂距容差随段长缩放；离线点仍不附着。
+    import random
+    random.seed(1)
+    for _ in range(200):
+        a, b = random.uniform(-1e9, 1e9), random.uniform(-1e9, 1e9)
+        t = random.random()
+        assert check1_mod.point_on_segment(
+            (a * t, b * t), (0.0, 0.0), (a, b))
+    assert not check1_mod.point_on_segment(
+        (50.0, 0.001), (0.0, 0.0), (100.0, 0.0))
+    # 共线重叠/T 形接触、共线间隙不接触；交叉按接触（已知
+    # 限制：无 junction 记录可区分，见模块 docstring）。
+    touch = check1_mod.segments_touch
+    assert touch((0, 0), (100, 0), (50, 0), (150, 0))
+    assert touch((0, 0), (100, 0), (50, 0), (50, 50))
+    assert not touch((0, 0), (100, 0), (101, 0), (150, 0))
+    assert touch((0, 0), (100, 0), (50, -50), (50, 50))
+    assert not touch((0, 0), (100, 0), (50, 1), (50, 50))
+    # 镜像旋转组合（先镜像后旋转约定 pin 住）。
+    x, y = check1_mod._transform(10, 0, 90, True, 0, 0)
+    assert abs(x) < 1e-9 and y == -10.0, (x, y)
+    x, y = check1_mod._transform(10, 5, 180, True, 0, 0)
+    assert x == 10.0 and abs(y + 5.0) < 1e-9, (x, y)
+    x, y = check1_mod._transform(10, 0, 270, False, 100, 100)
+    assert abs(x - 100) < 1e-9 and y == 90.0, (x, y)
+
+    # TI 残留一：重复键+截断同行只计 malformed lines，不双计；
+    # 成功行重复键照常计数。
+    from geotruth.parse import iter_records
+    with tempfile.TemporaryDirectory() as tmp:
+        path = Path(tmp) / "dup-trunc.esch2"
+        path.write_text(
+            '{"type":"PIN","type":"PIN"}||{"x":1\n'
+            '{"type":"PIN","type":"PIN"}||{"x":NaN}|\n',
+            encoding="utf-8")
+        st = {}
+        records = list(iter_records(path, st))
+        assert len(records) == 1, records
+        assert st == {"malformed_record_lines": 1,
+                      "malformed_record_duplicate_keys": 1,
+                      "malformed_record_nonfinite_constants": 1}, st
+        # TI 残留二：UTF-16 无 BOM 首部中文为主，二次尝试救援；
+        # 纯垃圾含 NUL 仍零记录且畸形计数披露不静默。
+        chinese = "中文中文中文中文中文中文中文中文"
+        text = (f'{{"type":"ATTR","id":"a1"}}||'
+                f'{{"parentId":"c1","key":"Name","value":"{chinese}"}}|\n'
+                '{"type":"PIN","id":"p1"}||{"x":1,"y":2}|\n')
+        for encoding in ("utf-16-le", "utf-16-be"):
+            path = Path(tmp) / f"cn-{encoding}.esch2"
+            path.write_bytes(text.encode(encoding))
+            st = {}
+            records = list(iter_records(path, st))
+            assert [r.type for r in records] == ["ATTR", "PIN"], \
+                (encoding, records)
+            assert st == {}, (encoding, st)
+        path = Path(tmp) / "garbage.esch2"
+        path.write_bytes(b"\x00\x01\x02\x03garbage\x00\xff" * 4)
+        st = {}
+        assert list(iter_records(path, st)) == []
+        assert st.get("malformed_record_lines", 0) >= 1, st
+
+
 if __name__ == "__main__":
     test_good_fixture_zero_findings()
     test_missing_vcc_stub_flag_unattached()
@@ -1319,4 +1427,5 @@ if __name__ == "__main__":
     test_rr_extract_coordinate_and_rotation_bound_clamp()
     test_tf_malformed_record_head_skipped_not_crash()
     test_ti_container_malformed_sweep()
-    print("28 check1 tests passed")
+    test_tj_schematic_geometry_sweep()
+    print("29 check1 tests passed")
