@@ -350,6 +350,34 @@ class GerberLayer:
     # 后引用），同号重定义同步覆盖/清除。不并入 apertures
     # 字典（直出 summary，加键动 schema）。
     aperture_macro_bodies: dict[int, str] = field(default_factory=dict)
+    # %AB 块光圈模板快照（Round TO）：闭合块体、定义时
+    # 单位/小数位与定义时宏注册表按编号存平行表，供块几何
+    # 展开判尺寸与 flash bbox；未闭合块不注册，flash 维持
+    # unknown_aperture_shape。同号 %ADD 重定义同步清除。
+    # 不并入 apertures 字典（直出 summary，加键动 schema）。
+    aperture_block_bodies: dict[int, str] = field(default_factory=dict)
+    aperture_block_contexts: dict[int, tuple[str, int]] = field(
+        default_factory=dict)
+    aperture_block_macro_definitions: dict[
+        int, dict[str, str]] = field(default_factory=dict)
+    # flash/draw 操作钉住（Round TO）：%AB 模板内几何不按
+    # Pad/Via/Track 区段归类，展开时须逐操作取光圈 bounds；
+    # 主层宏/%AB flash 的展开铜皮角点进 bbox（此前只进
+    # flash 中心，偏移图元铜皮在 bbox 外）。内部字段不进
+    # summary schema；展开 flash 数非零才进 counts 动态键。
+    flash_operations: tuple[tuple[Point, int | None, bool], ...] = ()
+    draw_operations: tuple[
+        tuple[Point, Point, int | None, bool, bool,
+              Point | None, bool | None, bool | None], ...] = ()
+    aperture_geometry_bbox_points: tuple[Point, ...] = ()
+    expanded_aperture_flash_count: int = 0
+    # 多余 %ADD 参数计数（Round TO，TN 交叉残留）：宏
+    # 参数超出宏体最大引用 $n、R/C 参数超出孔径位者
+    # 此前静默忽略；逐个计数进 unreconciled 动态键。
+    extra_aperture_parameter_count: int = 0
+    _aperture_bounds_cache: dict[
+        int, tuple[float, float, float, float] | None] = field(
+            default_factory=dict, repr=False, compare=False)
     # 弃用扩展命令未应用语义计数（Round SB）：%IR 旋转/
     # %IP 极性/%MI 镜像/%OF/%IO 偏移的非恒等（或不可判
     # 恒等）形态语义不应用——应用须变换全部几何/极性，
@@ -436,6 +464,9 @@ class GerberLayer:
             ),
             "unclosed_macro_blocks": (
                 self.unclosed_macro_block_count
+            ),
+            "extra_aperture_parameters": (
+                self.extra_aperture_parameter_count
             ),
         }
         return {key: value for key, value in counts.items() if value}
@@ -2717,7 +2748,9 @@ def _deprecated_command_unapplied(line: str) -> bool:
     return bool(re.match(r"%(?:IR|IP|MI|OF|IO)", line))
 
 
-def parse_gerber(text: str, path: str) -> GerberLayer:
+def parse_gerber(text: str, path: str,
+                 _macro_definitions: dict[str, str] | None = None
+                 ) -> GerberLayer:
     units = "mm"
     decimals = 5
     apertures: dict[int, dict[str, object]] = {}
@@ -2787,7 +2820,7 @@ def parse_gerber(text: str, path: str) -> GerberLayer:
     step_repeat_open: list[
         tuple[
             tuple[int, int, float, float] | None,
-            bool, int, int, int, int, int, bool,
+            bool, int, int, int, int, int, bool, int,
         ]
     ] = []
     polarity_clear = False
@@ -2798,8 +2831,26 @@ def parse_gerber(text: str, path: str) -> GerberLayer:
     # 闭合的 %AM 注册（未闭合救援/注释链计未闭合者不注册，
     # 与未闭合计数口径一致）；同名重定义后写覆盖，%ADD
     # 时快照进 aperture_macro_bodies。
-    macro_definitions: dict[str, str] = {}
+    macro_definitions: dict[str, str] = dict(
+        _macro_definitions or {})
     aperture_macro_bodies: dict[int, str] = {}
+    aperture_block_bodies: dict[int, str] = {}
+    aperture_block_contexts: dict[int, tuple[str, int]] = {}
+    aperture_block_macro_definitions: dict[int, dict[str, str]] = {}
+    # %AB 捕获栈（Round TO）：[编号或 None, 体段列表,
+    # 定义时单位, 定义时小数位]；嵌套时外层体含内层
+    # 开/闭 token 原文，内层体只含自身内容。未闭合
+    # 尝试的捕获在判无闭合时丢弃，不注册模板。
+    ab_capture_stack: list[list] = []
+    flash_operations: list[tuple[Point, int | None, bool]] = []
+    draw_operations: list[
+        tuple[Point, Point, int | None, bool, bool,
+              Point | None, bool | None, bool | None]] = []
+    aperture_geometry_bbox_points: list[Point] = []
+    expanded_aperture_flash_count = 0
+    extra_aperture_parameter_count = 0
+    aperture_bounds_cache: dict[
+        int, tuple[float, float, float, float] | None] = {}
     am_capture: tuple[str, list[str]] | None = None
     in_region = False
     arc_bbox_points: list[Point] = []
@@ -3071,21 +3122,56 @@ def parse_gerber(text: str, path: str) -> GerberLayer:
     def scan_ab_tokens(segment: str, depth: int) -> tuple[int, str | None]:
         # 逐个扫描 %ABDnn*% 开块 / %AB*% 闭块 token 调整
         # 深度；深度归零返回其后余段，未归零返回 None。
+        # 同步捕获模板体（Round TO）：token 前文本进全部
+        # 活跃捕获，内层开/闭 token 原文只进外层捕获；
+        # 闭合时注册体与定义时上下文，未闭合不注册。
         segment = strip_g04_comment(segment)
+        position = 0
         for token in re.finditer(r"%AB(?:D(\d+))?\*%", segment):
+            prefix = segment[position:token.start()]
+            for capture in ab_capture_stack:
+                capture[1].append(prefix)
             if token.group(1) is not None:
+                code: int | None = None
                 try:
                     code = int(token.group(1))
                     apertures[code] = {"shape": "AB", "raw": ""}
                     aperture_units[code] = units
+                    # 重定义先清除旧模板：未闭合时 flash 不得
+                    # 沿用旧几何判尺寸/bbox。
+                    aperture_block_bodies.pop(code, None)
+                    aperture_block_contexts.pop(code, None)
+                    aperture_block_macro_definitions.pop(code, None)
+                    aperture_macro_bodies.pop(code, None)
+                    aperture_bounds_cache.pop(code, None)
                 except ValueError:
                     # 超长编号同 ADD 口径：跳过入表，深度不变。
-                    pass
+                    code = None
+                for capture in ab_capture_stack:
+                    capture[1].append(token.group(0))
+                ab_capture_stack.append(
+                    [code, [], units, decimals])
                 depth += 1
             else:
+                if ab_capture_stack:
+                    capture = ab_capture_stack.pop()
+                    if capture[0] is not None:
+                        aperture_block_bodies[capture[0]] = "".join(
+                            capture[1])
+                        aperture_block_contexts[capture[0]] = (
+                            capture[2], capture[3])
+                        aperture_block_macro_definitions[
+                            capture[0]] = dict(macro_definitions)
+                for capture in ab_capture_stack:
+                    capture[1].append(token.group(0))
                 depth -= 1
                 if depth == 0:
                     return depth, segment[token.end():].strip()
+            position = token.end()
+        tail = segment[position:]
+        for capture in ab_capture_stack:
+            capture[1].append(tail)
+            capture[1].append("\n")
         return depth, None
     while line_index < len(logical_lines):
         raw_line = logical_lines[line_index]
@@ -3301,6 +3387,7 @@ def parse_gerber(text: str, path: str) -> GerberLayer:
             # SB）：同行嵌套开/闭逐个计数，深度归零余段
             # 过块首门插回；未归零且后文有闭合才进吞噬，
             # 无闭合不进状态维持旧口径、已入表条目保留。
+            ab_capture_start = len(ab_capture_stack)
             ab_depth, remainder = scan_ab_tokens(line, 0)
             if remainder is not None:
                 ab_depth = 0
@@ -3340,6 +3427,9 @@ def parse_gerber(text: str, path: str) -> GerberLayer:
                 # 失败事件（含同行多开经拆行重处理者）防重。
                 ab_counted_extra = max(0, later_depth - 1)
             ab_depth = 0
+            # 未闭合捕获丢弃（Round TO）：模板不注册，
+            # flash 维持 unknown；同行已闭合内层模板保留。
+            del ab_capture_stack[ab_capture_start:]
             # 无闭合：不进状态，落回下方前缀拆行/旧口径；
             # 已入表条目保留（定义本身成立）。
         if (
@@ -3545,6 +3635,7 @@ def parse_gerber(text: str, path: str) -> GerberLayer:
                         region_start,
                         clear_primitive_start,
                         clear_open_at_open,
+                        geometry_start,
                     ) = step_repeat_open.pop()
                     if params is not None and not tainted:
                         repeats_x, repeats_y, step_i, step_j = params
@@ -3573,11 +3664,15 @@ def parse_gerber(text: str, path: str) -> GerberLayer:
                             len(regions) - region_start
                             - len(base_regions)
                         )
+                        base_geometry_points = (
+                            aperture_geometry_bbox_points[
+                                geometry_start:])
                         base_objects = (
                             len(base_endpoints)
                             + len(base_via_points)
                             + len(base_drawn)
                             + len(base_regions)
+                            + len(base_geometry_points)
                         )
                         if base_objects and (
                             instances
@@ -3615,6 +3710,21 @@ def parse_gerber(text: str, path: str) -> GerberLayer:
                                                 base[1] + offset_y,
                                             )
                                             for base in base_endpoints
+                                        )
+                                        if math.isfinite(point[0])
+                                        and math.isfinite(point[1])
+                                    )
+                                    # 宏/%AB flash 展开角点同平移
+                                    # （Round TO），非有限整点丢弃。
+                                    aperture_geometry_bbox_points.extend(
+                                        point
+                                        for point in (
+                                            (
+                                                base[0] + offset_x,
+                                                base[1] + offset_y,
+                                            )
+                                            for base
+                                            in base_geometry_points
                                         )
                                         if math.isfinite(point[0])
                                         and math.isfinite(point[1])
@@ -3779,6 +3889,7 @@ def parse_gerber(text: str, path: str) -> GerberLayer:
                             params, True, stroke_start, via_start,
                             drawn_start, region_start,
                             clear_primitive_start, clear_open_at_open,
+                            geometry_start,
                         )
                         for (
                             params,
@@ -3789,6 +3900,7 @@ def parse_gerber(text: str, path: str) -> GerberLayer:
                             region_start,
                             clear_primitive_start,
                             clear_open_at_open,
+                            geometry_start,
                         ) in step_repeat_open
                     ]
                 step_repeat_open.append(
@@ -3801,6 +3913,7 @@ def parse_gerber(text: str, path: str) -> GerberLayer:
                         len(regions),
                         clear_primitive_count,
                         clear_region_rings is not None,
+                        len(aperture_geometry_bbox_points),
                     )
                 )
             elif _deprecated_command_unapplied(line):
@@ -3843,6 +3956,30 @@ def parse_gerber(text: str, path: str) -> GerberLayer:
                             aperture_macro_bodies[code] = macro_body
                         else:
                             aperture_macro_bodies.pop(code, None)
+                        # %ADD 重定义清除 %AB 模板与 bounds
+                        # 缓存（Round TO），不留陈旧几何。
+                        aperture_block_bodies.pop(code, None)
+                        aperture_block_contexts.pop(code, None)
+                        aperture_block_macro_definitions.pop(
+                            code, None)
+                        aperture_bounds_cache.pop(code, None)
+                        raw_params = m.group(3) or ""
+                        param_count = len(re.split(
+                            r"[Xx]", raw_params)) \
+                            if raw_params.strip() else 0
+                        if macro_body is not None:
+                            referenced = [
+                                int(index) for index in re.findall(
+                                    r"\$(\d+)", macro_body)]
+                            extra_aperture_parameter_count += max(
+                                0, param_count - max(
+                                    referenced, default=0))
+                        elif m.group(2) == "R":
+                            extra_aperture_parameter_count += max(
+                                0, param_count - 3)
+                        elif m.group(2) == "C":
+                            extra_aperture_parameter_count += max(
+                                0, param_count - 2)
                     except ValueError:
                         # 超长光圈编号 int() 抛 ValueError（Round RG）：
                         # 跳过该定义（后续 undefined_aperture 降级），
@@ -3994,8 +4131,52 @@ def parse_gerber(text: str, path: str) -> GerberLayer:
 
         def record_point(point: Point) -> None:
             nonlocal previous, drawn_previous, region_arc
-            nonlocal clear_region_arc
+            nonlocal clear_region_arc, expanded_aperture_flash_count
             recorded_points.append(point)
+            # 操作钉住（Round TO）：%AB 模板展开逐 flash/
+            # draw 取光圈 bounds，不依赖区段归类；region
+            # 边由环集单独展开，不重复记 draw。
+            if operation == 3:
+                flash_operations.append(
+                    (point, current_aperture, polarity_clear))
+                if not polarity_clear and current_aperture is not None:
+                    aperture = apertures.get(current_aperture, {})
+                    if aperture.get("shape") == "AB" or \
+                            current_aperture in aperture_macro_bodies:
+                        if current_aperture not in \
+                                aperture_bounds_cache:
+                            aperture_bounds_cache[
+                                current_aperture] = \
+                                _expanded_aperture_bounds_mm(
+                                    apertures, aperture_units,
+                                    aperture_macro_bodies,
+                                    aperture_block_bodies,
+                                    aperture_block_contexts,
+                                    aperture_block_macro_definitions,
+                                    macro_definitions,
+                                    current_aperture, units)
+                        bounds = aperture_bounds_cache[
+                            current_aperture]
+                        if bounds is not None:
+                            expanded_aperture_flash_count += 1
+                            aperture_geometry_bbox_points.extend(
+                                (point[0] + dx, point[1] + dy)
+                                for dx in (bounds[0], bounds[2])
+                                for dy in (bounds[1], bounds[3]))
+            elif operation in (None, 1) and previous is not None \
+                    and not in_region:
+                draw_operations.append((
+                    previous, point, current_aperture,
+                    polarity_clear, interpolation in (2, 3),
+                    (ij_values["I"], ij_values["J"])
+                    if interpolation in (2, 3)
+                    and "I" in ij_values and "J" in ij_values
+                    else None,
+                    interpolation == 2
+                    if interpolation in (2, 3) else None,
+                    single_quadrant
+                    if interpolation in (2, 3) else None,
+                ))
             if in_region and clear_region_rings is not None:
                 # clear region 环集捕获（Round NN）：与 dark 分开，
                 # 环/弧边口径同 dark，供精确面积/质心披露。
@@ -4213,6 +4394,18 @@ def parse_gerber(text: str, path: str) -> GerberLayer:
         apertures=apertures,
         aperture_units=aperture_units,
         aperture_macro_bodies=aperture_macro_bodies,
+        aperture_block_bodies=aperture_block_bodies,
+        aperture_block_contexts=aperture_block_contexts,
+        aperture_block_macro_definitions=(
+            aperture_block_macro_definitions),
+        flash_operations=tuple(flash_operations),
+        draw_operations=tuple(draw_operations),
+        aperture_geometry_bbox_points=tuple(
+            aperture_geometry_bbox_points),
+        expanded_aperture_flash_count=expanded_aperture_flash_count,
+        extra_aperture_parameter_count=(
+            extra_aperture_parameter_count),
+        _aperture_bounds_cache=aperture_bounds_cache,
         pad_strokes=tuple(pad_strokes),
         pad_section_present=has_pad_section,
         via_points=tuple(via_points),
@@ -6042,6 +6235,9 @@ def _top_layer_summary(layer: GerberLayer | None) -> dict[str, object]:
         points.extend((segment.start, segment.end))
     # 弧线中间采样点只进 bbox（Round NE），counts 不含采样点。
     points.extend(layer.arc_bbox_points)
+    # 宏/%AB flash 展开铜皮角点进 bbox（Round TO）：
+    # 此前只进 flash 中心，偏移图元铜皮落在 bbox 外。
+    points.extend(layer.aperture_geometry_bbox_points)
     summary: dict[str, object] = {
         "available": True,
         "file": layer.display_name,
@@ -6059,6 +6255,9 @@ def _top_layer_summary(layer: GerberLayer | None) -> dict[str, object]:
         },
         "bbox_mm": _bbox(points),
     }
+    if layer.expanded_aperture_flash_count:
+        summary["counts"]["expanded_aperture_geometry_flashes"] = \
+            layer.expanded_aperture_flash_count
     if layer.unreconciled_counts:
         # 仅在包内确有 region/clear/step-repeat/outline stroke 时出现，避免无此类
         # 图元的包报告 schema 无谓变化；出现即表示已计数、未对账。
@@ -6265,10 +6464,10 @@ def _eval_macro_expression(
     return result
 
 
-def _macro_aperture_size_mm(
+def _macro_aperture_bounds_mm(
     body: str, raw_params: str, scale: float
-) -> tuple[float, float] | None:
-    """展开宏图元包围盒尺寸（Round TN，mm）。
+) -> tuple[float, float, float, float] | None:
+    """展开宏图元包围盒（Round TN/TO，mm，含中心偏移）。
 
     支持图元 1 圆 / 2·20 向量线 / 21 中心矩形 / 22 左下矩形 /
     4 轮廓多边形，变量 $n 由 %ADD 参数代入，宏内 $n= 赋值
@@ -6276,8 +6475,8 @@ def _macro_aperture_size_mm(
     维度，任意角包围盒与源焊盘宽高不可比）。曝光关闭图元
     （挖孔/切边改变外形语义）、5 正多边形 / 6 莫尔 / 7 热
     焊盘、未知图元、参数缺失/畸形、非正尺寸一律 None
-    降级（unknown_aperture_shape 计数口径不变）。包围盒
-    只判外形尺寸，图元中心偏移不判（与 R/C 中心假设同界）。
+    降级（unknown_aperture_shape 计数口径不变）。尺寸
+    判定只用宽高，flash bbox 用完整 bounds 含图元偏移。
     """
     variables: dict[int, float] = {}
     if raw_params.strip():
@@ -6340,19 +6539,35 @@ def _macro_aperture_size_mm(
             corners = [(cx - diameter / 2, cy - diameter / 2),
                        (cx + diameter / 2, cy + diameter / 2)]
         elif code in (2, 20):
-            if len(values) != 7:
+            if len(values) not in (6, 7):
                 return None
-            _, width, x1, y1, x2, y2, rotation = values
+            _, width, x1, y1, x2, y2 = values[:6]
+            rotation = values[6] if len(values) == 7 else 0.0
             if width < 0:
                 return None
-            corners = [(x1 - width / 2, y1 - width / 2),
-                       (x1 + width / 2, y1 + width / 2),
-                       (x2 - width / 2, y2 - width / 2),
-                       (x2 + width / 2, y2 + width / 2)]
+            # 斜线精确 AABB（Round TO，TN 交叉残留）：
+            # 矩形向量线角点为端点 ± 法向半宽，此前
+            # 端点 ± 半宽双轴方框与真外形不符（尺寸
+            # 可低估约 0.41mm 假绿）。零长线法向未定，
+            # 宽度非零时降级不猜。
+            dx, dy = x2 - x1, y2 - y1
+            length = math.hypot(dx, dy)
+            if length == 0:
+                if width:
+                    return None
+                corners = [(x1, y1)]
+            else:
+                nx, ny = -dy / length * width / 2, \
+                    dx / length * width / 2
+                corners = [(x1 + nx, y1 + ny),
+                           (x1 - nx, y1 - ny),
+                           (x2 + nx, y2 + ny),
+                           (x2 - nx, y2 - ny)]
         elif code == 21:
-            if len(values) != 6:
+            if len(values) not in (5, 6):
                 return None
-            _, width, height, cx, cy, rotation = values
+            _, width, height, cx, cy = values[:5]
+            rotation = values[5] if len(values) == 6 else 0.0
             if width <= 0 or height <= 0:
                 return None
             corners = [(cx - width / 2, cy - height / 2),
@@ -6360,9 +6575,10 @@ def _macro_aperture_size_mm(
                        (cx + width / 2, cy + height / 2),
                        (cx - width / 2, cy + height / 2)]
         elif code == 22:
-            if len(values) != 6:
+            if len(values) not in (5, 6):
                 return None
-            _, width, height, xll, yll, rotation = values
+            _, width, height, xll, yll = values[:5]
+            rotation = values[5] if len(values) == 6 else 0.0
             if width <= 0 or height <= 0:
                 return None
             corners = [(xll, yll), (xll + width, yll),
@@ -6375,10 +6591,11 @@ def _macro_aperture_size_mm(
             if vertex_count != int(vertex_count) \
                     or vertex_count < 1 or vertex_count > 10000:
                 return None
-            expected = 2 + 2 * (int(vertex_count) + 1) + 1
-            if len(values) != expected:
+            expected = 2 + 2 * (int(vertex_count) + 1)
+            if len(values) not in (expected, expected + 1):
                 return None
-            rotation = values[-1]
+            rotation = values[-1] if len(values) == expected + 1 \
+                else 0.0
             corners = [
                 (values[2 + 2 * i], values[3 + 2 * i])
                 for i in range(int(vertex_count) + 1)
@@ -6391,14 +6608,174 @@ def _macro_aperture_size_mm(
             points.append(rotated)
     if not points:
         return None
-    width = (max(p[0] for p in points)
-             - min(p[0] for p in points)) * scale
-    height = (max(p[1] for p in points)
-              - min(p[1] for p in points)) * scale
-    if not all(math.isfinite(value) and 0 < value <= _COORDINATE_BOUND
-               for value in (width, height)):
+    bounds = (
+        min(p[0] for p in points) * scale,
+        min(p[1] for p in points) * scale,
+        max(p[0] for p in points) * scale,
+        max(p[1] for p in points) * scale,
+    )
+    width = bounds[2] - bounds[0]
+    height = bounds[3] - bounds[1]
+    if not all(math.isfinite(value)
+               and abs(value) <= _COORDINATE_BOUND
+               for value in bounds) or not all(
+            math.isfinite(value) and 0 <= value <= _COORDINATE_BOUND
+            for value in (width, height)) or width == height == 0:
         return None
-    return width, height
+    return bounds
+
+
+def _macro_aperture_size_mm(
+    body: str, raw_params: str, scale: float
+) -> tuple[float, float] | None:
+    bounds = _macro_aperture_bounds_mm(body, raw_params, scale)
+    if bounds is None:
+        return None
+    size = (bounds[2] - bounds[0], bounds[3] - bounds[1])
+    return size if all(value > 0 for value in size) else None
+
+
+def _expanded_aperture_bounds_mm(
+    apertures: dict[int, dict[str, object]],
+    aperture_units: dict[int, str],
+    aperture_macro_bodies: dict[int, str],
+    aperture_block_bodies: dict[int, str],
+    aperture_block_contexts: dict[int, tuple[str, int]],
+    aperture_block_macro_definitions: dict[int, dict[str, str]],
+    macro_definitions: dict[str, str],
+    code: int | None,
+    fallback_units: str,
+    seen: frozenset[int] = frozenset(),
+) -> tuple[float, float, float, float] | None:
+    """宏/%AB 光圈展开 bounds（Round TO，mm）。
+
+    %AB 模板按定义时单位/小数位递归解析，flash/draw/
+    region 几何并集；模板内 clear、SR 多实例、未闭合、
+    弃用命令、弧 region、自引用/超深嵌套一律降级。
+    模板内引用块外已定义光圈时回退父层定义。
+    """
+    if code is None or code in seen or len(seen) >= 8:
+        return None
+    aperture = apertures.get(code)
+    if aperture is None:
+        return None
+    shape = str(aperture.get("shape", ""))
+    defined_units = aperture_units.get(code, fallback_units)
+    scale = 25.4 if defined_units == "inch" else 1.0
+    if shape in ("R", "C"):
+        params: list[float] = []
+        for part in re.split(
+                r"[Xx]", str(aperture.get("raw", ""))):
+            try:
+                params.append(float(part))
+            except ValueError:
+                break
+        needed = 2 if shape == "R" else 1
+        if len(params) < needed or any(
+                not math.isfinite(value) or value <= 0
+                for value in params[:needed]):
+            return None
+        width = params[0] * scale
+        height = (params[1] if shape == "R" else params[0]) * scale
+        if not all(math.isfinite(value)
+                   and value <= _COORDINATE_BOUND
+                   for value in (width, height)):
+            return None
+        return (-width / 2, -height / 2, width / 2, height / 2)
+    if shape != "AB":
+        macro_body = aperture_macro_bodies.get(code) or \
+            macro_definitions.get(shape)
+        if macro_body is None:
+            return None
+        return _macro_aperture_bounds_mm(
+            macro_body, str(aperture.get("raw", "")), scale)
+    body = aperture_block_bodies.get(code)
+    context = aperture_block_contexts.get(code)
+    if body is None or context is None:
+        return None
+    block_units, block_decimals = context
+    header = (
+        f"%FSLAX4{block_decimals}Y4{block_decimals}*%\n"
+        f"%MO{'IN' if block_units == 'inch' else 'MM'}*%\n")
+    parsed = parse_gerber(
+        header + body, "aperture-block",
+        _macro_definitions=aperture_block_macro_definitions.get(
+            code, {}))
+    if (parsed.clear_primitive_count or parsed.clear_regions
+            or parsed.unclosed_aperture_block_count
+            or parsed.unclosed_macro_block_count
+            or parsed.unapplied_deprecated_command_count
+            or parsed.step_repeat_malformed_block_count
+            or parsed.step_repeat_expansion_downgraded_block_count
+            or parsed.step_repeat_unexpanded_region_count
+            or parsed.step_repeat_unexpanded_clear_primitive_count
+            or parsed.step_repeat_instance_count > 1):
+        return None
+
+    def operation_bounds(op_code: int | None):
+        if op_code is not None and op_code in parsed.apertures:
+            return _expanded_aperture_bounds_mm(
+                parsed.apertures, parsed.aperture_units,
+                parsed.aperture_macro_bodies,
+                parsed.aperture_block_bodies,
+                parsed.aperture_block_contexts,
+                parsed.aperture_block_macro_definitions,
+                aperture_block_macro_definitions.get(code, {}),
+                op_code, parsed.units, seen | {code})
+        return _expanded_aperture_bounds_mm(
+            apertures, aperture_units, aperture_macro_bodies,
+            aperture_block_bodies, aperture_block_contexts,
+            aperture_block_macro_definitions, macro_definitions,
+            op_code, fallback_units, seen | {code})
+
+    points: list[Point] = []
+    for point, op_code, clear in parsed.flash_operations:
+        if clear:
+            return None
+        bounds = operation_bounds(op_code)
+        if bounds is None:
+            return None
+        points.extend(
+            (point[0] + dx, point[1] + dy)
+            for dx in (bounds[0], bounds[2])
+            for dy in (bounds[1], bounds[3]))
+    for (start, end, op_code, clear, arc, center_offset,
+         clockwise, single_quadrant) in parsed.draw_operations:
+        if clear:
+            return None
+        bounds = operation_bounds(op_code)
+        if bounds is None:
+            return None
+        path_points = [start, end]
+        if arc:
+            if center_offset is None or clockwise is None:
+                return None
+            path_points.extend(_arc_bbox_sample_points(
+                start, end, center_offset, clockwise=clockwise,
+                single_quadrant=bool(single_quadrant)))
+        points.extend(
+            (point[0] + dx, point[1] + dy)
+            for point in path_points
+            for dx in (bounds[0], bounds[2])
+            for dy in (bounds[1], bounds[3]))
+    for region in parsed.regions:
+        if region.arc or region.unclosed:
+            return None
+        for ring in region.rings:
+            points.extend(ring)
+    if not points:
+        return None
+    bounds = (
+        min(point[0] for point in points),
+        min(point[1] for point in points),
+        max(point[0] for point in points),
+        max(point[1] for point in points),
+    )
+    if not all(math.isfinite(value)
+               and abs(value) <= _COORDINATE_BOUND
+               for value in bounds):
+        return None
+    return bounds
 
 
 def _aperture_size_mm(
@@ -6416,17 +6793,23 @@ def _aperture_size_mm(
         return None, "undefined_aperture"
     shape = str(aperture.get("shape", ""))
     if shape not in ("R", "C"):
-        # 宏光圈展开（Round TN）：%ADD 时已快照宏体者按
-        # 图元包围盒判尺寸（单位同 ADD 定义时口径）；未
-        # 定义宏/O/P/展开降级维持 unknown_aperture_shape。
-        macro_body = layer.aperture_macro_bodies.get(code)
-        if macro_body is not None:
-            defined_units = layer.aperture_units.get(
-                code, layer.units)
-            scale = 25.4 if defined_units == "inch" else 1.0
-            size = _macro_aperture_size_mm(
-                macro_body, str(aperture.get("raw", "")), scale)
-            if size is not None:
+        # 宏/%AB 光圈展开（Round TN/TO）：按展开 bounds
+        # 宽高判尺寸；未定义/展开降级维持
+        # unknown_aperture_shape。
+        if code not in layer._aperture_bounds_cache:
+            layer._aperture_bounds_cache[code] = \
+                _expanded_aperture_bounds_mm(
+                    layer.apertures, layer.aperture_units,
+                    layer.aperture_macro_bodies,
+                    layer.aperture_block_bodies,
+                    layer.aperture_block_contexts,
+                    layer.aperture_block_macro_definitions,
+                    {}, code, layer.units)
+        bounds = layer._aperture_bounds_cache[code]
+        if bounds is not None:
+            size = (bounds[2] - bounds[0],
+                    bounds[3] - bounds[1])
+            if all(value > 0 for value in size):
                 return size, ""
         return None, "unknown_aperture_shape"
     params: list[float] = []
