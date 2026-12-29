@@ -382,6 +382,26 @@ class GerberLayer:
         default_factory=dict)
     aperture_block_macro_definitions: dict[
         int, dict[str, str]] = field(default_factory=dict)
+    # 宏注册表终表（Round UL）：%ADD 前向引用未定义
+    # 宏、其后 %AM 定义时，flash 时展开回退宏表
+    # （Round UA），但 _aperture_size_mm 此前传空表
+    # ——无 flash 先行填充 bounds 缓存时同光圈判
+    # unknown，尺寸判定依赖 flash 先后。现终表随
+    # layer 保存，尺寸判定同回退。内部字段不进
+    # summary schema。
+    macro_definitions: dict[str, str] = field(
+        default_factory=dict)
+    # 光圈定义时序（Round UL）：%AB 模板体子解析的
+    # flash/draw 操作只记编号，展开时按终表解析
+    # ——模板内（含 %SR 内）同号重定义后，先行
+    # flash 按新尺寸判 bounds 偏小假绿；引用父层
+    # 光圈后模板内同号定义遮蔽，先行 flash 同被
+    # 改判。现逐编号记重定义与定义前使用，展开
+    # 见被引用编号时序歧义整块降级不猜几何。
+    # 内部字段不进 summary schema。
+    aperture_redefined_codes: frozenset[int] = frozenset()
+    aperture_used_before_definition_codes: frozenset[
+        int] = frozenset()
     # flash/draw 操作钉住（Round TO）：%AB 模板内几何不按
     # Pad/Via/Track 区段归类，展开时须逐操作取光圈 bounds；
     # 主层宏/%AB flash 的展开铜皮角点进 bbox（此前只进
@@ -3027,6 +3047,11 @@ def parse_gerber(text: str, path: str,
     extra_aperture_parameter_count = 0
     aperture_bounds_cache: dict[
         int, tuple[float, float, float, float] | None] = {}
+    # 光圈定义时序追踪（Round UL，见 GerberLayer
+    # 字段注释）：注册计数与定义前 flash/draw 使用
+    # 编号集合，供 %AB 模板展开降级判定。
+    aperture_definition_counts: dict[int, int] = {}
+    aperture_used_before_definition: set[int] = set()
     am_capture: tuple[str, list[str], bool] | None = None
     in_region = False
     arc_bbox_points: list[Point] = []
@@ -3396,6 +3421,9 @@ def parse_gerber(text: str, path: str,
                         pass
                     else:
                         apertures[code] = {"shape": "AB", "raw": ""}
+                        aperture_definition_counts[code] = (
+                            aperture_definition_counts.get(
+                                code, 0) + 1)
                         aperture_units[code] = units
                         # 重定义先清除旧模板：未闭合时
                         # flash 不得沿用旧几何判尺寸/
@@ -4669,6 +4697,9 @@ def parse_gerber(text: str, path: str,
                             "shape": m.group(2),
                             "raw": m.group(3) or "",
                         }
+                        aperture_definition_counts[code] = (
+                            aperture_definition_counts.get(
+                                code, 0) + 1)
                         # 定义时单位随编号入表（Round RW）；同号
                         # 重定义覆盖旧单位，与 apertures 同步。
                         aperture_units[code] = units
@@ -5017,6 +5048,10 @@ def parse_gerber(text: str, path: str,
             # draw 取光圈 bounds，不依赖区段归类；region
             # 边由环集单独展开，不重复记 draw。
             if operation == 3:
+                if current_aperture is not None and \
+                        current_aperture not in apertures:
+                    aperture_used_before_definition.add(
+                        current_aperture)
                 flash_operations.append(
                     (point, current_aperture, polarity_clear))
                 if not polarity_clear and current_aperture is not None:
@@ -5051,6 +5086,10 @@ def parse_gerber(text: str, path: str,
                                 for dy in (bounds[1], bounds[3]))
             elif operation in (None, 1) and previous is not None \
                     and not in_region:
+                if current_aperture is not None and \
+                        current_aperture not in apertures:
+                    aperture_used_before_definition.add(
+                        current_aperture)
                 draw_operations.append((
                     previous, point, current_aperture,
                     polarity_clear, interpolation in (2, 3),
@@ -5310,6 +5349,13 @@ def parse_gerber(text: str, path: str,
         aperture_block_contexts=aperture_block_contexts,
         aperture_block_macro_definitions=(
             aperture_block_macro_definitions),
+        macro_definitions=macro_definitions,
+        aperture_redefined_codes=frozenset(
+            code for code, count
+            in aperture_definition_counts.items()
+            if count > 1),
+        aperture_used_before_definition_codes=frozenset(
+            aperture_used_before_definition),
         flash_operations=tuple(flash_operations),
         draw_operations=tuple(draw_operations),
         aperture_geometry_bbox_points=tuple(
@@ -7999,6 +8045,29 @@ def _expanded_aperture_bounds_mm(
             or parsed.step_repeat_unexpanded_draw_count
             or parsed.step_repeat_unexpanded_clear_primitive_count):
         return None
+    # 定义时序歧义降级（Round UL）：模板内（含
+    # %SR 内）被引用光圈同号重定义、或先引用后
+    # 定义（父层回退/未定义先行）时，操作只记
+    # 编号、展开按终表解析会把先行 flash/draw
+    # 按新尺寸判——缩小重定义 bounds 偏小假绿
+    # （合成坐实宽 21 对真 25.5）。时序不可判
+    # 即整块降级不猜几何；父层光圈未在模板内
+    # 定义者回退口径不变（UJ），模板内单次定义
+    # 后引用照常判。
+    referenced_codes = {
+        op_code for _point, op_code, _clear
+        in parsed.flash_operations
+        if op_code is not None} | {
+        op_code
+        for _start, _end, op_code, *_rest
+        in parsed.draw_operations
+        if op_code is not None}
+    if referenced_codes & parsed.aperture_redefined_codes:
+        return None
+    if referenced_codes & (
+            parsed.aperture_used_before_definition_codes
+            & parsed.apertures.keys()):
+        return None
 
     def operation_bounds(op_code: int | None):
         # 回退链（Round UJ）：本层表为模板体的父层，
@@ -8016,7 +8085,15 @@ def _expanded_aperture_bounds_mm(
                 parsed.aperture_block_bodies,
                 parsed.aperture_block_contexts,
                 parsed.aperture_block_macro_definitions,
-                aperture_block_macro_definitions.get(code, {}),
+                # 宏前向定义回退终表（Round UL）：
+                # 模板内 %ADD 引用未定义宏、其后
+                # %AM 定义（含 %SR 内）此前回退只
+                # 认定义时父层快照，整块降级，与
+                # 主层 UA 回退宏表口径分裂。子解
+                # 析宏表以快照为底、模板内定义覆
+                # 盖；已有快照者仍快照优先（TN），
+                # 宏重定义不回溯。
+                parsed.macro_definitions,
                 op_code, parsed.units, seen | {code},
                 _parents=(current,) + _parents)
         for index, level in enumerate((current,) + _parents):
@@ -8116,7 +8193,7 @@ def _aperture_size_mm(
                     layer.aperture_block_bodies,
                     layer.aperture_block_contexts,
                     layer.aperture_block_macro_definitions,
-                    {}, code, layer.units)
+                    layer.macro_definitions, code, layer.units)
         bounds = layer._aperture_bounds_cache[code]
         if bounds is not None:
             size = (bounds[2] - bounds[0],
