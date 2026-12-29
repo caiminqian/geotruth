@@ -847,7 +847,10 @@ def _split_designators(value: object) -> list[str]:
     text = str(value).strip().strip('"')
     if not text:
         return []
-    return [part.strip() for part in re.split(r"[,;]", text) if part.strip()]
+    # 空格分隔列表（Round TL）："R1 R2" 是常见 BOM 位号列表
+    # 形态，此前整段当一个位号，R1 报 MISSING、"R1 R2" 报
+    # EXTRA 双假。位号本身不含空白，按 [,;\s] 切分。
+    return [part for part in re.split(r"[,;\s]+", text) if part]
 
 
 def _parse_length_mm(value: object) -> float | None:
@@ -1053,7 +1056,10 @@ def parse_bom(path: str | Path) -> dict[str, object]:
         "row_count": len(table["rows"]),  # type: ignore[union-attr]
         "designators": designators,
     }
-    duplicates = len(designators) - len(set(designators))
+    # 重复判定 casefold（Round TL）：R1 与 r1 是同一位号的
+    # 大小写变体，此前不计重复、匹配时双双 EXTRA/MISSING。
+    duplicates = len(designators) - len(
+        {name.casefold() for name in designators})
     if duplicates:
         info["duplicate_designator_count"] = duplicates
     if malformed_quantity:
@@ -1077,9 +1083,9 @@ def parse_pick_and_place(path: str | Path) -> dict[str, object]:
         # 位号出现次数减去重数，坐标畸形行也计；此前只计坐标
         # 合法行内的重复，畸形行首现的位号重复被低估。
         for name in designators:
-            if name in seen_designators:
+            if name.casefold() in seen_designators:
                 duplicate_rows += 1
-            seen_designators.add(name)
+            seen_designators.add(name.casefold())
         x = _parse_length_mm(_row_get(row, "Mid X"))
         y = _parse_length_mm(_row_get(row, "Mid Y"))
         if x is None or y is None:
@@ -5660,6 +5666,39 @@ def _looks_like_excellon(text: str) -> bool:
     return False
 
 
+def _copper_layer_identity(entry: dict) -> str:
+    """铜层文件身份键（Round TL 重复层披露用）。
+
+    Layer 头名归一优先；无头时按扩展名类（.gtl 顶/.gbl 底/
+    .g<数字> 内层号）。两个文件同身份即重复层：此前
+    copy_Gerber_TopLayer.GTL 与真顶层并存静默入账，下游
+    两层同映射源顶层、哪份为准无披露。
+    """
+    norm = _normalize_layer_name(str(entry.get("layer_name") or ""))
+    if norm:
+        return f"name:{norm}"
+    base = _member_base(str(entry.get("member") or ""))
+    if base.endswith(".gtl"):
+        return "ext:top"
+    if base.endswith(".gbl"):
+        return "ext:bottom"
+    match = re.search(r"\.g(\d+)$", base)
+    if match:
+        return f"ext:inner{match.group(1)}"
+    return f"file:{base}"
+
+
+def _count_duplicate_copper_layers(
+        copper_layers: list[dict], notes: dict[str, int]) -> None:
+    seen: set[str] = set()
+    for entry in copper_layers:
+        identity = _copper_layer_identity(entry)
+        if identity in seen:
+            notes["duplicate_copper_layer_count"] = \
+                notes.get("duplicate_copper_layer_count", 0) + 1
+        seen.add(identity)
+
+
 def _read_gerber_package(production_dir: Path) -> dict:
     """返回顶层 Gerber、全部铜皮层 Gerber、钻孔点、文件清单与来源描述。
 
@@ -5752,6 +5791,7 @@ def _read_gerber_package(production_dir: Path) -> dict:
                         drill_files.append(name)
                         drill_points.extend(_parse_drill_text(text, name))
             gerber_files = [name for name in names if _top_gerber_rank(name) is not None]
+            _count_duplicate_copper_layers(copper_layers, notes)
             return {
                 "top": top,
                 "copper_layers": copper_layers,
@@ -5829,6 +5869,7 @@ def _read_gerber_package(production_dir: Path) -> dict:
         if _is_drill_name(path.name) or _looks_like_excellon(text):
             drill_files.append(path.name)
             drill_points.extend(_parse_drill_text(text, path.name))
+    _count_duplicate_copper_layers(copper_layers, notes)
     return {
         "top": top,
         "copper_layers": copper_layers,
@@ -5999,6 +6040,36 @@ def _append_finding(
 
 def _designator_component(model: PcbModel) -> dict[str, ComponentSource]:
     return {component.designator: component for component in model.components.values()}
+
+
+def _match_designators(
+    external_ids: Sequence[str], source_ids: set[str]
+) -> tuple[dict[str, str], list[str], list[str]]:
+    """外部位号（BOM/PnP）与源工程位号配对（Round TL）。
+
+    此前精确集合差：BOM 写 r1、源工程 R1 时同时报
+    BOM_DEVICE_MISSING + BOM_DEVICE_EXTRA 双假，与 check2
+    位号 casefold 配对口径分裂。现精确优先、casefold 兜底
+    （与 TK 参照查找同口径）；同一源位号只被消费一次，
+    后到的大小写变体按 EXTRA 返回（重复已在 parse 计数
+    披露）。返回 (外部→源映射, 未匹配外部, 未匹配源)。
+    """
+    by_casefold: dict[str, str] = {}
+    for source_id in sorted(source_ids):
+        by_casefold.setdefault(source_id.casefold(), source_id)
+    matched: dict[str, str] = {}
+    consumed: set[str] = set()
+    extra: list[str] = []
+    for external_id in external_ids:
+        source_id = external_id if external_id in source_ids else \
+            by_casefold.get(external_id.casefold())
+        if source_id is None or source_id in consumed:
+            extra.append(external_id)
+            continue
+        consumed.add(source_id)
+        matched[external_id] = source_id
+    missing = sorted(source_ids - consumed)
+    return matched, extra, missing
 
 
 def _aperture_size_mm(
@@ -8289,8 +8360,10 @@ def check_production(
     source_ids = set(source_components)
 
     if bom_info is not None:
-        bom_ids = set(bom_info["designators"])  # type: ignore[arg-type]
-        for designator in sorted(source_ids - bom_ids):
+        _bom_matched, bom_extra, bom_missing = _match_designators(
+            list(dict.fromkeys(bom_info["designators"])),  # type: ignore[arg-type]
+            source_ids)
+        for designator in bom_missing:
             _append_finding(
                 findings,
                 "BOM_DEVICE_MISSING",
@@ -8298,7 +8371,7 @@ def check_production(
                 designator=designator,
                 detail={"designator": designator, "source": "pcb"},
             )
-        for designator in sorted(bom_ids - source_ids):
+        for designator in sorted(bom_extra):
             _append_finding(
                 findings,
                 "BOM_DEVICE_EXTRA",
@@ -8332,7 +8405,9 @@ def check_production(
                     ) and abs(position[0]) <= _COORDINATE_BOUND \
                             and abs(position[1]) <= _COORDINATE_BOUND:
                         pnp_positions[designator] = position
-        for designator in sorted(source_ids - set(pnp_positions)):
+        pnp_matched, pnp_extra, pnp_missing = _match_designators(
+            list(pnp_positions), source_ids)
+        for designator in pnp_missing:
             _append_finding(
                 findings,
                 "PICKPLACE_DEVICE_MISSING",
@@ -8340,7 +8415,7 @@ def check_production(
                 designator=designator,
                 detail={"designator": designator, "source": "pcb"},
             )
-        for designator in sorted(set(pnp_positions) - source_ids):
+        for designator in sorted(pnp_extra):
             _append_finding(
                 findings,
                 "PICKPLACE_DEVICE_EXTRA",
@@ -8349,7 +8424,8 @@ def check_production(
                 detail={"designator": designator, "source": "pick_and_place"},
             )
         for designator, (x, y) in sorted(pnp_positions.items()):
-            component = source_components.get(designator)
+            component = source_components.get(
+                pnp_matched.get(designator, designator))
             if component is None:
                 continue
             delta_x = float(x) - component.center_mm[0]
