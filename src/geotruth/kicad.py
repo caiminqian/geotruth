@@ -242,6 +242,35 @@ class Via:
     drill_mm: float | None = None
 
 
+def _split_keyhole_ring(
+        ring: tuple[Point, ...]) -> list[tuple[Point, ...]]:
+    """filled_polygon keyhole 环分解（Round TU）。
+
+    KiCad 带洞填充以单环 keyhole 形态写出：外环
+    经桥段进洞环再返回，桥端点在环内重复。此前
+    整环按单多边形判，桥段成幻影铜边（落洞内
+    异网元素到桥段距离可假报间距/接触），洞环
+    语义只靠奇偶规则勉强成立。现按重复点切分
+    子环，调用方按包含深度分类外环/洞环（与
+    check3 多环 path 同口径）。无重复点的普通环
+    原样返回一环。
+    """
+    loops: list[tuple[Point, ...]] = []
+    stack: list[Point] = []
+    for point in ring:
+        if point in stack:
+            index = stack.index(point)
+            loop = tuple(stack[index:])
+            if len(loop) >= 3:
+                loops.append(loop)
+            stack = stack[:index + 1]
+        else:
+            stack.append(point)
+    if len(stack) >= 3:
+        loops.append(tuple(stack))
+    return loops or [ring]
+
+
 @dataclass(frozen=True)
 class Zone:
     """``(zone ...)`` 记录（Round TP）。
@@ -276,6 +305,12 @@ class Zone:
     thermal_gap_mm: float | None = None
     thermal_bridge_width_mm: float | None = None
     min_thickness_mm: float | None = None
+    # zone 优先级（Round TU）：(priority N) 此前
+    # 整段忽略，异网 zone 外框重叠一律 HARD——
+    # KiCad fill 按优先级裁决、高者胜出低者被
+    # 切，重叠外框是正常意图。缺省 0，畸形不猜
+    # 回退 0；判定降级在 check3.scan_elements。
+    priority: int = 0
 
 
 @dataclass
@@ -318,6 +353,14 @@ class KicadBoard:
     # 残留）：层名非 "*.Cu" 且不在铜层表/焊盘层内
     # 者此前静默回退基础尺寸，现计数披露。
     padstack_unrecognized_layer_count: int = 0
+    # zone 规则多处冲突声明计数（Round TU，TT 交
+    # 叉残留）：thermal_gap/thermal_bridge_width/
+    # min_thickness 在 fill/connect_pads/zone 直挂
+    # 多处声明且值不一致时此前静默取首个，违规
+    # 判定无从归因。现逐规则计冲突披露，取值优
+    # 先级不变（fill > connect_pads > zone 直挂，
+    # min_thickness 仍 zone 直挂为准）。
+    zone_rule_conflict_count: int = 0
     version: str = ""
     generator: str = ""
 
@@ -653,32 +696,84 @@ class KicadBoard:
                 return out
 
             if zone.filled:
-                rings = tuple(
-                    (name, ring)
-                    for layer_name, ring in zone.filled
-                    for name in expand([layer_name]))
+                # filled keyhole 多环（Round TU）：单环
+                # 重复点切分子环后按包含深度分类，
+                # 奇数深度为洞环进 Polygon.holes，
+                # 桥段不再成幻影铜边；重复子环先去
+                # 重（与 check3 重复环口径一致，防深
+                # 度互判整铜消失）。多 filled_polygon
+                # 岛各自独立，口径不变。
+                from .check3 import _point_in_polygon
+                rings = []
+                for layer_name, ring in zone.filled:
+                    loops = _split_keyhole_ring(ring)
+                    def canonical(loop):
+                        pts = tuple((p.x, p.y) for p in loop)
+                        return min(
+                            tuple(seq[k:] + seq[:k])
+                            for seq in (pts, pts[::-1])
+                            for k in range(len(seq)))
+
+                    unique: list[tuple[Point, ...]] = []
+                    for loop in loops:
+                        if all(canonical(loop) != canonical(other)
+                               for other in unique):
+                            unique.append(loop)
+                    depths = [
+                        sum(1 for other_index, other
+                            in enumerate(unique)
+                            if other_index != index and all(
+                                _point_in_polygon(
+                                    (point.x, point.y),
+                                    tuple((p.x, p.y)
+                                          for p in other))
+                                for point in loop))
+                        for index, loop in enumerate(unique)]
+                    for index, loop in enumerate(unique):
+                        if depths[index] % 2:
+                            continue
+                        holes = tuple(
+                            unique[hole_index]
+                            for hole_index in range(len(unique))
+                            if depths[hole_index]
+                            == depths[index] + 1
+                            and all(_point_in_polygon(
+                                (point.x, point.y),
+                                tuple((p.x, p.y) for p in loop))
+                                for point
+                                in unique[hole_index]))
+                        for name in expand([layer_name]):
+                            rings.append((name, loop, holes))
+                rings = tuple(rings)
                 kind = "FILL"
             elif len(zone.outline) >= 3:
                 rings = tuple(
-                    (name, zone.outline)
+                    (name, zone.outline, ())
                     for name in expand(zone.layer_names))
                 kind = "POUR"
             else:
                 continue
-            for ring_index, (layer_name, ring) in enumerate(rings):
+            for ring_index, (layer_name, ring, holes) \
+                    in enumerate(rings):
                 layer_id = layer_id_by_name.get(layer_name)
                 if layer_id is None or len(ring) < 3:
                     continue
                 points = tuple(
                     (point.x * MIL_PER_MM, point.y * MIL_PER_MM)
                     for point in ring)
+                hole_points = tuple(
+                    tuple((point.x * MIL_PER_MM,
+                           point.y * MIL_PER_MM)
+                          for point in hole)
+                    for hole in holes)
                 if not all(math.isfinite(axis)
                            for point in points for axis in point):
                     continue
                 elements.append(Check3Polygon(
                     zone.net, points, layer_id,
                     f"zone:{zone_index + 1}:{ring_index + 1}",
-                    kind, (layer_id,)))
+                    kind, (layer_id,), holes=hole_points,
+                    zone_priority=zone.priority))
         for trace in self.traces:
             if trace.width_mm <= 0.0:
                 continue
@@ -954,6 +1049,7 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
     net_via_dias: dict[str, float] = {}
     net_via_drills: dict[str, float] = {}
     padstack_unrecognized_layer_count = 0
+    zone_rule_conflict_count = 0
     for child in root[1:]:
         if not child:
             continue
@@ -1207,23 +1303,45 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
                 # (fill yes (thermal_gap ..) (thermal_
                 # bridge_width ..))，connect_pads/zone
                 # 直挂形态同认；畸形不猜、单项跳过。
+                # 多处声明冲突计数（Round TU）：同规
+                # 则在多父节点声明且值不一致时逐规则
+                # 计披露，取值优先级不变。
+                nonlocal zone_rule_conflict_count
+                values = []
                 for parent in (fill_child, connect_child,
                                child):
                     if parent is None:
                         continue
                     rule = _first_child(parent, name)
                     if rule is not None and len(rule) > 1:
-                        return _size_mm(rule[1])
-                return None
+                        value = _size_mm(rule[1])
+                        if value is not None:
+                            values.append(value)
+                if len(set(values)) > 1:
+                    zone_rule_conflict_count += 1
+                return values[0] if values else None
 
             thermal_gap = zone_rule_mm("thermal_gap")
             thermal_bridge = zone_rule_mm(
                 "thermal_bridge_width")
+            # min_thickness 取值仍 zone 直挂为准，多
+            # 处冲突声明同计数披露（Round TU）。
             min_thickness_child = _first_child(
                 child, "min_thickness")
             min_thickness = _size_mm(min_thickness_child[1]) \
                 if min_thickness_child is not None \
                 and len(min_thickness_child) > 1 else None
+            _thickness_values = []
+            for _parent in (fill_child, connect_child, child):
+                if _parent is None:
+                    continue
+                _rule = _first_child(_parent, "min_thickness")
+                if _rule is not None and len(_rule) > 1:
+                    _value = _size_mm(_rule[1])
+                    if _value is not None:
+                        _thickness_values.append(_value)
+            if len(set(_thickness_values)) > 1:
+                zone_rule_conflict_count += 1
             filled = []
             for filled_child in _children(child, "filled_polygon"):
                 filled_layer = _first_child(filled_child, "layer")
@@ -1235,6 +1353,20 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
                         and len(filled_layer) > 1
                         else (layer_names[0] if layer_names else ""),
                         ring))
+            priority_child = _first_child(child, "priority")
+            priority = 0
+            if priority_child is not None \
+                    and len(priority_child) > 1:
+                raw_priority = priority_child[1]
+                if isinstance(raw_priority, bool):
+                    priority = 0
+                elif isinstance(raw_priority, int):
+                    priority = raw_priority
+                elif isinstance(raw_priority, str):
+                    try:
+                        priority = int(raw_priority)
+                    except ValueError:
+                        priority = 0
             zones.append(Zone(
                 net=net, net_number=nid,
                 layer_names=tuple(layer_names),
@@ -1243,7 +1375,8 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
                 connect_pads_clearance_mm=connect_clearance,
                 thermal_gap_mm=thermal_gap,
                 thermal_bridge_width_mm=thermal_bridge,
-                min_thickness_mm=min_thickness))
+                min_thickness_mm=min_thickness,
+                priority=priority))
         elif child[0] == "footprint" and len(child) >= 2:
             fprint_name = str(child[1]) if isinstance(child[1], str) else ""
             at = _first_child(child, "at")
@@ -1462,6 +1595,7 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
         net_via_drills=net_via_drills,
         padstack_unrecognized_layer_count=(
             padstack_unrecognized_layer_count),
+        zone_rule_conflict_count=zone_rule_conflict_count,
         version=version,
         generator=generator,
     )
@@ -1750,9 +1884,13 @@ def check_board(
                 "net_a": zone.net,
                 "layer": (zone.layer_names[0]
                           if zone.layer_names else None),
-                "thermal_bridge_width": bridge,
-                "min_thickness": thickness,
-                "threshold": thickness * MIL_PER_MM,
+                # 单位标注统一（Round TU，TT 交叉残
+                # 留）：此前 bridge/thickness 为 mm、
+                # threshold 为 mil 同 dict 混用。现键
+                # 名带单位后缀，数值口径不变。
+                "thermal_bridge_width_mm": bridge,
+                "min_thickness_mm": thickness,
+                "threshold_mil": thickness * MIL_PER_MM,
             }))
     # keepout 区（Round TP）：限制项 not_allowed 的铜元素
     # 与区多边形同层接触/重叠即 KEEPOUT_VIOLATION；
