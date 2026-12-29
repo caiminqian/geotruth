@@ -530,6 +530,7 @@ class _SchematicComponent:
     rotation: float
     mirror: bool
     pins: list[_SchematicPin]
+    doc_scope: int = 0
 
 
 @dataclass
@@ -1694,34 +1695,48 @@ def _schematic_part_id(value: object,
 def _load_schematic(path: str | Path,
                     stats: dict[str, int] | None = None
                     ) -> list[_SchematicComponent]:
-    attrs: dict[str, dict[str, object]] = {}
-    pin_attrs: dict[tuple[str, str], dict[str, object]] = {}
-    symbol_models: dict[str, str] = {}
-    symbol_models_by_doc: dict[str, str] = {}
+    # 文档作用域隔离（Round TO）：同 parentId/pin id/
+    # component id 跨符号文档/原理图页复用时，ATTR、引脚
+    # 模板、导线与网络标号只在同一文档内相连；此前全
+    # 局键使后文档覆盖先文档、跨页同坐标误赋网络。
+    attrs: dict[tuple[int, str], dict[str, object]] = {}
+    pin_attrs: dict[tuple[int, str, str], dict[str, object]] = {}
+    symbol_models: dict[str, dict[int, str]] = {}
+    symbol_models_by_doc: dict[str, dict[int, str]] = {}
     current_doc_uuid: str | None = None
-    raw_components: list[tuple[str, str, float, float, dict]] = []
-    raw_pins: list[tuple[str, str, float, float, dict]] = []
-    segments: list[tuple[tuple[float, float], tuple[float, float]]] = []
+    current_scope = 0
+    raw_components: list[tuple[int, str, str, float, float, dict]] = []
+    raw_pins: list[
+        tuple[int, str | None, str, str, float, float, dict]] = []
+    segments: list[
+        tuple[int, tuple[float, float], tuple[float, float]]] = []
 
     for rec in iter_records(path, stats):
         body = rec.body
         if rec.type == "DOCHEAD":
+            current_scope += 1
             current_doc_uuid = _doc_uuid(body.get("uuid"), stats)
             continue
         if rec.type == "ATTR":
             key = _attr_key(body.get("key"), stats)
             parent = _attr_parent_id(body.get("parentId"), stats)
             if parent and key and body.get("value") is not None:
-                attrs.setdefault(parent, {})[key] = body["value"]
+                attrs.setdefault((current_scope, parent), {})[key] = \
+                    body["value"]
             if key == "Symbol" and body.get("partId") is not None:
                 symbol_part = _schematic_part_id(
                     body.get("partId"), stats,
                     "malformed_check2_attr_symbol_part_id_inputs")
                 value = _schematic_symbol_model(body.get("value"), stats)
                 if value and symbol_part is not None:
-                    symbol_models[symbol_part] = value
+                    # 同文档重复后写覆盖（既有口径）；跨
+                    # 文档异值才构成变体冲突。
+                    symbol_models.setdefault(
+                        symbol_part, {})[current_scope] = value
                     if current_doc_uuid:
-                        symbol_models_by_doc[current_doc_uuid] = value
+                        symbol_models_by_doc.setdefault(
+                            current_doc_uuid, {})[
+                                current_scope] = value
             if (key in (_PIN_NUMBER_KEY, _PIN_NAME_KEY) and parent is not None
                     and body.get("partId") is not None):
                 pin_part = _schematic_part_id(
@@ -1729,7 +1744,7 @@ def _load_schematic(path: str | Path,
                     "malformed_check2_attr_pin_part_id_inputs")
                 if pin_part is not None:
                     pin_attrs.setdefault(
-                        (pin_part, parent), {})[key] = \
+                        (current_scope, pin_part, parent), {})[key] = \
                         body.get("value")
         elif rec.type == "PIN" and body:
             # 空 body 是删除墓碑（真实 fixture 有空 COMPONENT/ATTR），
@@ -1747,6 +1762,8 @@ def _load_schematic(path: str | Path,
                     "malformed_check2_pin_part_id_inputs")
                 if pin_part:
                     raw_pins.append((
+                        current_scope,
+                        current_doc_uuid,
                         _schematic_record_id(
                             rec.head.get("id"), stats,
                             "malformed_check2_pin_id_inputs"),
@@ -1771,6 +1788,7 @@ def _load_schematic(path: str | Path,
                     "malformed_check2_component_part_id_inputs")
                 if comp_part:
                     raw_components.append((
+                        current_scope,
                         _schematic_record_id(
                             rec.head.get("id"), stats,
                             "malformed_check2_component_id_inputs"),
@@ -1793,15 +1811,16 @@ def _load_schematic(path: str | Path,
             start = (start_x, start_y)
             end = (end_x, end_y)
             if start != end:
-                segments.append((start, end))
+                segments.append((current_scope, start, end))
 
-    pins: list[_SchematicPin] = []
-    for pin_id, part_id, pin_x, pin_y, body in raw_pins:
-        values = pin_attrs.get((part_id, pin_id))
+    pins: list[tuple[int, str | None, _SchematicPin]] = []
+    for scope, doc_uuid, pin_id, part_id, pin_x, pin_y, body \
+            in raw_pins:
+        values = pin_attrs.get((scope, part_id, pin_id))
         if values is None:
-            values = attrs.get(pin_id, {})
+            values = attrs.get((scope, pin_id), {})
         rotation = _transform_angle(body.get("rotation", 0.0), stats)
-        pins.append(_SchematicPin(
+        pins.append((scope, doc_uuid, _SchematicPin(
             pin_id=pin_id,
             part_id=part_id,
             number=_schematic_pin_number(values.get(_PIN_NUMBER_KEY),
@@ -1811,46 +1830,109 @@ def _load_schematic(path: str | Path,
             x=pin_x,
             y=pin_y,
             rotation=rotation,
-        ))
+        )))
 
-    pins_by_part: dict[str, list[_SchematicPin]] = {}
-    for pin in pins:
-        pins_by_part.setdefault(pin.part_id, []).append(pin)
+    # 模板按 (文档作用域, partId) 分组；同 partId 的
+    # Power/Ground 等符号变体不再并集。组件 Symbol
+    # 属性选定符号文档；无选定且多模板异值时冲突计数
+    # 并用空模板，不猜（Round TO）。
+    template_groups: dict[
+        tuple[int, str], list[_SchematicPin]] = {}
+    template_doc: dict[tuple[int, str], str | None] = {}
+    for scope, doc_uuid, pin in pins:
+        key = (scope, pin.part_id)
+        template_groups.setdefault(key, []).append(pin)
+        template_doc[key] = doc_uuid
+
+    def template_signature(group: list[_SchematicPin]):
+        return tuple(sorted(
+            ((pin.number, pin.name, pin.x, pin.y, pin.rotation)
+             for pin in group), key=repr))
+
+    def select_template(part_id: str,
+                        symbol_key: str | None,
+                        disclose: bool = True
+                        ) -> list[_SchematicPin]:
+        groups = [
+            group for (scope, part), group
+            in template_groups.items()
+            if part == part_id and (
+                symbol_key is None
+                or template_doc[(scope, part)] == symbol_key)]
+        if symbol_key is not None and not groups:
+            groups = [
+                group for (scope, part), group
+                in template_groups.items() if part == part_id]
+        distinct: dict[tuple, list[_SchematicPin]] = {}
+        for group in groups:
+            distinct.setdefault(template_signature(group), group)
+        if len(distinct) == 1:
+            return next(iter(distinct.values()))
+        if len(distinct) > 1 and disclose and stats is not None:
+            stats["symbol_template_conflicts"] = \
+                stats.get("symbol_template_conflicts", 0) + 1
+        return []
+
+    def select_model(part_id: str,
+                     symbol_key: str | None,
+                     disclose: bool = True) -> str:
+        by_scope = symbol_models_by_doc.get(symbol_key, {}) \
+            if symbol_key else {}
+        if not by_scope:
+            by_scope = symbol_models.get(part_id, {})
+        candidates = set(by_scope.values())
+        if len(candidates) == 1:
+            return next(iter(candidates))
+        if candidates and not disclose:
+            return by_scope[max(by_scope)]
+        if len(candidates) > 1 and disclose and stats is not None:
+            stats["symbol_model_conflicts"] = \
+                stats.get("symbol_model_conflicts", 0) + 1
+        return _component_model(part_id)
 
     components: list[_SchematicComponent] = []
-    for component_id, part_id, comp_x, comp_y, body in raw_components:
-        a = attrs.get(component_id, {})
+    for scope, component_id, part_id, comp_x, comp_y, body \
+            in raw_components:
+        a = attrs.get((scope, component_id), {})
         rotation = _transform_angle(body.get("rotation", 0.0), stats)
+        symbol_key = _symbol_lookup_key(a.get("Symbol"), stats)
+        designator = _schematic_designator(a.get("Designator"), stats)
         # 同一符号模板可被多个实例复用。网络是逐实例推导的，不能让各实例
         # 共用同一批可变 pin 对象，否则后一个实例的网络会覆盖前一个实例。
-        instance_pins = [replace(pin) for pin in pins_by_part.get(part_id, [])]
+        # 无位号组件不进入逐器件对账，模板冲突不计数
+        # （零案例口径不变）。
+        instance_pins = [replace(pin) for pin in select_template(
+            part_id, symbol_key, disclose=bool(designator))]
         components.append(_SchematicComponent(
             component_id=component_id,
             part_id=part_id,
-            model=(symbol_models_by_doc.get(
-                       _symbol_lookup_key(a.get("Symbol"), stats))
-                   or symbol_models.get(part_id) or _component_model(part_id)),
-            designator=_schematic_designator(a.get("Designator"), stats),
+            model=select_model(
+                part_id, symbol_key, disclose=bool(designator)),
+            designator=designator,
             x=comp_x,
             y=comp_y,
             rotation=rotation,
             mirror=_transform_mirror(body.get("isMirror", False), stats),
             pins=instance_pins,
+            doc_scope=scope,
         ))
 
     net_points: list[tuple[_SchematicComponent, str]] = []
     for component in components:
         net_name = _schematic_global_net_name(
-            attrs.get(component.component_id, {}).get(_NET_NAME_ATTR),
+            attrs.get((component.doc_scope,
+                       component.component_id), {}).get(
+                           _NET_NAME_ATTR),
             stats)
         if net_name:
             net_points.append((component, net_name))
 
     # 一条线段上的网络标号唯一时，该线段才有明确网络；多标号不猜。
     wire_net: dict[int, str] = {}
-    for idx, (start, end) in enumerate(segments):
+    for idx, (scope, start, end) in enumerate(segments):
         names = {net_name for component, net_name in net_points
-                 if point_on_segment((component.x, component.y), start, end)}
+                 if component.doc_scope == scope and point_on_segment(
+                     (component.x, component.y), start, end)}
         if len(names) == 1:
             wire_net[idx] = next(iter(names))
 
@@ -1858,8 +1940,10 @@ def _load_schematic(path: str | Path,
         for pin in component.pins:
             point = _transform(pin.x, pin.y, component.rotation, component.mirror,
                                component.x, component.y)
-            attached = [i for i, (start, end) in enumerate(segments)
-                        if point_on_segment(point, start, end)]
+            attached = [i for i, (scope, start, end)
+                        in enumerate(segments)
+                        if scope == component.doc_scope
+                        and point_on_segment(point, start, end)]
             nets = {wire_net[i] for i in attached if i in wire_net}
             pin.net = next(iter(nets)) if len(nets) == 1 else None
 
