@@ -7728,4 +7728,21 @@ if __name__ == "__main__":
     test_vn_vm_residual_pin_unknown_empty_lib_id_arbitration()
     test_vo_footprint_empty_ki_locked_arbitration()
     test_vp_symbol_flags_arbitration_disclosure()
+    # called==defined 断言（Round WN，WM 交
+    # 叉残留）：globals 派生计数只数定义，
+    # 未入 __main__ 调用表的测试会静默漏跑
+    # 而计数照报。现核调用表与定义集逐名一
+    # 致（无漏跑/无重复/无幻影调用）。
+    _defined = sorted(
+        _n for _n, _v in list(globals().items())
+        if _n.startswith("test_") and callable(_v))
+    _src = open(__file__, encoding="utf-8").read()
+    _main = _src.split('if __name__', 1)[1]
+    _called = sorted(
+        _line.strip()[:-2]
+        for _line in _main.splitlines()
+        if _line.strip().startswith("test_")
+        and _line.strip().endswith("()"))
+    assert _called == _defined, (
+        set(_defined) ^ set(_called))
     print(f"{sum(1 for _n, _v in list(globals().items()) if _n.startswith('test_') and callable(_v))} check2 tests passed")
