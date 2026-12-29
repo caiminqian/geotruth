@@ -156,6 +156,11 @@ class CustomPrimitive:
     width_mm: float = 0.0
     center: Point | None = None
     radius_mm: float = 0.0
+    # 填充声明（Round UW）：gr_poly (fill none)
+    # 只有描边铜，此前整多边形按实心入判定，
+    # 凹口/内腔幻影铜假 HARD。缺省 True 保持
+    # 既有构造口径（无 fill 声明按实心）。
+    fill: bool = True
 
 
 @dataclass(frozen=True)
@@ -358,6 +363,15 @@ class Zone:
     name: str | None = None
     locked: bool | None = None
     uuid: str | None = None
+    # 未知层/未知 keepout 限制逐区声明（Round
+    # UW）：此前只有板级计数，priority 降级与
+    # KEEPOUT_VIOLATION detail 无从归因裁决对
+    # 象声明了哪些不存在的层（该层裁决整段缺
+    # 席）、keepout 拼写错误限制被丢弃后剩余
+    # 限制集是否完整。现逐区入表供 detail 逐
+    # 侧披露，计数口径不变，只披露不改判。
+    unknown_layer_names: tuple[str, ...] = ()
+    keepout_unknown_restrictions: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -467,6 +481,14 @@ class KicadBoard:
     # detail 逐侧披露真值；计数口径不变。
     zone_stale_fill_flags: tuple[bool, ...] = ()
     zone_fill_area_mismatch_flags: tuple[bool, ...] = ()
+    # 逐 zone 岛重叠/自交标记（Round UV）：同 UU
+    # 口径，板级计数此前无从归因到 priority 裁
+    # 决对象——重叠岛/自交环的 filled 铜形本身
+    # 不可靠时降级 WARN 对象不可见。to_check3_
+    # elements 同步标记（与 zones 同序），detail
+    # 逐侧披露真值；计数口径不变。
+    zone_fill_island_overlap_flags: tuple[bool, ...] = ()
+    zone_fill_self_intersecting_flags: tuple[bool, ...] = ()
     # filled 岛间重叠/自交环计数（Round TX）：同一
     # zone 同层多个 filled_polygon 岛部分重叠此前
     # 零披露——异网元素落重叠区逐岛各报一条重复
@@ -561,7 +583,13 @@ class KicadBoard:
     # 留）：fp_text reference 与 property
     # "Reference" 值不一致时此前首个静默胜、
     # 对账位号无从归因。现逐冲突声明计数披露，
-    # 首声明胜口径不变；同值重复不计。
+    # 首声明胜口径不变；同值重复不计。计数口
+    # 径（Round UV，UU 交叉残留注明）：同形态
+    # 重复异值（fp_text 两条/property 两条）与
+    # 跨形态异值同计，每条后续异值声明计一
+    # （三声明两异值计二）；比较为 strip 后精
+    # 确相等、大小写敏感（U1 与 u1 计冲突，
+    # 首声明原样胜出不 casefold 归一）。
     footprint_reference_conflict_count: int = 0
     version: str = ""
     generator: str = ""
@@ -880,10 +908,27 @@ class KicadBoard:
                                 pad, (item.center.x, item.center.y),
                                 item.radius_mm + item.width_mm / 2.0,
                                 primitive, layer_ids)
-                        elif item.kind == "gr_poly" and len(pts) >= 3:
-                            add_polygon(pad, pts, primitive, layer_ids)
+                        elif item.kind == "gr_poly" and len(pts) == 1 \
+                                and item.width_mm > 0:
+                            # 单点描边圆盘（Round UW）。
+                            add_circle(
+                                pad, pts[0],
+                                item.width_mm / 2.0,
+                                primitive, layer_ids)
+                        elif item.kind == "gr_poly" and len(pts) >= 2:
+                            # (fill none) 只描边（Round UW）：
+                            # 此前整多边形实心入判定，内
+                            # 腔幻影铜假 HARD；2 点退化按
+                            # 线段描边（边矩形+端帽），不
+                            # 闭合回程重复计铜。
+                            if len(pts) >= 3 and item.fill:
+                                add_polygon(
+                                    pad, pts, primitive, layer_ids)
                             if item.width_mm > 0:
-                                for i, start in enumerate(pts):
+                                edge_count = len(pts) \
+                                    if len(pts) >= 3 else 1
+                                for i in range(edge_count):
+                                    start = pts[i]
                                     add_polygon(pad, line_rectangle(
                                         start, pts[(i + 1) % len(pts)],
                                         item.width_mm), primitive, layer_ids)
@@ -897,13 +942,32 @@ class KicadBoard:
                                         pad, start,
                                         item.width_mm / 2.0,
                                         primitive, layer_ids)
+                                if len(pts) == 2:
+                                    add_circle(
+                                        pad, pts[1],
+                                        item.width_mm / 2.0,
+                                        primitive, layer_ids)
                         elif item.kind == "gr_arc" and len(pts) == 3 \
                                 and item.width_mm > 0:
                             start, mid, end = pts
+                            # 圆端帽（Round UV）：弧段矩形
+                            # 平头帽，KiCad 描边端点为半
+                            # 宽圆盘——舌尖沿切向指向环
+                            # 形圆时 gap 偏大至半宽量级
+                            # （合成：真 8mil 判 12.99），
+                            # 同 gr_line 端帽口径两端补
+                            # 精确圆盘。共线退化此前整弧
+                            # 无元素、铜皮静默消失，现按
+                            # 直段矩形+端帽判。
                             d = 2 * (start[0] * (mid[1] - end[1])
                                      + mid[0] * (end[1] - start[1])
                                      + end[0] * (start[1] - mid[1]))
                             if abs(d) > 1e-12:
+                                for cap in (start, end):
+                                    add_circle(
+                                        pad, cap,
+                                        item.width_mm / 2.0,
+                                        primitive, layer_ids)
                                 ux = ((start[0] ** 2 + start[1] ** 2)
                                       * (mid[1] - end[1])
                                       + (mid[0] ** 2 + mid[1] ** 2)
@@ -945,7 +1009,15 @@ class KicadBoard:
                                 # roundrect 口径弦高
                                 # ≤0.02mil、封顶 8192 步；
                                 # 小半径维持 16 步。
-                                radius_mil = radius * MIL_PER_MM
+                                # 弦高按外半径计（Round
+                                # UV）：矩形外边半径为
+                                # radius+半宽，只按中心线
+                                # 半径算步数时外边弦切内
+                                # 缩按比例放大、宽描边小
+                                # 半径时超 0.02mil 上限。
+                                radius_mil = (
+                                    radius + item.width_mm / 2.0) \
+                                    * MIL_PER_MM
                                 arc_steps = 16
                                 if radius_mil > 0.02:
                                     seg_rad = 2.0 * math.acos(
@@ -971,6 +1043,29 @@ class KicadBoard:
                                     add_polygon(pad, line_rectangle(
                                         first, second, item.width_mm),
                                         primitive, layer_ids)
+                            else:
+                                # 共线极值端点（Round UW，
+                                # UV 交叉残留）：mid 落
+                                # start-end 段外时此前矩
+                                # 形/端帽只到 end，极值段
+                                # 铜静默缺失。现取三点最
+                                # 远对为段端点。
+                                extreme = max(
+                                    ((start, mid), (start, end),
+                                     (mid, end)),
+                                    key=lambda pair: (
+                                        pair[0][0] - pair[1][0]) ** 2
+                                    + (pair[0][1]
+                                       - pair[1][1]) ** 2)
+                                for cap in extreme:
+                                    add_circle(
+                                        pad, cap,
+                                        item.width_mm / 2.0,
+                                        primitive, layer_ids)
+                                add_polygon(pad, line_rectangle(
+                                    extreme[0], extreme[1],
+                                    item.width_mm),
+                                    primitive, layer_ids)
             if pad.padstack_layers:
                 covered = set()
                 # "*.Cu" 通配展开（Round TT，TR 交叉
@@ -1036,6 +1131,8 @@ class KicadBoard:
         # 逐 zone 标记（Round UU，见字段注释）。
         stale_flags = [False] * len(self.zones)
         area_flags = [False] * len(self.zones)
+        overlap_flags = [False] * len(self.zones)
+        selfx_flags = [False] * len(self.zones)
         for zone_index, zone in enumerate(self.zones):
             if zone.keepout or not zone.fill or not zone.net:
                 if zone.filled:
@@ -1209,6 +1306,7 @@ class KicadBoard:
                     if _rings_properly_cross(
                             _xy(loop), _xy(loop)):
                         zone_fill_self_intersecting_count += 1
+                        selfx_flags[zone_index] = True
                 # 重叠岛组（Round TY，TX 交叉残留）：
                 # 共享 primitive_id 只限重叠岛组（并
                 # 查集连通），分离岛保留环序号归因——
@@ -1268,6 +1366,7 @@ class KicadBoard:
                                 for point in _samples(
                                     loop_j, holes_j)):
                             zone_fill_island_overlap_count += 1
+                            overlap_flags[zone_index] = True
                             root_i = _island_find(i)
                             root_j = _island_find(j)
                             if root_i != root_j:
@@ -1397,6 +1496,10 @@ class KicadBoard:
             zone_fill_island_overlap_count)
         self.zone_fill_self_intersecting_count = (
             zone_fill_self_intersecting_count)
+        self.zone_fill_island_overlap_flags = tuple(
+            overlap_flags)
+        self.zone_fill_self_intersecting_flags = tuple(
+            selfx_flags)
         for trace in self.traces:
             if trace.width_mm <= 0.0:
                 continue
@@ -2075,6 +2178,10 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
                 1 for name in layer_names
                 if name != "*.Cu"
                 and name not in name_to_layer)
+            zone_unknown_layers = tuple(dict.fromkeys(
+                name for name in layer_names
+                if name != "*.Cu"
+                and name not in name_to_layer))
             # 未知 name/uuid/locked/min_thickness 形
             # 态逐项计数（Round UF）：重复声明首胜、
             # 缺值/多余项/嵌套列表、locked 非
@@ -2245,6 +2352,7 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
                                     zone_teardrop_type = str(
                                         sub[1])
             keepout = frozenset()
+            keepout_unknown_names: list[str] = []
             keepout_children = _children(child, "keepout")
             if keepout_children:
                 # 未知限制项名/取值逐项计数披露
@@ -2274,6 +2382,12 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
                                 or str(item[1]) not in (
                                     "allowed", "not_allowed"):
                             keepout_unknown_restriction_count += 1
+                            if isinstance(item, list) and item \
+                                    and isinstance(item[0], str) \
+                                    and item[0] not in \
+                                    keepout_unknown_names:
+                                keepout_unknown_names.append(
+                                    item[0])
                             continue
                         if len(item) > 2:
                             keepout_unknown_restriction_count += 1
@@ -2706,7 +2820,10 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
                     zone_filled_areas_thickness),
                 teardrop_type=zone_teardrop_type,
                 name=zone_name, locked=zone_locked,
-                uuid=zone_uuid))
+                uuid=zone_uuid,
+                unknown_layer_names=zone_unknown_layers,
+                keepout_unknown_restrictions=tuple(
+                    keepout_unknown_names)))
         elif child[0] == "footprint" and len(child) >= 2:
             fprint_name = str(child[1]) if isinstance(child[1], str) else ""
             at = _first_child(child, "at")
@@ -2850,6 +2967,7 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
                         if kind == "gr_poly":
                             pts_child = _first_child(item, "pts")
                             points = []
+                            malformed_point = False
                             if pts_child is not None:
                                 for xy in _children(pts_child, "xy"):
                                     point = _coord(
@@ -2857,11 +2975,35 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
                                         if len(xy) > 2 else None
                                     if point is not None:
                                         points.append(point)
-                            if len(points) >= 3:
+                                    else:
+                                        malformed_point = True
+                            fill_child = _first_child(item, "fill")
+                            prim_fill = not (
+                                fill_child is not None
+                                and len(fill_child) > 1
+                                and str(fill_child[1]) == "none")
+                            # 畸形点整图元丢弃（Round UW）：
+                            # 此前静默删点改写多边形舌形
+                            # （四边形删一角成三角形、舌
+                            # 尖消失假绿）；不猜坐标，整
+                            # 图元不入判定（锚点铜仍在）。
+                            # 2 点/1 点描边此前整图元静默
+                            # 消失，现按线段/圆盘入表。
+                            if malformed_point:
+                                pass
+                            elif len(points) >= 2:
                                 custom_primitives.append(
                                     CustomPrimitive(
                                         kind, tuple(points),
-                                        prim_width))
+                                        prim_width,
+                                        fill=prim_fill))
+                            elif len(points) == 1 \
+                                    and prim_width > 0:
+                                custom_primitives.append(
+                                    CustomPrimitive(
+                                        kind, tuple(points),
+                                        prim_width,
+                                        fill=prim_fill))
                             continue
                         names = {
                             "gr_line": ("start", "end"),
@@ -3468,6 +3610,38 @@ def check_board(
                             zone_index]:
                     detail[
                         f"zone_fill_area_mismatch_{side}"] = True
+                # 岛重叠/自交逐侧披露（Round UV）：
+                # 同 UU 陈旧/面积口径，真值才入
+                # detail，未标记不虚构键，只披露
+                # 不改判（计数口径不变）。
+                if zone_index < len(
+                        board.zone_fill_island_overlap_flags) \
+                        and board.zone_fill_island_overlap_flags[
+                            zone_index]:
+                    detail[
+                        f"zone_fill_island_overlap_{side}"] = True
+                if zone_index < len(
+                        board.zone_fill_self_intersecting_flags) \
+                        and board.zone_fill_self_intersecting_flags[
+                            zone_index]:
+                    detail[
+                        f"zone_fill_self_intersecting_{side}"] = True
+            # 未知层/keepout 限制逐侧披露（Round
+            # UW）：声明层不在层表时该层裁决整段
+            # 缺席、keepout 未知限制被丢弃后限制
+            # 集不完整，此前 detail 只有声明层集
+            # 与板级计数无从归因。空集不虚构键，
+            # 只披露不改判。
+            if zone.unknown_layer_names:
+                detail[f"zone_unknown_layers_{side}"] = list(
+                    zone.unknown_layer_names)
+            if zone.keepout:
+                detail[f"zone_keepout_restrictions_{side}"] = \
+                    sorted(zone.keepout)
+            if zone.keepout_unknown_restrictions:
+                detail[
+                    f"zone_keepout_unknown_restrictions_{side}"] = \
+                    list(zone.keepout_unknown_restrictions)
         if finding.kind == "SPACING_VIOLATION" and \
                 "fill 按优先级裁决" not in finding.message:
             finding.message += (
@@ -3725,6 +3899,18 @@ def check_board(
                             "keepout_zone_priority":
                                 zone.priority,
                             "keepout_zone_fill": zone.fill,
+                            **({
+                                "keepout_unknown_restrictions":
+                                    list(zone
+                                         .keepout_unknown_restrictions)}
+                               if zone
+                               .keepout_unknown_restrictions
+                               else {}),
+                            **({
+                                "keepout_unknown_layers":
+                                    list(zone.unknown_layer_names)}
+                               if zone.unknown_layer_names
+                               else {}),
                             **({
                                 "zone_priority_a":
                                     element_priority}
