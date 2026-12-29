@@ -6995,7 +6995,7 @@ def test_vk_footprint_datasheet_property_model_arbitration():
            '(symbol (lib_id "Device:R") (at 100 100 0) '
            '(unit 1) (property "Reference" "R1" '
            '(id 0) (at 100 95 0) '
-           '(effects (font (face "KiCad Font") (size 1.27 1.27) (thickness 0.15)))) '
+           '(effects (font (face "KiCad Font") (size 1.27 1.27) (thickness 0.15)) (justify left))) '
            '(property "Footprint" "Lib:R" '
            '(bogus_node 1)) '
            f'(property "Datasheet" "r.pdf")) {wire})')
