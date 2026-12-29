@@ -4466,15 +4466,18 @@ def _parse_drill_text(text: str, source: str) -> list[DrillPoint]:
                     r"G(90|91|93)(?!\d)",
                     main_value[coord_start:coord_end],
                     re.IGNORECASE))
-        repeat_codes: list[int] = []
+        offset_codes: list[int] = []
+        slot_codes: list[int] = []
         if repeat_match:
-            for group in (repeat_match.group(2),
-                          repeat_match.group(3)):
+            for codes_out, group in (
+                    (offset_codes, repeat_match.group(2)),
+                    (slot_codes, repeat_match.group(3))):
                 if group:
-                    repeat_codes.extend(
+                    codes_out.extend(
                         int(code) for code in re.findall(
                             r"G(90|91|93)(?!\d)", group,
                             re.IGNORECASE))
+        repeat_codes = offset_codes + slot_codes
         segment_codes = coord_codes + repeat_codes
         repeat_spec: tuple[int, dict[str, str]] | None = None
         # 坐标与 R 段之间中段 pending（Round SK，SJ
@@ -4504,6 +4507,60 @@ def _parse_drill_text(text: str, source: str) -> list[DrillPoint]:
                         for t in slot_tokens}
                 else:
                     slot_malformed = True
+            elif repeat_match.group(4):
+                # R 偏移与槽分隔之间段（Round ST）：此前
+                # X10Y10R2X5Y0T2G85X3Y3/G91G85/G05G85
+                # 的段使 repeat 正则槽组不匹配、整段落
+                # 入尾段被当第二槽跳过，槽端点整组丢失
+                # 且 G91 pending 一并丢，与无 R 同形态
+                # （SS 分隔前段 pending、槽端点入账）及
+                # R 后直连 G85（SL 整组逐轮偏移）均不
+                # 一致。现尾段首个 G85 前段作分隔前段
+                # （合法工具/G 码 pending 序在偏移码后、
+                # 槽端点码前，畸形段清槽与重复整组降
+                # 级同 SS），其后轴段（单轴同）作槽第
+                # 二端点，余段仍作尾段；无轴段不救援。
+                tail_group = repeat_match.group(4)
+                sep = re.search(
+                    r"G85(?!\d)", tail_group, re.IGNORECASE)
+                if sep and tail_group[:sep.start()].strip():
+                    axis_seg = re.match(
+                        r"(?:\s*(?:G(?!85(?!\d))\d+\s*)*"
+                        r"[XY]\s*[+-]?(?:\d+(?:\.\d*)?"
+                        r"|\.\d+)(?:[eE][+-]?\d*)?){1,2}",
+                        tail_group[sep.end():],
+                        re.IGNORECASE)
+                    if axis_seg:
+                        slot_between = tail_group[:sep.start()]
+                        slot_tokens = list(axis_re.finditer(
+                            axis_seg.group(0)))
+                        slot_axes = [
+                            t.group(1).upper()
+                            for t in slot_tokens]
+                        if len(set(slot_axes)) == len(
+                                slot_axes):
+                            slot_spec = {
+                                t.group(1).upper(): t.group(2)
+                                for t in slot_tokens}
+                        else:
+                            slot_malformed = True
+                        coord_end = (
+                            repeat_match.start(4) + sep.end()
+                            + axis_seg.end())
+                        repeat_codes = (
+                            offset_codes
+                            + [int(code) for code in
+                               re.findall(
+                                   r"G(90|91|93)(?!\d)",
+                                   slot_between,
+                                   re.IGNORECASE)]
+                            + [int(code) for code in
+                               re.findall(
+                                   r"G(90|91|93)(?!\d)",
+                                   axis_seg.group(0),
+                                   re.IGNORECASE)])
+                        segment_codes = (
+                            coord_codes + repeat_codes)
             try:
                 repeat_count = int(repeat_match.group(1))
             except ValueError:
@@ -4642,7 +4699,19 @@ def _parse_drill_text(text: str, source: str) -> list[DrillPoint]:
                             g_in = re.match(
                                 r"\s*G(\d+)",
                                 text[pos:], re.IGNORECASE)
-                            if not g_in:
+                            if not g_in or int(
+                                    g_in.group(1)) == 85:
+                                # 第二槽前模式码统一不
+                                # pending（Round ST，SS
+                                # 交叉验证）：此前工具段
+                                # 内 G 抽取吞 G85+轴段作
+                                # 续段，T2G91G85/G91T2G85
+                                # 的 G91 绕过第二槽清码生
+                                # 效，与单独 G91G85 不
+                                # pending（SS 口径）不对
+                                # 称。现内层遇 G85 停、交
+                                # 外层第二槽分支清码跳段，
+                                # 工具段照常 pending。
                                 break
                             codes.append(int(g_in.group(1)))
                             pos += g_in.end()
