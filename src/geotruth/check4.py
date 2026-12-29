@@ -2839,7 +2839,7 @@ def parse_gerber(text: str, path: str,
         tuple[
             tuple[int, int, float, float] | None,
             bool, int, int, int, int, int, bool, int, bool,
-            int | None,
+            int | None, int, bool,
         ]
     ] = []
     polarity_clear = False
@@ -3687,6 +3687,8 @@ def parse_gerber(text: str, path: str,
                         geometry_start,
                         polarity_at_open,
                         aperture_at_open,
+                        interpolation_at_open,
+                        single_quadrant_at_open,
                     ) = step_repeat_open.pop()
                     # 块内极性不泄漏（Round TR）：%SR 块
                     # 内 %LPC 未配 %LPD 时此前块后 dark
@@ -3699,6 +3701,15 @@ def parse_gerber(text: str, path: str,
                     # 闭块恢复开块时选择（嵌套/畸形同一
                     # pop 路径）。块前选择块内可用不变。
                     current_aperture = aperture_at_open
+                    # 块内插补/象限 modal 不泄漏（Round
+                    # TT）：%SR 内 G02/G03/G74/G75 此前
+                    # 泄漏块后，块后 modal 操作被当弧/
+                    # 单象限判（反向块内 G01 亦吞块前
+                    # G02）；闭块恢复开块时 modal，与
+                    # 极性/光圈同 pop 路径。块前 modal
+                    # 块内可用不变。
+                    interpolation = interpolation_at_open
+                    single_quadrant = single_quadrant_at_open
                     if params is not None and not tainted:
                         repeats_x, repeats_y, step_i, step_j = params
                         instances = repeats_x * repeats_y
@@ -3953,6 +3964,8 @@ def parse_gerber(text: str, path: str,
                             clear_primitive_start, clear_open_at_open,
                             geometry_start, polarity_at_open,
                             aperture_at_open,
+                            interpolation_at_open,
+                            single_quadrant_at_open,
                         )
                         for (
                             params,
@@ -3966,6 +3979,8 @@ def parse_gerber(text: str, path: str,
                             geometry_start,
                             polarity_at_open,
                             aperture_at_open,
+                            interpolation_at_open,
+                            single_quadrant_at_open,
                         ) in step_repeat_open
                     ]
                 step_repeat_open.append(
@@ -3981,6 +3996,8 @@ def parse_gerber(text: str, path: str,
                         len(aperture_geometry_bbox_points),
                         polarity_clear,
                         current_aperture,
+                        interpolation,
+                        single_quadrant,
                     )
                 )
             elif _deprecated_command_unapplied(line):
@@ -5884,6 +5901,11 @@ def _parse_drill_text(text: str, source: str) -> list[DrillPoint]:
                 first, second = emitted[index], emitted[index + 1]
                 first.segment_to = (second.x, second.y)
                 second.segment_to = (first.x, first.y)
+                # segment_to 覆写清旧弧采样（Round TT，
+                # TR 交叉残留）：前段弧的 segment_via
+                # 残留会把新段折线展开成幻影几何。
+                first.segment_via = ()
+                second.segment_via = ()
         elif route_feed and emitted:
             # route 进给段：首点与前一点、行内逐点成段。
             chain = ([points[-len(emitted) - 1]]
@@ -5891,6 +5913,11 @@ def _parse_drill_text(text: str, source: str) -> list[DrillPoint]:
             for first, second in zip(chain, chain[1:]):
                 first.segment_to = (second.x, second.y)
                 second.segment_to = (first.x, first.y)
+                # 同上（Round TT）：弧段后接直线段时
+                # 中间点 segment_to 已覆写、旧弧采样
+                # 须清；本段为弧时下方重新采样赋值。
+                first.segment_via = ()
+                second.segment_via = ()
                 if route_arc in (2, 3) and second is emitted[-1]:
                     # G02/G03 弧段采样（Round TR）：I/J
                     # 为起点到圆心偏移；无 I/J 退弦口径
