@@ -6998,6 +6998,54 @@ def test_tw_intersecting_ring_disclosure():
         assert stats == {}, stats
 
 
+
+def test_tx_intersecting_ring_finding_attribution():
+    # Round TX：相交环并集口径与洞环跨界 finding
+    # 归因。异网元素落一环内（SHORT）又近另一环
+    # 边（SPACING）此前两条并存重复归因，现同记
+    # 录同异网元素跨 kind 只留最强一条。洞环跨外
+    # 环边界时环外部分按并集铜判（TW 披露口径不
+    # 变），但只报一条不叠加 SPACING。
+    def ring(x0, y0, x1, y1):
+        return [x0, y0, "L", x1, y0, "L", x1, y1, "L", x0, y1]
+
+    def doc(rings, via_xy):
+        return [
+            _join({"type": "DOCHEAD", "ticket": 1},
+                  {"docType": "PCB", "uuid": "u"}),
+            _join({"type": "LAYER", "ticket": 2,
+                   "id": '["LAYER",1]'}, {"layerType": "TOP"}),
+            _join({"type": "POLY", "ticket": 3, "id": "p1"},
+                  {"netName": "GND", "layerId": 1,
+                   "path": rings}),
+            _join({"type": "VIA", "ticket": 4, "id": "v1"},
+                  {"netName": "VCC", "layerId": 1,
+                   "centerX": via_xy[0], "centerY": via_xy[1],
+                   "viaDiameter": 10, "holeDiameter": 4})]
+
+    from geotruth.check3 import load_elements, scan_elements
+    outer = ring(0, 0, 100, 100)
+    # via 落外环内、距相交第二环边 3 mil：只留
+    # SHORT 一条。
+    stats = {}
+    elements = load_elements(
+        _write_tmp(doc([outer, ring(50, 0, 150, 100)],
+                       (42, 50))), stats)
+    findings = scan_elements(elements, 6.0, 6.0)
+    assert [(f.kind, f.level) for f in findings] == [
+        ("FOREIGN_NET_SHORT", "HARD")], findings
+    # 洞环跨界、via 落环外部分：并集口径一条
+    # SHORT，相交披露计数在位。
+    stats = {}
+    elements = load_elements(
+        _write_tmp(doc([outer, ring(80, 40, 120, 60)],
+                       (110, 50))), stats)
+    assert stats == {
+        "intersecting_polygon_ring_inputs": 1}, stats
+    findings = scan_elements(elements, 6.0, 6.0)
+    assert [(f.kind, f.level) for f in findings] == [
+        ("FOREIGN_NET_SHORT", "HARD")], findings
+
 if __name__ == "__main__":
     test_clean_fixture_has_no_foreign_net_short()
     test_clean_fixture_models_expected_elements()
@@ -7068,4 +7116,5 @@ if __name__ == "__main__":
     test_tu_poly_fill_duplicate_ring_parity()
     test_tv_arc_poly_ring_parity_and_key()
     test_tw_intersecting_ring_disclosure()
-    print("69 check3 tests passed")
+    test_tx_intersecting_ring_finding_attribution()
+    print("70 check3 tests passed")
