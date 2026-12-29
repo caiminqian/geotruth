@@ -11321,6 +11321,96 @@ def test_vw_annulus_custom_anchor_oval_gr_rect_fill_solid_gap():
     assert len(board.to_check3_elements()) == 2
 
 
+def test_vx_roundrect_pad_corner_tongue_gap():
+    # Round VX：check3 roundrect 焊盘圆角舌
+    # 形 gap。合成复核几何 sound pin 锁定：
+    # 边/顶舌尖精确 0.5、圆角对角舌尖采样
+    # 口径 0.5~0.52、矩形角外舌正 gap（圆
+    # 角切除无幻影铜、rect 口径同位为负）、
+    # ratio 0 退化矩形对角 0.5、ratio 0.5
+    # 半圆端、未声明默认 0.25、旋转 90° 随
+    # 转、文件解析零 unknown 一元素。
+    import math
+
+    from geotruth import kicad, cli
+    mil = kicad.MIL_PER_MM
+
+    def elements(ratio=0.25, size=(40.0, 20.0),
+                 angle=0.0):
+        pad = kicad.Pad(
+            "1", "roundrect", kicad.Point(0.0, 0.0),
+            (size[0] / mil, size[1] / mil),
+            net="GND", copper_layer_ids=(0,),
+            roundrect_ratio=ratio, pad_angle=angle)
+        return kicad.KicadBoard(
+            pads=(pad,)).to_check3_elements()
+
+    def min_gap(els, center):
+        return min(
+            check3_mod._distance(
+                el, check3_mod.Circle(
+                    "VCC", center, 2.0, 0,
+                    "tongue", "VIA", (0,)))
+            for el in els)
+
+    els = elements()
+    assert len(els) == 1
+    # 半宽 20/半高 10、圆角半径 5、角心
+    # (15, 5)：边/顶舌尖精确 0.5。
+    assert abs(min_gap(els, (22.5, 0.0)) - 0.5) < 1e-9
+    assert abs(min_gap(els, (0.0, 12.5)) - 0.5) < 1e-9
+    # 对角舌尖距角心 7.5（半径 5 + 舌半径
+    # 2 + gap 0.5）：采样弦口径 gap 略大。
+    d = 7.5 / math.sqrt(2.0)
+    gap = min_gap(els, (15.0 + d, 5.0 + d))
+    assert 0.5 <= gap <= 0.52, gap
+    # 矩形角 (20, 10) 外舌心 (20.5, 10.5)：
+    # 圆角切除使 gap 为正（rect 同位为负），
+    # 角内舌负 gap。
+    assert min_gap(els, (20.5, 10.5)) > 0.5
+    assert min_gap(els, (19.0, 9.0)) < 0
+    # ratio 0 退化矩形：对角舌尖精确 0.5，
+    # 角外同位负 gap 与圆角对照。
+    els0 = elements(ratio=0.0)
+    c = 2.5 / math.sqrt(2.0)
+    assert abs(min_gap(els0, (20.0 + c, 10.0 + c))
+               - 0.5) < 1e-9
+    assert min_gap(els0, (20.5, 10.5)) < 0
+    # ratio 0.5 半圆端半径 10 角心 (10, 0)：
+    # 边舌尖 0.5、对角采样口径。
+    els5 = elements(ratio=0.5)
+    assert abs(min_gap(els5, (22.5, 0.0)) - 0.5) < 1e-9
+    d = 12.5 / math.sqrt(2.0)
+    gap = min_gap(els5, (10.0 + d, d))
+    assert 0.5 <= gap <= 0.52, gap
+    # 未声明默认 0.25 与显式同几何；旋转
+    # 90° 长轴转竖边舌尖随转。
+    assert abs(min_gap(elements(ratio=None),
+                       (22.5, 0.0)) - 0.5) < 1e-9
+    elsr = elements(angle=90.0)
+    assert abs(min_gap(elsr, (0.0, 22.5)) - 0.5) < 1e-9
+    assert abs(min_gap(elsr, (12.5, 0.0)) - 0.5) < 1e-9
+    # 文件解析：roundrect + rratio 零
+    # unknown、一元素。
+    text = (
+        '(kicad_pcb (version 20240108) '
+        '(layers (0 "F.Cu" signal)) (net 0 "") '
+        '(net 1 "GND") (footprint "X" '
+        '(layer "F.Cu") (at 0 0) (pad "1" smd '
+        'roundrect (at 0 0) (size 2 1) '
+        '(layers "F.Cu") (net 1 "GND") '
+        "(roundrect_rratio 0.25))))")
+    with tempfile.TemporaryDirectory() as tmp:
+        path = Path(tmp) / "probe.kicad_pcb"
+        path.write_text(text, encoding="utf-8")
+        board = kicad.parse_kicad_pcb(str(path))
+        scan = cli.scan(str(path))
+    assert board.pads[0].roundrect_ratio == 0.25
+    assert board.pad_roundrect_ratio_unknown_count == 0
+    assert "pad_roundrect_ratio_unknown_count" not in scan
+    assert len(board.to_check3_elements()) == 1
+
+
 if __name__ == "__main__":
     test_clean_fixture_has_no_foreign_net_short()
     test_clean_fixture_models_expected_elements()
@@ -11444,4 +11534,5 @@ if __name__ == "__main__":
     test_vu_annulus_custom_anchor_oval_gr_poly_fill_solid_gap()
     test_vv_annulus_custom_anchor_oval_gr_circle_fill_solid_gap()
     test_vw_annulus_custom_anchor_oval_gr_rect_fill_solid_gap()
-    print("122 check3 tests passed")
+    test_vx_roundrect_pad_corner_tongue_gap()
+    print("123 check3 tests passed")
