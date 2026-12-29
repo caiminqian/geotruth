@@ -45,7 +45,9 @@ KiCad 的原生渲染语义会再加一次足迹原点，得到 63.81 mm（板�
   board_edge_nonzero_stroke_count，Round
   VX；Edge.Cuts 段 fill 非 none 计
   board_edge_non_none_fill_count，Round
-  VY）。pad 级 solder_mask_margin /
+  VY；Edge.Cuts gr_text/fp_text/dimension
+  未知子节点计 board_edge_unknown_count，
+  Round WA）。pad 级 solder_mask_margin /
   solder_paste_margin（/ratio）逐焊盘绑定
   披露（Round VW），footprint 级同名默认
   声明绑定、逐焊盘覆盖仲裁（Round VX），
@@ -822,6 +824,15 @@ class KicadBoard:
     # 前静默忽略、按通孔判定。现逐个计数披露，
     # 不猜类型（仍按通孔 via_* 判定）。
     via_unknown_type_count: int = 0
+    # via drill 声明畸形计数（Round WA）：
+    # (drill d) 重复/畸形/多余 token/offset/
+    # 未知子节点与旧式 (size d d2) 第二值冲突
+    # 此前全静默——畸形首声明阻断后续合法钻孔
+    # 整孔消失（孔距/孔铜距/环宽假绿）。现首
+    # 合法胜逐项计数入披露白名单；offset 非
+    # via 规范形态只计数披露、钻孔值照常绑定
+    # 于 via 中心不猜孔位偏移。
+    via_drill_unknown_count: int = 0
     # footprint 焊盘畸形丢弃计数（Round VK）：
     # pad size 缺维/负值/畸形或 at 畸形时整焊盘
     # （含 custom anchor rect + gr_line 舌形铜）
@@ -2527,6 +2538,7 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
     footprint_property_conflict_count = 0
     footprint_unknown_attr_count = 0
     via_unknown_type_count = 0
+    via_drill_unknown_count = 0
     malformed_footprint_pad_count = 0
     custom_primitive_malformed_point_count = 0
     custom_primitive_unknown_count = 0
@@ -2681,6 +2693,13 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
                 if seen[name] > 1:
                     unknown += 1
             elif name == "layer":
+                # (layer) 空值计 unknown（Round WA，
+                # VZ 交叉残留）：缺值/空串/空白此前
+                # 零计数，层声明偏差无信号；多余
+                # token 照常逐项计。
+                if len(sub) < 2 or not str(
+                        sub[1]).strip():
+                    unknown += 1
                 unknown += max(0, len(sub) - 2)
             elif name == "stroke":
                 stroke_seen = {}
@@ -2699,6 +2718,107 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
                                 inner_name, 0) + 1
                         if stroke_seen[inner_name] > 1:
                             unknown += 1
+        return unknown
+
+    def _edge_annotation_unknown_subnodes(item, kind):
+        # Edge.Cuts 标注未知子节点披露（Round
+        # WA）：gr_text/fp_text/dimension 在板框
+        # 层此前只计标注条数，未知子节点/裸标
+        # 量/重复附属节点整段静默——标注声明与
+        # 实际解析的偏差无从归因（VZ 只扩图形
+        # 图元）。现逐项计数入
+        # board_edge_unknown_count 同账，标注
+        # 条数与段表口径不变；非 Edge.Cuts 标
+        # 注不计数（调用方先筛 layer）。合法附
+        # 属：gr_text at/layer/effects/uuid/
+        # render_cache，fp_text 另 hide，
+        # dimension type/layer/uuid/pts/height/
+        # orientation/leader_length/gr_text/
+        # format/style；effects 内合法仅 font/
+        # justify/hide，format/style 内合法集
+        # 同 KiCad 尺寸标注形态。裸标量：gr_text
+        # 首个为文本、fp_text 前二为类型+文本，
+        # 其余逐个计数；gr_text 文本缺失计一
+        # （fp_text 值槽畸形已计 property 冲突
+        # 账，不叠加）。
+        allowed = {
+            "gr_text": {"at", "layer", "effects",
+                        "uuid", "render_cache"},
+            "fp_text": {"at", "layer", "effects",
+                        "uuid", "render_cache",
+                        "hide"},
+            "dimension": {"type", "layer", "uuid",
+                          "pts", "height",
+                          "orientation",
+                          "leader_length",
+                          "gr_text", "format",
+                          "style"},
+        }.get(kind, set())
+        inner_allowed = {
+            "effects": {"font", "justify", "hide"},
+            "format": {"prefix", "suffix", "units",
+                       "units_format", "precision",
+                       "suppress_zeroes",
+                       "keep_text_aligned"},
+            "style": {"thickness", "arrow_length",
+                      "text_position_mode",
+                      "arrow_direction",
+                      "extension_height",
+                      "extension_offset",
+                      "keep_text_aligned"},
+        }
+        scalar_slots = {"gr_text": 1, "fp_text": 2,
+                        "dimension": 0}.get(kind, 0)
+        unknown = 0
+        seen = {}
+        scalars = 0
+        for sub in item[1:]:
+            if not isinstance(sub, list) or not sub:
+                scalars += 1
+                if scalars > scalar_slots:
+                    unknown += 1
+                continue
+            name = str(sub[0])
+            if name not in allowed:
+                unknown += 1
+                continue
+            seen[name] = seen.get(name, 0) + 1
+            if seen[name] > 1:
+                unknown += 1
+                if name != "layer":
+                    continue
+            if name == "layer":
+                # (layer) 空值计 unknown（Round WA，
+                # VZ 交叉残留），同图形图元口径：
+                # 重复与空值分账逐项计。
+                if len(sub) < 2 or not str(
+                        sub[1]).strip():
+                    unknown += 1
+                unknown += max(0, len(sub) - 2)
+            elif name in inner_allowed:
+                inner_seen = {}
+                for inner in sub[1:]:
+                    if not isinstance(inner, list) \
+                            or not inner:
+                        unknown += 1
+                        continue
+                    inner_name = str(inner[0])
+                    if inner_name not in \
+                            inner_allowed[name]:
+                        unknown += 1
+                        continue
+                    inner_seen[inner_name] = \
+                        inner_seen.get(inner_name, 0) + 1
+                    if inner_seen[inner_name] > 1:
+                        unknown += 1
+            elif name == "gr_text":
+                # dimension 嵌套标注文本同口径核
+                # 未知子节点（条数不叠加，VV）。
+                unknown += \
+                    _edge_annotation_unknown_subnodes(
+                        sub, "gr_text")
+        if kind == "gr_text" and scalars == 0:
+            unknown += 1
         return unknown
     # 内联网名空白形态逐处计数（Round VJ）：
     # body 解析期 _net_name/zone net_name 汇入，
@@ -3350,6 +3470,72 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
                     identifier=f"arc:{arc_index}:{seg_index + 1}",
                 ))
         elif child[0] == "via" and len(child) >= 2:
+            # via drill 声明仲裁（Round WA）：规范
+            # 形态 (drill d2)（Round TR）与旧式
+            # (size d d2) 第二值此前只取首声明静
+            # 默首胜——重复异值无信号、畸形首声
+            # 明（bogus/负值/缺值/oval）阻断后续
+            # 合法整孔消失（孔距/孔铜距/环宽判
+            # 定假绿）、多余 token/offset/未知子
+            # 节点整段忽略。现按文档序逐声明仲裁
+            # 首合法胜（畸形不阻断后续合法），畸
+            # 形/重复/多余 token 逐项计（显式零
+            # 钻孔合法绑定 0.0 同 UT 口径、规则
+            # 下照判违规，不作畸形）
+            # via_drill_unknown_count；offset 非
+            # via 规范形态逐项计数披露，钻孔值照
+            # 常绑定于 via 中心不猜孔位偏移（与
+            # pad drill offset 入几何口径区分明
+            # 示）。仲裁先于 center/size 畸形跳过
+            # 执行，整 via 丢弃时 drill 声明偏差
+            # 仍有信号。diameter 畸形整条跳过、
+            # drill 畸形单独回退 None 铜元素保留
+            # 口径不变（Round TF/RQ）。
+            drill = None
+            for item in child[1:]:
+                if not isinstance(item, list) or not item:
+                    continue
+                if str(item[0]) == "size":
+                    if item is not _first_child(
+                            child, "size"):
+                        # 重复 size 节点的第二值同为
+                        # drill 声明，逐项计数不绑。
+                        if len(item) > 2:
+                            via_drill_unknown_count += 1
+                        continue
+                    via_drill_unknown_count += max(
+                        0, len(item) - 3)
+                    if len(item) <= 2:
+                        continue
+                    if drill is not None:
+                        via_drill_unknown_count += 1
+                        continue
+                    parsed = _size_mm(item[2])
+                    if parsed is None:
+                        via_drill_unknown_count += 1
+                    else:
+                        drill = parsed
+                elif str(item[0]) == "drill":
+                    if drill is not None:
+                        via_drill_unknown_count += 1
+                        continue
+                    scalars = [
+                        token for token in item[1:]
+                        if not isinstance(token, list)]
+                    # offset/未知子节点逐项计数披露，
+                    # 不阻断钻孔值绑定。
+                    via_drill_unknown_count += sum(
+                        1 for token in item[1:]
+                        if isinstance(token, list))
+                    if len(scalars) != 1:
+                        via_drill_unknown_count += max(
+                            1, len(scalars) - 1)
+                        continue
+                    parsed = _size_mm(scalars[0])
+                    if parsed is None:
+                        via_drill_unknown_count += 1
+                    else:
+                        drill = parsed
             center = _coord(_first_child(child, "at"))
             size_child = _first_child(child, "size")
             net_child = _first_child(child, "net")
@@ -3359,19 +3545,6 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
             diameter = _size_mm(size_child[1])
             if diameter is None:
                 continue
-            # drill 畸形（inf/超大/非数字/负值，Round TF）单独
-            # 回退 None、via 铜元素保留（Round RQ，RD 交叉验证
-            # 残留）：与 pad drill 口径一致；仅 diameter 畸形
-            # 才整条跳过。
-            drill = _size_mm(size_child[2]) if len(size_child) > 2 else None
-            if drill is None:
-                # KiCad 规范形态 (via (size d) (drill d2))
-                # （Round TR）：此前只认 size 第二值，
-                # 真实文件 drill_mm 恒 None。
-                drill_child = _first_child(child, "drill")
-                if drill_child is not None \
-                        and len(drill_child) > 1:
-                    drill = _size_mm(drill_child[1])
             nid = _net_id(net_child)
             net = _net_name(
                 net_child, nets, inline_blank_by_net) \
@@ -3584,6 +3757,11 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
                     == "Edge.Cuts"
                     for item in _children(child, "layer")):
                 board_edge_text_count += 1
+                # 未知子节点披露（Round WA），
+                # 同账。
+                board_edge_unknown_count += \
+                    _edge_annotation_unknown_subnodes(
+                        child, "gr_text")
         elif child[0] == "dimension" and len(child) >= 2:
             # Edge.Cuts dimension 标注（Round
             # VV）：尺寸标注非板框几何此前整段
@@ -3597,6 +3775,11 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
                     == "Edge.Cuts"
                     for item in _children(child, "layer")):
                 board_edge_dimension_count += 1
+                # 未知子节点披露（Round WA，含
+                # 嵌套 gr_text 同口径），同账。
+                board_edge_unknown_count += \
+                    _edge_annotation_unknown_subnodes(
+                        child, "dimension")
         elif child[0] == "zone" and len(child) >= 2:
             # zone（Round TP）：此前整段跳过，填充铜皮与
             # keepout 限制对判定完全不可见（异网焊盘落
@@ -4603,6 +4786,11 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
                             for sub in _children(
                                 item, "layer")):
                     board_edge_text_count += 1
+                    # 未知子节点披露（Round WA），
+                    # 同顶层 gr_text 口径。
+                    board_edge_unknown_count += \
+                        _edge_annotation_unknown_subnodes(
+                            item, "fp_text")
             for item in child[1:]:
                 if not isinstance(item, list) or not item \
                         or str(item[0]) not in (
@@ -5068,7 +5256,14 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
                 # pad_drill_unknown_count；oval
                 # (w, h) 与 offset 绑定入 Pad 入
                 # 判定，零尺寸不绑（非真孔同圆孔
-                # drill=0 守卫口径）。
+                # drill=0 守卫口径）。畸形 offset
+                # 连坐口径明示（Round WA，VZ 交
+                # 叉残留）：offset 畸形/重复/未知
+                # 子节点使整条 drill 声明不绑定
+                # （不只拒 offset 保留尺寸——孔位
+                # 不明时按焊盘中心猜孔位入判定是
+                # 假几何），计数披露，后续合法
+                # drill 声明照常绑定。
                 drill = None
                 drill_oval = None
                 drill_offset = None
@@ -6024,6 +6219,7 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
         footprint_unknown_attr_count=(
             footprint_unknown_attr_count),
         via_unknown_type_count=via_unknown_type_count,
+        via_drill_unknown_count=via_drill_unknown_count,
         malformed_footprint_pad_count=(
             malformed_footprint_pad_count),
         custom_primitive_malformed_point_count=(
@@ -7526,7 +7722,13 @@ def check_board(
     # 小）；此前 oval 整孔消失、offset 静默，
     # 小环全假绿。detail diameter/drill 圆孔
     # 同旧口径（短边/钻孔），oval 另带
-    # drill_oval 双维披露。
+    # drill_oval 双维披露。oval detail 逐轴
+    # （Round WA，VZ 交叉残留）：diameter/
+    # drill 单值（短边/长轴）无法复算逐轴环
+    # 宽，现另带 diameter_oval（铜层逐轴最
+    # 小尺寸）与 annular_width_axes（逐轴环
+    # 宽，annular_width 为其小者）；offset
+    # 非零另带 drill_offset 双维。
     annular_width = board.setup_min_annular_width or 0.0
     if annular_width > 0:
         annular_items = []
@@ -7539,7 +7741,7 @@ def check_board(
                     (via.diameter_mm
                      - via.drill_mm) / 2.0,
                     via.diameter_mm, via.drill_mm,
-                    None))
+                    None, None, None))
         for pad in board.pads:
             if pad.shape == "custom" \
                     or pad.pad_type in (
@@ -7560,20 +7762,30 @@ def check_board(
                         not in pad.copper_layer_names:
                     continue
                 sizes.append(_size)
-            ring_mm = min(
+            ring_axes = (
                 min((size_w - drill_w) / 2.0
-                    - abs(offset.x),
-                    (size_h - drill_h) / 2.0
-                    - abs(offset.y))
-                for size_w, size_h in sizes)
+                    - abs(offset.x)
+                    for size_w, _size_h in sizes),
+                min((size_h - drill_h) / 2.0
+                    - abs(offset.y)
+                    for _size_w, size_h in sizes))
+            ring_mm = min(ring_axes)
+            diameter_oval = (
+                min(size_w for size_w, _h in sizes),
+                min(size_h for _w, size_h in sizes),
+            ) if pad.drill_oval is not None else None
             annular_items.append((
                 "PAD",
                 f"pad:{pad.footprint or ''}:{pad.id}",
                 pad.net or "", pad.at, ring_mm,
                 min(pad.size), max(drill_w, drill_h),
-                pad.drill_oval))
+                pad.drill_oval, diameter_oval,
+                (ring_axes, offset)
+                if pad.drill_oval is not None
+                or offset.x or offset.y else None))
         for kind, pid, net, at, ring_mm, outer, \
-                drill, drill_oval in annular_items:
+                drill, drill_oval, diameter_oval, \
+                axes_detail in annular_items:
             ring_mil = ring_mm * MIL_PER_MM
             if ring_mil >= annular_width - 1e-6:
                 continue
@@ -7596,6 +7808,25 @@ def check_board(
                           * MIL_PER_MM, 3),
                     round(drill_oval[1]
                           * MIL_PER_MM, 3)]
+                detail["diameter_oval"] = [
+                    round(diameter_oval[0]
+                          * MIL_PER_MM, 3),
+                    round(diameter_oval[1]
+                          * MIL_PER_MM, 3)]
+            if axes_detail is not None:
+                ring_axes, offset = axes_detail
+                if drill_oval is not None:
+                    detail["annular_width_axes"] = [
+                        round(ring_axes[0]
+                              * MIL_PER_MM, 3),
+                        round(ring_axes[1]
+                              * MIL_PER_MM, 3)]
+                if offset.x or offset.y:
+                    detail["drill_offset"] = [
+                        round(offset.x
+                              * MIL_PER_MM, 3),
+                        round(offset.y
+                              * MIL_PER_MM, 3)]
             findings.append(PourFinding(
                 "ANNULAR_WIDTH_VIOLATION",
                 f"{kind} {pid!r}（{net!r}）环宽 "
@@ -7635,6 +7866,7 @@ ZONE_DISCLOSURE_KEYS = (
     "footprint_property_conflict_count",
     "footprint_unknown_attr_count",
     "via_unknown_type_count",
+    "via_drill_unknown_count",
     "malformed_footprint_pad_count",
     "custom_primitive_malformed_point_count",
     "custom_primitive_unknown_count",
