@@ -16441,9 +16441,11 @@ def test_xr_footprint_model_path_segment_total_length():
             "a" * 250 + ".step",
             "d" * 252 + "/a.step",
             chr(0xe9) * 125 + ".step",
-            # 上标 ⁴ 不归一、纯点段豁免。
+            # 上标 ⁴ 不归一、首段点段豁免
+            # （内部点段 a/./b.step YC 起
+            # 计披露一，不再列合法）。
             "com" + chr(0x2074) + ".step",
-            "./a.step", "a/./b.step"):
+            "./a.step", "a/b.step"):
         board, scan = _vw_parse(
             fp(f'(model "{raw}" {full})'))
         assert len(board.pads) == 1, raw
@@ -18492,6 +18494,186 @@ def test_yb_board_edge_annotation_at_angle_bound():
         '(layer "Edge.Cuts")))'))
     assert board.board_edge_dimension_count == 1
     assert board.board_edge_unknown_count == 1
+
+
+def test_yc_footprint_model_path_internal_dot_segment():
+    # Round YC：footprint model 路径内部
+    # 点段（/./）形态完整性披露。合成证
+    # 明改前真洞：dir/./a.step、
+    # dir/./sub/./a.step 内部 . 段与规范
+    # 相对路径同零计数静默（XK 只计 ..
+    # 上跳与内部空段）。现非首段 . 段逐
+    # 个计一；首段 ./ 合法、设备前缀点
+    # 段不双计、隐藏段合法。
+    def fp(model):
+        return _VW_HEAD + (
+            '(footprint "R" (layer "F.Cu") '
+            f'(at 0 0) {model} '
+            '(pad "1" smd rect (at 0 0) '
+            '(size 1 1) (layers "F.Cu") '
+            '(net 1 "GND"))))')
+
+    full = ('(offset (xyz 0 0 0)) '
+            '(scale (xyz 1 1 1)) '
+            '(rotate (xyz 0 0 0)) '
+            '(hide no) (opacity 1)')
+    _bs = chr(92)
+    for raw, want in (
+            # 首段点段/隐藏段合法零计；
+            # 盘符相对首段点只计盘符一；
+            # 设备前缀点段只入设备账。
+            ("./a.step", 0),
+            (f".{_bs}a.step", 0),
+            (".hidden/a.step", 0),
+            ("dir/.hidden/a.step", 0),
+            ("a.step", 0),
+            ("C:./a.step", 1),
+            ("//./C:/a.step", 3),
+            ("///./C:/a.step", 3),
+            ("http://./a.step", 1),
+            ("${FOO}.step", 0)):
+        esc = raw.replace(_bs, _bs * 2)
+        board, scan = _vw_parse(
+            fp(f'(model "{esc}" {full})'))
+        assert len(board.pads) == 1, raw
+        assert board.footprint_unknown_count \
+            == want, raw
+        if want:
+            assert scan[
+                "footprint_unknown_count"] == want
+        else:
+            assert "footprint_unknown_count" \
+                not in scan, raw
+    for raw, want in (
+            # 内部点段逐个计；次点段/尾
+            # 点段照计（尾与扩展名叠加）。
+            ("dir/./a.step", 1),
+            ("a/./b.step", 1),
+            ("dir/./sub/./a.step", 2),
+            ("././a.step", 1),
+            ("${FOO}/./a.step", 1),
+            (f"dir{_bs}.{_bs}a.step", 1),
+            ("dir/.", 2),
+            ("a.step/.", 2),
+            # 与既有各账逐项叠加：混合
+            # 分隔/绝对/盘符/协议/UNC/
+            # 设备次点段。
+            (f"dir/.{_bs}a.step", 2),
+            ("/./a.step", 2),
+            ("C:/./a.step", 2),
+            ("http://h/./a.step", 2),
+            ("//server/./a.step", 3),
+            ("//././a.step", 3),
+            ("dir/../a.step", 1),
+            # YB 残留：} 豁免与本体同一
+            # 变量名字符集（下划线/数字名
+            # 相邻只计后邻接一，连字符名
+            # 非法本体与邻接共二）；后邻接
+            # 点豁免分账（扩展名界合法、
+            # 点段尾随点另账不静默）。
+            ("${FOO_1}${BAR_2}/a.step", 1),
+            ("${9}${FOO}/a.step", 1),
+            ("${FOO-BAR}${BAZ}/a.step", 2),
+            ("${FOO}./a.step", 1),
+            ("%FOO%.step", 1),
+            ("%FOO%./a.step", 2)):
+        esc = raw.replace(_bs, _bs * 2)
+        board, scan = _vw_parse(
+            fp(f'(model "{esc}" {full})'))
+        assert board.footprint_unknown_count \
+            == want, raw
+        assert scan["footprint_unknown_count"] \
+            == want, raw
+    # 路径畸形只计路径一；重复 model
+    # 逐个判（两内部点段各一共二）。
+    board, _scan = _vw_parse(fp(
+        f'(model 42 {full})'))
+    assert board.footprint_unknown_count == 1
+    board, _scan = _vw_parse(fp(
+        f'(model "dir/./a.step" {full}) '
+        f'(model "sub/./b.step" {full})'))
+    assert board.footprint_unknown_count == 2
+
+
+def test_yc_board_edge_dimension_orientation_angle_bound():
+    # Round YC：板框 dimension
+    # orientation 角度值域界完整性披
+    # 露。合成证明改前真洞：WD 只认单
+    # 有限带符号数，(orientation 720)/
+    # (orientation -720) 超一整圈未归
+    # 一方向与合法方向同零计数静默
+    # （YB 只扩标注 at 角度界）。现超
+    # [-360, 360] 计一入
+    # board_edge_unknown_count（360
+    # 整圈合法、畸形不双计）；错挂
+    # type 账另计叠加，非 Edge.Cuts
+    # 不计数。
+    font = ('(font (face "KiCad Font") '
+            '(size 1 1) (thickness 0.15) '
+            '(bold no) (italic no) '
+            '(line_spacing 1.0) '
+            '(color 0 0 0 255))')
+    eff = (f'(effects {font} '
+           '(justify left) (hide no))')
+
+    def dim(orient, typ="orthogonal",
+            layer="Edge.Cuts", extra=""):
+        return _VW_HEAD + (
+            f'(dimension (type {typ}) '
+            f'(height 2) (orientation {orient}) '
+            f'{extra}'
+            '(gr_text "10" (uuid "t1") '
+            '(at 1 2) (layer "Edge.Cuts") '
+            f'{eff} (render_cache "10" 0)) '
+            '(uuid "d1") (pts (xy 0 0) '
+            '(xy 1 1)) '
+            '(format (prefix "") (suffix "") '
+            '(units 2) (units_format 1) '
+            '(precision 2) '
+            '(suppress_zeroes yes)) '
+            '(style (thickness 0.1) '
+            '(arrow_length 1) '
+            '(arrow_direction inward) '
+            '(text_position_mode 0) '
+            '(keep_text_aligned yes) '
+            '(extension_height 0.5) '
+            '(extension_offset 0.5)) '
+            f'(layer "{layer}")))')
+
+    for orient, want in (
+            ("0", 0), ("90", 0), ("-90", 0),
+            ("360", 0), ("-360", 0),
+            ("359.5", 0),
+            ("361", 1), ("-361", 1),
+            ("720", 1), ("-720", 1),
+            # 畸形/缺槽既有计一不双计；
+            # 多余 token 逐个计叠加共二。
+            ("bogus", 1), ("", 1),
+            ("720 extra", 2)):
+        board, scan = _vw_parse(dim(orient))
+        assert board.board_edge_dimension_count == 1
+        assert board.board_edge_unknown_count \
+            == want, orient
+        if want:
+            assert scan[
+                "board_edge_unknown_count"] == want
+        else:
+            assert "board_edge_unknown_count" \
+                not in scan, orient
+    # 重复 orientation 重复一与超界一
+    # 叠加共二，内部照核；aligned 错
+    # 挂 orientation 账与超界账叠加
+    # 共二；非 Edge.Cuts 超界不计数。
+    board, _scan = _vw_parse(dim(
+        "90", extra="(orientation 720) "))
+    assert board.board_edge_unknown_count == 2
+    board, _scan = _vw_parse(dim(
+        "720", typ="aligned"))
+    assert board.board_edge_unknown_count == 2
+    board, _scan = _vw_parse(dim(
+        "720", layer="F.SilkS"))
+    assert board.board_edge_unknown_count == 0
+
 
 
 if __name__ == "__main__":
