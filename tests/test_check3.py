@@ -14372,6 +14372,139 @@ def test_wx_annulus_custom_anchor_rect_gr_rect_offset_fill_solid_gap():
     assert len(board.to_check3_elements()) == 2
 
 
+def test_wy_annulus_custom_anchor_rect_gr_circle_offset_fill_solid_gap():
+    # Round WY：check3 anchor rect 与
+    # gr_circle fill solid 偏移舌形 gap。
+    # 几何 sound pin 锁定（WS 为 fill
+    # none 偏移面、WA 为 fill solid 居中
+    # 面）：矩锚 30x10（x-15..15/y-5..5）
+    # + SW 斜偏移实心圆盘 center
+    # (-20,-10) r10 描边宽 2（外缘 r11，
+    # 实心无孔），盘左/盘底/对角与矩右/
+    # 顶/底舌尖精确 0.5，盘心舌负 gap
+    # （与 WS 环心孔舌 sqrt(50)-2 对照
+    # 证实心），矩角内舌负 gap；宽描边
+    # 4 外扩 r12 盘左舌尖外移、盘心负
+    # gap，零宽 solid 仍成盘 r10（盘左
+    # 舌 1.5、盘心负 gap，与 WS 零宽
+    # fill none 只剩矩对照），旋转 90°
+    # 矩转竖盘随转。元素 type/盘心/外缘
+    # 半径/矩外廓极值逐项断言。文件解析
+    # anchor rect + 偏移 gr_circle fill
+    # solid 零 unknown、锚点+盘两元素。
+    import math
+
+    from geotruth import kicad, cli
+    mil = kicad.MIL_PER_MM
+
+    def elements(width=2.0, angle=0.0):
+        prim = kicad.CustomPrimitive(
+            "gr_circle", (), width / mil,
+            center=kicad.Point(
+                -20.0 / mil, -10.0 / mil),
+            radius_mm=10.0 / mil, fill=True)
+        pad = kicad.Pad(
+            "1", "custom", kicad.Point(0.0, 0.0),
+            (30.0 / mil, 10.0 / mil),
+            net="GND", copper_layer_ids=(0,),
+            custom_anchor="rect",
+            custom_primitives=(prim,),
+            pad_angle=angle)
+        return kicad.KicadBoard(
+            pads=(pad,)).to_check3_elements()
+
+    def min_gap(els, center):
+        return min(
+            check3_mod._distance(
+                el, check3_mod.Circle(
+                    "VCC", center, 2.0, 0,
+                    "tongue", "VIA", (0,)))
+            for el in els)
+
+    els = elements()
+    assert [type(el).__name__ for el in els] == [
+        "Polygon", "Circle"]
+    assert els[1].center == (-20.0, -10.0)
+    assert els[1].radius == 11.0
+    assert all(el.kind == "PAD" and el.net == "GND"
+               and el.layers == (0,) for el in els)
+    xs = [pt[0] for pt in els[0].points]
+    ys = [pt[1] for pt in els[0].points]
+    assert abs(max(xs) - 15.0) < 1e-9
+    assert abs(min(xs) + 15.0) < 1e-9
+    assert abs(max(ys) - 5.0) < 1e-9
+    assert abs(min(ys) + 5.0) < 1e-9
+    assert abs(min_gap(els, (-33.5, -10.0))
+               - 0.5) < 1e-9
+    assert abs(min_gap(els, (-20.0, -23.5))
+               - 0.5) < 1e-9
+    diag = 13.5 / math.sqrt(2.0)
+    assert abs(min_gap(
+        els, (-20.0 - diag, -10.0 - diag))
+        - 0.5) < 1e-9
+    assert abs(min_gap(els, (17.5, 0.0)) - 0.5) < 1e-9
+    assert abs(min_gap(els, (0.0, 7.5)) - 0.5) < 1e-9
+    assert abs(min_gap(els, (0.0, -7.5)) - 0.5) < 1e-9
+    # 盘心实心负 gap（WS 环心孔舌
+    # sqrt(50)-2 对照）；矩角内舌负 gap。
+    assert min_gap(els, (-20.0, -10.0)) < 0
+    assert min_gap(els, (-15.0, -5.0)) < 0
+    # 宽描边 4 外扩 r12：盘左舌尖外移至
+    # -34.5 处 gap 仍 0.5、盘心负 gap；
+    # 零宽 solid 仍成盘 r10，盘左舌
+    # 1.5、盘心负 gap。
+    assert abs(min_gap(elements(width=4.0),
+                       (-34.5, -10.0)) - 0.5) < 1e-9
+    assert min_gap(elements(width=4.0),
+                   (-20.0, -10.0)) < 0
+    els0 = elements(width=0.0)
+    assert [type(el).__name__ for el in els0] == [
+        "Polygon", "Circle"]
+    assert els0[1].radius == 10.0
+    assert abs(min_gap(els0, (-33.5, -10.0))
+               - 1.5) < 1e-9
+    assert min_gap(els0, (-20.0, -10.0)) < 0
+    # 旋转 90°：矩长轴转竖、盘心转
+    # (10,-20)，盘右/盘底与矩顶/侧舌精
+    # 确 0.5，盘心负 gap。
+    els = elements(angle=90.0)
+    assert abs(els[1].center[0] - 10.0) < 1e-9
+    assert abs(els[1].center[1] + 20.0) < 1e-9
+    assert abs(min_gap(els, (23.5, -20.0))
+               - 0.5) < 1e-9
+    assert abs(min_gap(els, (10.0, -33.5))
+               - 0.5) < 1e-9
+    assert abs(min_gap(els, (0.0, 17.5)) - 0.5) < 1e-9
+    assert abs(min_gap(els, (7.5, 0.0)) - 0.5) < 1e-9
+    assert min_gap(els, (10.0, -20.0)) < 0
+    # 文件解析：anchor rect 横长 + SW 偏
+    # 移 gr_circle fill solid 描边零
+    # unknown，锚点+盘两元素，
+    # footprint_unknown 不虚构键。
+    text = (
+        '(kicad_pcb (version 20240108) '
+        '(layers (0 "F.Cu" signal)) (net 0 "") '
+        '(net 1 "GND") (footprint "X" '
+        '(layer "F.Cu") (at 0 0) (pad "1" smd '
+        'custom (at 0 0) (size 3 1) '
+        '(layers "F.Cu") (net 1 "GND") '
+        '(options (anchor rect)) '
+        '(primitives (gr_circle (center -2 -1) '
+        '(end -1 -1) (stroke (width 0.2)) '
+        '(fill solid))))))')
+    with tempfile.TemporaryDirectory() as tmp:
+        path = Path(tmp) / "probe.kicad_pcb"
+        path.write_text(text, encoding="utf-8")
+        board = kicad.parse_kicad_pcb(str(path))
+        scan = cli.scan(str(path))
+    assert board.pads[0].custom_anchor == "rect"
+    assert board.custom_primitive_unknown_count == 0
+    assert board.footprint_unknown_count == 0
+    assert "custom_primitive_unknown_count" not in scan
+    assert "footprint_unknown_count" not in scan
+    assert len(board.to_check3_elements()) == 2
+
+
 if __name__ == "__main__":
     test_clean_fixture_has_no_foreign_net_short()
     test_clean_fixture_models_expected_elements()
@@ -14522,6 +14655,7 @@ if __name__ == "__main__":
     test_wv_annulus_custom_anchor_rect_gr_poly_offset_fill_none_gap()
     test_ww_annulus_custom_anchor_rect_gr_line_offset_gap()
     test_wx_annulus_custom_anchor_rect_gr_rect_offset_fill_solid_gap()
+    test_wy_annulus_custom_anchor_rect_gr_circle_offset_fill_solid_gap()
     # called==defined 断言（Round WN，WM 交
     # 叉残留）：globals 派生计数只数定义，
     # 未入 __main__ 调用表的测试会静默漏跑
