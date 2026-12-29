@@ -472,7 +472,7 @@ from .check1 import _kicad_at_entry_point, \
     _kicad_label_kind, _kicad_lib_pin_alternates, \
     _kicad_net_point_route, \
     _kicad_pin_alternate_selections, \
-        _kicad_resolve_pin_alternates, \
+    _kicad_resolve_pin_alternates, \
     _kicad_property_fallback, \
     _kicad_symbol_placement, _kicad_symbol_properties, \
     _kicad_unit_style, \
@@ -3547,6 +3547,48 @@ def check_pin_mapping(schematic_path: str | Path, pcb_path: str | Path,
                     "designator": sym.designator,
                     "schematic_footprint": sym.footprint,
                     "pcb_footprint": pcb.footprint,
+                    # 锁定冲突披露（Round VO）：封装
+                    # 已锁定却与落板不一致时 detail
+                    # 此前无 ki_locked，锁定语义下
+                    # 的冲突与普通不一致不可区分
+                    # （过滤器项 VN 已带、本项漏）。
+                    **({"ki_locked": True}
+                       if sym.ki_locked else {}),
+                },
+            ))
+
+        # 封装空缺仲裁（Round VO）：ki_locked 锁
+        # 定封装指派、或声明 ki_fp_filters 时，
+        # 原理图封装空缺（实例/ lib 回退后仍空）
+        # 此前整段静默——锁定一个空指派、过滤
+        # 器无目标可判，两侧皆空与 PCB 已落封装
+        # 均假绿（合成证明：locked+双空仅
+        # NO_REFERENCE）。现报 FOOTPRINT_
+        # MISSING；无锁定无过滤器声明的普通未指
+        # 派不猜不报（check2 配对已在 PCB 侧，
+        # 未指派属流程态）。PCB 侧有封装时同报
+        # （锁定指派缺失、落板封装无原理图依据），
+        # detail 带两侧封装与声明。
+        if (sym.ki_locked and not sym.footprint) or (
+                sym.ki_fp_filters
+                and not (pcb.footprint or sym.footprint)):
+            findings.append(Finding(
+                "FOOTPRINT_MISSING",
+                f"器件 {sym.designator}："
+                + ("封装指派已锁定（ki_locked）但"
+                   "原理图封装为空"
+                   if sym.ki_locked
+                   and not sym.footprint else
+                   "声明 ki_fp_filters 但两侧封装"
+                   "皆为空、过滤器无目标可判"),
+                detail={
+                    "designator": sym.designator,
+                    "schematic_footprint": sym.footprint,
+                    "pcb_footprint": pcb.footprint,
+                    **({"ki_locked": True}
+                       if sym.ki_locked else {}),
+                    **({"ki_fp_filters": sym.ki_fp_filters}
+                       if sym.ki_fp_filters else {}),
                 },
             ))
 
