@@ -3454,12 +3454,23 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
                 # render_cache，WI 扩 effects/
                 # format/style）：此前重复节点只
                 # 计重复一、内部畸形整段跳过。
+                # margins 重复内部照核只限
+                # text_box（Round WR，DeepSeek
+                # 席 B1）：此前 margins 在共享
+                # 重复白名单，非 text_box 的
+                # margins 虽被 per-kind allowed
+                # 拦下计未知，共享项仍过宽易
+                # 漂移；现删共享项，重复内部
+                # 照核按 kind 判定，非 text_box
+                # margins 逐个计未知一。
                 if name not in (
                         "layer", "uuid", "at",
                         "start", "end", "hide",
-                        "margins",
                         "effects", "format", "style",
                         "gr_text", "render_cache") and not (
+                        name == "margins" and kind in (
+                            "gr_text_box",
+                            "fp_text_box")) and not (
                         kind == "dimension" and name in (
                             "type", "pts", "height",
                             "orientation",
@@ -3659,11 +3670,21 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
                         continue
                     for token in layer_item[1:]:
                         if isinstance(token, str) and \
-                                _signed_mm(token) is None:
-                            if token.strip():
-                                nested_layers.append(
-                                    token.strip())
+                                _signed_mm(token) is None \
+                                and token.strip():
+                            nested_layers.append(
+                                token.strip())
                         else:
+                            # 数值/空 layer token 分账
+                            # （Round WR，WQ 交叉残
+                            # 留）：数值/空 token 不
+                            # 构成显式层名，无合法层
+                            # 名时继承 dimension 的
+                            # Edge.Cuts 照核并由递归
+                            # layer 分账计；显式非
+                            # Edge.Cuts 时整段跳过，
+                            # 在此逐个计不静默、不与
+                            # 递归双计。
                             nested_non_str += 1
                 if not nested_layers or \
                         "Edge.Cuts" in nested_layers:
@@ -3745,7 +3766,7 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
             if not seen.get("type"):
                 unknown += 1
             if dim_type in ("leader", "center",
-                            "radial"):
+                            "radial", "diameter"):
                 if dim_type == "radial" and not seen.get(
                         "leader_length"):
                     unknown += 1
@@ -3757,6 +3778,39 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
                 unknown += sum(
                     1 for slot in nonspecific
                     if seen.get(slot))
+            # dimension height/orientation 随
+            # type 必备性（Round WR）：WL 只判
+            # leader/center/radial 专属集，
+            # aligned 缺 height（延伸线高无从
+            # 归因）、orthogonal 缺 height/
+            # orientation（方向无从归因）整段
+            # 静默，aligned 错挂 orientation/
+            # leader_length、orthogonal 错挂
+            # leader_length、diameter 错挂三槽
+            # 亦然（KiCad 写出形态：aligned
+            # 恒写 height，orthogonal 恒写
+            # height+orientation，diameter 三
+            # 槽皆不写）。现缺必备槽逐个计一、
+            # 错挂槽逐个计一入同账；空必备槽
+            # 节点存在不计缺失、只计值槽空一
+            # （同 WL 空专属槽口径），无合法
+            # type 不猜必备集，非 Edge.Cuts
+            # 不计数（调用方先筛）。
+            if dim_type == "aligned":
+                if not seen.get("height"):
+                    unknown += 1
+                unknown += sum(
+                    1 for slot in (
+                        "orientation",
+                        "leader_length")
+                    if seen.get(slot))
+            elif dim_type == "orthogonal":
+                if not seen.get("height"):
+                    unknown += 1
+                if not seen.get("orientation"):
+                    unknown += 1
+                if seen.get("leader_length"):
+                    unknown += 1
             if dim_type is not None:
                 pts_nodes = _children(item, "pts")
                 if not pts_nodes:
@@ -4618,9 +4672,14 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
         nodes = _children(child, name)
         if not nodes:
             unknown += 1
+        # 重复计数独立于合法点（Round WR，
+        # DeepSeek 席 B2）：此前重复计一门
+        # 控于已绑合法点，双畸形/畸形+合法
+        # 的重复声明不计。现重复按 N-1 独
+        # 立计，内部畸形逐槽照计，首合法胜
+        # 绑定口径不变。
+        unknown += max(0, len(nodes) - 1)
         for node in nodes:
-            if point is not None:
-                unknown += 1
             vals = node[1:]
             coords = [
                 _signed_mm(vals[i])
@@ -4853,6 +4912,17 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
             "keep_end_layers"}
         unknown = 0
         seen = {}
+        # pad 头槽移位核查（Round WR，
+        # DeepSeek 席 B4）：此前只核
+        # pad_child[4:]，头三槽（编号/
+        # type/shape）被列表节点占位时整
+        # 节点被吞（如 shape 槽 (at 0 0)
+        # 零计数照绑）。现头槽列表元素逐
+        # 个计 pad_unknown，移位标量在
+        # [4:] 照计不合并，绑定口径不变。
+        unknown += sum(
+            1 for head in pad_child[1:4]
+            if isinstance(head, list))
         for sub in pad_child[4:]:
             if not isinstance(sub, list) or not sub:
                 unknown += 1
@@ -4891,6 +4961,146 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
                         vals[0], list) or (
                         isinstance(vals[0], str)
                         and not vals[0].strip()):
+                    unknown += 1
+                unknown += max(0, len(vals) - 1)
+        return unknown
+
+    def _footprint_model_unknown(sub):
+        # model 值槽深核（Round WR）：路径
+        # 只认单非空非纯数值字符串；附属
+        # offset/scale/rotate 只认单
+        # (xyz x y z) 有限带符号三槽，
+        # hide 只认裸声明或 yes/no，
+        # opacity 只认单非负数；未知附属/
+        # 裸标量/空节点/重复附属逐项计，
+        # 重复内部照核。model 本身可多节
+        # 点合法，重复判定在调用方豁免。
+        unknown = 0
+        vals = sub[1:]
+        if not vals or not isinstance(
+                vals[0], str) \
+                or not vals[0].strip() \
+                or _signed_mm(vals[0]) is not None:
+            unknown += 1
+        seen = {}
+        for item in vals[1:]:
+            if not isinstance(item, list) \
+                    or not item:
+                unknown += 1
+                continue
+            name = str(item[0])
+            if name not in ("offset", "scale",
+                            "rotate", "hide",
+                            "opacity"):
+                unknown += 1
+                continue
+            seen[name] = seen.get(name, 0) + 1
+            if seen[name] > 1:
+                unknown += 1
+            if name == "hide":
+                unknown += _edge_hide_value_unknown(
+                    item)
+            elif name == "opacity":
+                if len(item) < 2 or _size_mm(
+                        item[1]) is None:
+                    unknown += 1
+                unknown += max(0, len(item) - 2)
+            else:
+                xyz_nodes = [
+                    node for node in item[1:]
+                    if isinstance(node, list)
+                    and node
+                    and str(node[0]) == "xyz"]
+                unknown += sum(
+                    1 for node in item[1:]
+                    if not (isinstance(node, list)
+                            and node
+                            and str(node[0])
+                            == "xyz"))
+                if not xyz_nodes:
+                    unknown += 1
+                for index, node in enumerate(
+                        xyz_nodes):
+                    if index:
+                        unknown += 1
+                    for i in (1, 2, 3):
+                        if i >= len(node) \
+                                or _signed_mm(
+                                    node[i]) is None:
+                            unknown += 1
+                    unknown += max(
+                        0, len(node) - 4)
+        return unknown
+
+    def _footprint_property_unknown(sub):
+        # property 容器内部未知披露（Round
+        # WR，WQ 交叉残留）：名/值槽与额外
+        # 裸标量已计 property 冲突账，容器
+        # 内列表附属此前整段静默。现合法附
+        # 属 at/layer/effects/hide/uuid/
+        # show_name 逐槽核（at 坐标角度、
+        # layer 单非空非数值名、effects 内
+        # 部、hide 裸/yes/no、uuid 单非空
+        # 非数值串、show_name yes/no），
+        # 未知附属/空节点/重复附属逐项计，
+        # 重复内部照核；裸标量不在此计（冲
+        # 突账已计，不双计），名/值绑定口
+        # 径不变。reference/value 是
+        # fp_text 类型槽与 property 名槽，
+        # 不是 footprint 子节点名，不入白
+        # 名单（直挂计未知一）。
+        unknown = 0
+        seen = {}
+        for item in sub[3:]:
+            if not isinstance(item, list):
+                continue
+            if not item:
+                unknown += 1
+                continue
+            name = str(item[0])
+            if name not in ("at", "layer",
+                            "effects", "hide",
+                            "uuid", "show_name"):
+                unknown += 1
+                continue
+            seen[name] = seen.get(name, 0) + 1
+            if seen[name] > 1:
+                unknown += 1
+            vals = item[1:]
+            if name == "at":
+                for i in (0, 1):
+                    if i >= len(vals) or _signed_mm(
+                            vals[i]) is None:
+                        unknown += 1
+                if len(vals) > 2 and _signed_mm(
+                        vals[2]) is None:
+                    unknown += 1
+                unknown += max(0, len(vals) - 3)
+            elif name == "layer":
+                if not vals or not isinstance(
+                        vals[0], str) \
+                        or not vals[0].strip() \
+                        or _signed_mm(vals[0]) \
+                        is not None:
+                    unknown += 1
+                unknown += max(0, len(vals) - 1)
+            elif name == "effects":
+                unknown += _edge_effects_unknown(
+                    item)
+            elif name == "hide":
+                unknown += _edge_hide_value_unknown(
+                    item)
+            elif name == "uuid":
+                if not vals or not isinstance(
+                        vals[0], str) \
+                        or not vals[0].strip() \
+                        or _signed_mm(vals[0]) \
+                        is not None:
+                    unknown += 1
+                unknown += max(0, len(vals) - 1)
+            else:
+                if not vals or str(vals[0]) not in (
+                        "yes", "no"):
                     unknown += 1
                 unknown += max(0, len(vals) - 1)
         return unknown
@@ -4948,24 +5158,85 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
             "duplicate_pad_numbers_are_jumpers",
             "private_layers",
             "allow_soldermask_bridges",
-            "embedded_fonts"}
+            "embedded_fonts",
+            "component_classes"}
         unknown = 0
         seen = {}
+        # footprint 头槽移位核查（Round
+        # WR，DeepSeek 席 B4）：此前只核
+        # child[2:]，名槽被列表节点占位
+        # 时整节点被吞（如 (footprint
+        # (layer "F.Cu") ...) 层节点零计
+        # 数照绑）。现名槽列表计
+        # footprint_unknown 一（名非字符
+        # 串冲突账另计不合并），移位标量
+        # 在 [2:] 照计，绑定口径不变。
+        if len(child) > 1 and isinstance(
+                child[1], list):
+            unknown += 1
         for sub in child[2:]:
             if not isinstance(sub, list) or not sub:
                 unknown += 1
                 continue
             name = str(sub[0])
             if name not in allowed:
+                # 未知节点整体只计一（Round WR，
+                # WQ 交叉残留注释明示）：内部
+                # 嵌套/多余 token 不逐项展开，
+                # 一节点一计数，避免未知语法
+                # 内部形态放大账本。
                 unknown += 1
                 continue
             if name not in ("uuid", "locked",
-                            "tstamp"):
+                            "tstamp", "descr",
+                            "tags", "model",
+                            "property",
+                            "component_classes"):
                 continue
             seen[name] = seen.get(name, 0) + 1
-            if seen[name] > 1:
+            # descr/tags/model 值槽完整性
+            # （Round WR）：WQ 只核子节点名，
+            # 三节点值槽畸形整段静默。现
+            # descr/tags 只认单字符串槽（空
+            # 串合法、纯数值文本合法不误判，
+            # 缺槽/列表槽计一、多余逐个计，
+            # 重复计一且内部照核）；model 可
+            # 多节点合法（多 3D 模型）不计重
+            # 复，路径与附属深核见
+            # _footprint_model_unknown。
+            if name != "model" and seen[name] > 1:
                 unknown += 1
             vals = sub[1:]
+            if name in ("descr", "tags"):
+                if not vals or isinstance(
+                        vals[0], list):
+                    unknown += 1
+                unknown += max(0, len(vals) - 1)
+                continue
+            if name == "model":
+                unknown += _footprint_model_unknown(
+                    sub)
+                continue
+            if name == "property":
+                unknown += \
+                    _footprint_property_unknown(sub)
+                continue
+            if name == "component_classes":
+                # component_classes 白名单口径
+                # （Round WR，WQ 交叉残留核
+                # 对）：KiCad 新版组件类声明为
+                # 一至多字符串类名，此前不在白
+                # 名单合法声明反计未知。现入白
+                # 名单逐 token 核：缺槽/空串/
+                # 列表槽逐个计，重复节点计一
+                # 且内部照核。
+                if not vals:
+                    unknown += 1
+                unknown += sum(
+                    1 for token in vals
+                    if not isinstance(token, str)
+                    or not token.strip())
+                continue
             if name == "uuid":
                 if not vals or not isinstance(
                         vals[0], str) \
@@ -4994,6 +5265,24 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
 
     for child in root[1:]:
         if not child:
+            continue
+        # 无体节点零披露补计数（Round WR，
+        # DeepSeek 席 B3）：(segment)/
+        # (arc)/(via)/(footprint) 此前被
+        # len>=2 门整段跳过零信号。现无体
+        # 节点逐个计入各自 unknown 账一，
+        # 不绑定不猜。
+        if isinstance(child, list) \
+                and len(child) == 1 and str(
+                    child[0]) in (
+                        "segment", "arc", "via",
+                        "footprint"):
+            if str(child[0]) in ("segment", "arc"):
+                trace_unknown_count += 1
+            elif str(child[0]) == "via":
+                via_unknown_count += 1
+            else:
+                footprint_unknown_count += 1
             continue
         if child[0] == "segment" and len(child) >= 2:
             trace_unknown_count += \
