@@ -7367,6 +7367,124 @@ def test_vn_vm_residual_pin_unknown_empty_lib_id_arbitration():
         "kicad_sch_malformed_pin_alternates"] == 1
 
 
+def test_vo_footprint_empty_ki_locked_arbitration():
+    # Round VO：KiCad 符号 Footprint 空值与
+    # ki_locked 锁定仲裁。合成证明改前：
+    # ki_locked + 原理图封装空（实例空白/lib
+    # 空）+ PCB 封装空整段静默（仅
+    # NO_REFERENCE），锁定空指派与过滤器无
+    # 目标均假绿；锁定下封装不一致 detail 无
+    # ki_locked。现锁定/过滤器声明下封装空
+    # 缺报 FOOTPRINT_MISSING，锁定冲突 detail
+    # 带 ki_locked；无锁定无过滤器的普通未指
+    # 派不报，锁定且封装在场命中过滤器不报。
+    def run(lib_extra, inst, pcb_fp):
+        lib = ('(lib_symbols (symbol "Device:R" '
+               '(property "Reference" "R") '
+               '(property "Value" "10k") '
+               '(property "Footprint" "") '
+               + lib_extra +
+               '(symbol "R_1_1" '
+               '(pin passive line (at 0 0 0) '
+               '(length 1) (name "~") '
+               '(number "1")) '
+               '(pin passive line (at 0 5 0) '
+               '(length 1) (name "~") '
+               '(number "2"))))) ')
+        sch = (f'(kicad_sch (version 20230121) {lib}'
+               '(symbol (lib_id "Device:R") '
+               f'(at 100 100 0) (unit 1) {inst}))')
+        pcb = ('(kicad_pcb (version 20240108) '
+               '(layers (0 "F.Cu" signal)) '
+               '(net 0 "") (net 1 "GND") '
+               '(net 2 "VCC") '
+               f'(footprint "{pcb_fp}" '
+               '(layer "F.Cu") (at 100 100) '
+               '(property "Reference" "R1") '
+               '(property "Value" "10k") '
+               '(pad "1" smd rect (at -1 0) '
+               '(size 0.5 0.5) (layers "F.Cu") '
+               '(net 2 "VCC")) '
+               '(pad "2" smd rect (at 1 0) '
+               '(size 0.5 0.5) (layers "F.Cu") '
+               '(net 1 "GND"))))')
+        with tempfile.TemporaryDirectory() as tmp:
+            sp = Path(tmp) / "a.kicad_sch"
+            pp = Path(tmp) / "b.kicad_pcb"
+            sp.write_text(sch, encoding="utf-8")
+            pp.write_text(pcb, encoding="utf-8")
+            return check_pin_mapping(str(sp), str(pp))
+
+    locked = ('(property "ki_fp_filters" "R_0603*") '
+              '(property "ki_locked" "") ')
+    # 锁定 + 双空：FOOTPRINT_MISSING 带两声明。
+    result = run(locked,
+                 '(property "Reference" "R1") '
+                 '(property "Footprint" "  ")', "")
+    kinds = [f["kind"] for f in result["findings"]]
+    assert "FOOTPRINT_MISSING" in kinds, result
+    detail = next(f["detail"] for f in result["findings"]
+                  if f["kind"] == "FOOTPRINT_MISSING")
+    assert detail["ki_locked"] is True
+    assert detail["ki_fp_filters"] == "R_0603*"
+    assert detail["schematic_footprint"] is None
+    assert detail["pcb_footprint"] is None
+    # 锁定 + 原理图空 + PCB 越界：空缺与过滤
+    # 器冲突分开报。
+    result = run(locked,
+                 '(property "Reference" "R1")',
+                 "Package_QFP:LQFP-48")
+    kinds = [f["kind"] for f in result["findings"]]
+    assert "FOOTPRINT_MISSING" in kinds, result
+    assert "FOOTPRINT_FILTER_MISMATCH" in kinds
+    # 锁定 + 封装不一致：detail 带 ki_locked。
+    result = run(
+        locked,
+        '(property "Reference" "R1") '
+        '(property "Footprint" '
+        '"Resistor_SMD:R_0805")',
+        "Resistor_SMD:R_0603")
+    detail = next(f["detail"] for f in result["findings"]
+                  if f["kind"] == "FOOTPRINT_MISMATCH")
+    assert detail["ki_locked"] is True
+    # 仅过滤器声明 + 双空：同报空缺（无锁定键）。
+    result = run('(property "ki_fp_filters" '
+                 '"R_0603*") ',
+                 '(property "Reference" "R1")', "")
+    detail = next(f["detail"] for f in result["findings"]
+                  if f["kind"] == "FOOTPRINT_MISSING")
+    assert "ki_locked" not in detail
+    # 无锁定无过滤器双空：普通未指派不报；
+    # 锁定且封装命中过滤器：零封装 finding。
+    result = run("", '(property "Reference" "R1")', "")
+    assert "FOOTPRINT_MISSING" not in [
+        f["kind"] for f in result["findings"]]
+    result = run(
+        locked,
+        '(property "Reference" "R1") '
+        '(property "Footprint" '
+        '"Resistor_SMD:R_0603")',
+        "Resistor_SMD:R_0603")
+    assert not [f for f in result["findings"]
+                if f["kind"].startswith("FOOTPRINT")], \
+        result
+    # "*:名段" 过滤器模式口径明示（VO，VN
+    # 交叉残留）：带冒号模式对封装全名匹配
+    # （名段无冒号不命中该模式），任意库前
+    # 缀同名段通过、异名段不通过。
+    for filters, expect in (("*:R_0603*", False),
+                            ("*:R_0805*", True)):
+        result = run(
+            f'(property "ki_fp_filters" "{filters}") ',
+            '(property "Reference" "R1") '
+            '(property "Footprint" '
+            '"Resistor_SMD:R_0603")',
+            "Resistor_SMD:R_0603")
+        assert ("FOOTPRINT_FILTER_MISMATCH" in [
+            f["kind"] for f in result["findings"]]) \
+            is expect, (filters, result)
+
+
 if __name__ == "__main__":
     test_baseline_is_handoff_clean()
     test_duplicate_designator_is_reported_not_silently_skipped()
@@ -7435,4 +7553,5 @@ if __name__ == "__main__":
     test_vm_ki_keywords_alternate_pin_function_arbitration()
     test_vn_ki_fp_filters_locked_description_arbitration()
     test_vn_vm_residual_pin_unknown_empty_lib_id_arbitration()
-    print("67 check2 tests passed")
+    test_vo_footprint_empty_ki_locked_arbitration()
+    print("68 check2 tests passed")
