@@ -1264,6 +1264,24 @@ def _circle_circle_distance(c1: Point, r1: float,
     return _dist(c1, c2) - r1 - r2
 
 
+def _circle_circle_annulus_gap(c1: Point, r1: float, h1: float,
+                               c2: Point, r2: float,
+                               h2: float) -> float:
+    """两圆/铜环有符号间距（Round UA）。
+
+    此前圆-圆距离忽略 ``hole_radius``：异网小圆整
+    个落在环形焊盘钻孔内（与铜环内边相距 15 mil）
+    仍按实心圆盘判 -35 假报 FOREIGN_NET_SHORT，
+    与线段/多边形对铜环的既有口径分裂。分离只有
+    三种形态——外部分离、一方整体落入另一方孔
+    内、反之——有符号间距取三项最大值：任一分离
+    成立时该项为正且即真实间隙，其余为负；铜区
+    重叠时三项皆非正。两实心圆退化为原口径。
+    """
+    d = _dist(c1, c2)
+    return max(d - r1 - r2, h1 - d - r2, h2 - d - r1)
+
+
 def _polygon_circle_distance(
         poly: Sequence[Point], center: Point,
         radius: float,
@@ -3456,7 +3474,9 @@ def _distance(a, b) -> float:
         return (_segment_segment_distance(a.a, a.b, b.a, b.b)
                 - _line_half_width(a) - _line_half_width(b))
     if isinstance(a, Circle) and isinstance(b, Circle):
-        return _circle_circle_distance(a.center, a.radius, b.center, b.radius)
+        return _circle_circle_annulus_gap(
+            a.center, a.radius, a.hole_radius,
+            b.center, b.radius, b.hole_radius)
     if isinstance(a, Segment) and isinstance(b, Circle):
         return (_segment_circle_annulus_gap(a.a, a.b, b.center, b.radius,
                                            b.hole_radius)
