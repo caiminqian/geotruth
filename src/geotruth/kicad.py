@@ -3547,49 +3547,25 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
                     # thickness 零退化分账。
                     unknown += 1
             unknown += max(0, len(vals) - 1)
-        # format/style 内部必备槽（Round
-        # WU）：WC 只核在场槽值，format 无
-        # units（单位声明无从归因）、style
-        # 无 thickness（线宽声明无从归因）
-        # 整段静默——(format (prefix "P"))/
-        # (style (arrow_length 1)) 均零计
-        # 数。现非空节点缺必备槽计一入同
-        # 账（空节点已计一不叠加，重复节
-        # 点逐个判）；其余槽可选不虚构
-        # （KiCad 写出形态恒含 units/
-        # thickness，旧版/第三方缺槽计披露
-        # unknown 非 finding，同 WM 版本口
-        # 径）。
-        # style arrow_direction/
-        # text_position_mode 必备性
-        # （Round XH）：WU 只把 thickness
-        # 列必备，style 缺箭头方向/文本位
-        # 置模式与 KiCad 写出全形态同零计
-        # 数静默，标注箭头/文本声明无从归
-        # 因。现非空 style 缺两槽逐个计一
-        # 入同账（空节点已计一不叠加、重
-        # 复节点逐个判、畸形在场不叠加缺
-        # 失）；extension 两槽可选不虚构
-        # （arrow_length XI 起必备）。只入
-        # 披露账、非
-        # finding。
-        # style keep_text_aligned/
-        # arrow_length 必备性（Round XI）：
-        # XH 只把 thickness/arrow_direction/
-        # text_position_mode 列必备，style 缺
-        # 文本对齐声明/箭头长度与 KiCad 写出
-        # 全形态同零计数静默。现非空 style
-        # 缺两槽逐个计一入同账（空节点已计
-        # 一不叠加、畸形在场不叠加缺失、重
-        # 复节点逐个判）；extension 两槽可
-        # 选不虚构。只入披露账、非 finding。
+        # format/style 内部必备槽（WU 起
+        # 逐轮扩至 XJ 七槽全必备，注释去
+        # 重）：此前只核在场槽值，format
+        # 无 units、style 缺任一槽与 KiCad
+        # 写出全形态同零计数静默。现非空
+        # 节点缺必备槽逐个计一入同账（空
+        # 节点已计一不叠加、畸形在场不叠
+        # 加缺失、重复节点逐个判）；旧版/
+        # 第三方缺槽只计披露 unknown、非
+        # finding（同 WM 版本口径）。
         required_inner = {
             "format": ("units",),
             "style": ("thickness",
                       "arrow_direction",
                       "text_position_mode",
                       "arrow_length",
-                      "keep_text_aligned"),
+                      "keep_text_aligned",
+                      "extension_height",
+                      "extension_offset"),
         }.get(name, ())
         for required in required_inner:
             if not seen.get(required):
@@ -5519,21 +5495,17 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
         # 裸标量/空节点/重复附属逐项计，
         # 重复内部照核。model 本身可多节
         # 点合法，重复判定在调用方豁免。
-        # offset/scale/rotate 必备性
-        # （Round XF）：WR 只核在场附属，
-        # 路径合法却缺三附属（裸路径/只挂
-        # hide）与 KiCad 写出全形态同零计
-        # 数静默，模型位姿声明无从归因。
-        # 现路径合法时缺失逐个计一入同
-        # 账；路径缺失/畸形只计路径一不
-        # 叠加必备性（同 XB property 名/值
-        # 在场门控）。口径明示（XG，XF 交叉残
-        # 留）：三附属格式上可选（缺省
-        # offset 零/scale 一/rotate 零），
-        # KiCad 写出恒全形态，故缺失只计
-        # 披露 unknown、非非法/finding，
-        # 旧版/第三方省略留信号（同 WU
-        # format/style 必备槽口径）。
+        # 附属必备性（XF offset/scale/
+        # rotate、XI hide/opacity，注释去
+        # 重）：路径合法却缺附属与 KiCad
+        # 写出全形态同零计数静默。现缺失
+        # 逐个计一入同账（路径畸形不叠加
+        # 必备性、畸形在场不叠加缺失）。
+        # 版本来源明示：hide/opacity 为
+        # 新版 KiCad 写出节点，旧版/第三
+        # 方文件可省略，缺失只计披露
+        # unknown、非非法/finding（同
+        # XF/WU 口径）。
         unknown = 0
         vals = sub[1:]
         path_ok = bool(vals) and isinstance(
@@ -5542,6 +5514,58 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
             and _signed_mm(vals[0]) is None
         if not path_ok:
             unknown += 1
+        else:
+            # model 路径扩展名与变量形态
+            # （Round XJ）：此前路径只认单
+            # 非空非纯数值串，(model
+            # "a.txt")/(model "a") 无 3D
+            # 模型扩展名、${KICAD_3DMODEL_
+            # DIR}（缺版本号）/${KICAD6_
+            # 3DMODEL}（截断）/${ 未闭合/
+            # ${} 空名/$KICAD6_3DMODEL_DIR
+            # 裸变量与合法形态同零计数静
+            # 默，模型文件声明偏差无从归
+            # 因。现路径合法时逐项计一入
+            # 同账：基名须非空主干 + 扩展
+            # 名 step/stp/wrl/iges/igs
+            # （大小写不敏感，KiCad 写出小
+            # 写）；每个 $ 须为 ${NAME}
+            # 形态，NAME 以 KICAD 开头且
+            # 含 3DMODEL 时只认
+            # KICAD<数字>_3DMODEL_DIR
+            # （旧式 KISYS3DMOD 与通用环境
+            # 变量 ${FOO} 合法不收紧）；
+            # 未闭合/空名/裸 $ 逐个计。路
+            # 径畸形只计路径一不叠加（同必
+            # 备性门控）。只入披露账、非
+            # finding。
+            path = vals[0].strip()
+            base = re.split(r"[/\\]", path)[-1]
+            stem, dot, ext = base.rpartition(".")
+            if not dot or not stem or ext.lower() \
+                    not in ("step", "stp", "wrl",
+                            "iges", "igs"):
+                unknown += 1
+            index = 0
+            while index < len(path):
+                if path[index] != "$":
+                    index += 1
+                    continue
+                match = re.match(
+                    r"\$\{([A-Za-z0-9_]+)\}",
+                    path[index:])
+                if match is None:
+                    unknown += 1
+                    index += 1
+                    continue
+                var = match.group(1)
+                if var.startswith("KICAD") \
+                        and "3DMODEL" in var \
+                        and not re.fullmatch(
+                            r"KICAD\d+_3DMODEL_DIR",
+                            var):
+                    unknown += 1
+                index += match.end()
         seen = {}
         for item in vals[1:]:
             if not isinstance(item, list) \
@@ -5645,20 +5669,6 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
                     unknown += max(
                         0, len(node) - 4)
         if path_ok:
-            # hide/opacity 必备性与值域
-            # （Round XI）：XF 只把 offset/
-            # scale/rotate 列必备、hide/
-            # opacity 可选不虚构，路径合法却
-            # 缺可见性/不透明度声明与 KiCad
-            # 写出全形态同零计数静默。现缺失
-            # 逐个计一入同账（畸形在场不叠加
-            # 缺失、路径畸形不叠加必备性）；
-            # 值域既有口径 pin 锁定：hide 只
-            # 认裸声明或单 yes/no，opacity 只
-            # 认单 [0,1] 数（0 全透明/1 全不
-            # 透明合法）。格式上可选、写出恒
-            # 全形态，只计披露 unknown、非
-            # finding（同 XF 口径）。
             for required in ("offset", "scale",
                              "rotate", "hide",
                              "opacity"):
