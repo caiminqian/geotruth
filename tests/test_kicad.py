@@ -115,12 +115,16 @@ def test_parse_inventory_counts():
     accident = kicad.parse_kicad_pcb(ACCIDENT)
     fixed = kicad.parse_kicad_pcb(FIXED)
 
+    # 板框 gr_rect stroke width 0.1 非零披露
+    # （Round VX）：两 fixture 板框线宽均非
+    # 零，此前静默，现入 summary 计数。
     assert kicad.summarize_board(accident) == {
         "pads": 10,
         "traces": 13,
         "vias": 0,
         "nets": 5,
         "copper_layers": 2,
+        "board_edge_nonzero_stroke_count": 1,
     }
     assert kicad.summarize_board(fixed) == {
         "pads": 8,
@@ -128,6 +132,7 @@ def test_parse_inventory_counts():
         "vias": 0,
         "nets": 5,
         "copper_layers": 2,
+        "board_edge_nonzero_stroke_count": 1,
     }
     # Cu layers in both files are F.Cu = 0 and B.Cu = 31.
     assert fixed.copper_layer_names == ("F.Cu", "B.Cu")
@@ -1056,11 +1061,14 @@ def test_parser_rejects_nonfinite_inline_fields_and_keeps_clean_fixtures():
     via = board.vias[1]
     assert (via.center.x, via.center.y) == (7.0, 7.0)
     assert (via.diameter_mm, via.drill_mm) == (0.6, 0.3)
+    # 板框 stroke width 0.1 非零披露（Round VX）。
     assert kicad.summarize_board(kicad.parse_kicad_pcb(ACCIDENT)) == {
         "pads": 10, "traces": 13, "vias": 0, "nets": 5, "copper_layers": 2,
+        "board_edge_nonzero_stroke_count": 1,
     }
     assert kicad.summarize_board(kicad.parse_kicad_pcb(FIXED)) == {
         "pads": 8, "traces": 8, "vias": 0, "nets": 5, "copper_layers": 2,
+        "board_edge_nonzero_stroke_count": 1,
     }
 
 
@@ -7826,6 +7834,243 @@ def test_vw_edge_self_intersection_same_x_sweep():
     assert board.board_edge_self_intersection_count \
         == 50
 
+
+
+
+def test_vx_footprint_margin_defaults_override():
+    # Round VX：footprint 级 solder_mask_margin
+    # /solder_paste_margin（/ratio）默认声明与
+    # 逐焊盘覆盖仲裁。合成证明改前整段忽略：
+    # 无覆盖焊盘余量为 None、畸形重复零计数、
+    # scan 不可见。现默认绑定入放置记录、无
+    # 覆盖焊盘继承、逐焊盘声明（含零）覆盖、
+    # 畸形/重复逐项计 footprint unknown 首合
+    # 法胜，scan 默认值与有效值分开披露。
+    text = _VW_HEAD + (
+        '(footprint "R" (layer "F.Cu") (at 20 10) '
+        "(solder_mask_margin 0.05) "
+        "(solder_paste_margin 0.01) "
+        "(solder_paste_margin_ratio -0.1) "
+        "(solder_mask_margin bogus) "
+        '(pad "1" smd rect (at 20 10) (size 1 1) '
+        '(layers "F.Cu") (net 1 "GND")) '
+        '(pad "2" smd rect (at 22 10) (size 1 1) '
+        '(layers "F.Cu") (net 2 "VCC") '
+        "(solder_mask_margin -0.02) "
+        "(solder_paste_margin_ratio 0))))")
+    board, scan = _vw_parse(text)
+    fp = board.footprints[0]
+    assert fp.solder_mask_margin_mm == 0.05
+    assert fp.solder_paste_margin_mm == 0.01
+    assert fp.solder_paste_margin_ratio == -0.1
+    # 焊盘 1 全继承；焊盘 2 mask/ratio 覆盖
+    # （零声明亦覆盖）、paste 继承。
+    assert board.pads[0].solder_mask_margin_mm == 0.05
+    assert board.pads[0].solder_paste_margin_mm == 0.01
+    assert board.pads[0].solder_paste_margin_ratio \
+        == -0.1
+    assert board.pads[1].solder_mask_margin_mm == -0.02
+    assert board.pads[1].solder_paste_margin_mm == 0.01
+    assert board.pads[1].solder_paste_margin_ratio == 0.0
+    assert board.footprint_solder_mask_margin_count == 1
+    assert board.footprint_solder_paste_margin_count == 1
+    assert board.footprint_solder_paste_margin_ratio_count \
+        == 1
+    assert board.footprint_margin_unknown_count == 1
+    # pad 计数为有效值在场焊盘数。
+    assert board.pad_solder_mask_margin_count == 2
+    assert board.pad_solder_paste_margin_count == 2
+    assert board.pad_solder_paste_margin_ratio_count == 2
+    assert scan["footprint_margin_unknown_count"] == 1
+    placement = scan["placements"][0]
+    assert placement["footprint_solder_mask_margin_mm"] \
+        == 0.05
+    assert placement["footprint_solder_paste_margin_mm"] \
+        == 0.01
+    assert placement[
+        "footprint_solder_paste_margin_ratio"] == -0.1
+    assert placement["solder_mask_margins_mm"] == \
+        [-0.02, 0.05]
+    assert placement["solder_paste_margins_mm"] == [0.01]
+    assert placement["solder_paste_margin_ratios"] \
+        == [-0.1]
+    # 畸形首声明不阻断后续合法；多余 token 整
+    # 项不绑定；零默认绑定计数在场、放置表不
+    # 虚构默认键，焊盘继承零为有效值在场。
+    text = _VW_HEAD + (
+        '(footprint "R" (layer "F.Cu") (at 20 10) '
+        "(solder_mask_margin bogus) "
+        "(solder_mask_margin 0.03) "
+        "(solder_paste_margin 0.01 extra) "
+        "(solder_paste_margin_ratio 0) "
+        '(pad "1" smd rect (at 20 10) (size 1 1) '
+        '(layers "F.Cu") (net 1 "GND"))))')
+    board, scan = _vw_parse(text)
+    assert board.pads[0].solder_mask_margin_mm == 0.03
+    assert board.pads[0].solder_paste_margin_mm is None
+    assert board.pads[0].solder_paste_margin_ratio == 0.0
+    assert board.footprint_margin_unknown_count == 2
+    assert board.footprint_solder_paste_margin_count == 0
+    assert board.footprint_solder_paste_margin_ratio_count \
+        == 1
+    placement = scan["placements"][0]
+    assert placement["footprint_solder_mask_margin_mm"] \
+        == 0.03
+    assert "footprint_solder_paste_margin_ratio" \
+        not in placement
+    # 未声明：计数全零、scan 无键。
+    text = _VW_HEAD + (
+        '(footprint "R" (layer "F.Cu") (at 20 10) '
+        '(pad "1" smd rect (at 20 10) (size 1 1) '
+        '(layers "F.Cu") (net 1 "GND"))))')
+    board, scan = _vw_parse(text)
+    assert board.footprint_solder_mask_margin_count == 0
+    assert board.footprint_margin_unknown_count == 0
+    assert "footprint_margin_unknown_count" not in scan
+    assert "footprint_solder_mask_margin_mm" not in \
+        scan["placements"][0]
+    # 合法同值重复声明计数语义（Round VX，VW
+    # 交叉残留）：footprint/pad 两级同值重复
+    # 均计 unknown（冗余声明披露、非冲突才
+    # 计），首合法值绑定不变。
+    text = _VW_HEAD + (
+        '(footprint "R" (layer "F.Cu") (at 20 10) '
+        "(solder_mask_margin 0.05) "
+        "(solder_mask_margin 0.05) "
+        '(pad "1" smd rect (at 20 10) (size 1 1) '
+        '(layers "F.Cu") (net 1 "GND") '
+        "(solder_paste_margin 0.01) "
+        "(solder_paste_margin 0.01))))")
+    board, _scan = _vw_parse(text)
+    assert board.footprint_margin_unknown_count == 1
+    assert board.pad_margin_unknown_count == 1
+    assert board.pads[0].solder_mask_margin_mm == 0.05
+    assert board.pads[0].solder_paste_margin_mm == 0.01
+
+
+def test_vx_board_edge_nonzero_stroke():
+    # Round VX：板框 Edge.Cuts 段 stroke width
+    # 非零完整性披露。合成证明改前整段忽略零
+    # 信号（切割中心/板边口径含糊无从归因）。
+    # 现 gr_*/fp_* 逐图元计 nonzero（段数无
+    # 关），旧式直挂 width 同账，畸形/重复
+    # width 计 board_edge_unknown 首合法胜，
+    # 段表中心线判定不变；零宽/未声明不计，
+    # 非 Edge.Cuts 图形不计。
+    text = _VW_HEAD + (
+        '(gr_rect (start 0 0) (end 20 20) '
+        '(layer "Edge.Cuts") '
+        "(stroke (width 0.1) (type solid))) "
+        '(gr_line (start 0 25) (end 20 25) '
+        '(layer "Edge.Cuts") (width 0.05)) '
+        '(gr_line (start 0 30) (end 20 30) '
+        '(layer "Edge.Cuts") (stroke (width 0))) '
+        '(gr_line (start 0 35) (end 20 35) '
+        '(layer "F.SilkS") (stroke (width 0.2))) '
+        '(gr_arc (start 0 40) (mid 10 45) '
+        '(end 20 40) (layer "Edge.Cuts") '
+        "(stroke (width bogus)) "
+        "(stroke (width 0.3))) "
+        '(footprint "R" (layer "F.Cu") (at 5 5) '
+        '(fp_line (start 0 0) (end 5 0) '
+        '(layer "Edge.Cuts") '
+        "(stroke (width 0.2)))))")
+    board, scan = _vw_parse(text)
+    # rect/旧式 line/fp_line 非零各一；arc 首
+    # width 畸形计 unknown、次合法 0.3 绑定
+    # 非零计一。共四。
+    assert board.board_edge_nonzero_stroke_count == 4
+    assert board.board_edge_unknown_count == 1
+    assert scan["board_edge_nonzero_stroke_count"] == 4
+    assert len(board.board_edge_segments) > 4
+    # 重复合法 width：首胜非零计一、重复计
+    # unknown；负值畸形不绑定不计非零。
+    text = _VW_HEAD + (
+        '(gr_line (start 0 0) (end 20 0) '
+        '(layer "Edge.Cuts") '
+        "(stroke (width 0.1) (width 0.2))) "
+        '(gr_line (start 0 5) (end 20 5) '
+        '(layer "Edge.Cuts") '
+        "(stroke (width -0.1))))")
+    board, scan = _vw_parse(text)
+    assert board.board_edge_nonzero_stroke_count == 1
+    assert board.board_edge_unknown_count == 2
+    # 零宽板框：不计、scan 无键。
+    text = _VW_HEAD + (
+        '(gr_rect (start 0 0) (end 20 20) '
+        '(layer "Edge.Cuts") (stroke (width 0))))')
+    board, scan = _vw_parse(text)
+    assert board.board_edge_nonzero_stroke_count == 0
+    assert "board_edge_nonzero_stroke_count" not in scan
+    # 共线长度归一容差（Round VX，VW 交叉残
+    # 留）：斜线十进制端点叉积非零此前漏计，
+    # 垂距 <=1e-6mm 判共线重叠；平行偏移
+    # 0.001mm 不计。
+    text = _VW_HEAD + (
+        '(gr_line (start 0 0) (end 30 10) '
+        '(layer "Edge.Cuts")) '
+        '(gr_line (start 10 3.333333) '
+        '(end 20 6.666667) (layer "Edge.Cuts")) '
+        '(gr_line (start 10 3.334333) '
+        '(end 20 6.667667) (layer "Edge.Cuts")))')
+    board, _scan = _vw_parse(text)
+    assert board.board_edge_collinear_overlap_count == 1
+    # 去重键量化归一（Round VX，VW 交叉残
+    # 留）：端点微差 4e-7mm 同段判重复计一，
+    # 微差 1e-4mm 判异段（共线重叠兜底）。
+    text = _VW_HEAD + (
+        '(gr_line (start 0 0) (end 20 0) '
+        '(layer "Edge.Cuts")) '
+        '(gr_line (start 0.0000004 0) (end 20 0) '
+        '(layer "Edge.Cuts")) '
+        '(gr_line (start 0.0001 0) (end 20 0) '
+        '(layer "Edge.Cuts")))')
+    board, _scan = _vw_parse(text)
+    assert board.board_edge_duplicate_segment_count == 1
+    assert board.board_edge_collinear_overlap_count == 1
+
+
+def test_vx_roundrect_ratio_unknown_fallback():
+    # Round VX：roundrect_rratio 超 [0, 0.5]
+    # 此前整焊盘铜静默消失（假绿），重复/多
+    # 余 token/畸形静默首胜或回退。现逐项计
+    # pad_roundrect_ratio_unknown_count 首合
+    # 法胜，无合法声明回退默认 0.25 照常产铜。
+    def board_with(ratio_decl):
+        text = _VW_HEAD + (
+            '(footprint "R" (layer "F.Cu") (at 0 0) '
+            '(pad "1" smd roundrect (at 0 0) '
+            '(size 2 1) (layers "F.Cu") '
+            '(net 1 "GND") ' + ratio_decl + ")))")
+        return _vw_parse(text)
+
+    board, scan = board_with("(roundrect_rratio 0.6)")
+    assert board.pad_roundrect_ratio_unknown_count == 1
+    assert board.pads[0].roundrect_ratio is None
+    assert len(board.to_check3_elements()) == 1
+    assert scan["pad_roundrect_ratio_unknown_count"] == 1
+    board, _scan = board_with(
+        "(roundrect_rratio -0.1) "
+        "(roundrect_rratio 0.4) "
+        "(roundrect_rratio 0.3)")
+    assert board.pad_roundrect_ratio_unknown_count == 2
+    assert board.pads[0].roundrect_ratio == 0.4
+    board, _scan = board_with(
+        "(roundrect_rratio 0.4 extra) "
+        "(roundrect_rratio bogus)")
+    assert board.pad_roundrect_ratio_unknown_count == 2
+    assert board.pads[0].roundrect_ratio is None
+    assert len(board.to_check3_elements()) == 1
+    # 合法边界 0/0.5 与未声明零计数。
+    for decl, expect in (
+            ("(roundrect_rratio 0)", 0.0),
+            ("(roundrect_rratio 0.5)", 0.5),
+            ("", None)):
+        board, scan = board_with(decl)
+        assert board.pad_roundrect_ratio_unknown_count == 0
+        assert board.pads[0].roundrect_ratio == expect
+        assert "pad_roundrect_ratio_unknown_count" \
+            not in scan
 
 if __name__ == "__main__":
     _run_all()
