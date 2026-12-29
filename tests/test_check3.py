@@ -13053,6 +13053,124 @@ def test_wn_annulus_custom_anchor_oval_gr_arc_offset_fill_none_gap():
     assert len(board.to_check3_elements()) > 2
 
 
+
+def test_wo_annulus_custom_anchor_oval_gr_circle_offset_solid_gap():
+    # Round WO：check3 anchor oval 与 gr_circle
+    # fill solid 偏移舌形 gap。合成复核几何
+    # sound pin 锁定（WJ 只 pin 竖长胶囊+NE
+    # 偏移盘）：横长胶囊 30x10（段 x-10..10
+    # 半径 5）+ SW 斜偏移实心盘 center
+    # (-20,-10) r10，盘左/盘底/对角舌尖与胶
+    # 囊右端帽/顶/底侧边舌尖精确 0.5，盘心
+    # 与胶囊左端帽舌负 gap（盘铜伸入左端帽
+    # 舌域无幻影间隙）；宽描边外扩、零宽
+    # solid 成盘（fill none 零宽只剩胶囊对
+    # 照）、旋转 90° 胶囊转竖盘随转。元素
+    # type/坐标/半径逐项断言。文件解析
+    # anchor oval + 偏移 gr_circle fill solid
+    # 零 unknown、锚点+盘两元素。
+    import math
+
+    from geotruth import kicad, cli
+    mil = kicad.MIL_PER_MM
+
+    def elements(width=0.0, fill=True, angle=0.0):
+        prim = kicad.CustomPrimitive(
+            "gr_circle", (), width / mil,
+            center=kicad.Point(
+                -20.0 / mil, -10.0 / mil),
+            radius_mm=10.0 / mil, fill=fill)
+        pad = kicad.Pad(
+            "1", "custom", kicad.Point(0.0, 0.0),
+            (30.0 / mil, 10.0 / mil),
+            net="GND", copper_layer_ids=(0,),
+            custom_anchor="oval",
+            custom_primitives=(prim,),
+            pad_angle=angle)
+        return kicad.KicadBoard(
+            pads=(pad,)).to_check3_elements()
+
+    def min_gap(els, center):
+        return min(
+            check3_mod._distance(
+                el, check3_mod.Circle(
+                    "VCC", center, 2.0, 0,
+                    "tongue", "VIA", (0,)))
+            for el in els)
+
+    els = elements()
+    assert [type(el).__name__ for el in els] == [
+        "Polygon", "Circle"]
+    assert els[1].center == (-20.0, -10.0)
+    assert els[1].radius == 10.0
+    assert all(el.kind == "PAD" and el.net == "GND"
+               and el.layers == (0,) for el in els)
+    # 胶囊外廓极值：x 正负 15、y 正负 5。
+    xs = [pt[0] for pt in els[0].points]
+    ys = [pt[1] for pt in els[0].points]
+    assert abs(max(xs) - 15.0) < 1e-9
+    assert abs(min(xs) + 15.0) < 1e-9
+    assert abs(max(ys) - 5.0) < 1e-9
+    assert abs(min(ys) + 5.0) < 1e-9
+    # 盘左/盘底/对角舌尖对盘缘精确 0.5，胶
+    # 囊右端帽/顶/底舌尖对胶囊精确 0.5；盘
+    # 心与左端帽舌负 gap。
+    assert abs(min_gap(els, (-32.5, -10.0))
+               - 0.5) < 1e-9
+    assert abs(min_gap(els, (-20.0, -22.5))
+               - 0.5) < 1e-9
+    diag = 12.5 / math.sqrt(2.0)
+    assert abs(min_gap(
+        els, (-20.0 - diag, -10.0 - diag))
+        - 0.5) < 1e-9
+    assert abs(min_gap(els, (17.5, 0.0)) - 0.5) < 1e-9
+    assert abs(min_gap(els, (0.0, 7.5)) - 0.5) < 1e-9
+    assert abs(min_gap(els, (0.0, -7.5)) - 0.5) < 1e-9
+    assert min_gap(els, (-20.0, -10.0)) < 0
+    assert min_gap(els, (-17.5, 0.0)) < 0
+    # 宽描边 4 外扩 r12：盘左舌尖 gap 仍
+    # 0.5；零宽 solid 仍成盘两元素，fill
+    # none 零宽只剩胶囊一元素。
+    assert abs(min_gap(elements(width=4.0),
+                       (-34.5, -10.0)) - 0.5) < 1e-9
+    assert len(elements(width=0.0)) == 2
+    assert len(elements(width=0.0, fill=False)) == 1
+    # 旋转 90°：胶囊长轴转竖、盘心转
+    # (10,-20)，盘右/盘底与胶囊顶/侧舌精
+    # 确 0.5，盘心舌负 gap。
+    els = elements(angle=90.0)
+    assert abs(min_gap(els, (22.5, -20.0))
+               - 0.5) < 1e-9
+    assert abs(min_gap(els, (10.0, -32.5))
+               - 0.5) < 1e-9
+    assert abs(min_gap(els, (0.0, 17.5)) - 0.5) < 1e-9
+    assert abs(min_gap(els, (7.5, 0.0)) - 0.5) < 1e-9
+    assert min_gap(els, (10.0, -20.0)) < 0
+    # 文件解析：anchor oval 横长 + SW 偏移
+    # gr_circle fill solid 零 unknown，锚点+
+    # 盘两元素。
+    text = (
+        '(kicad_pcb (version 20240108) '
+        '(layers (0 "F.Cu" signal)) (net 0 "") '
+        '(net 1 "GND") (footprint "X" '
+        '(layer "F.Cu") (at 0 0) (pad "1" smd '
+        'custom (at 0 0) (size 3 1) '
+        '(layers "F.Cu") (net 1 "GND") '
+        '(options (anchor oval)) '
+        '(primitives (gr_circle (center -2 -1) '
+        '(end -1 -1) (stroke (width 0)) '
+        '(fill solid))))))')
+    with tempfile.TemporaryDirectory() as tmp:
+        path = Path(tmp) / "probe.kicad_pcb"
+        path.write_text(text, encoding="utf-8")
+        board = kicad.parse_kicad_pcb(str(path))
+        scan = cli.scan(str(path))
+    assert board.pads[0].custom_anchor == "oval"
+    assert board.custom_primitive_unknown_count == 0
+    assert "custom_primitive_unknown_count" not in scan
+    assert len(board.to_check3_elements()) == 2
+
+
 if __name__ == "__main__":
     test_clean_fixture_has_no_foreign_net_short()
     test_clean_fixture_models_expected_elements()
@@ -13193,6 +13311,7 @@ if __name__ == "__main__":
     test_wl_annulus_custom_anchor_oval_gr_poly_offset_solid_gap()
     test_wm_annulus_custom_anchor_oval_gr_rect_offset_fill_none_gap()
     test_wn_annulus_custom_anchor_oval_gr_arc_offset_fill_none_gap()
+    test_wo_annulus_custom_anchor_oval_gr_circle_offset_solid_gap()
     # called==defined 断言（Round WN，WM 交
     # 叉残留）：globals 派生计数只数定义，
     # 未入 __main__ 调用表的测试会静默漏跑
@@ -13201,13 +13320,22 @@ if __name__ == "__main__":
     _defined = sorted(
         _n for _n, _v in list(globals().items())
         if _n.startswith("test_") and callable(_v))
-    _src = open(__file__, encoding="utf-8").read()
-    _main = _src.split('if __name__', 1)[1]
+    # AST 解析调用表（Round WO，WN 交叉残
+    # 留）：文本行解析会被注释/字符串里的
+    # test_ 行误计、带参调用漏计；现 ast 解
+    # 析 __main__ 块内顶层 Call 节点逐名核。
+    import ast as _ast
+    _tree = _ast.parse(
+        open(__file__, encoding="utf-8").read())
     _called = sorted(
-        _line.strip()[:-2]
-        for _line in _main.splitlines()
-        if _line.strip().startswith("test_")
-        and _line.strip().endswith("()"))
+        _node.value.func.id
+        for _top in _tree.body
+        if isinstance(_top, _ast.If)
+        for _node in _top.body
+        if isinstance(_node, _ast.Expr)
+        and isinstance(_node.value, _ast.Call)
+        and isinstance(_node.value.func, _ast.Name)
+        and _node.value.func.id.startswith("test_"))
     assert _called == _defined, (
         set(_defined) ^ set(_called))
     print(f"{sum(1 for _n, _v in list(globals().items()) if _n.startswith('test_') and callable(_v))} check3 tests passed")
