@@ -4025,6 +4025,15 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
                           "style", "hide"},
         }.get(kind, set())
         inner_allowed = {"format", "style"}
+        # 文本槽耦合注释（XZ，XY 交叉残
+        # 留）：scalar_slots 与下方文本值
+        # 域判定耦合——值域只核第
+        # scalar_slots 个裸标量（fp_text
+        # 第二标量为文本、首标量为类型不
+        # 核值域，余 kind 首标量为文本），
+        # 标量计数按出现序、列表子节点不
+        # 占槽；改 scalar_slots 须同步值
+        # 域与必备性判定。
         scalar_slots = {"gr_text": 1, "fp_text": 2,
                         "gr_text_box": 1,
                         "fp_text_box": 1,
@@ -4037,7 +4046,9 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
                 scalars += 1
                 if scalars > scalar_slots:
                     unknown += 1
-                elif kind in ("gr_text", "fp_text") \
+                elif kind in ("gr_text", "fp_text",
+                              "gr_text_box",
+                              "fp_text_box") \
                         and scalars == scalar_slots \
                         and isinstance(sub, str) and (
                             not sub.strip() or any(
@@ -4077,6 +4088,15 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
                     # （调用方先筛 layer，嵌
                     # 套显式非板框整段不核）。
                     # 只入披露账、非 finding。
+                    # text_box 文本值域（Round
+                    # XZ）：XY 只扩 gr_text/
+                    # fp_text，gr_text_box/
+                    # fp_text_box 首标量空/纯空
+                    # 白/零宽等值域外文本同零
+                    # 计数静默；现同口径计一
+                    # （单槽一计、多行换行制表
+                    # 合法、非 Edge.Cuts 不计
+                    # 数）。
                     unknown += 1
                 continue
             name = str(sub[0])
@@ -4359,6 +4379,21 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
         if kind in ("gr_text", "gr_text_box",
                     "fp_text_box") \
                 and scalars == 0:
+            unknown += 1
+        if kind == "fp_text" and scalars < 2:
+            # fp_text 文本槽必备性（XZ，XY
+            # 交叉残留）：此前文本槽缺失
+            # （只挂类型 user 或零标量）只
+            # 入 footprint property 冲突
+            # 账，板框账与 gr_text 缺文本
+            # 计一口径不对称、板框文字缺
+            # 失无从归因。现 scalars<2 计
+            # 一入 board_edge 同账（类型/
+            # 文本双缺仍一，单槽必备性一
+            # 计）；property 冲突账另计不
+            # 合并（两账逐项叠加，同既有
+            # 分账口径），非 Edge.Cuts 不
+            # 计数（调用方先筛 layer）。
             unknown += 1
         if kind in ("gr_text_box", "fp_text_box"):
             # text_box start/end/effects 节点
@@ -6188,6 +6223,34 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
                             r"KICAD\d+_3DMODEL_DIR",
                             var):
                     unknown += 1
+                # model 路径变量嵌套/后紧跟非
+                # 分隔符形态（Round XZ）：此前
+                # ${FOO}bar/a.step、
+                # ${KICAD6_3DMODEL_DIR}models/
+                # a.step、${FOO}${BAR}/a.step
+                # 变量后紧跟非分隔符拼接与
+                # ${FOO}/a.step 段界形态同零
+                # 计数静默——KiCad 写出变量恒
+                # 占整段后跟分隔符，拼接形态
+                # 展开边界（变量值尾随分隔符
+                # 与否）不可复现、偏差无从归
+                # 因。现合法变量后紧跟字符非
+                # / \ . 且非路径结尾逐个计一
+                # 入同账（. 为扩展名界，
+                # ${FOO}.step 变量作主干合法
+                # 不变，XK pin；变量前字面
+                # 前缀 pre${FOO}/a.step 非本
+                # 面、合法零计）。嵌套形态
+                # ${${FOO}}/a.step 外层 $ 非
+                # 合法变量已由畸形账计一、内
+                # 层变量后紧跟 } 再计邻接一
+                # 共二，逐项叠加不合并；坏
+                # KICAD 变量拼接同叠加。只入
+                # 披露账、非 finding。
+                after = index + match.end()
+                if after < len(path) and path[
+                        after] not in "/\\.":
+                    unknown += 1
                 index += match.end()
             # model 路径目录形态（Round XK）：
             # 此前只核扩展名/变量形态，
@@ -6573,7 +6636,15 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
             # 名合法零计。与保留名/混合分
             # 隔/变量账逐项叠加不合并
             # （~/CON/a.step 共二）。只入
-            # 披露账、非 finding。
+            # 披露账、非 finding。用户名
+            # 形态口径明示（XZ，XY 交叉残
+            # 留）：首段 ~ 后任意非分隔符
+            # 串均按家目录形态计一，不核
+            # 用户名合法性——~user.name/
+            # ~123/~user name/~~/ 同计一
+            # （披露口径宽于 shell 用户名
+            # 语法），判定只看首段以 ~ 起
+            # 且后跟分隔符。
             if re.match(r"~[^/\\]*[/\\]", path):
                 unknown += 1
             unknown += max(
