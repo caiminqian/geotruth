@@ -21,7 +21,11 @@ class Record:
 
     @property
     def type(self) -> str:
-        return self.head.get("type", "")
+        # type 只认字符串（Round TF）：list/dict 型 type 曾让
+        # inventory 以 unhashable key 崩溃；非字符串按无类型
+        # 处理，与未知记录类型同口径跳过语义层。
+        value = self.head.get("type", "")
+        return value if isinstance(value, str) else ""
 
 
 def iter_records(path: str | Path) -> Iterator[Record]:
@@ -37,7 +41,11 @@ def iter_records(path: str | Path) -> Iterator[Record]:
             body = json.loads(body_s) if body_s else {}
         except json.JSONDecodeError:
             continue
-        if isinstance(body, dict):
+        # head 同 body 须为 dict（Round TF）：此前只验 body，
+        # head 为 list/str/int/null 的行让全部入口在
+        # Record.type 的 head.get 上 AttributeError 崩溃；
+        # 畸形行与 JSON 解码失败行同口径跳过，不猜记录。
+        if isinstance(head, dict) and isinstance(body, dict):
             yield Record(head=head, body=body)
 
 
