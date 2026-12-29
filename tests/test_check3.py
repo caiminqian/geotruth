@@ -10271,8 +10271,9 @@ def test_vm_annulus_custom_anchor_circle_full_gr_arc_gap():
     els = elements(fill=False, width_mil=4.0)
     assert len(els) == 2
     assert abs(min_gap(els, (19.5, 0.0)) - 0.5) < 1e-9
-    # 环带内腔舌尖：内半径 13，舌外缘 12。
-    assert abs(min_gap(els, (10.0, 0.0)) - 1.0) < 1e-9
+    # 环带内腔舌尖：内半径 13，舌外缘 12
+    # （避开锚点长轴，落短轴侧内腔）。
+    assert abs(min_gap(els, (0.0, 10.0)) - 1.0) < 1e-9
     assert len(elements(fill=False, width_mil=0.0)) == 1
     # 偏心 mid：圆心 (7.5,7.5)、半径 15/sqrt2，
     # 沿圆心->start 方向舌尖 gap 精确 0.5。
@@ -10322,6 +10323,135 @@ def test_vm_annulus_custom_anchor_circle_full_gr_arc_gap():
             (body, board.custom_primitive_unknown_count)
         assert scan[
             "custom_primitive_unknown_count"] == 1
+
+
+def test_vn_annulus_custom_anchor_oval_full_gr_arc_gap():
+    # Round VN：check3 环形圆与 custom anchor
+    # oval + 整圆 gr_arc stroke/fill 舌形
+    # gap。合成证明改前：(anchor oval) 计
+    # unknown 并回退 rect，锚点四角幻影铜使
+    # 对角舌尖 gap 低估（假 HARD 方向）。现
+    # anchor oval 按胶囊构造（同 shape oval
+    # 自适应采样、弦高 ≤0.02mil），长轴端舌
+    # 尖 gap 精确、短轴侧 gap 误差 ≤0.02；
+    # 整圆 gr_arc 精确圆/环元素恒在，零宽
+    # fill none 只剩锚点；等宽高退化为圆，
+    # 零尺寸锚点不产铜、图元照常。
+    from geotruth import kicad, cli
+    mil = kicad.MIL_PER_MM
+
+    def elements(fill=True, width_mil=0.0,
+                 size_mil=(30.0, 10.0),
+                 pts=((15.0, 0.0), (-15.0, 0.0),
+                      (15.0, 0.0))):
+        prim = kicad.CustomPrimitive(
+            "gr_arc",
+            tuple(kicad.Point(x / mil, y / mil)
+                  for x, y in pts),
+            width_mil / mil, fill=fill)
+        pad = kicad.Pad(
+            "1", "custom", kicad.Point(0.0, 0.0),
+            (size_mil[0] / mil, size_mil[1] / mil),
+            net="GND", copper_layer_ids=(0,),
+            custom_anchor="oval",
+            custom_primitives=(prim,))
+        return kicad.KicadBoard(
+            pads=(pad,)).to_check3_elements()
+
+    def min_gap(els, center):
+        return min(
+            check3_mod._distance(
+                el, check3_mod.Circle(
+                    "VCC", center, 2.0, 0,
+                    "tongue", "VIA", (0,)))
+            for el in els)
+
+    # 锚点胶囊长轴端 x=15 与整圆外缘 x=15
+    # 同伸：舌外缘 17.5 处 gap 精确 0.5。
+    els = elements()
+    assert len(els) == 2
+    assert abs(min_gap(els, (17.5, 0.0)) - 0.5) < 1e-9
+    # 短轴侧：锚点 y=5、整圆上缘 y=15，舌落
+    # (0, 17.5) 外缘 15，gap 0.5（整圆主导）；
+    # 舌落锚点短轴外 (0, 7.5) 外缘 5 与锚点
+    # 相切方向 gap 误差 ≤0.02（采样弦高）。
+    assert abs(min_gap(els, (0.0, 17.5)) - 0.5) < 1e-9
+    els = elements(fill=False, width_mil=4.0)
+    assert len(els) == 2
+    assert abs(min_gap(els, (19.5, 0.0)) - 0.5) < 1e-9
+    # 环带内腔舌尖：内半径 13，舌外缘 12
+    # （避开锚点长轴，落短轴侧内腔）。
+    assert abs(min_gap(els, (0.0, 10.0)) - 1.0) < 1e-9
+    assert len(elements(fill=False, width_mil=0.0)) == 1
+    # 等宽高 anchor oval 退化为圆；零宽锚点
+    # 不产铜、整圆图元照常。
+    els = elements(size_mil=(10.0, 10.0))
+    assert len(els) == 2
+    assert abs(min_gap(els, (17.5, 0.0)) - 0.5) < 1e-9
+    assert len(elements(size_mil=(0.0, 10.0))) == 1
+
+    def parse(anchor):
+        text = (
+            '(kicad_pcb (version 20240108) '
+            '(layers (0 "F.Cu" signal)) (net 0 "") '
+            '(net 1 "GND") (footprint "X" '
+            '(layer "F.Cu") (at 0 0) (pad "1" smd '
+            'custom (at 0 0) (size 2 1) '
+            '(layers "F.Cu") (net 1 "GND") '
+            f'(options (anchor {anchor})) '
+            '(primitives (gr_arc (start 1 0) '
+            '(mid -1 0) (end 1 0) '
+            '(stroke (width 0.1)) (fill none))))))')
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "probe.kicad_pcb"
+            path.write_text(text, encoding="utf-8")
+            board = kicad.parse_kicad_pcb(str(path))
+            scan = cli.scan(str(path))
+        return board, scan
+
+    board, scan = parse("oval")
+    assert board.pads[0].custom_anchor == "oval"
+    assert board.custom_primitive_unknown_count == 0
+    assert len(board.to_check3_elements()) == 2
+    board, scan = parse("bogus")
+    assert board.pads[0].custom_anchor == "rect"
+    assert board.custom_primitive_unknown_count == 1
+    assert scan["custom_primitive_unknown_count"] == 1
+    # VM 交叉残留：color alpha/RGB 范围校验
+    # （alpha 2、R 300 此前静默通过）；多
+    # stroke 内部畸形逐项展开（重复节点 1 +
+    # 未知子节点/type 畸形/color 畸形各 1）。
+    def parse_stroke(body):
+        text = (
+            '(kicad_pcb (version 20240108) '
+            '(layers (0 "F.Cu" signal)) (net 0 "") '
+            '(net 1 "GND") (footprint "X" '
+            '(layer "F.Cu") (at 0 0) (pad "1" smd '
+            'custom (at 0 0) (size 1 1) '
+            '(layers "F.Cu") (net 1 "GND") '
+            '(options (anchor oval)) '
+            '(primitives (gr_arc (start 1 0) '
+            '(mid -1 0) (end 1 0) '
+            + body + ' (fill none))))))')
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "probe.kicad_pcb"
+            path.write_text(text, encoding="utf-8")
+            return kicad.parse_kicad_pcb(
+                str(path)).custom_primitive_unknown_count
+
+    assert parse_stroke(
+        '(stroke (width 0.1) (color 0 0 0 1))') == 0
+    assert parse_stroke(
+        '(stroke (width 0.1) (color 0 0 0 2))') == 1
+    assert parse_stroke(
+        '(stroke (width 0.1) (color 300 0 0 1))') == 1
+    assert parse_stroke(
+        '(stroke (width 0.1)) '
+        '(stroke (bogus 1) (type bogus) '
+        '(color 1 2))') == 4
+    assert parse_stroke(
+        '(stroke (width 0.1)) '
+        '(stroke (width 0.2))') == 1
 
 
 if __name__ == "__main__":
@@ -10436,4 +10566,5 @@ if __name__ == "__main__":
     test_vk_annulus_custom_anchor_rect_gr_line_wide_stroke_gap()
     test_vl_annulus_custom_anchor_rect_gr_arc_sector_gap()
     test_vm_annulus_custom_anchor_circle_full_gr_arc_gap()
-    print("111 check3 tests passed")
+    test_vn_annulus_custom_anchor_oval_full_gr_arc_gap()
+    print("112 check3 tests passed")
