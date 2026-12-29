@@ -183,6 +183,7 @@ class _Instance:
     mirror: bool
     designator: str | None
     net_name: str | None  # 非空 ⇒ 网络标号实例
+    scope: int = 0  # DOCHEAD 文档作用域（Round TP）
 
 
 @dataclass
@@ -190,6 +191,7 @@ class _Segment:
     wire_id: str
     a: Point
     b: Point
+    scope: int = 0  # DOCHEAD 文档作用域（Round TP）
 
 
 def _attr_parent_id(value: object,
@@ -453,21 +455,32 @@ def _load(path: str | Path,
           stats: dict[str, int] | None = None
           ) -> tuple[list[_Instance], list[_Segment],
                      dict[str, list[Point]]]:
-    attrs: dict[str, dict[str, object]] = {}
+    # 文档作用域隔离（Round TP）：多页原理图同文件时，
+    # ATTR/实例/导线只在同一 DOCHEAD 文档内相连；此前
+    # 全局几何使跨页同坐标误判连接、跨页同名全局网
+    # 误报同名异岛、异页异名同坐标误报异名同岛。
+    # 全局网名跨页按名连接（不要求几何相连），同页内
+    # 同名异岛口径不变。PIN 模板仍按 partId 全局查
+    # （符号文档与原理图页本就不同文档）。
+    attrs: dict[tuple[int, str], dict[str, object]] = {}
+    current_scope = 0
     pin_templates: dict[str, list[Point]] = {}
-    raw_components: list[tuple[str, str, dict]] = []
+    raw_components: list[tuple[int, str, str, float, float, dict]] = []
     segments: list[_Segment] = []
-    attr_overwrites: list[tuple[str, str, object, object]] = []
+    attr_overwrites: list[tuple[int, str, str, object, object]] = []
     for rec in iter_records(path, stats):
         b = rec.body
-        if rec.type == "ATTR":
+        if rec.type == "DOCHEAD":
+            current_scope += 1
+        elif rec.type == "ATTR":
             pid = _attr_parent_id(b.get("parentId"), stats)
             key = _attr_key(b.get("key"), stats)
             if pid and key and b.get("value") is not None:
-                existing = attrs.setdefault(pid, {})
+                existing = attrs.setdefault((current_scope, pid), {})
                 if key in existing:
                     attr_overwrites.append(
-                        (pid, key, existing[key], b["value"]))
+                        (current_scope, pid, key,
+                         existing[key], b["value"]))
                 existing[key] = b["value"]
         elif rec.type == "PIN":
             if not b:
@@ -507,7 +520,8 @@ def _load(path: str | Path,
             if part_id:
                 head_id = _component_head_id(
                     rec.head.get("id"), stats)
-                raw_components.append((head_id, part_id, x, y, b))
+                raw_components.append(
+                    (current_scope, head_id, part_id, x, y, b))
         elif rec.type == "LINE":
             wire_id = _line_group(b.get("lineGroup"), stats)
             start_x = _line_endpoint_coordinate(b.get("startX"))
@@ -537,22 +551,23 @@ def _load(path: str | Path,
                 wire_id=wire_id,
                 a=(start_x, start_y),
                 b=(end_x, end_y),
+                scope=current_scope,
             ))
     if stats is not None:
         # 重复 COMPONENT head id（Round TN）：同 id 两实例
         # 共用同一组 ATTR 标签（位号/网名同挂两处），此前
         # 静默——子图复用/记录复制时标签归属歧义无从归因。
         # 逐额外实例计数披露，几何判定口径不变。
-        seen_head_ids: set[str] = set()
-        for inst_id, _part_id, _x, _y, _b in raw_components:
+        seen_head_ids: set[tuple[int, str]] = set()
+        for scope, inst_id, _part_id, _x, _y, _b in raw_components:
             if not inst_id:
                 continue
-            if inst_id in seen_head_ids:
+            if (scope, inst_id) in seen_head_ids:
                 stats["duplicate_check1_component_head_id_inputs"] = \
                     stats.get(
                         "duplicate_check1_component_head_id_inputs",
                         0) + 1
-            seen_head_ids.add(inst_id)
+            seen_head_ids.add((scope, inst_id))
         # 实例标签 ATTR 异值覆盖（Round TN）：同一实例
         # Designator/Global Net Name 两条 ATTR 异值此前
         # 后写静默胜出，位号/网名取舍无披露。只计落在
@@ -560,16 +575,17 @@ def _load(path: str | Path,
         # （符号模板父 id 的同名 ATTR 是模板定义、非实例
         # 标签，不计）；同值重写不计。
         component_ids = {
-            inst_id for inst_id, _p, _x, _y, _b in raw_components
+            (scope, inst_id)
+            for scope, inst_id, _p, _x, _y, _b in raw_components
             if inst_id}
-        for pid, key, old, new in attr_overwrites:
-            if pid in component_ids and key in (
+        for scope, pid, key, old, new in attr_overwrites:
+            if (scope, pid) in component_ids and key in (
                     "Designator", "Global Net Name") and old != new:
                 stats["duplicate_check1_attr_inputs"] = \
                     stats.get("duplicate_check1_attr_inputs", 0) + 1
     instances: list[_Instance] = []
-    for inst_id, part_id, x, y, b in raw_components:
-        a = attrs.get(inst_id, {})
+    for scope, inst_id, part_id, x, y, b in raw_components:
+        a = attrs.get((scope, inst_id), {})
         instances.append(_Instance(
             inst_id=inst_id,
             part_id=part_id,
@@ -579,6 +595,7 @@ def _load(path: str | Path,
             designator=_designator(a.get("Designator"), stats),
             net_name=_global_net_name(
                 a.get("Global Net Name"), stats),
+            scope=scope,
         ))
     return instances, segments, pin_templates
 
@@ -612,16 +629,18 @@ def check_connectivity(path: str | Path,
     for i in range(len(segments)):
         for j in range(i + 1, len(segments)):
             si, sj = segments[i], segments[j]
-            if segments_touch(si.a, si.b, sj.a, sj.b):
+            if si.scope == sj.scope and segments_touch(
+                    si.a, si.b, sj.a, sj.b):
                 dsu.union(i, j)
 
-    def attached_seg_idx(p: Point) -> list[int]:
+    def attached_seg_idx(p: Point, scope: int) -> list[int]:
         return [i for i, s in enumerate(segments)
-                if point_on_segment(p, s.a, s.b)]
+                if s.scope == scope
+                and point_on_segment(p, s.a, s.b)]
 
     # 收集全部连接点（引脚 + 标号），供 near-miss 与悬空判定
     pin_points: list[tuple[Point, _Instance]] = []
-    seen_pin_points: set[tuple[str, Point]] = set()
+    seen_pin_points: set[tuple[int, str, Point]] = set()
     for inst in instances:
         # 同时带 Designator 与 Global Net Name 的实例此前只当
         # 标号、引脚整组漏检（Round TJ）；现两者都检：标号点
@@ -642,7 +661,7 @@ def check_connectivity(path: str | Path,
         for tp in pin_templates.get(inst.part_id, []):
             point = _transform(tp[0], tp[1], inst.rotation, inst.mirror,
                                inst.x, inst.y)
-            key = (inst.inst_id, point)
+            key = (inst.scope, inst.inst_id, point)
             if key in seen_pin_points:
                 continue
             seen_pin_points.add(key)
@@ -672,7 +691,8 @@ def check_connectivity(path: str | Path,
                 flag_points.append((point, inst))
         else:
             flag_points.append(((inst.x, inst.y), inst))
-    all_points = [p for p, _ in pin_points] + [p for p, _ in flag_points]
+    all_points = ([(p, inst.scope) for p, inst in pin_points]
+                  + [(p, inst.scope) for p, inst in flag_points])
 
     # 1. 网络标号附着 + 3. 同名异岛 + 异名同岛
     # 网名分组 casefold 归一（Round TL，与 check2 位号/型号
@@ -680,19 +700,19 @@ def check_connectivity(path: str | Path,
     # 同名异岛漏报；显示名取首见原样。重复标号（同名同点）
     # 未附着此前重复 finding，现只报一次（与 TJ 引脚去重
     # 同口径）。
-    roots_by_net: dict[str, set[int]] = {}
+    roots_by_net: dict[tuple[str, int], set[int]] = {}
     display_by_net: dict[str, str] = {}
     nets_by_root: dict[int, dict[str, str]] = {}
-    seen_flag_points: set[tuple[str, Point]] = set()
+    seen_flag_points: set[tuple[int, str, Point]] = set()
     for p, inst in flag_points:
         name = inst.net_name or ""
         key = name.casefold()
         display_by_net.setdefault(key, name)
-        idxs = attached_seg_idx(p)
+        idxs = attached_seg_idx(p, inst.scope)
         if not idxs:
-            if (key, p) in seen_flag_points:
+            if (inst.scope, key, p) in seen_flag_points:
                 continue
-            seen_flag_points.add((key, p))
+            seen_flag_points.add((inst.scope, key, p))
             findings.append(Finding(
                 kind="NET_FLAG_UNATTACHED",
                 message=(f"网络标号 {name} 在 ({p[0]:g},{p[1]:g}) "
@@ -702,10 +722,13 @@ def check_connectivity(path: str | Path,
             ))
         else:
             roots = {dsu.find(i) for i in idxs}
-            roots_by_net.setdefault(key, set()).update(roots)
+            # 同名异岛只在同页内判（Round TP）：全局网
+            # 跨页按名连接，异页分量不构成异岛。
+            roots_by_net.setdefault(
+                (key, inst.scope), set()).update(roots)
             for root in roots:
                 nets_by_root.setdefault(root, {}).setdefault(key, name)
-    for key, roots in sorted(roots_by_net.items()):
+    for (key, _scope), roots in sorted(roots_by_net.items()):
         if len(roots) >= 2:
             net = display_by_net[key]
             findings.append(Finding(
@@ -733,7 +756,7 @@ def check_connectivity(path: str | Path,
 
     # 2. 器件引脚附着
     for p, inst in pin_points:
-        if not attached_seg_idx(p):
+        if not attached_seg_idx(p, inst.scope):
             findings.append(Finding(
                 kind="PIN_UNCONNECTED",
                 message=(f"器件 {inst.designator} 有引脚在 ({p[0]:g},{p[1]:g}) "
@@ -745,14 +768,16 @@ def check_connectivity(path: str | Path,
             ))
 
     # 4. 导线端点 near-miss
-    seen_endpoints: set[Point] = set()
+    seen_endpoints: set[tuple[int, Point]] = set()
     for s in segments:
         for ep in (s.a, s.b):
-            if ep in seen_endpoints:
+            if (s.scope, ep) in seen_endpoints:
                 continue
-            seen_endpoints.add(ep)
+            seen_endpoints.add((s.scope, ep))
             best: tuple[float, Point] | None = None
-            for p in all_points:
+            for p, point_scope in all_points:
+                if point_scope != s.scope:
+                    continue
                 d = _dist(ep, p)
                 if EPS < d <= NEAR_MISS_TOL and not point_on_segment(p, s.a, s.b):
                     if best is None or d < best[0]:
@@ -772,8 +797,9 @@ def check_connectivity(path: str | Path,
 
     # 5. 悬空导线分量
     attached_roots: set[int] = set()
-    for p in all_points:
-        attached_roots.update(dsu.find(i) for i in attached_seg_idx(p))
+    for p, point_scope in all_points:
+        attached_roots.update(
+            dsu.find(i) for i in attached_seg_idx(p, point_scope))
     wires_by_root: dict[int, set[str]] = {}
     for i, s in enumerate(segments):
         wires_by_root.setdefault(dsu.find(i), set()).add(s.wire_id)
