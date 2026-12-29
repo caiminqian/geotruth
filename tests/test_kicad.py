@@ -2045,5 +2045,149 @@ def test_tx_zone_fill_island_overlap_and_self_intersect():
     assert area_board(
         "4.99").zone_fill_area_mismatch_count == 1
 
+def test_ty_filled_keepout_and_priority_direction():
+    # Round TY：filled 岛与 keepout/异网 zone 优先
+    # 级重叠判定。copperpour keepout 内 filled 实
+    # 际铜皮报 KEEPOUT_VIOLATION（限制项不含
+    # copperpour 时不报）。优先级降级分方向：低
+    # 优先级 FILL 实际铜皮落入高优先级外框是陈
+    # 旧填充实体铜，此前不分方向降 WARN 假绿，
+    # 现维持 HARD；高 FILL 对低外框、双外框仍
+    # WARN（被切的是低优先级意图）。
+    head = ('(kicad_pcb (version 1) '
+            '(layers (0 "F.Cu" signal) (31 "B.Cu" signal)) '
+            '(net 1 "GND") (net 2 "VCC") ')
+
+    def findings(text):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "b.kicad_pcb"
+            path.write_text(head + text + ")",
+                            encoding="utf-8")
+            board = kicad.parse_kicad_pcb(path)
+            return kicad.check_board(board)
+
+    def zone(net, name, outline, extra=""):
+        pts = " ".join(f"(xy {x} {y})" for x, y in outline)
+        return (f'(zone (net {net}) (net_name "{name}") '
+                f'(layer "F.Cu") (polygon (pts {pts})) '
+                f'{extra} ')
+
+    sq = [(0, 0), (20, 0), (20, 20), (0, 20)]
+    fill10 = ('(filled_polygon (layer "F.Cu") (pts (xy 0 0) '
+              '(xy 10 0) (xy 10 10) (xy 0 10)))')
+    filled_zone = zone(1, "GND", sq, fill10 + ")")
+    for restrictions, expected in (
+            ("(copperpour not_allowed)",
+             [("KEEPOUT_VIOLATION", "HARD")]),
+            ("(tracks not_allowed) (vias not_allowed) "
+             "(pads not_allowed)", [])):
+        keepout = (
+            '(zone (net 0) (layer "F.Cu") '
+            f'(keepout {restrictions}) '
+            '(polygon (pts (xy -5 -5) (xy 25 -5) '
+            '(xy 25 25) (xy -5 25))))')
+        found = findings(filled_zone + keepout)
+        assert [(f.kind, f.level) for f in found] == \
+            expected, found
+    overlap_outline = [(5, 5), (25, 5), (25, 25), (5, 25)]
+    # 低 FILL vs 高 POUR：实际铜皮维持 HARD。
+    found = findings(
+        zone(1, "GND", sq, "(priority 0) " + fill10 + ")")
+        + zone(2, "VCC", overlap_outline, "(priority 1) )"))
+    assert [(f.kind, f.level) for f in found] == [
+        ("FOREIGN_NET_SHORT", "HARD")], found
+    # 高 FILL vs 低 POUR / 双 POUR：WARN 不变。
+    for body in (
+            zone(1, "GND", sq,
+                 "(priority 1) " + fill10 + ")")
+            + zone(2, "VCC", overlap_outline,
+                   "(priority 0) )"),
+            zone(1, "GND", sq, "(priority 0) )")
+            + zone(2, "VCC", overlap_outline,
+                   "(priority 1) )")):
+        found = findings(body)
+        assert [(f.kind, f.level) for f in found] == [
+            ("FOREIGN_NET_SHORT", "WARN")], found
+        assert found[0].detail["tag"] == \
+            "zone-priority-resolved"
+    # 近距 spacing 同方向口径：低 FILL 近高 POUR
+    # 维持 HARD，高 FILL 近低 POUR 降 WARN。
+    near_outline = [(10.1, 0), (30, 0), (30, 20),
+                    (10.1, 20)]
+    found = findings(
+        zone(1, "GND", sq, "(priority 0) " + fill10 + ")")
+        + zone(2, "VCC", near_outline, "(priority 1) )"))
+    assert [(f.kind, f.level) for f in found] == [
+        ("SPACING_VIOLATION", "HARD")], found
+    found = findings(
+        zone(1, "GND", sq, "(priority 1) " + fill10 + ")")
+        + zone(2, "VCC", near_outline, "(priority 0) )"))
+    assert [(f.kind, f.level) for f in found] == [
+        ("SPACING_VIOLATION", "WARN")], found
+    # TX 交叉残留一：共享 zone id 限于重叠岛组。
+    # 分离岛保留环序号归因，同走线贯穿两岛各报
+    # 一条；重叠岛组仍共享 id 只报一条。
+    track = ('(segment (start -5 5) (end 35 5) '
+             '(width 0.25) (layer "F.Cu") (net 2))')
+    separate = (
+        '(zone (net 1) (net_name "GND") (layer "F.Cu") '
+        '(polygon (pts (xy 0 0) (xy 30 0) (xy 30 10) '
+        '(xy 0 10))) '
+        '(filled_polygon (layer "F.Cu") (pts (xy 0 0) '
+        '(xy 10 0) (xy 10 10) (xy 0 10))) '
+        '(filled_polygon (layer "F.Cu") (pts (xy 20 0) '
+        '(xy 30 0) (xy 30 10) (xy 20 10))))')
+    found = findings(separate + track)
+    assert [(f.kind, f.level, f.detail["primitive_id_a"])
+            for f in found] == [
+        ("FOREIGN_NET_SHORT", "HARD", "zone:1:1"),
+        ("FOREIGN_NET_SHORT", "HARD", "zone:1:2")], found
+    overlapping = (
+        '(zone (net 1) (net_name "GND") (layer "F.Cu") '
+        '(polygon (pts (xy 0 0) (xy 20 0) (xy 20 20) '
+        '(xy 0 20))) '
+        '(filled_polygon (layer "F.Cu") (pts (xy 0 0) '
+        '(xy 10 0) (xy 10 10) (xy 0 10))) '
+        '(filled_polygon (layer "F.Cu") (pts (xy 5 0) '
+        '(xy 15 0) (xy 15 10) (xy 5 10))))')
+    found = findings(overlapping + track)
+    assert [(f.kind, f.level, f.detail["primitive_id_a"])
+            for f in found] == [
+        ("FOREIGN_NET_SHORT", "HARD", "zone:1:1")], found
+    # TX 交叉残留二：同外环异洞岛重叠检测补洞边
+    # 采样（外环采样全落对方边界此前漏检）；
+    # 同洞重复岛去重不计。
+    def keyhole(hole):
+        x0, y0, x1, y1 = hole
+        return (
+            '(filled_polygon (layer "F.Cu") (pts (xy 0 0) '
+            '(xy 20 0) (xy 20 20) (xy 0 20) (xy 0 0) '
+            f'(xy {x0} {y0}) (xy {x1} {y0}) (xy {x1} {y1}) '
+            f'(xy {x0} {y1}) (xy {x0} {y0}))) ')
+
+    def overlap_count(body):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "b.kicad_pcb"
+            path.write_text(
+                head
+                + '(zone (net 1) (net_name "GND") '
+                  '(layer "F.Cu") (polygon (pts (xy 0 0) '
+                  '(xy 20 0) (xy 20 20) (xy 0 20))) '
+                + body + "))", encoding="utf-8")
+            board = kicad.parse_kicad_pcb(path)
+            kicad.check_board(board)
+            return board.zone_fill_island_overlap_count
+
+    assert overlap_count(
+        keyhole((5, 5, 15, 15))
+        + keyhole((8, 8, 12, 12))) == 1
+    assert overlap_count(
+        '(filled_polygon (layer "F.Cu") (pts (xy 0 0) '
+        '(xy 20 0) (xy 20 20) (xy 0 20))) '
+        + keyhole((5, 5, 15, 15))) == 1
+    assert overlap_count(
+        keyhole((5, 5, 15, 15))
+        + keyhole((5, 5, 15, 15))) == 0
+
 if __name__ == "__main__":
     _run_all()
