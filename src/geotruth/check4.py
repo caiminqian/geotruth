@@ -64,7 +64,10 @@
   C（直径）且端点在容差内唯一匹配到源焊盘时，按排序后的 (宽, 高) 对与源
   ``PadSource.width_mm/height_mm`` 逐维比较（旋转/镜像造成的轴向互换不算
   超差，C 直径按 (直径, 直径) 与方焊盘比较），任一维超差报
-  ``GERBER_PAD_SIZE_MISMATCH``。宏光圈（``%AM%``）、O/P 等其他形状、光圈
+  ``GERBER_PAD_SIZE_MISMATCH``。宏光圈（``%AM%``，Round TN 起展开
+  图元 1/2/4/20/21/22 的包围盒尺寸，含变量代入/赋值/四则表达式与
+  90 度倍数旋转；曝光关闭图元、正多边形/莫尔/热焊盘图元、非 90 度
+  倍数旋转、未定义宏仍降级）、O/P 等其他形状、光圈
   未定义/参数不可解析、端点匹配歧义（容差内多个源焊盘）、源焊盘宽高未知
   （<=0，异形焊盘无可靠宽高）一律降级为 ``pad_size_uncovered_count``
   计数披露，不猜测、不报 finding；无匹配端点已由 ``GERBER_PAD_EXTRA``
@@ -341,6 +344,12 @@ class GerberLayer:
     # schema；平行表只供内部判界/缩放。手工构造未填时回退
     # layer.units（既有口径）。
     aperture_units: dict[int, str] = field(default_factory=dict)
+    # 宏光圈定义体快照（Round TN）：%ADD 引用已定义 %AM 宏时
+    # 把宏体按编号存入平行表，_aperture_size_mm 展开图元
+    # 包围盒判尺寸；宏后定义/未定义不回溯（规范要求先定义
+    # 后引用），同号重定义同步覆盖/清除。不并入 apertures
+    # 字典（直出 summary，加键动 schema）。
+    aperture_macro_bodies: dict[int, str] = field(default_factory=dict)
     # 弃用扩展命令未应用语义计数（Round SB）：%IR 旋转/
     # %IP 极性/%MI 镜像/%OF/%IO 偏移的非恒等（或不可判
     # 恒等）形态语义不应用——应用须变换全部几何/极性，
@@ -2785,6 +2794,13 @@ def parse_gerber(text: str, path: str) -> GerberLayer:
     unapplied_deprecated_command_count = 0
     unclosed_aperture_block_count = 0
     unclosed_macro_block_count = 0
+    # 宏定义注册表与多行捕获（Round TN）：仅真终结 "*%"
+    # 闭合的 %AM 注册（未闭合救援/注释链计未闭合者不注册，
+    # 与未闭合计数口径一致）；同名重定义后写覆盖，%ADD
+    # 时快照进 aperture_macro_bodies。
+    macro_definitions: dict[str, str] = {}
+    aperture_macro_bodies: dict[int, str] = {}
+    am_capture: tuple[str, list[str]] | None = None
     in_region = False
     arc_bbox_points: list[Point] = []
     interpolation = 1  # G01 直线 / G02 顺时针弧 / G03 逆时针弧（modal）
@@ -3077,11 +3093,21 @@ def parse_gerber(text: str, path: str) -> GerberLayer:
         line = raw_line.strip()
         if not line:
             continue
+        am_unclosed_at_line_start = unclosed_macro_block_count
         if swallow_until == "AM":
             end = find_am_terminator(line)
             if end < 0:
+                if am_capture is not None:
+                    am_capture[1].append(line)
                 continue
             swallow_until = None
+            if line[end] != "%" and am_capture is not None:
+                # 真终结闭合才注册宏定义（Round TN）；纯 "0"
+                # 救援点是未闭合，不注册。
+                am_capture[1].append(line[:end])
+                macro_definitions[am_capture[0]] = "*".join(
+                    am_capture[1])
+            am_capture = None
             if line[end] == "%":
                 # 纯 "0" 段救援点（Round TB）：宏未闭合
                 # 计一，% 扩展命令整段插回救援。
@@ -3241,6 +3267,15 @@ def parse_gerber(text: str, path: str) -> GerberLayer:
                     break
             if am_closed:
                 swallow_until = "AM"
+                am_open_match = re.match(r"%AM([^*]*)\*(.*)$", line)
+                if am_open_match:
+                    am_capture = (
+                        am_open_match.group(1).strip(),
+                        [am_open_match.group(2)]
+                        if am_open_match.group(2) else [],
+                    )
+                else:
+                    am_capture = (line[3:].strip(), [])
                 continue
             # 判无闭合计数披露（Round SE，见字段注释）：
             # 不进吞噬、落回旧逐行口径（真命令救援不变），
@@ -3465,6 +3500,16 @@ def parse_gerber(text: str, path: str) -> GerberLayer:
             logical_lines.insert(line_index, prefix.group(2).strip())
             line = prefix.group(1)
         if line.startswith("%"):
+            if line.startswith("%AM") and line.endswith("*%") \
+                    and find_am_terminator(line) == len(line) - 2 \
+                    and unclosed_macro_block_count \
+                    == am_unclosed_at_line_start:
+                # 单行真闭合 %AM 注册宏定义（Round TN）；
+                # 本行已计未闭合（注释链救援）者不注册。
+                am_match = re.match(r"%AM([^*]*)\*(.*)\*%$", line)
+                if am_match:
+                    macro_definitions[
+                        am_match.group(1).strip()] = am_match.group(2)
             if line.startswith("%FS") and line.endswith("*%"):
                 info = line[3:-2]
                 match = re.match(r"(?:[A-Z]{2})?X(\d)(\d)Y(\d)(\d)$", info)
@@ -3789,6 +3834,15 @@ def parse_gerber(text: str, path: str) -> GerberLayer:
                         # 定义时单位随编号入表（Round RW）；同号
                         # 重定义覆盖旧单位，与 apertures 同步。
                         aperture_units[code] = units
+                        # 宏体快照（Round TN）：引用已定义宏
+                        # 才快照；重定义为非宏/未定义宏清除
+                        # 旧快照，不留陈旧几何。
+                        macro_body = macro_definitions.get(
+                            m.group(2))
+                        if macro_body is not None:
+                            aperture_macro_bodies[code] = macro_body
+                        else:
+                            aperture_macro_bodies.pop(code, None)
                     except ValueError:
                         # 超长光圈编号 int() 抛 ValueError（Round RG）：
                         # 跳过该定义（后续 undefined_aperture 降级），
@@ -4158,6 +4212,7 @@ def parse_gerber(text: str, path: str) -> GerberLayer:
         decimal_places=decimals,
         apertures=apertures,
         aperture_units=aperture_units,
+        aperture_macro_bodies=aperture_macro_bodies,
         pad_strokes=tuple(pad_strokes),
         pad_section_present=has_pad_section,
         via_points=tuple(via_points),
@@ -6093,6 +6148,259 @@ def _designator_casefold_conflicts(source_ids: set[str]) -> int:
     return conflicts
 
 
+def _eval_macro_expression(
+    text: str, variables: dict[int, float]
+) -> float | None:
+    """宏表达式求值（Round TN）：$n 变量、四则（+ - x /）、
+    括号、一元负号。手写递归下降不 eval；未定义变量、除零、
+    非有限中间结果、超长/超深表达式一律 None 降级不猜。"""
+    if len(text) > 512:
+        return None
+    tokens: list[tuple[str, float | int | None]] = []
+    index = 0
+    while index < len(text):
+        char = text[index]
+        if char in " \t":
+            index += 1
+            continue
+        if char == "$":
+            match = re.match(r"\$(\d+)", text[index:])
+            if not match:
+                return None
+            tokens.append(("var", int(match.group(1))))
+            index += match.end()
+            continue
+        if char.isdigit() or char == ".":
+            match = re.match(
+                r"(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?",
+                text[index:])
+            if not match:
+                return None
+            try:
+                value = float(match.group(0))
+            except ValueError:
+                return None
+            if not math.isfinite(value):
+                return None
+            tokens.append(("num", value))
+            index += match.end()
+            continue
+        if char in "+-/()xX":
+            tokens.append((char, None))
+            index += 1
+            continue
+        return None
+    if not tokens:
+        return None
+    position = 0
+
+    def parse_expr(depth: int) -> float | None:
+        nonlocal position
+        if depth > 32:
+            return None
+        value = parse_term(depth)
+        while value is not None and position < len(tokens) \
+                and tokens[position][0] in ("+", "-"):
+            operator = tokens[position][0]
+            position += 1
+            rhs = parse_term(depth)
+            if rhs is None:
+                return None
+            value = value + rhs if operator == "+" else value - rhs
+            if not math.isfinite(value):
+                return None
+        return value
+
+    def parse_term(depth: int) -> float | None:
+        nonlocal position
+        value = parse_factor(depth)
+        while value is not None and position < len(tokens) \
+                and tokens[position][0] in ("x", "X", "/"):
+            operator = tokens[position][0]
+            position += 1
+            rhs = parse_factor(depth)
+            if rhs is None:
+                return None
+            if operator == "/":
+                if rhs == 0:
+                    return None
+                value = value / rhs
+            else:
+                value = value * rhs
+            if not math.isfinite(value):
+                return None
+        return value
+
+    def parse_factor(depth: int) -> float | None:
+        nonlocal position
+        if depth > 32 or position >= len(tokens):
+            return None
+        kind, payload = tokens[position]
+        if kind in ("+", "-"):
+            position += 1
+            value = parse_factor(depth + 1)
+            if value is None:
+                return None
+            return value if kind == "+" else -value
+        if kind == "(":
+            position += 1
+            value = parse_expr(depth + 1)
+            if value is None or position >= len(tokens) \
+                    or tokens[position][0] != ")":
+                return None
+            position += 1
+            return value
+        if kind == "num":
+            position += 1
+            return float(payload)  # type: ignore[arg-type]
+        if kind == "var":
+            position += 1
+            return variables.get(int(payload))  # type: ignore[arg-type]
+        return None
+
+    result = parse_expr(0)
+    if result is None or position != len(tokens) \
+            or not math.isfinite(result):
+        return None
+    return result
+
+
+def _macro_aperture_size_mm(
+    body: str, raw_params: str, scale: float
+) -> tuple[float, float] | None:
+    """展开宏图元包围盒尺寸（Round TN，mm）。
+
+    支持图元 1 圆 / 2·20 向量线 / 21 中心矩形 / 22 左下矩形 /
+    4 轮廓多边形，变量 $n 由 %ADD 参数代入，宏内 $n= 赋值
+    与四则表达式求值，旋转只认 90 度倍数（尺寸比较按排序
+    维度，任意角包围盒与源焊盘宽高不可比）。曝光关闭图元
+    （挖孔/切边改变外形语义）、5 正多边形 / 6 莫尔 / 7 热
+    焊盘、未知图元、参数缺失/畸形、非正尺寸一律 None
+    降级（unknown_aperture_shape 计数口径不变）。包围盒
+    只判外形尺寸，图元中心偏移不判（与 R/C 中心假设同界）。
+    """
+    variables: dict[int, float] = {}
+    if raw_params.strip():
+        for index, part in enumerate(
+                re.split(r"[Xx]", raw_params), start=1):
+            try:
+                value = float(part)
+            except ValueError:
+                return None
+            if not math.isfinite(value):
+                return None
+            variables[index] = value
+    segments = [segment.strip() for segment in body.split("*")]
+    if len(segments) > 10000:
+        return None
+    points: list[Point] = []
+
+    def rotate(point: Point, rotation: float) -> Point | None:
+        turns = rotation / 90.0
+        if abs(turns - round(turns)) > 1e-9:
+            return None
+        quadrant = int(round(turns)) % 4
+        x, y = point
+        return ((x, y), (-y, x), (-x, -y), (y, -x))[quadrant]
+
+    for segment in segments:
+        if not segment or segment.startswith("G04") \
+                or re.match(r"0(?:[ \t]|$)", segment):
+            continue
+        assignment = re.match(r"\$(\d+)\s*=(.+)$", segment)
+        if assignment:
+            value = _eval_macro_expression(
+                assignment.group(2), variables)
+            if value is None:
+                return None
+            variables[int(assignment.group(1))] = value
+            continue
+        fields = [field.strip() for field in segment.split(",")]
+        if not re.fullmatch(r"\d+", fields[0]):
+            return None
+        code = int(fields[0])
+        values: list[float] = []
+        for field in fields[1:]:
+            value = _eval_macro_expression(field, variables)
+            if value is None:
+                return None
+            values.append(value)
+        if code not in (1, 2, 4, 20, 21, 22):
+            return None
+        if not values or values[0] != 1:
+            # 曝光关闭/畸形曝光：外形语义不可靠，降级。
+            return None
+        if code == 1:
+            if len(values) not in (4, 5):
+                return None
+            _, diameter, cx, cy = values[:4]
+            rotation = values[4] if len(values) == 5 else 0.0
+            if diameter <= 0:
+                return None
+            corners = [(cx - diameter / 2, cy - diameter / 2),
+                       (cx + diameter / 2, cy + diameter / 2)]
+        elif code in (2, 20):
+            if len(values) != 7:
+                return None
+            _, width, x1, y1, x2, y2, rotation = values
+            if width < 0:
+                return None
+            corners = [(x1 - width / 2, y1 - width / 2),
+                       (x1 + width / 2, y1 + width / 2),
+                       (x2 - width / 2, y2 - width / 2),
+                       (x2 + width / 2, y2 + width / 2)]
+        elif code == 21:
+            if len(values) != 6:
+                return None
+            _, width, height, cx, cy, rotation = values
+            if width <= 0 or height <= 0:
+                return None
+            corners = [(cx - width / 2, cy - height / 2),
+                       (cx + width / 2, cy - height / 2),
+                       (cx + width / 2, cy + height / 2),
+                       (cx - width / 2, cy + height / 2)]
+        elif code == 22:
+            if len(values) != 6:
+                return None
+            _, width, height, xll, yll, rotation = values
+            if width <= 0 or height <= 0:
+                return None
+            corners = [(xll, yll), (xll + width, yll),
+                       (xll + width, yll + height),
+                       (xll, yll + height)]
+        else:  # code == 4 轮廓
+            if len(values) < 4:
+                return None
+            vertex_count = values[1]
+            if vertex_count != int(vertex_count) \
+                    or vertex_count < 1 or vertex_count > 10000:
+                return None
+            expected = 2 + 2 * (int(vertex_count) + 1) + 1
+            if len(values) != expected:
+                return None
+            rotation = values[-1]
+            corners = [
+                (values[2 + 2 * i], values[3 + 2 * i])
+                for i in range(int(vertex_count) + 1)
+            ]
+        for corner in corners:
+            rotated = rotate(corner, rotation)
+            if rotated is None or not all(
+                    math.isfinite(axis) for axis in rotated):
+                return None
+            points.append(rotated)
+    if not points:
+        return None
+    width = (max(p[0] for p in points)
+             - min(p[0] for p in points)) * scale
+    height = (max(p[1] for p in points)
+              - min(p[1] for p in points)) * scale
+    if not all(math.isfinite(value) and 0 < value <= _COORDINATE_BOUND
+               for value in (width, height)):
+        return None
+    return width, height
+
+
 def _aperture_size_mm(
     layer: GerberLayer, code: int | None
 ) -> tuple[tuple[float, float] | None, str]:
@@ -6108,6 +6416,18 @@ def _aperture_size_mm(
         return None, "undefined_aperture"
     shape = str(aperture.get("shape", ""))
     if shape not in ("R", "C"):
+        # 宏光圈展开（Round TN）：%ADD 时已快照宏体者按
+        # 图元包围盒判尺寸（单位同 ADD 定义时口径）；未
+        # 定义宏/O/P/展开降级维持 unknown_aperture_shape。
+        macro_body = layer.aperture_macro_bodies.get(code)
+        if macro_body is not None:
+            defined_units = layer.aperture_units.get(
+                code, layer.units)
+            scale = 25.4 if defined_units == "inch" else 1.0
+            size = _macro_aperture_size_mm(
+                macro_body, str(aperture.get("raw", "")), scale)
+            if size is not None:
+                return size, ""
         return None, "unknown_aperture_shape"
     params: list[float] = []
     for part in re.split(r"[Xx]", str(aperture.get("raw", ""))):
