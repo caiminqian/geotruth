@@ -267,6 +267,15 @@ class Zone:
     # 表示未声明/畸形不猜，口径不变；filled 实际
     # 铜皮不适用（已是填充结果）。
     connect_pads_clearance_mm: float | None = None
+    # thermal 规则（Round TT）：(fill yes (thermal_gap)
+    # (thermal_bridge_width)) 与 zone (min_thickness)。
+    # thermal_gap 是同网焊盘热焊盘间隙，不改异网
+    # anti-pad 余量口径（connect_pads clearance）；
+    # bridge 窄于 min_thickness 时辐条不生成、连接
+    # 意图失效，判 THERMAL_BRIDGE_WIDTH_VIOLATION。
+    thermal_gap_mm: float | None = None
+    thermal_bridge_width_mm: float | None = None
+    min_thickness_mm: float | None = None
 
 
 @dataclass
@@ -298,6 +307,17 @@ class KicadBoard:
         default_factory=dict)
     net_diff_pair_widths: dict[str, float] = field(
         default_factory=dict)
+    # netclass via 规则（Round TT，mil）：via_dia /
+    # via_drill 此前整段忽略，小于声明的过孔/钻孔
+    # 假绿。无声明时为空、口径不变。
+    net_via_dias: dict[str, float] = field(
+        default_factory=dict)
+    net_via_drills: dict[str, float] = field(
+        default_factory=dict)
+    # padstack 未识别列明层计数（Round TT，TR 交叉
+    # 残留）：层名非 "*.Cu" 且不在铜层表/焊盘层内
+    # 者此前静默回退基础尺寸，现计数披露。
+    padstack_unrecognized_layer_count: int = 0
     version: str = ""
     generator: str = ""
 
@@ -562,8 +582,14 @@ class KicadBoard:
                                         primitive, layer_ids)
             if pad.padstack_layers:
                 covered = set()
+                # "*.Cu" 通配展开（Round TT，TR 交叉
+                # 残留）：此前通配名查无层 id 整条不
+                # 生效、回退基础大尺寸假报 SHORT。显
+                # 式列明层优先，通配补余下焊盘铜层。
                 for layer_name, layer_shape, layer_size \
                         in pad.padstack_layers:
+                    if layer_name == "*.Cu":
+                        continue
                     layer_id = layer_id_by_name_emit.get(
                         layer_name)
                     if layer_id is None or \
@@ -572,6 +598,16 @@ class KicadBoard:
                     covered.add(layer_id)
                     emit(layer_shape.lower(), layer_size[0],
                          layer_size[1], (layer_id,))
+                for layer_name, layer_shape, layer_size \
+                        in pad.padstack_layers:
+                    if layer_name != "*.Cu":
+                        continue
+                    for layer_id in pad.copper_layer_ids:
+                        if layer_id in covered:
+                            continue
+                        covered.add(layer_id)
+                        emit(layer_shape.lower(), layer_size[0],
+                             layer_size[1], (layer_id,))
                 remaining = tuple(
                     layer_id for layer_id in pad.copper_layer_ids
                     if layer_id not in covered)
@@ -915,6 +951,9 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
     net_diff_pair_gaps: dict[str, float] = {}
     net_track_widths: dict[str, float] = {}
     net_diff_pair_widths: dict[str, float] = {}
+    net_via_dias: dict[str, float] = {}
+    net_via_drills: dict[str, float] = {}
+    padstack_unrecognized_layer_count = 0
     for child in root[1:]:
         if not child:
             continue
@@ -957,7 +996,9 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
                     ("track_width", net_track_widths, False),
                     ("diff_pair_gap", net_diff_pair_gaps, True),
                     ("diff_pair_width",
-                     net_diff_pair_widths, True)):
+                     net_diff_pair_widths, True),
+                    ("via_dia", net_via_dias, False),
+                    ("via_drill", net_via_drills, False)):
                 value_mm = rule_mm(rule_name)
                 if value_mm is None:
                     continue
@@ -1160,6 +1201,29 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
                         and len(connect_rule) > 1:
                     connect_clearance = _size_mm(
                         connect_rule[1])
+
+            def zone_rule_mm(name: str) -> float | None:
+                # thermal 规则（Round TT）：规范形态在
+                # (fill yes (thermal_gap ..) (thermal_
+                # bridge_width ..))，connect_pads/zone
+                # 直挂形态同认；畸形不猜、单项跳过。
+                for parent in (fill_child, connect_child,
+                               child):
+                    if parent is None:
+                        continue
+                    rule = _first_child(parent, name)
+                    if rule is not None and len(rule) > 1:
+                        return _size_mm(rule[1])
+                return None
+
+            thermal_gap = zone_rule_mm("thermal_gap")
+            thermal_bridge = zone_rule_mm(
+                "thermal_bridge_width")
+            min_thickness_child = _first_child(
+                child, "min_thickness")
+            min_thickness = _size_mm(min_thickness_child[1]) \
+                if min_thickness_child is not None \
+                and len(min_thickness_child) > 1 else None
             filled = []
             for filled_child in _children(child, "filled_polygon"):
                 filled_layer = _first_child(filled_child, "layer")
@@ -1176,7 +1240,10 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
                 layer_names=tuple(layer_names),
                 outline=pts_of(_first_child(child, "polygon")),
                 filled=tuple(filled), keepout=keepout, fill=fill,
-                connect_pads_clearance_mm=connect_clearance))
+                connect_pads_clearance_mm=connect_clearance,
+                thermal_gap_mm=thermal_gap,
+                thermal_bridge_width_mm=thermal_bridge,
+                min_thickness_mm=min_thickness))
         elif child[0] == "footprint" and len(child) >= 2:
             fprint_name = str(child[1]) if isinstance(child[1], str) else ""
             at = _first_child(child, "at")
@@ -1345,6 +1412,17 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
                             str(layer_entry[1]),
                             str(shape_child[1]).lower(),
                             (pw, ph)))
+                        # 未识别列明层计数（Round TT）：
+                        # "*.Cu" 通配在展开期处理；其余
+                        # 层名不在焊盘铜层内者不生效、
+                        # 计数披露，不静默回退。
+                        entry_name = str(layer_entry[1])
+                        if entry_name != "*.Cu":
+                            entry_layer = name_to_layer.get(
+                                entry_name)
+                            if entry_layer is None or \
+                                    entry_layer.id not in layer_ids:
+                                padstack_unrecognized_layer_count += 1
                 pads.append(Pad(
                     id=pad_id,
                     shape=shape,
@@ -1380,6 +1458,10 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
         net_diff_pair_gaps=net_diff_pair_gaps,
         net_track_widths=net_track_widths,
         net_diff_pair_widths=net_diff_pair_widths,
+        net_via_dias=net_via_dias,
+        net_via_drills=net_via_drills,
+        padstack_unrecognized_layer_count=(
+            padstack_unrecognized_layer_count),
         version=version,
         generator=generator,
     )
@@ -1467,8 +1549,14 @@ def check_board(
                     detail.get("clearance", 0.0)
                     < pair_threshold):
                 continue
-            detail["threshold"] = pair_threshold
+            # threshold 只写 SPACING_VIOLATION（Round
+            # TT，TR 交叉残留）：SHORT 的 detail
+            # threshold 还原全局 min_spacing，不被
+            # netclass 抬高的 scan_threshold 污染。
             if finding.kind == "SPACING_VIOLATION":
+                detail["threshold"] = pair_threshold
+            elif "threshold" in detail:
+                detail["threshold"] = min_spacing
                 finding.message = (
                     f"异网间距 {detail.get('clearance', 0.0):.3f} "
                     f"mil 小于阈值 {pair_threshold:g} mil："
@@ -1503,11 +1591,17 @@ def check_board(
                 continue
             if required is None:
                 continue
-            detail["pour_clearance"] = required
             margin = detail.get("containment_margin")
+            # connect_pads 间隙只管焊盘（Round TT，TS
+            # 交叉残留）：LINE/VIA 维持全局
+            # pour_clearance 口径；detail pour_clearance
+            # 只在 FOREIGN_NET_SHORT 且 margin 有效
+            # 分支内赋值，不污染其余 finding。
             if finding.kind != "FOREIGN_NET_SHORT" \
-                    or margin is None:
+                    or margin is None \
+                    or detail.get("foreign_kind") != "PAD":
                 continue
+            detail["pour_clearance"] = required
             if margin + 1e-6 >= required:
                 finding.level = "WARN"
                 detail["level"] = "WARN"
@@ -1574,6 +1668,92 @@ def check_board(
                     "width": round(width_mil, 3),
                     "threshold": required,
                 }))
+    # netclass via 规则（Round TT）：via_dia /
+    # via_drill 声明此前整段忽略，小于声明的过孔
+    # 外径/钻孔假绿，现报 VIA_DIAMETER_VIOLATION /
+    # VIA_DRILL_VIOLATION。等值不报；钻孔未声明不猜。
+    via_dias = board.net_via_dias or {}
+    via_drills = board.net_via_drills or {}
+    if via_dias or via_drills:
+        for via in board.vias:
+            required_dia = via_dias.get(via.net, 0.0)
+            dia_mil = via.diameter_mm * MIL_PER_MM
+            if required_dia and dia_mil < required_dia - 1e-6:
+                findings.append(PourFinding(
+                    "VIA_DIAMETER_VIOLATION",
+                    f"过孔（{via.net!r}）"
+                    f"外径 {dia_mil:.3f} mil 小于 netclass "
+                    f"声明 {required_dia:g} mil",
+                    net=via.net,
+                    x=via.center.x * MIL_PER_MM,
+                    y=via.center.y * MIL_PER_MM,
+                    level="HARD",
+                    detail={
+                        "kind_a": "VIA",
+                        "primitive_id_a": f"via:{via.net_number}",
+                        "net_a": via.net,
+                        "layer": (via.copper_layer_ids[0]
+                                  if via.copper_layer_ids
+                                  else None),
+                        "diameter": round(dia_mil, 3),
+                        "threshold": required_dia,
+                    }))
+            required_drill = via_drills.get(via.net, 0.0)
+            if required_drill and via.drill_mm is not None:
+                drill_mil = via.drill_mm * MIL_PER_MM
+                if drill_mil < required_drill - 1e-6:
+                    findings.append(PourFinding(
+                        "VIA_DRILL_VIOLATION",
+                        f"过孔（{via.net!r}）"
+                        f"钻孔 {drill_mil:.3f} mil 小于 "
+                        f"netclass 声明 {required_drill:g} mil",
+                        net=via.net,
+                        x=via.center.x * MIL_PER_MM,
+                        y=via.center.y * MIL_PER_MM,
+                        level="HARD",
+                        detail={
+                            "kind_a": "VIA",
+                            "primitive_id_a": f"via:{via.net_number}",
+                            "net_a": via.net,
+                            "layer": (via.copper_layer_ids[0]
+                                  if via.copper_layer_ids
+                                  else None),
+                            "drill": round(drill_mil, 3),
+                            "threshold": required_drill,
+                        }))
+    # thermal bridge（Round TT）：辐条宽窄于 zone
+    # min_thickness 时编辑器不生成辐条、热焊盘连接
+    # 意图失效，现报 THERMAL_BRIDGE_WIDTH_VIOLATION。
+    # thermal_gap 是同网热焊盘间隙，不改异网
+    # anti-pad 余量口径（connect_pads clearance）。
+    for zone_index, zone in enumerate(board.zones):
+        bridge = zone.thermal_bridge_width_mm
+        thickness = zone.min_thickness_mm
+        if bridge is None or thickness is None \
+                or zone.keepout:
+            continue
+        if not (math.isfinite(bridge)
+                and math.isfinite(thickness)):
+            continue
+        if bridge >= thickness - 1e-9:
+            continue
+        findings.append(PourFinding(
+            "THERMAL_BRIDGE_WIDTH_VIOLATION",
+            f"zone:{zone_index + 1}（{zone.net!r}）thermal "
+            f"bridge 宽 {bridge:g} mm 小于 min_thickness "
+            f"{thickness:g} mm，辐条不生成",
+            net=zone.net,
+            level="HARD",
+            detail={
+                "kind_a": "POUR",
+                "primitive_id_a": f"zone:{zone_index + 1}",
+                "net_a": zone.net,
+                "layer": (zone.layer_names[0]
+                          if zone.layer_names else None),
+                "thermal_bridge_width": bridge,
+                "min_thickness": thickness,
+                "threshold": thickness * MIL_PER_MM,
+            }))
     # keepout 区（Round TP）：限制项 not_allowed 的铜元素
     # 与区多边形同层接触/重叠即 KEEPOUT_VIOLATION；
     # 此前 keepout 整段不可见。footprints 限制以焊盘
