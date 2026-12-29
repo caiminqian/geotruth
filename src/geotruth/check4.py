@@ -439,6 +439,16 @@ class GerberLayer:
     # 先把旧环集按 unclosed 入列再开新 region。
     # 零计数 schema 不变。
     malformed_region_command_count: int = 0
+    # 畸形 %MO 单位命令计数（Round UG）：%MOINX*%/
+    # %MO IN*%/%moin*% 等非规范形态此前静默忽略，
+    # 其后光圈孔径与坐标按旧单位判（英制光圈误判
+    # 小 25.4 倍）且零披露；现逐条计数进
+    # unreconciled 动态键、不应用（不猜 MM/IN），
+    # %AB 模板内畸形 %MO 同整块降级 bounds。
+    # region 语句内 %MO（规范形态亦然）按畸形
+    # region 命令计数不应用：region 是单一图元，
+    # 中途切换单位使环点混缩放。零计数 schema 不变。
+    malformed_unit_command_count: int = 0
 
     @staticmethod
     def _is_outline_stroke(stroke: _Stroke) -> bool:
@@ -512,6 +522,9 @@ class GerberLayer:
             ),
             "malformed_region_commands": (
                 self.malformed_region_command_count
+            ),
+            "malformed_unit_commands": (
+                self.malformed_unit_command_count
             ),
         }
         return {key: value for key, value in counts.items() if value}
@@ -2932,6 +2945,7 @@ def parse_gerber(text: str, path: str,
     polarity_clear = False
     malformed_polarity_command_count = 0
     malformed_region_command_count = 0
+    malformed_unit_command_count = 0
     unapplied_deprecated_command_count = 0
     unclosed_aperture_block_count = 0
     unclosed_macro_block_count = 0
@@ -3805,10 +3819,25 @@ def parse_gerber(text: str, path: str,
                 match = re.match(r"(?:[A-Z]{2})?X(\d)(\d)Y(\d)(\d)$", info)
                 if match:
                     decimals = int(match.group(2))
-            elif line == "%MOMM*%":
-                units = "mm"
-            elif line == "%MOIN*%":
-                units = "inch"
+            elif line in ("%MOMM*%", "%MOIN*%"):
+                if in_region:
+                    # region 内 %MO（Round UG）：单一
+                    # 图元中途切换单位使环点混缩放，
+                    # 此前照常生效；现按畸形 region
+                    # 命令计数、不应用。
+                    malformed_region_command_count += 1
+                else:
+                    units = "mm" if line == "%MOMM*%" \
+                        else "inch"
+            elif re.match(r"%[Mm][Oo][^*]*\*%$", line):
+                # 畸形 %MO 形态（Round UG）：此前静默
+                # 忽略、其后光圈孔径/坐标按旧单位判
+                # 且零披露；现计数披露、不猜单位。
+                # region 内同按畸形 region 命令计。
+                if in_region:
+                    malformed_region_command_count += 1
+                else:
+                    malformed_unit_command_count += 1
             elif re.match(r"%LP[CD]\*%$", line):
                 if in_region:
                     # region 内 %LP（Round TU）：region 是
@@ -5136,6 +5165,8 @@ def parse_gerber(text: str, path: str,
             malformed_polarity_command_count),
         malformed_region_command_count=(
             malformed_region_command_count),
+        malformed_unit_command_count=(
+            malformed_unit_command_count),
         _aperture_bounds_cache=aperture_bounds_cache,
         pad_strokes=tuple(pad_strokes),
         pad_section_present=has_pad_section,
@@ -7793,6 +7824,7 @@ def _expanded_aperture_bounds_mm(
             or parsed.unclosed_macro_block_count
             or parsed.malformed_polarity_command_count
             or parsed.malformed_region_command_count
+            or parsed.malformed_unit_command_count
             or parsed.unapplied_deprecated_command_count
             or parsed.step_repeat_malformed_block_count
             or parsed.step_repeat_expansion_downgraded_block_count
