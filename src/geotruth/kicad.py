@@ -833,6 +833,15 @@ class KicadBoard:
     # via 规范形态只计数披露、钻孔值照常绑定
     # 于 via 中心不猜孔位偏移。
     via_drill_unknown_count: int = 0
+    # via layers 声明畸形计数（Round WB）：
+    # (layers ...) 重复节点只取首个、空 layers/
+    # 未知层/非铜层/畸形 token 此前整段静默
+    # 回退全铜层判定（盲孔声明错层扩成通孔、
+    # 声明与判定层集偏差无信号）。现首合法节
+    # 点胜逐项计数入披露白名单；无合法层名时
+    # 回退全铜口径不变（保守判定+计数披露），
+    # 缺 layers 节点为旧式通孔不计数。
+    via_layers_unknown_count: int = 0
     # footprint 焊盘畸形丢弃计数（Round VK）：
     # pad size 缺维/负值/畸形或 at 畸形时整焊盘
     # （含 custom anchor rect + gr_line 舌形铜）
@@ -2539,6 +2548,7 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
     footprint_unknown_attr_count = 0
     via_unknown_type_count = 0
     via_drill_unknown_count = 0
+    via_layers_unknown_count = 0
     malformed_footprint_pad_count = 0
     custom_primitive_malformed_point_count = 0
     custom_primitive_unknown_count = 0
@@ -2720,6 +2730,137 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
                             unknown += 1
         return unknown
 
+    def _edge_effects_unknown(item):
+        # Edge.Cuts 标注 effects 内部畸形披露
+        # （Round WB）：WA 只核 effects 内子节点
+        # 名（font/justify/hide）与重复，font 内
+        # 部（face/size/thickness/bold/italic/
+        # line_spacing/color）与 justify token
+        # 整段静默——(font (size x y) (bogus 1))、
+        # (justify bogus left left)、空 font/
+        # justify/effects 均零计数，标注声明偏差
+        # 无信号。现逐项计数入
+        # board_edge_unknown_count 同账：未知子
+        # 节点/裸标量/重复声明逐项计，数值槽
+        # 缺失/畸形/多余逐槽计（size 双正数、
+        # thickness 非负、line_spacing 正数、
+        # color 四槽 0..255），bold/italic/hide
+        # 只认裸声明或 yes/no，justify 只认
+        # left/right/top/bottom/mirror 且重复与
+        # 对向并存（left+right、top+bottom）逐
+        # 项计。条数/段表口径不变。
+        unknown = 0
+        if len(item) <= 1:
+            return 1
+        seen = {}
+        for inner in item[1:]:
+            if not isinstance(inner, list) or not inner:
+                unknown += 1
+                continue
+            name = str(inner[0])
+            if name not in ("font", "justify", "hide"):
+                unknown += 1
+                continue
+            seen[name] = seen.get(name, 0) + 1
+            if seen[name] > 1:
+                unknown += 1
+            vals = inner[1:]
+            if name == "hide":
+                if vals and str(vals[0]) not in (
+                        "yes", "no"):
+                    unknown += 1
+                unknown += max(0, len(vals) - 1)
+                continue
+            if name == "justify":
+                if not vals:
+                    unknown += 1
+                    continue
+                tokens: list[str] = []
+                for token in vals:
+                    if not isinstance(token, str) \
+                            or token not in (
+                                "left", "right", "top",
+                                "bottom", "mirror"):
+                        unknown += 1
+                        continue
+                    if token in tokens:
+                        unknown += 1
+                        continue
+                    if (token == "left"
+                            and "right" in tokens) \
+                            or (token == "right"
+                                and "left" in tokens) \
+                            or (token == "top"
+                                and "bottom" in tokens) \
+                            or (token == "bottom"
+                                and "top" in tokens):
+                        unknown += 1
+                    tokens.append(token)
+                continue
+            # font 内部逐子节点核。
+            if not vals:
+                unknown += 1
+                continue
+            font_seen = {}
+            for sub in vals:
+                if not isinstance(sub, list) or not sub:
+                    unknown += 1
+                    continue
+                sub_name = str(sub[0])
+                if sub_name not in (
+                        "face", "size", "thickness",
+                        "bold", "italic",
+                        "line_spacing", "color"):
+                    unknown += 1
+                    continue
+                font_seen[sub_name] = \
+                    font_seen.get(sub_name, 0) + 1
+                if font_seen[sub_name] > 1:
+                    unknown += 1
+                sub_vals = sub[1:]
+                if sub_name == "face":
+                    if not sub_vals or not isinstance(
+                            sub_vals[0], str) \
+                            or not sub_vals[0].strip():
+                        unknown += 1
+                    unknown += max(0, len(sub_vals) - 1)
+                elif sub_name in ("bold", "italic"):
+                    if sub_vals and str(
+                            sub_vals[0]) not in (
+                                "yes", "no"):
+                        unknown += 1
+                    unknown += max(0, len(sub_vals) - 1)
+                elif sub_name == "size":
+                    for index in range(2):
+                        parsed = _size_mm(
+                            sub_vals[index]) \
+                            if index < len(sub_vals) \
+                            else None
+                        if not parsed:
+                            unknown += 1
+                    unknown += max(0, len(sub_vals) - 2)
+                elif sub_name == "color":
+                    for index in range(4):
+                        parsed = _signed_mm(
+                            sub_vals[index]) \
+                            if index < len(sub_vals) \
+                            else None
+                        if parsed is None or not (
+                                0 <= parsed <= 255):
+                            unknown += 1
+                    unknown += max(0, len(sub_vals) - 4)
+                else:
+                    # thickness 非负、line_spacing
+                    # 正数，单槽。
+                    parsed = _size_mm(sub_vals[0]) \
+                        if sub_vals else None
+                    if parsed is None or (
+                            sub_name == "line_spacing"
+                            and not parsed):
+                        unknown += 1
+                    unknown += max(0, len(sub_vals) - 1)
+        return unknown
+
     def _edge_annotation_unknown_subnodes(item, kind):
         # Edge.Cuts 标注未知子节点披露（Round
         # WA）：gr_text/fp_text/dimension 在板框
@@ -2795,6 +2936,11 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
                         sub[1]).strip():
                     unknown += 1
                 unknown += max(0, len(sub) - 2)
+            elif name == "effects":
+                # effects 内部深核（Round WB）：
+                # font/justify/hide 内部畸形逐项
+                # 计，不止子节点名。
+                unknown += _edge_effects_unknown(sub)
             elif name in inner_allowed:
                 inner_seen = {}
                 for inner in sub[1:]:
@@ -2814,9 +2960,28 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
             elif name == "gr_text":
                 # dimension 嵌套标注文本同口径核
                 # 未知子节点（条数不叠加，VV）。
-                unknown += \
-                    _edge_annotation_unknown_subnodes(
-                        sub, "gr_text")
+                # 嵌套 layer 判断（Round WB，WA 交
+                # 叉残留）：嵌套 gr_text 显式声明非
+                # Edge.Cuts 层时此前内部偏差仍入板
+                # 框账，与顶层标注先筛 layer 口径
+                # 不一致。现显式非空层名全非
+                # Edge.Cuts 时整段不核（非板框标
+                # 注）；无 layer/空 layer 继承
+                # dimension 的 Edge.Cuts 照核（空
+                # layer 畸形计数在内），任一 layer
+                # 为 Edge.Cuts 照核。
+                nested_layers = [
+                    str(layer_item[1]).strip()
+                    for layer_item in sub[1:]
+                    if isinstance(layer_item, list)
+                    and len(layer_item) > 1
+                    and str(layer_item[0]) == "layer"
+                    and str(layer_item[1]).strip()]
+                if not nested_layers or \
+                        "Edge.Cuts" in nested_layers:
+                    unknown += \
+                        _edge_annotation_unknown_subnodes(
+                            sub, "gr_text")
         if kind == "gr_text" and scalars == 0:
             unknown += 1
         return unknown
@@ -3491,6 +3656,19 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
             # 仍有信号。diameter 畸形整条跳过、
             # drill 畸形单独回退 None 铜元素保留
             # 口径不变（Round TF/RQ）。
+            # 重复声明内部逐项计数（Round WB，WA
+            # 交叉残留）：重复 drill/size 此前只计
+            # 一（重复 size 无第二值甚至零计数），
+            # 内部多余 token/未知子节点/畸形值整
+            # 段静默。现重复声明计一（重复 size
+            # 无第二值同计一），内部偏差同首声明
+            # 口径另行逐项计：drill 未知子节点逐
+            # 个、标量缺失/多余逐个、单值畸形计
+            # 一；size 多余 token 逐个、第二值畸
+            # 形计一（首 size 第二值在 drill 已绑
+            # 时同口径，重复与畸形分账）。首 size
+            # 直径值畸形不入 drill 账（整 via 跳
+            # 过口径不变），重复 size 直径值同。
             drill = None
             for item in child[1:]:
                 if not isinstance(item, list) or not item:
@@ -3498,32 +3676,41 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
                 if str(item[0]) == "size":
                     if item is not _first_child(
                             child, "size"):
-                        # 重复 size 节点的第二值同为
-                        # drill 声明，逐项计数不绑。
-                        if len(item) > 2:
+                        # 重复 size 节点计一（无第二
+                        # 值同计），内部多余 token/
+                        # 第二值畸形另行逐项计不绑。
+                        via_drill_unknown_count += 1
+                        via_drill_unknown_count += max(
+                            0, len(item) - 3)
+                        if len(item) > 2 and _size_mm(
+                                item[2]) is None:
                             via_drill_unknown_count += 1
                         continue
                     via_drill_unknown_count += max(
                         0, len(item) - 3)
                     if len(item) <= 2:
                         continue
+                    parsed = _size_mm(item[2])
                     if drill is not None:
                         via_drill_unknown_count += 1
+                        if parsed is None:
+                            via_drill_unknown_count \
+                                += 1
                         continue
-                    parsed = _size_mm(item[2])
                     if parsed is None:
                         via_drill_unknown_count += 1
                     else:
                         drill = parsed
                 elif str(item[0]) == "drill":
-                    if drill is not None:
+                    duplicate = drill is not None
+                    if duplicate:
                         via_drill_unknown_count += 1
-                        continue
                     scalars = [
                         token for token in item[1:]
                         if not isinstance(token, list)]
                     # offset/未知子节点逐项计数披露，
-                    # 不阻断钻孔值绑定。
+                    # 不阻断钻孔值绑定；重复声明内
+                    # 部同口径逐项计（WB）。
                     via_drill_unknown_count += sum(
                         1 for token in item[1:]
                         if isinstance(token, list))
@@ -3534,12 +3721,61 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
                     parsed = _size_mm(scalars[0])
                     if parsed is None:
                         via_drill_unknown_count += 1
-                    else:
+                    elif not duplicate:
                         drill = parsed
+            # via layers 声明仲裁（Round WB）：此前
+            # 只取首个 (layers ...) 节点、token 原样
+            # str() 入表——重复节点静默丢弃、空
+            # layers/未知层名/非铜层/列表或数值
+            # token/空白层名全静默回退全铜层判定
+            # （盲孔错层声明扩成通孔、层集偏差无
+            # 信号）。现按文档序首合法节点胜（节点
+            # 含至少一合法铜层名或 *.Cu；畸形节点
+            # 不阻断后续合法），重复节点/空节点/
+            # 未知或非铜层名/重复层名/畸形 token
+            # 逐项计 via_layers_unknown_count；层
+            # 名首尾空白去空白绑定并计数，*.Cu 与
+            # 具名层并存时具名层逐个计冗余只绑
+            # 通配。无合法层名回退全铜口径不变
+            # （保守判定+计数披露）；缺 layers 节
+            # 点为旧式通孔不计数。仲裁先于 center/
+            # size 畸形跳过，整 via 丢弃时层声明
+            # 偏差仍有信号（同 WA drill 口径）。
+            layer_names: tuple[str, ...] = ()
+            for item in _children(child, "layers"):
+                if layer_names:
+                    via_layers_unknown_count += 1
+                    continue
+                if len(item) <= 1:
+                    via_layers_unknown_count += 1
+                    continue
+                names: list[str] = []
+                for token in item[1:]:
+                    if not isinstance(token, str) \
+                            or not token.strip():
+                        via_layers_unknown_count += 1
+                        continue
+                    name = token.strip()
+                    layer = name_to_layer.get(name)
+                    if name != "*.Cu" and (
+                            layer is None
+                            or not layer.is_copper):
+                        via_layers_unknown_count += 1
+                    elif name in names:
+                        via_layers_unknown_count += 1
+                    else:
+                        if name != token:
+                            via_layers_unknown_count += 1
+                        names.append(name)
+                if "*.Cu" in names and len(names) > 1:
+                    via_layers_unknown_count += \
+                        len(names) - 1
+                    names = ["*.Cu"]
+                if names:
+                    layer_names = tuple(names)
             center = _coord(_first_child(child, "at"))
             size_child = _first_child(child, "size")
             net_child = _first_child(child, "net")
-            layers_child = _first_child(child, "layers")
             if center is None or size_child is None or len(size_child) < 2:
                 continue
             diameter = _size_mm(size_child[1])
@@ -3551,9 +3787,6 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
                 if nid is not None else None
             if not net:
                 continue
-            layer_names = tuple(
-                str(x) for x in (layers_child[1:] if layers_child else ())
-            )
             lids = copper_ids_for_layer_names(layer_names)
             if not lids:
                 lids = all_copper_ids
@@ -6220,6 +6453,8 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
             footprint_unknown_attr_count),
         via_unknown_type_count=via_unknown_type_count,
         via_drill_unknown_count=via_drill_unknown_count,
+        via_layers_unknown_count=(
+            via_layers_unknown_count),
         malformed_footprint_pad_count=(
             malformed_footprint_pad_count),
         custom_primitive_malformed_point_count=(
@@ -7729,6 +7964,15 @@ def check_board(
     # 小尺寸）与 annular_width_axes（逐轴环
     # 宽，annular_width 为其小者）；offset
     # 非零另带 drill_offset 双维。
+    # diameter_oval 跨层包络口径明示（Round
+    # WB，WA 交叉残留）：逐轴最小分别取自焊
+    # 盘本体尺寸与各铜层 padstack 尺寸，双轴
+    # 最小可来自不同层，diameter_oval 是逐
+    # 轴跨层包络、未必对应任一单层实际尺
+    # 寸；与 ring_axes 同源逐轴取小，故
+    # (diameter_oval[i]-drill_oval[i])/2-
+    # |offset_i| 逐轴精确复算 annular_width_
+    # axes[i]，消费方不得按单层外形解读。
     annular_width = board.setup_min_annular_width or 0.0
     if annular_width > 0:
         annular_items = []
@@ -7867,6 +8111,7 @@ ZONE_DISCLOSURE_KEYS = (
     "footprint_unknown_attr_count",
     "via_unknown_type_count",
     "via_drill_unknown_count",
+    "via_layers_unknown_count",
     "malformed_footprint_pad_count",
     "custom_primitive_malformed_point_count",
     "custom_primitive_unknown_count",
