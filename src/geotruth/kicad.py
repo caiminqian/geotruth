@@ -3392,6 +3392,30 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
                             and not parsed):
                         unknown += 1
                     unknown += max(0, len(sub_vals) - 1)
+            # font size 必备性（Round XM）：
+            # WB 只核在场 size 双正数，font
+            # 只挂 face/thickness/bold 等缺
+            # size 与 KiCad 写出全形态同零
+            # 计数静默，字高/字宽声明缺失
+            # 无从归因。现非空 font 缺 size
+            # 计一入同账（空 font 已计一不
+            # 叠加、畸形 size 在场不叠加缺
+            # 失、重复 font 逐个判）。
+            if not font_seen.get("size"):
+                unknown += 1
+        # effects font 必备性（Round XM）：
+        # 板框 dimension 嵌套 gr_text 的
+        # effects 只挂 justify/hide 缺 font
+        # 此前零计数静默（WT/WQ 只核
+        # effects 节点必备与内部在场
+        # 槽）。现非空 effects 缺 font 计
+        # 一入同账（空 effects 已计一不
+        # 叠加、重复 effects 逐个判）；
+        # 本函数为标注/property effects
+        # 共享口径，justify/hide 可选不
+        # 虚构。只入披露账、非 finding。
+        if not seen.get("font"):
+            unknown += 1
         return unknown
 
     def _edge_dimension_inner_unknown(name, item):
@@ -5551,6 +5575,32 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
             # 备性门控）。只入披露账、非
             # finding。
             path = vals[0].strip()
+            # model 路径空白/百分号编码形态
+            # （Round XM）：此前路径先 strip
+            # 再核扩展名/变量/目录，首尾空
+            # 白被静默吞掉、内部制表/换行等
+            # 控制空白与 a%20b.step/%41.step
+            # 百分号编码形态与字面路径同零
+            # 计数静默，模型文件声明偏差无
+            # 从归因。现逐项计一入同账：首
+            # 空白、尾空白各计一，内部非普
+            # 通空格空白（制表/换行等）逐字
+            # 计，每个 %XX 百分号编码序列
+            # 逐个计；内部普通空格为合法文
+            # 件名形态不收紧，裸 % 非编码序
+            # 列（如 100%.step）合法不计，
+            # 与扩展名/变量/目录/协议账逐
+            # 项叠加不合并。只入披露账、非
+            # finding。
+            if vals[0] != vals[0].lstrip():
+                unknown += 1
+            if vals[0] != vals[0].rstrip():
+                unknown += 1
+            unknown += sum(
+                1 for char in path
+                if char.isspace() and char != " ")
+            unknown += len(re.findall(
+                r"%[0-9A-Fa-f]{2}", path))
             base = re.split(r"[/\\]", path)[-1]
             stem, dot, ext = base.rpartition(".")
             # 扩展名白名单口径（XK，XJ 交叉
@@ -5629,6 +5679,22 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
             # 斜杠使基名为空、已由扩展名账
             # 计一，目录账不另计尾空段
             # （dir/ 与 a.step/ 各共一）。
+            # scheme 口径明示（XM，XL 交叉
+            # 残留）：不设协议白名单，长度大
+            # 于一的 scheme 前缀一律计一——
+            # KiCad model 路径只认本地/变量
+            # 相对形态，foo://、git+ssh://
+            # 等任何协议形态均非可移植模型
+            # 声明；单斜杠 http:/h/a.step 与
+            # 混合分隔 http:\/、http:/\ 同
+            # 只计协议一（权威分隔双分隔符
+            # 不另计空段，单分隔无空段）。
+            # 查询串/片段分账：a.step?dl=1
+            # 与 a.step#frag 无协议时只由扩
+            # 展名账计一（查询串污染扩展
+            # 名），http://h/a.step?dl=1 协
+            # 议一与扩展名一叠加共二，不另
+            # 设查询串账。
             scheme = re.match(
                 r"([A-Za-z][A-Za-z0-9+.-]*):",
                 path)
