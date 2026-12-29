@@ -422,6 +422,15 @@ class KicadBoard:
     # 判定口径不变（未知 fill 保守按有铜、首声明胜）。
     zone_unknown_fill_count: int = 0
     zone_unknown_connect_pads_count: int = 0
+    # zone hatch 未应用形态计数（Round UC）：zone
+    # 级 (hatch style pitch) 此前整段忽略，未知
+    # style/畸形 pitch/重复声明全静默；fill 子项
+    # smoothing/island_removal_mode/island_area_
+    # min/radius 此前只认名字不验取值（未知值同
+    # 样静默）。现逐项计数披露，判定口径不变
+    # （hatch 只影响编辑器显示、island/smoothing
+    # 不改 filled 实际铜判定）。
+    zone_unknown_hatch_count: int = 0
     version: str = ""
     generator: str = ""
 
@@ -1382,6 +1391,7 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
     zone_unknown_layer_count = 0
     zone_unknown_fill_count = 0
     zone_unknown_connect_pads_count = 0
+    zone_unknown_hatch_count = 0
     for child in root[1:]:
         if not child:
             continue
@@ -1661,6 +1671,47 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
                     if isinstance(item, list) and item
                     and str(item[0])
                     not in known_fill_children)
+                # fill 子项取值校验（Round UC）：此前
+                # 只认名字——smoothing 未知值、island_
+                # removal_mode 非 0/1/2、island_area_
+                # min/radius 畸形、子项重复声明全静默。
+                for name in known_fill_children:
+                    zone_unknown_fill_count += max(
+                        0, len(_children(fill_child, name)) - 1)
+                smoothing = _first_child(
+                    fill_child, "smoothing")
+                if smoothing is not None and (
+                        len(smoothing) <= 1 or str(
+                            smoothing[1]) not in (
+                            "none", "chamfer", "fillet")):
+                    zone_unknown_fill_count += 1
+                island_mode = _first_child(
+                    fill_child, "island_removal_mode")
+                if island_mode is not None and (
+                        len(island_mode) <= 1
+                        or isinstance(island_mode[1], bool)
+                        or str(island_mode[1])
+                        not in ("0", "1", "2")):
+                    zone_unknown_fill_count += 1
+                for name in ("island_area_min", "radius"):
+                    rule = _first_child(fill_child, name)
+                    if rule is not None and (
+                            len(rule) <= 1
+                            or _size_mm(rule[1]) is None):
+                        zone_unknown_fill_count += 1
+            # hatch 未应用形态披露（Round UC）：zone
+            # 级 (hatch style pitch) 此前整段忽略。
+            hatch_children = _children(child, "hatch")
+            zone_unknown_hatch_count += max(
+                0, len(hatch_children) - 1)
+            if hatch_children:
+                hatch = hatch_children[0]
+                if len(hatch) <= 1 or str(hatch[1]) not in (
+                        "none", "edge", "full"):
+                    zone_unknown_hatch_count += 1
+                elif len(hatch) > 2 and _size_mm(
+                        hatch[2]) is None:
+                    zone_unknown_hatch_count += 1
             connect_child = _first_child(
                 child, "connect_pads")
             connect_clearance = None
@@ -2011,6 +2062,7 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
         zone_unknown_fill_count=zone_unknown_fill_count,
         zone_unknown_connect_pads_count=(
             zone_unknown_connect_pads_count),
+        zone_unknown_hatch_count=zone_unknown_hatch_count,
         version=version,
         generator=generator,
     )
@@ -2434,7 +2486,8 @@ def summarize_board(board: KicadBoard) -> dict[str, int]:
             "keepout_unknown_restriction_count",
             "zone_unknown_layer_count",
             "zone_unknown_fill_count",
-            "zone_unknown_connect_pads_count"):
+            "zone_unknown_connect_pads_count",
+            "zone_unknown_hatch_count"):
         value = getattr(board, key, 0)
         if value:
             summary[key] = value
