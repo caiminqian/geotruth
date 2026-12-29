@@ -794,25 +794,25 @@ def test_pad_position_net_layer_and_drill():
     assert u1.drill is None
     # reference='U1' 为 Round UT 新增位号字段，
     # 旧等值 pin 随口径更新。
-    assert u1 == kicad.Pad(id='1', shape='rect', at=kicad.Point(x=5.5, y=5.5), size=(0.4, 0.5), drill=None, net='SDA', net_number=3, layer_names=('F.Cu', 'F.Paste', 'F.Mask'), copper_layer_ids=(0,), copper_layer_names=('F.Cu',), footprint='SHT40-DFN-4', footprint_at=kicad.Point(x=6.0, y=6.0), footprint_angle=0.0, pad_angle=0.0, reference='U1')
+    assert u1 == kicad.Pad(id='1', shape='rect', at=kicad.Point(x=5.5, y=5.5), size=(0.4, 0.5), drill=None, net='SDA', net_number=3, layer_names=('F.Cu', 'F.Paste', 'F.Mask'), copper_layer_ids=(0,), copper_layer_names=('F.Cu',), footprint='SHT40-DFN-4', footprint_at=kicad.Point(x=6.0, y=6.0), footprint_angle=0.0, pad_angle=0.0, reference='U1', footprint_index=0)
 
     j1 = _pad(accident, "J1-4P-TH-2.54", "1")
     assert _point_close(j1.at, kicad.Point(30.0, 6.0))
     assert j1.net == "3V3" and _close(j1.drill, 1.0)
     # Thru-hole pad is an annular copper on all copper layers.
     assert j1.copper_layer_ids == (0, 31)
-    assert j1 == kicad.Pad(id='1', shape='circle', at=kicad.Point(x=30.0, y=6.0), size=(1.8, 1.8), drill=1.0, net='3V3', net_number=2, layer_names=('*.Cu', '*.Mask'), copper_layer_ids=(0, 31), copper_layer_names=('F.Cu', 'B.Cu'), footprint='J1-4P-TH-2.54', footprint_at=kicad.Point(x=33.81, y=6.0), footprint_angle=0.0, pad_angle=0.0, reference='J1')
+    assert j1 == kicad.Pad(id='1', shape='circle', at=kicad.Point(x=30.0, y=6.0), size=(1.8, 1.8), drill=1.0, net='3V3', net_number=2, layer_names=('*.Cu', '*.Mask'), copper_layer_ids=(0, 31), copper_layer_names=('F.Cu', 'B.Cu'), footprint='J1-4P-TH-2.54', footprint_at=kicad.Point(x=33.81, y=6.0), footprint_angle=0.0, pad_angle=0.0, reference='J1', footprint_index=2)
 
     fixed = kicad.parse_kicad_pcb(FIXED)
     module = _pad(fixed, "SHT40-MOD-4P-2.54", "1")
     assert _point_close(module.at, kicad.Point(29.0, 4.19))
     assert module.net == "3V3" and _close(module.drill, 1.0)
     assert module.copper_layer_ids == (0, 31)
-    assert module == kicad.Pad(id='1', shape='circle', at=kicad.Point(x=29.0, y=4.19), size=(1.8, 1.8), drill=1.0, net='3V3', net_number=2, layer_names=('*.Cu', '*.Mask'), copper_layer_ids=(0, 31), copper_layer_names=('F.Cu', 'B.Cu'), footprint='SHT40-MOD-4P-2.54', footprint_at=kicad.Point(x=0.0, y=0.0), footprint_angle=0.0, pad_angle=0.0, reference='U1')
+    assert module == kicad.Pad(id='1', shape='circle', at=kicad.Point(x=29.0, y=4.19), size=(1.8, 1.8), drill=1.0, net='3V3', net_number=2, layer_names=('*.Cu', '*.Mask'), copper_layer_ids=(0, 31), copper_layer_names=('F.Cu', 'B.Cu'), footprint='SHT40-MOD-4P-2.54', footprint_at=kicad.Point(x=0.0, y=0.0), footprint_angle=0.0, pad_angle=0.0, reference='U1', footprint_index=0)
     j1 = _pad(fixed, "J1-4P-TH-2.54", "1")
     assert _point_close(j1.at, kicad.Point(44.0, 8.0))
     assert j1.net == "GND"
-    assert j1 == kicad.Pad(id='1', shape='circle', at=kicad.Point(x=44.0, y=8.0), size=(1.8, 1.8), drill=1.0, net='GND', net_number=1, layer_names=('*.Cu', '*.Mask'), copper_layer_ids=(0, 31), copper_layer_names=('F.Cu', 'B.Cu'), footprint='J1-4P-TH-2.54', footprint_at=kicad.Point(x=0.0, y=0.0), footprint_angle=0.0, pad_angle=0.0, reference='J1')
+    assert j1 == kicad.Pad(id='1', shape='circle', at=kicad.Point(x=44.0, y=8.0), size=(1.8, 1.8), drill=1.0, net='GND', net_number=1, layer_names=('*.Cu', '*.Mask'), copper_layer_ids=(0, 31), copper_layer_names=('F.Cu', 'B.Cu'), footprint='J1-4P-TH-2.54', footprint_at=kicad.Point(x=0.0, y=0.0), footprint_angle=0.0, pad_angle=0.0, reference='J1', footprint_index=1)
 
 
 def test_trace_geometry_width_and_net():
@@ -4184,6 +4184,139 @@ def test_ut_zone_priority_outline_filled_layer_arbitration():
     assert detail["zone_filled_layers_a"] == ["F.Cu"]
     assert "zone_filled_layers_b" not in detail
 
+
+
+def test_uu_zone_priority_stale_area_arbitration():
+    # Round UU：KiCad zone priority 降级与 filled
+    # 陈旧层/面积不一致组合仲裁。板级 stale/area
+    # 计数此前无从归因到裁决对象：filled 落声明
+    # 外层、点落外框外、面积比异常时 WARN 对象是
+    # 陈旧铜还是意图不可见。现逐 zone 标记、detail
+    # 逐侧披露真值，未标记不虚构键，判定不变。
+    head = ('(kicad_pcb (version 20240108) '
+            '(layers (0 "F.Cu" signal) (31 "B.Cu" signal)) '
+            '(net 0 "") (net 1 "GND") (net 2 "VCC") ')
+
+    def check(text):
+        handle = _tracked_named_temporary_file(
+            "w", suffix=".kicad_pcb", delete=False)
+        handle.write(head + text)
+        handle.close()
+        try:
+            board = kicad.parse_kicad_pcb(handle.name)
+        finally:
+            _cleanup_temp_file(handle.name)
+        assert handle.name not in _TEMP_PATHS
+        return kicad.check_board(board), board
+
+    def poly(x0, x1):
+        return (f'(polygon (pts (xy {x0} 0) (xy {x1} 0) '
+                f'(xy {x1} 10) (xy {x0} 10))))')
+
+    def filled(layer, x0, x1):
+        return (f'(filled_polygon (layer "{layer}") '
+                f'(pts (xy {x0} 0) (xy {x1} 0) '
+                f'(xy {x1} 10) (xy {x0} 10)))')
+
+    # 陈旧层 + 面积不一致同区：声明 F.Cu、filled
+    # 只落 B.Cu 且仅 2/10 宽，detail 双标记在场，
+    # 另一侧纯 outline 无标记键；计数各一不变。
+    findings, board = check(
+        '(zone (net 1) (net_name "GND") (layer "F.Cu") '
+        '(priority 2) ' + poly(0, 10)[:-1]
+        + filled("B.Cu", 0, 2) + ')'
+        + '(zone (net 2) (net_name "VCC") (layer "B.Cu") '
+        '(priority 1) ' + poly(1, 15) + ")")
+    assert [(f.kind, f.level) for f in findings] == [
+        ("FOREIGN_NET_SHORT", "WARN")], findings
+    assert board.stale_zone_fill_count == 1
+    assert board.zone_fill_area_mismatch_count == 1
+    assert board.zone_stale_fill_flags == (True, False)
+    assert board.zone_fill_area_mismatch_flags == (True, False)
+    detail = findings[0].detail
+    assert detail["zone_stale_fill_a"] is True
+    assert detail["zone_fill_area_mismatch_a"] is True
+    assert "zone_stale_fill_b" not in detail
+    assert "zone_fill_area_mismatch_b" not in detail
+    # filled 点落外框外（层一致亦陈旧）：stale 标
+    # 记在场；面积比 filled/outline=1 不误标。
+    findings, board = check(
+        '(zone (net 1) (net_name "GND") (layer "F.Cu") '
+        '(priority 2) ' + poly(0, 10)[:-1]
+        + filled("F.Cu", 5, 15) + ')'
+        + '(zone (net 2) (net_name "VCC") (layer "F.Cu") '
+        '(priority 1) ' + poly(6, 16) + ")")
+    assert findings[0].level == "WARN"
+    assert board.zone_stale_fill_flags == (True, False)
+    assert board.zone_fill_area_mismatch_flags == (False, False)
+    detail = findings[0].detail
+    assert detail["zone_stale_fill_a"] is True
+    assert "zone_fill_area_mismatch_a" not in detail
+    # filled 与声明一致且面积比正常：双标记皆无，
+    # detail 不虚构键（UT 形态回归）。
+    findings, board = check(
+        '(zone (net 1) (net_name "GND") (layer "F.Cu") '
+        '(priority 2) ' + poly(0, 10)[:-1]
+        + filled("F.Cu", 0, 10) + ')'
+        + '(zone (net 2) (net_name "VCC") (layer "F.Cu") '
+        '(priority 1) ' + poly(5, 15) + ")")
+    assert findings[0].level == "WARN"
+    assert board.zone_stale_fill_flags == (False, False)
+    assert board.zone_fill_area_mismatch_flags == (False, False)
+    detail = findings[0].detail
+    assert "zone_stale_fill_a" not in detail
+    assert "zone_fill_area_mismatch_a" not in detail
+    # UT 交叉残留：*.Cu zone 无 filled 展开全部
+    # 铜层建 POUR（探针证实既有口径，pin 锁定，
+    # 不计数不丢层）。
+    findings, board = check(
+        '(zone (net 1) (net_name "GND") (layers "*.Cu") '
+        + poly(0, 10) + ")")
+    els = board.to_check3_elements()
+    assert [(e.kind, e.layer) for e in els] == [
+        ("POUR", 0), ("POUR", 31)], els
+    assert board.zone_unknown_layer_count == 0
+    # UT 交叉残留：位号双形态冲突计数披露，首
+    # 声明胜、同值重复不计，summary 动态键在场。
+    handle = _tracked_named_temporary_file(
+        "w", suffix=".kicad_pcb", delete=False)
+    handle.write(
+        head + '(footprint "PKG" (layer "F.Cu") (at 0 0) '
+        '(fp_text reference "U1" (at 0 -2)) '
+        '(property "Reference" "U2") '
+        '(property "Reference" "U1") '
+        '(pad "1" smd rect (at 0 0) (size 1 1) '
+        '(net 1 "GND") (layers "F.Cu"))))')
+    handle.close()
+    try:
+        board = kicad.parse_kicad_pcb(handle.name)
+    finally:
+        _cleanup_temp_file(handle.name)
+    assert board.footprints[0].reference == "U1"
+    assert board.footprint_reference_conflict_count == 1
+    assert kicad.summarize_board(board)[
+        "footprint_reference_conflict_count"] == 1
+    # UT 交叉残留：via drill=0 与缺失区分，显式
+    # 0 入账 0.0、缺失 None；netclass via_drill
+    # 规则下 0 判违规、缺失不猜不判。
+    handle = _tracked_named_temporary_file(
+        "w", suffix=".kicad_pcb", delete=False)
+    handle.write(
+        head + '(net_class "Default" "" (via_drill 0.3) '
+        '(add_net "GND")) '
+        '(via (at 0 0) (size 0.8) (drill 0) '
+        '(layers "F.Cu" "B.Cu") (net 1)) '
+        '(via (at 5 0) (size 0.8) '
+        '(layers "F.Cu" "B.Cu") (net 1)))')
+    handle.close()
+    try:
+        board = kicad.parse_kicad_pcb(handle.name)
+    finally:
+        _cleanup_temp_file(handle.name)
+    assert [v.drill_mm for v in board.vias] == [0.0, None]
+    findings = kicad.check_board(board)
+    assert [f.kind for f in findings] == [
+        "VIA_DRILL_VIOLATION"], findings
 
 if __name__ == "__main__":
     _run_all()
