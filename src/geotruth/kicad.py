@@ -43,7 +43,9 @@ KiCad 的原生渲染语义会再加一次足迹原点，得到 63.81 mm（板�
   board_edge_collinear_overlap_count，Round
   VW；Edge.Cuts 段 stroke width 非零计
   board_edge_nonzero_stroke_count，Round
-  VX）。pad 级 solder_mask_margin /
+  VX；Edge.Cuts 段 fill 非 none 计
+  board_edge_non_none_fill_count，Round
+  VY）。pad 级 solder_mask_margin /
   solder_paste_margin（/ratio）逐焊盘绑定
   披露（Round VW），footprint 级同名默认
   声明绑定、逐焊盘覆盖仲裁（Round VX），
@@ -52,7 +54,9 @@ KiCad 的原生渲染语义会再加一次足迹原点，得到 63.81 mm（板�
   ``dimension`` 等非铜标注不进判定。
 - 规则面（Round TR/TS）：netclass ``clearance`` /
   ``diff_pair_gap``（仅差分对两网）/ pad 级
-  ``(clearance)`` 入间距对阈值；netclass
+  ``(clearance)`` 入间距对阈值，footprint 级
+  ``(clearance)`` 为全焊盘默认、逐焊盘覆盖
+  仲裁（Round VY）；netclass
   ``track_width`` / ``diff_pair_width`` 判走线线宽；
   zone ``connect_pads`` 间隙判 POUR 假定余量降级。
 - 口径边界（Round TQ，TO 交叉残留明示）：B.Cu 封装
@@ -269,7 +273,12 @@ class Pad:
     # pad 级 clearance 覆盖（Round TS）：(clearance mm)
     # 此前整段忽略、只按全局/netclass 判，声明 0.3mm
     # 的焊盘 0.2mm 边距假绿。None 表示未声明/畸形
-    # 不猜，口径不变。
+    # 不猜，口径不变。Round VY 起为覆盖仲裁后有
+    # 效值：逐焊盘声明（含零）在场胜，缺失/畸形
+    # 无合法声明时继承 footprint 级默认；畸形/重
+    # 复/多余 token 逐项计 pad_clearance_unknown_count
+    # 首合法胜（此前首声明畸形阻断后续合法、重复
+    # 静默首胜零信号）。
     clearance_mm: float | None = None
     # 封装位号（Round UT）：(fp_text reference "U1")
     # / (property "Reference" "U1") 此前整段忽略，
@@ -567,6 +576,18 @@ class FootprintPlacement:
     solder_mask_margin_mm: float | None = None
     solder_paste_margin_mm: float | None = None
     solder_paste_margin_ratio: float | None = None
+    # footprint 级 clearance 默认声明（Round
+    # VY）：(clearance mm) 写在 footprint 节点
+    # 为全焊盘默认间隙，逐焊盘同名声明覆盖。
+    # 此前整段忽略：默认 0.3mm 的封装焊盘
+    # 0.2mm 边距只按全局 6mil 判假绿、畸形
+    # 重复零信号。现非负绑定（零合法），
+    # None 为未声明/畸形不猜；畸形/重复/多
+    # 余 token 逐项计
+    # footprint_clearance_unknown_count，首
+    # 合法胜。焊盘有效值入 Pad.clearance_mm
+    # 照常入间距对阈值判定（同 pad 级口径）。
+    clearance_mm: float | None = None
 
 
 @dataclass
@@ -986,6 +1007,35 @@ class KicadBoard:
     # 合法胜，无合法声明回退 KiCad 默认
     # 0.25 照常产铜不猜消失。
     pad_roundrect_ratio_unknown_count: int = 0
+    # clearance 声明计数（Round VY）：footprint
+    # 级默认绑定成功声明数（含零）与畸形/重
+    # 复/多余 token 逐项计数；pad 级为有效值
+    # 在场焊盘数（逐焊盘声明或继承 footprint
+    # 默认）与逐焊盘畸形/重复逐项计数，入披
+    # 露白名单动态入 summary/scan。
+    footprint_clearance_count: int = 0
+    footprint_clearance_unknown_count: int = 0
+    pad_clearance_count: int = 0
+    pad_clearance_unknown_count: int = 0
+    # 板框段 fill 非 none 计数（Round VY）：
+    # Edge.Cuts 图元 (fill solid) 时切割轮廓
+    # 与填充面口径含糊（KiCad 板框应为
+    # fill none），此前整段忽略零信号。现逐
+    # 图元计 board_edge_non_none_fill_count
+    # 披露（段表仍按轮廓绑定、判定不变），
+    # 畸形/重复 fill 逐项计
+    # board_edge_unknown_count 首合法胜。
+    board_edge_non_none_fill_count: int = 0
+    # trapezoid rect_delta 畸形计数（Round
+    # VY）：缺分量/非数/多余 token/重复声明
+    # 此前静默回退矩形或首胜零信号（外扩舌
+    # 形铜消失/幻影角铜无从归因），|dx| 超
+    # 焊盘宽或 |dy| 超高时四边形自交亦静默。
+    # 现逐项计 pad_rect_delta_unknown_count，
+    # 首合法胜；超范围数值照常绑定产铜（铜
+    # 包络不猜消失）并计数披露，无合法声明
+    # 回退矩形。
+    pad_rect_delta_unknown_count: int = 0
     # attr 安装类型与 pad type 不一致计数（Round
     # VR）：声明 smd 含 thru_hole 电镀焊盘、或
     # 声明 through_hole 只有 smd/connect 焊盘无
@@ -2491,6 +2541,12 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
     footprint_margin_unknown_count = 0
     board_edge_nonzero_stroke_count = 0
     pad_roundrect_ratio_unknown_count = 0
+    footprint_clearance_count = 0
+    footprint_clearance_unknown_count = 0
+    pad_clearance_count = 0
+    pad_clearance_unknown_count = 0
+    board_edge_non_none_fill_count = 0
+    pad_rect_delta_unknown_count = 0
 
     def _edge_stroke_width(item):
         # Edge.Cuts 图元 stroke width 解析
@@ -2499,7 +2555,13 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
         # 合法胜；畸形（缺值/多余 token/非数/
         # 负值）与重复逐项计 unknown 返回
         # (合法宽度或 None, unknown 数)。无
-        # width 声明为 (None, 0) 不虚构。
+        # width 声明为 (None, 0) 不虚构。跨形
+        # 态优先级明示（Round VY，VX 交叉残
+        # 留）：收集序 stroke 内 width 在前、
+        # 直挂 width 在后，与文档书写序无关
+        # ——两形态并存时 stroke 形态首合法
+        # 胜、直挂声明计重复 unknown（新版
+        # 形态优先于旧式直挂）。
         width_nodes = []
         for stroke_child in _children(item, "stroke"):
             width_nodes.extend(
@@ -2520,6 +2582,27 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
                 continue
             width_value = parsed
         return width_value, unknown
+
+    def _edge_fill(item):
+        # Edge.Cuts 图元 fill 解析（Round VY）：
+        # (fill none|solid) 首合法胜；畸形（缺
+        # 值/多余 token/未知值）与重复逐项计
+        # unknown 返回 (合法 fill 值或 None,
+        # unknown 数)。无 fill 声明为
+        # (None, 0) 不虚构（缺省口径不猜）。
+        fill_value = None
+        unknown = 0
+        for fill_child in _children(item, "fill"):
+            if fill_value is not None:
+                unknown += 1
+                continue
+            if len(fill_child) != 2 or str(
+                    fill_child[1]) not in (
+                    "none", "solid"):
+                unknown += 1
+                continue
+            fill_value = str(fill_child[1])
+        return fill_value, unknown
     # 内联网名空白形态逐处计数（Round VJ）：
     # body 解析期 _net_name/zone net_name 汇入，
     # 板构造前合并入 netclass unknown 同账。
@@ -3263,6 +3346,13 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
             board_edge_unknown_count += _stroke_bad
             if _stroke_w:
                 board_edge_nonzero_stroke_count += 1
+            # fill 非 none 披露（Round VY）：逐
+            # 图元计一，畸形/重复 fill 计
+            # unknown；gr_curve 亦同账。
+            _fill_v, _fill_bad = _edge_fill(child)
+            board_edge_unknown_count += _fill_bad
+            if _fill_v is not None and _fill_v != "none":
+                board_edge_non_none_fill_count += 1
             kind = str(child[0])
             if kind == "gr_curve":
                 board_edge_unknown_count += 1
@@ -4437,6 +4527,13 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
                 board_edge_unknown_count += _stroke_bad
                 if _stroke_w:
                     board_edge_nonzero_stroke_count += 1
+                # fill 非 none 披露（Round VY），
+                # 同顶层 gr_* 口径逐图元计。
+                _fill_v, _fill_bad = _edge_fill(item)
+                board_edge_unknown_count += _fill_bad
+                if _fill_v is not None \
+                        and _fill_v != "none":
+                    board_edge_non_none_fill_count += 1
                 kind = str(item[0])
                 if kind == "fp_curve":
                     board_edge_unknown_count += 1
@@ -4776,6 +4873,32 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
                     "solder_paste_margin_ratio"] \
                     is not None:
                 footprint_solder_paste_margin_ratio_count += 1
+            # footprint 级 clearance 默认绑定
+            # （Round VY）：同余量口径非负解析
+            # （零合法、负值畸形）、畸形/重复/
+            # 多余 token 逐项计
+            # footprint_clearance_unknown_count
+            # 首合法胜（合法重复含同值亦计）；
+            # 逐焊盘覆盖仲裁在 pad 绑定处（焊
+            # 盘声明在场胜、缺失继承默认入判
+            # 定阈值）。
+            footprint_clearance = None
+            for clearance_child in _children(
+                    child, "clearance"):
+                if footprint_clearance is not None:
+                    footprint_clearance_unknown_count += 1
+                    continue
+                if len(clearance_child) != 2:
+                    footprint_clearance_unknown_count += 1
+                    continue
+                parsed_clearance = _size_mm(
+                    clearance_child[1])
+                if parsed_clearance is None:
+                    footprint_clearance_unknown_count += 1
+                    continue
+                footprint_clearance = parsed_clearance
+            if footprint_clearance is not None:
+                footprint_clearance_count += 1
             footprints.append(FootprintPlacement(
                 reference=reference, name=fprint_name,
                 at=origin, angle=angle,
@@ -4800,7 +4923,8 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
                     "solder_paste_margin"],
                 solder_paste_margin_ratio=(
                     footprint_margins[
-                        "solder_paste_margin_ratio"])))
+                        "solder_paste_margin_ratio"]),
+                clearance_mm=footprint_clearance))
             for pad_child in _children(child, "pad"):
                 if len(pad_child) < 4:
                     malformed_footprint_pad_count += 1
@@ -4830,11 +4954,35 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
                 drill = _size_mm(drill_child[1]) \
                     if drill_child is not None and len(drill_child) > 1 \
                     else None
-                clearance_child = _first_child(
-                    pad_child, "clearance")
-                pad_clearance = _size_mm(clearance_child[1]) \
-                    if clearance_child is not None \
-                    and len(clearance_child) > 1 else None
+                # 逐焊盘 clearance 覆盖仲裁
+                # （Round VY）：此前只取首声明、
+                # 畸形首声明阻断后续合法、重复/
+                # 多余 token 静默，footprint 级
+                # 默认整段忽略。现逐项计
+                # pad_clearance_unknown_count 首
+                # 合法胜；焊盘声明（含零）在场
+                # 胜，缺失/畸形无合法声明时继
+                # 承 footprint 默认，有效值入
+                # Pad 照常入判定阈值。
+                pad_clearance = None
+                for clearance_child in _children(
+                        pad_child, "clearance"):
+                    if pad_clearance is not None:
+                        pad_clearance_unknown_count += 1
+                        continue
+                    if len(clearance_child) != 2:
+                        pad_clearance_unknown_count += 1
+                        continue
+                    parsed_clearance = _size_mm(
+                        clearance_child[1])
+                    if parsed_clearance is None:
+                        pad_clearance_unknown_count += 1
+                        continue
+                    pad_clearance = parsed_clearance
+                if pad_clearance is None:
+                    pad_clearance = footprint_clearance
+                if pad_clearance is not None:
+                    pad_clearance_count += 1
                 net_child = _first_child(pad_child, "net")
                 nid = _net_id(net_child)
                 net = _net_name(
@@ -4876,14 +5024,34 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
                         pad_roundrect_ratio_unknown_count += 1
                         continue
                     roundrect_ratio = parsed_ratio
-                delta_child = _first_child(pad_child, "rect_delta")
+                # trapezoid rect_delta 仲裁（Round
+                # VY）：此前只取首声明，缺分量/非
+                # 数/多余 token/重复静默回退矩形
+                # 或首胜（外扩舌形铜消失/幻影角
+                # 铜零信号），|dx| 超宽或 |dy| 超
+                # 高四边形自交亦静默。现逐项计
+                # pad_rect_delta_unknown_count 首
+                # 合法胜（畸形首声明不阻断后续
+                # 合法）；超范围数值照常绑定产铜
+                # 并计数披露（铜包络不猜消失），
+                # 无合法声明回退矩形。
                 rect_delta = None
-                if delta_child is not None \
-                        and len(delta_child) > 2:
+                for delta_child in _children(
+                        pad_child, "rect_delta"):
+                    if rect_delta is not None:
+                        pad_rect_delta_unknown_count += 1
+                        continue
+                    if len(delta_child) != 3:
+                        pad_rect_delta_unknown_count += 1
+                        continue
                     dx = _signed_mm(delta_child[1])
                     dy = _signed_mm(delta_child[2])
-                    if dx is not None and dy is not None:
-                        rect_delta = (dx, dy)
+                    if dx is None or dy is None:
+                        pad_rect_delta_unknown_count += 1
+                        continue
+                    rect_delta = (dx, dy)
+                    if abs(dx) > width or abs(dy) > height:
+                        pad_rect_delta_unknown_count += 1
                 custom_anchor = "rect"
                 # 未知 anchor 形态计数（Round UY）：
                 # 重复 options/anchor、anchor 缺值/
@@ -5392,7 +5560,13 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
                 # 盘声明在场（含零声明）胜，缺失
                 # /畸形无合法声明时继承 footprint
                 # 默认；有效值入 Pad 与 pad_*_count
-                # （有效值在场焊盘数）。
+                # （有效值在场焊盘数）。畸形声明
+                # 继承语义明示（Round VY，VX 交叉
+                # 残留）：畸形声明本身不产生有效
+                # 值、也不阻断继承（只计 unknown
+                # 披露），只有合法声明（含零）才
+                # 覆盖 footprint 默认；clearance
+                # 仲裁同口径。
                 for margin_name in pad_margins:
                     if pad_margins[margin_name] is None:
                         pad_margins[margin_name] = \
@@ -5581,7 +5755,14 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
         # 比较，十进制书写微差（<0.5e-6mm）的
         # 同段判重复；量化边界两侧微差仍判异
         # 段（随后共线重叠计数兜底披露），不
-        # 做传递聚类避免链式合并异段。
+        # 做传递聚类避免链式合并异段。舍入口
+        # 径明示（Round VY，VX 交叉残留）：
+        # round(x, 6) 为半偶舍入且受二进制浮
+        # 点表示影响，恰在 0.5e-6mm 网格边界
+        # 的十进制书写值归入哪一格由浮点表
+        # 示决定（如 5e-7 归 0 格、1.5e-6 归
+        # 2e-6 格）；同书写值恒同键，跨格微
+        # 差判异段不静默、共线重叠兜底。
         _key = tuple(sorted(
             ((round(_seg[0].x, 6),
               round(_seg[0].y, 6)),
@@ -5747,6 +5928,17 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
             board_edge_nonzero_stroke_count),
         pad_roundrect_ratio_unknown_count=(
             pad_roundrect_ratio_unknown_count),
+        footprint_clearance_count=(
+            footprint_clearance_count),
+        footprint_clearance_unknown_count=(
+            footprint_clearance_unknown_count),
+        pad_clearance_count=pad_clearance_count,
+        pad_clearance_unknown_count=(
+            pad_clearance_unknown_count),
+        board_edge_non_none_fill_count=(
+            board_edge_non_none_fill_count),
+        pad_rect_delta_unknown_count=(
+            pad_rect_delta_unknown_count),
         footprint_mount_type_mismatch_count=(
             footprint_mount_type_mismatch_count),
         footprint_unknown_pad_type_count=(
@@ -7204,6 +7396,12 @@ ZONE_DISCLOSURE_KEYS = (
     "footprint_margin_unknown_count",
     "board_edge_nonzero_stroke_count",
     "pad_roundrect_ratio_unknown_count",
+    "footprint_clearance_count",
+    "footprint_clearance_unknown_count",
+    "pad_clearance_count",
+    "pad_clearance_unknown_count",
+    "board_edge_non_none_fill_count",
+    "pad_rect_delta_unknown_count",
     "footprint_mount_type_mismatch_count",
     "footprint_unknown_pad_type_count",
 )
