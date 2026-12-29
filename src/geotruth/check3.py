@@ -971,6 +971,75 @@ def _segments_touch(a: Point, b: Point, c: Point, d: Point) -> bool:
     return ((d1 > EPS) != (d2 > EPS)) and ((d3 > EPS) != (d4 > EPS))
 
 
+def _rings_properly_cross(ring_a: Sequence[Point],
+                          ring_b: Sequence[Point]) -> bool:
+    """两环边是否严格交叉（Round TW）。
+
+    相交（非嵌套）多环的包含深度分类不可靠：部
+    分重叠的第二环既非洞亦非岛，分类按并集铜
+    处理（口径不变），但此前零披露。严格交叉只
+    认边内点相交——共享边/共顶点/顶点落边（岛
+    环贴外环、keyhole 桥）不计，嵌套环不计。
+    边以均匀网格哈希候选，大弧采样环不退化为
+    O(n·m) 全对扫描。
+    """
+    def edges(ring):
+        return [(ring[i], ring[(i + 1) % len(ring)])
+                for i in range(len(ring))]
+
+    edges_a, edges_b = edges(ring_a), edges(ring_b)
+    if not edges_a or not edges_b:
+        return False
+    min_x = min(min(a[0], b[0]) for a, b in edges_b)
+    max_x = max(max(a[0], b[0]) for a, b in edges_b)
+    min_y = min(min(a[1], b[1]) for a, b in edges_b)
+    max_y = max(max(a[1], b[1]) for a, b in edges_b)
+    cell = max(max_x - min_x, max_y - min_y, 1e-9) / 64.0
+    grid: dict[tuple[int, int], list[int]] = {}
+    big: list[int] = []
+    for index, (a, b) in enumerate(edges_b):
+        x0 = int((min(a[0], b[0]) - min_x) // cell)
+        x1 = int((max(a[0], b[0]) - min_x) // cell)
+        y0 = int((min(a[1], b[1]) - min_y) // cell)
+        y1 = int((max(a[1], b[1]) - min_y) // cell)
+        if (x1 - x0 + 1) * (y1 - y0 + 1) > 4096:
+            big.append(index)
+            continue
+        for gx in range(x0, x1 + 1):
+            for gy in range(y0, y1 + 1):
+                grid.setdefault((gx, gy), []).append(index)
+
+    def strictly_cross(a, b, c, d) -> bool:
+        d1, d2 = _cross(c, d, a), _cross(c, d, b)
+        d3, d4 = _cross(a, b, c), _cross(a, b, d)
+        return (((d1 > EPS) != (d2 > EPS))
+                and abs(d1) > EPS and abs(d2) > EPS
+                and ((d3 > EPS) != (d4 > EPS))
+                and abs(d3) > EPS and abs(d4) > EPS)
+
+    for a, b in edges_a:
+        if (max(a[0], b[0]) < min_x or min(a[0], b[0]) > max_x
+                or max(a[1], b[1]) < min_y
+                or min(a[1], b[1]) > max_y):
+            continue
+        x0 = int((min(a[0], b[0]) - min_x) // cell)
+        x1 = int((max(a[0], b[0]) - min_x) // cell)
+        y0 = int((min(a[1], b[1]) - min_y) // cell)
+        y1 = int((max(a[1], b[1]) - min_y) // cell)
+        candidates = set(big)
+        if (x1 - x0 + 1) * (y1 - y0 + 1) <= 4096:
+            for gx in range(x0, x1 + 1):
+                for gy in range(y0, y1 + 1):
+                    candidates.update(grid.get((gx, gy), ()))
+        else:
+            candidates.update(range(len(edges_b)))
+        for index in candidates:
+            c, d = edges_b[index]
+            if strictly_cross(a, b, c, d):
+                return True
+    return False
+
+
 def _point_segment_closest(p: Point, a: Point, b: Point) -> tuple[Point, float]:
     """点到线段的最近点与距离（含退化线段）。"""
     vx, vy = b[0] - a[0], b[1] - a[1]
@@ -3138,6 +3207,22 @@ def _load_elements(path: str | Path,
                 seen_ring_keys.add(key)
                 deduped.append(ring)
             valid = deduped
+            # 相交多环披露（Round TW）：环边严格交叉
+            # 的环对包含深度分类不可靠（部分重叠环
+            # 按并集铜判、口径不变），此前零披露；
+            # 现逐对计动态键。嵌套/共享边/共顶点
+            # 不计。
+            if stats is not None and len(valid) > 1:
+                crossing_pairs = sum(
+                    1 for i in range(len(valid))
+                    for j in range(i + 1, len(valid))
+                    if _rings_properly_cross(
+                        valid[i], valid[j]))
+                if crossing_pairs:
+                    stats["intersecting_polygon_ring_inputs"] = \
+                        stats.get(
+                            "intersecting_polygon_ring_inputs",
+                            0) + crossing_pairs
             if valid:
                 # 多环分类（Round TT）：包含深度偶数环
                 # 为外环（并列岛各自成元素）、奇数环为
