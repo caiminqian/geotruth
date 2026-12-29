@@ -3052,6 +3052,27 @@ def parse_gerber(text: str, path: str,
     # 编号集合，供 %AB 模板展开降级判定。
     aperture_definition_counts: dict[int, int] = {}
     aperture_used_before_definition: set[int] = set()
+    # 前向宏 flash 几何待回填（Round UN）：%ADD
+    # 引用未定义宏时 flash 此前不入几何 bbox
+    # 角点、%SR 实例展开亦无角点可复制，宏其
+    # 后首定义尺寸判定按首定义快照（UM）而
+    # bbox 系统性偏小零披露。现登记待回填
+    # flash（中心/形状/参数/单位/所在 SR 块序
+    # 号/实例偏移），首定义时记宏体、解析末按
+    # 首定义快照回填基础与实例角点；宏始终未
+    # 定义者维持 unknown 降级不猜几何。
+    pending_macro_flash_geometry: list[dict] = []
+    # register_macro 待补集合索引（Round UN，UM
+    # 交叉残留）：此前每次 %AM 注册全表扫
+    # apertures 与待回填列表补快照/宏体，宏与
+    # 光圈多时平方级。现按形状索引等待者：前向
+    # %ADD 登记、重定义改形状时摘除，注册只取
+    # 本形状等待集合。
+    macro_snapshot_waiters: dict[str, set[int]] = {}
+    macro_snapshot_waiting_shape: dict[int, str] = {}
+    pending_macro_flash_by_shape: dict[str, list[dict]] = {}
+    step_repeat_serial_stack: list[int] = []
+    step_repeat_next_serial = 0
 
     def register_macro(name: str, body: str) -> None:
         # 宏注册统一入口（Round UM，UL 交叉残
@@ -3063,10 +3084,18 @@ def parse_gerber(text: str, path: str,
         # 快照优先与 TN 已定义快照同口径，后续
         # 重定义不回溯；新 %ADD 仍快照当时宏体。
         macro_definitions[name] = body
-        for code, aperture in apertures.items():
+        for code in macro_snapshot_waiters.pop(name, ()):
+            macro_snapshot_waiting_shape.pop(code, None)
+            aperture = apertures.get(code, {})
             if aperture.get("shape") == name and \
                     code not in aperture_macro_bodies:
                 aperture_macro_bodies[code] = body
+        # 待回填 flash 记首定义宏体（Round UN）：
+        # 后续重定义不回溯，与首定义快照同口径。
+        for pending in pending_macro_flash_by_shape.pop(
+                name, ()):
+            if pending["body"] is None:
+                pending["body"] = body
         # 宏定义注册失效 bounds 缓存（Round UA）：
         # 引用未定义宏的 %ADD 先 flash 缓存降级
         # None，其后 %AM 定义再 flash 不得沿用。
@@ -4069,6 +4098,8 @@ def parse_gerber(text: str, path: str,
                 candidate_start_index = substroke_start
                 flush_at_step_repeat_boundary()
                 if step_repeat_open:
+                    closing_serial = \
+                        step_repeat_serial_stack.pop()
                     (
                         params,
                         tainted,
@@ -4244,6 +4275,17 @@ def parse_gerber(text: str, path: str,
                             ]
                             if _expand_step_repeat_operations
                             else [])
+                        # 待回填前向宏 flash 实例偏移
+                        # （Round UN）：块内 flash 宏未
+                        # 定义时无几何角点可复制，现随
+                        # 展开记实例偏移，宏首定义后
+                        # 解析末回填；降级/畸形块不记
+                        # 偏移，与几何角点同口径。
+                        base_pending_macro_flashes = [
+                            pending for pending in
+                            pending_macro_flash_geometry
+                            if closing_serial
+                            in pending["serials"]]
                         base_objects = (
                             len(base_endpoints)
                             + len(base_via_points)
@@ -4252,6 +4294,7 @@ def parse_gerber(text: str, path: str,
                             + len(base_geometry_points)
                             + len(base_flash_operations)
                             + len(base_draw_operations)
+                            + len(base_pending_macro_flashes)
                         )
                         via_len_before_expansion = len(via_points)
                         if base_objects and (
@@ -4309,6 +4352,10 @@ def parse_gerber(text: str, path: str,
                                         if math.isfinite(point[0])
                                         and math.isfinite(point[1])
                                     )
+                                    for pending in \
+                                            base_pending_macro_flashes:
+                                        pending["offsets"].append(
+                                            (offset_x, offset_y))
                                     expanded_via = [
                                         (
                                             (base[0] + offset_x,
@@ -4651,6 +4698,9 @@ def parse_gerber(text: str, path: str,
                             abandoned_at_open,
                         ) in step_repeat_open
                     ]
+                step_repeat_next_serial += 1
+                step_repeat_serial_stack.append(
+                    step_repeat_next_serial)
                 step_repeat_open.append(
                     (
                         _parse_step_repeat_params(line, decimals, units),
@@ -4726,6 +4776,23 @@ def parse_gerber(text: str, path: str,
                             aperture_macro_bodies[code] = macro_body
                         else:
                             aperture_macro_bodies.pop(code, None)
+                        # 快照等待者索引维护（Round UN）：
+                        # 重定义先摘旧等待，非标准形状
+                        # 且宏未定义者登记等待首定义。
+                        waiting_shape = \
+                            macro_snapshot_waiting_shape.pop(
+                                code, None)
+                        if waiting_shape is not None:
+                            macro_snapshot_waiters.get(
+                                waiting_shape, set()).discard(
+                                    code)
+                        if macro_body is None and \
+                                m.group(2) not in (
+                                    "R", "C", "O", "P", "AB"):
+                            macro_snapshot_waiters.setdefault(
+                                m.group(2), set()).add(code)
+                            macro_snapshot_waiting_shape[
+                                code] = m.group(2)
                         # %ADD 重定义清除 %AB 模板与 bounds
                         # 缓存（Round TO），不留陈旧几何。
                         # 缓存全清（Round UA）：%AB 模板引
@@ -5098,6 +5165,30 @@ def parse_gerber(text: str, path: str,
                                 (point[0] + dx, point[1] + dy)
                                 for dx in (bounds[0], bounds[2])
                                 for dy in (bounds[1], bounds[3]))
+                    elif aperture.get("shape") and \
+                            aperture.get("shape") not in (
+                                "R", "C", "O", "P", "AB"):
+                        # 前向宏 flash 待回填（Round
+                        # UN）：形状非标准/块且宏未定
+                        # 义、无快照者登记，首定义后
+                        # 解析末回填几何角点。
+                        pending_flash = {
+                            "point": point,
+                            "shape": aperture.get("shape"),
+                            "raw": str(
+                                aperture.get("raw", "")),
+                            "units": aperture_units.get(
+                                current_aperture, units),
+                            "serials": tuple(
+                                step_repeat_serial_stack),
+                            "offsets": [],
+                            "body": None,
+                        }
+                        pending_macro_flash_geometry.append(
+                            pending_flash)
+                        pending_macro_flash_by_shape.setdefault(
+                            pending_flash["shape"],
+                            []).append(pending_flash)
             elif operation in (None, 1) and previous is not None \
                     and not in_region:
                 if current_aperture is not None and \
@@ -5351,6 +5442,29 @@ def parse_gerber(text: str, path: str,
     if step_repeat_open:
         step_repeat_track_suppression_required = True
     flush_stroke()
+    # 前向宏 flash 几何回填（Round UN）：宏已首
+    # 定义者按首定义宏体补基础与 SR 实例角点，
+    # 与尺寸判定首定义快照同口径；未定义/宏体
+    # 不可判者不猜几何，维持 unknown 降级。
+    for pending in pending_macro_flash_geometry:
+        if pending["body"] is None:
+            continue
+        bounds = _macro_aperture_bounds_mm(
+            pending["body"], pending["raw"],
+            25.4 if pending["units"] == "inch" else 1.0)
+        if bounds is None:
+            continue
+        expanded_aperture_flash_count += 1
+        for offset_x, offset_y in (
+                (0.0, 0.0), *pending["offsets"]):
+            aperture_geometry_bbox_points.extend(
+                point for point in (
+                    (pending["point"][0] + offset_x + dx,
+                     pending["point"][1] + offset_y + dy)
+                    for dx in (bounds[0], bounds[2])
+                    for dy in (bounds[1], bounds[3]))
+                if math.isfinite(point[0])
+                and math.isfinite(point[1]))
     return GerberLayer(
         path=path,
         display_name=path,
