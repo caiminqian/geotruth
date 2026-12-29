@@ -7876,12 +7876,14 @@ def test_vx_footprint_margin_defaults_override():
     assert board.footprint_solder_paste_margin_count == 1
     assert board.footprint_solder_paste_margin_ratio_count \
         == 1
-    assert board.footprint_margin_unknown_count == 1
+    # 重复 bogus 计二（WU 重复内部照核：
+    # 重复一 + 畸形首槽一，旧口径只计一）。
+    assert board.footprint_margin_unknown_count == 2
     # pad 计数为有效值在场焊盘数。
     assert board.pad_solder_mask_margin_count == 2
     assert board.pad_solder_paste_margin_count == 2
     assert board.pad_solder_paste_margin_ratio_count == 2
-    assert scan["footprint_margin_unknown_count"] == 1
+    assert scan["footprint_margin_unknown_count"] == 2
     placement = scan["placements"][0]
     assert placement["footprint_solder_mask_margin_mm"] \
         == 0.05
@@ -10120,12 +10122,14 @@ def test_wi_cross_residuals():
             '(effects (font (size 1 1)))) '
             + body + '))')
     # int_slots 分开：串槽按未知计一，合法
-    # 槽零计数（缺另一节点另计一，WM）。
+    # 槽零计数（缺另一节点另计一，WM；缺
+    # 内部必备槽 units/thickness 另计一，
+    # WU）。
     board, _scan = _vw_parse(dim(
         '(format (text_position_mode 1))'))
-    assert board.board_edge_unknown_count == 2
+    assert board.board_edge_unknown_count == 3
     board, _scan = _vw_parse(dim('(style (units 1))'))
-    assert board.board_edge_unknown_count == 2
+    assert board.board_edge_unknown_count == 3
     board, _scan = _vw_parse(dim(
         '(format (units 1) (precision 2)) '
         '(style (text_position_mode 1) '
@@ -12565,6 +12569,134 @@ def test_wt_ws_residuals():
     assert board.malformed_footprint_pad_count == 2
     assert board.pad_unknown_count == 1
     assert len(board.pads) == 1
+
+
+def test_wu_footprint_clearance_margins_margin_slots():
+    # Round WU：footprint clearance/margins/
+    # solder_mask_margin/solder_paste_margin/
+    # solder_paste_margin_ratio 值槽完整性
+    # 披露。合成证明改前真洞：margins 不在
+    # 白名单合法反计未知一、畸形同计一无槽
+    # 级归因；clearance/余量多余 token 整
+    # 项只计一、已绑定后重复内部畸形整段跳
+    # 过。现 margins 入白名单四槽逐槽核，
+    # clearance/余量重复计一且内部照核、多
+    # 余逐个计，绑定只认单合法槽首合法胜。
+    text = _VW_HEAD + (
+        '(footprint "R" (layer "F.Cu") (at 0 0) '
+        '(clearance 0.2) (margins 0 0.1 0.2 0.3) '
+        '(solder_mask_margin 0.05) '
+        '(solder_paste_margin 0.01) '
+        '(solder_paste_margin_ratio -0.1) '
+        '(pad "1" smd rect (at 0 0) (size 1 1) '
+        '(layers "F.Cu") (net 1 "GND"))))')
+    board, scan = _vw_parse(text)
+    assert board.footprint_unknown_count == 0
+    assert board.footprint_margin_unknown_count == 0
+    assert board.footprint_clearance_unknown_count == 0
+    assert board.footprints[0].clearance_mm == 0.2
+    assert "footprint_unknown_count" not in scan
+    # 畸形逐项：clearance 多余二不绑定；
+    # margins 负/畸形/缺第四槽三；mask 空
+    # 一、paste 畸形一+多余一、ratio 列表
+    # 槽一，余量账共四；焊盘照绑。
+    text = _VW_HEAD + (
+        '(footprint "R" (layer "F.Cu") (at 0 0) '
+        '(clearance 0.2 0.3 0.4) '
+        '(margins -1 bogus 0) '
+        '(solder_mask_margin) '
+        '(solder_paste_margin bogus extra) '
+        '(solder_paste_margin_ratio (bogus)) '
+        '(pad "1" smd rect (at 0 0) (size 1 1) '
+        '(layers "F.Cu") (net 1 "GND"))))')
+    board, scan = _vw_parse(text)
+    assert len(board.pads) == 1
+    assert board.footprints[0].clearance_mm is None
+    assert board.footprint_clearance_unknown_count == 2
+    assert board.footprint_unknown_count == 3
+    assert board.footprint_margin_unknown_count == 4
+    assert scan["footprint_unknown_count"] == 3
+    # 重复内部照核：clearance 重复一+畸形
+    # 一+多余一共三、首合法绑定不变；mask
+    # 同三；margins 重复一+畸形槽与缺三槽
+    # 四共五。空 margins 四槽全缺计四。
+    text = _VW_HEAD + (
+        '(footprint "R" (layer "F.Cu") (at 0 0) '
+        '(clearance 0.2) (clearance bogus extra) '
+        '(solder_mask_margin 0.05) '
+        '(solder_mask_margin bogus extra) '
+        '(margins 0 0 0 0) (margins bogus)) '
+        '(footprint "S" (layer "F.Cu") (at 5 0) '
+        '(margins)))')
+    board, _scan = _vw_parse(text)
+    assert board.footprints[0].clearance_mm == 0.2
+    assert board.footprints[0].solder_mask_margin_mm \
+        == 0.05
+    assert board.footprint_clearance_unknown_count == 3
+    assert board.footprint_margin_unknown_count == 3
+    assert board.footprint_unknown_count == 9
+    # WT 交叉残留 pin：zone_connect 整值
+    # 形态 1.0/1e0 合法不收紧（同 dimension
+    # 整数槽口径）；net_tie 纯数值 token 为
+    # 组名文本合法；旗标首槽畸形+多余组合
+    # 逐项计（maybe 一 + extra 一，embedded
+    # 与 bridges 两旗标共四）。
+    text = _VW_HEAD + (
+        '(footprint "R" (layer "F.Cu") (at 0 0) '
+        '(zone_connect 1.0) '
+        '(net_tie_pad_groups 123 "4,5")) '
+        '(footprint "S" (layer "F.Cu") (at 5 0) '
+        '(zone_connect 1e0) '
+        '(embedded_fonts maybe extra) '
+        '(allow_soldermask_bridges maybe extra)))')
+    board, _scan = _vw_parse(text)
+    assert board.footprint_unknown_count == 4
+
+
+def test_wu_board_edge_dimension_format_style_inner_necessity():
+    # Round WU：板框 dimension format/style
+    # 内部必备槽完整性披露。合成证明改前真
+    # 洞：只核在场槽值，format 无 units、
+    # style 无 thickness 整段静默。现非空节
+    # 点缺必备槽计一（空节点已计一不叠
+    # 加），其余槽可选不虚构，非板框不计。
+    def dim(fmt, style, layer='"Edge.Cuts"'):
+        return _VW_HEAD + (
+            '(dimension (type aligned) (height 2) '
+            '(layer ' + layer + ') (uuid "d-wu") '
+            '(pts (xy 0 0) (xy 10 0)) '
+            '(gr_text "T" (at 0 0) '
+            '(layer "Edge.Cuts") '
+            '(effects (font (size 1 1)))) '
+            + fmt + ' ' + style + '))')
+    board, _scan = _vw_parse(dim(
+        '(format (units 2))',
+        '(style (thickness 0.1))'))
+    assert board.board_edge_dimension_count == 1
+    assert board.board_edge_unknown_count == 0
+    # format 缺 units 一、style 缺 thickness
+    # 一，共二；空 format/style 各计一不叠
+    # 加必备性，共二。
+    board, _scan = _vw_parse(dim(
+        '(format (prefix "P"))',
+        '(style (arrow_length 1))'))
+    assert board.board_edge_unknown_count == 2
+    board, _scan = _vw_parse(dim('(format)', '(style)'))
+    assert board.board_edge_unknown_count == 2
+    # 重复 format 逐个判：首合法、重复缺
+    # units 计重复一+缺槽一，style 合法，
+    # 共二；非板框 dimension 缺必备槽不计
+    # 条不计数。
+    board, _scan = _vw_parse(dim(
+        '(format (units 2)) (format (prefix "P"))',
+        '(style (thickness 0.1))'))
+    assert board.board_edge_unknown_count == 2
+    board, _scan = _vw_parse(dim(
+        '(format (prefix "P"))',
+        '(style (arrow_length 1))',
+        layer='"F.SilkS"'))
+    assert board.board_edge_dimension_count == 0
+    assert board.board_edge_unknown_count == 0
 
 
 if __name__ == "__main__":
