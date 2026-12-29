@@ -3375,23 +3375,30 @@ def parse_gerber(text: str, path: str,
                         # %ADD/%AM 口径计畸形 region 命
                         # 令、不入表不注册模板，块体仍
                         # 吞噬不污染环点；嵌套开块同抑
-                        # 制（捕获第五元标记）。
+                        # 制（捕获第五元标记）。仅跳过
+                        # 注册不销毁既有同号定义（Round
+                        # UJ，UI 交叉残留）：此前 pop
+                        # 既有 apertures/模板体，同号
+                        # 重定义尝试使 region 后 flash
+                        # 变 undefined，与 region 内
+                        # %ADD 只跳过不销毁口径不一致。
                         malformed_region_command_count += 1
-                        apertures.pop(code, None)
                     else:
                         apertures[code] = {"shape": "AB", "raw": ""}
-                    if not in_region:
                         aperture_units[code] = units
-                    # 重定义先清除旧模板：未闭合时 flash 不得
-                    # 沿用旧几何判尺寸/bbox。
-                    aperture_block_bodies.pop(code, None)
-                    aperture_block_contexts.pop(code, None)
-                    aperture_block_macro_definitions.pop(code, None)
-                    aperture_macro_bodies.pop(code, None)
-                    # bounds 缓存全清（Round UA）：模板可
-                    # 被其它 %AB 模板引用，引用方缓存只
-                    # 按自身编号失效会沿用旧几何。
-                    aperture_bounds_cache.clear()
+                        # 重定义先清除旧模板：未闭合时
+                        # flash 不得沿用旧几何判尺寸/
+                        # bbox。
+                        aperture_block_bodies.pop(code, None)
+                        aperture_block_contexts.pop(code, None)
+                        aperture_block_macro_definitions.pop(
+                            code, None)
+                        aperture_macro_bodies.pop(code, None)
+                        # bounds 缓存全清（Round UA）：
+                        # 模板可被其它 %AB 模板引用，
+                        # 引用方缓存只按自身编号失效
+                        # 会沿用旧几何。
+                        aperture_bounds_cache.clear()
                 except ValueError:
                     # 超长编号同 ADD 口径：跳过入表，深度不变
                     # （Round TQ，TO 交叉残留：此前注释称
@@ -3850,6 +3857,20 @@ def parse_gerber(text: str, path: str,
             if re.match(r"%[A-Za-z]{2}", chain_residual):
                 logical_lines.insert(line_index, chain_residual)
                 continue
+        # 同行尾随无终止符 %FS 拆行（Round UJ，UI
+        # 交叉残留）：文件末尾无换行、坐标块后直跟
+        # %FSLAX46Y46（无 *% 终止）此前整行进坐标
+        # 分支尾随段静默忽略零计数，与分行无终止
+        # 符 %FS 计 malformed_format_commands 不
+        # 一致。现拆出余段插回逻辑行走 %FS 分支
+        # 计数不应用；G04 注释内字样不拆。
+        trailing_fs = re.match(
+            r"^(.*\*)\s*(%[Ff][Ss][^*%]*\*?%?)$", line)
+        if trailing_fs and not line.startswith("%") \
+                and "G04" not in trailing_fs.group(1):
+            logical_lines.insert(
+                line_index, trailing_fs.group(2))
+            line = trailing_fs.group(1)
         prefix = re.match(
             r"(%(?:FS[^*]*|MO(?:MM|IN)|LP[CD]|SR[^*]*"
             r"|ADD\d+[A-Za-z][^*%]*)\*%)(.+)$",
@@ -7887,6 +7908,7 @@ def _expanded_aperture_bounds_mm(
     code: int | None,
     fallback_units: str,
     seen: frozenset[int] = frozenset(),
+    _parents: tuple = (),
 ) -> tuple[float, float, float, float] | None:
     """宏/%AB 光圈展开 bounds（Round TO，mm）。
 
@@ -7895,7 +7917,9 @@ def _expanded_aperture_bounds_mm(
     （Round TW，此前整块降级），clear、SR 畸形/降级/
     未展开、未闭合、弃用命令、弧 region、自引用/超
     深嵌套仍降级。模板内引用块外已定义光圈时回退
-    父层定义。
+    父层定义；嵌套模板逐层回退祖父层（Round UJ：
+    此前内层模板引用最外层光圈时回退链在中间层
+    断裂、整块 unknown 降级）。
     """
     if code is None or code in seen or len(seen) >= 8:
         return None
@@ -7955,6 +7979,14 @@ def _expanded_aperture_bounds_mm(
         return None
 
     def operation_bounds(op_code: int | None):
+        # 回退链（Round UJ）：本层表为模板体的父层，
+        # 其上再接祖父层链；内层模板体引用只在最外
+        # 层定义的光圈时逐层回退，不在中间层断裂。
+        current = (
+            apertures, aperture_units, aperture_macro_bodies,
+            aperture_block_bodies, aperture_block_contexts,
+            aperture_block_macro_definitions, macro_definitions,
+            fallback_units)
         if op_code is not None and op_code in parsed.apertures:
             return _expanded_aperture_bounds_mm(
                 parsed.apertures, parsed.aperture_units,
@@ -7963,12 +7995,15 @@ def _expanded_aperture_bounds_mm(
                 parsed.aperture_block_contexts,
                 parsed.aperture_block_macro_definitions,
                 aperture_block_macro_definitions.get(code, {}),
-                op_code, parsed.units, seen | {code})
-        return _expanded_aperture_bounds_mm(
-            apertures, aperture_units, aperture_macro_bodies,
-            aperture_block_bodies, aperture_block_contexts,
-            aperture_block_macro_definitions, macro_definitions,
-            op_code, fallback_units, seen | {code})
+                op_code, parsed.units, seen | {code},
+                _parents=(current,) + _parents)
+        for index, level in enumerate((current,) + _parents):
+            if op_code is not None and op_code in level[0]:
+                return _expanded_aperture_bounds_mm(
+                    *level[:7], op_code, level[7],
+                    seen | {code},
+                    _parents=((current,) + _parents)[index + 1:])
+        return None
 
     points: list[Point] = []
     for point, op_code, clear in parsed.flash_operations:
