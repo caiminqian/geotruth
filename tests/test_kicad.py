@@ -1243,6 +1243,50 @@ def test_tp_zone_fill_outline_and_keepout():
     assert kicad.check_kicad_pcb(path) == []
 
 
+def test_tq_arc_track_dimension_and_bowtie_keepout():
+    # Round TQ：arc 圆弧走线此前整段跳过铜皮不可见；
+    # dimension 非铜标注不进判定；bowtie keepout
+    # 叶内焊盘判违规。
+    def write(text):
+        handle = tempfile.NamedTemporaryFile(
+            "w", suffix=".kicad_pcb", delete=False)
+        handle.write(text)
+        handle.close()
+        return handle.name
+
+    head = """(kicad_pcb (version 20211014) (generator test)
+ (layers (0 "F.Cu" signal) (2 "B.Cu" signal))
+ (net 0 "") (net 1 "GND") (net 2 "VCC")
+ (footprint "R" (layer "F.Cu") (at 5 5)
+   (pad "1" smd rect (at 5 5) (size 1 1) (layers "F.Cu")
+        (net 2 "VCC")))
+"""
+    arc = head + (' (arc (start 3 5) (mid 5 5) (end 7 5) '
+                  '(width 0.5) (layer "F.Cu") (net 1))\n)')
+    path = write(arc)
+    board = kicad.parse_kicad_pcb(path)
+    assert len(board.traces) > 1, board.traces
+    assert [(f.kind, f.level)
+            for f in kicad.check_kicad_pcb(path)] == [
+        ("FOREIGN_NET_SHORT", "HARD")]
+    dim = head + (' (dimension (type aligned) (layer "F.Cu") '
+                  '(pts (xy 3 5) (xy 7 5)))\n)')
+    assert kicad.check_kicad_pcb(write(dim)) == []
+    bowtie = """(kicad_pcb (version 20211014) (generator test)
+ (layers (0 "F.Cu" signal) (2 "B.Cu" signal))
+ (net 0 "") (net 1 "GND") (net 2 "VCC")
+ (footprint "R" (layer "F.Cu") (at 0 0)
+   (pad "1" smd rect (at 2.5 5) (size 1 1) (layers "F.Cu")
+        (net 2 "VCC")))
+ (zone (net 0) (net_name "") (layer "F.Cu")
+   (keepout (pads not_allowed))
+   (polygon (pts (xy 0 0) (xy 10 10) (xy 10 0) (xy 0 10))))
+)"""
+    assert [(f.kind, f.level)
+            for f in kicad.check_kicad_pcb(write(bowtie))] == [
+        ("KEEPOUT_VIOLATION", "HARD")]
+
+
 def _run_all():
     tests = sorted(name for name, value in globals().items()
                    if name.startswith("test_") and callable(value))
