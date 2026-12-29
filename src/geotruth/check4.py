@@ -4119,9 +4119,18 @@ def _parse_drill_text(text: str, source: str) -> list[DrillPoint]:
         # 现参数数值后紧跟 e/E 而非完整指数者整段
         # 畸形移除（工具表/选择序列/尾段同口径），
         # 空格分隔 E 参数（S 1 E-2）仍合法。
+        # E 参数空格无符号值（Round SR，SQ 交叉
+        # 验证）：新负前瞻过拒 T2C1.1S1E 2（大写
+        # E 为参数字母、字母后空格接无符号值，
+        # SP 参数空格口径），直径 None。现大写
+        # E+空格+无符号数字放行作 E 参数，小写
+        # e+空格（S1e 2）与 e/E+空格+符号
+        # （S1E -2）仍整段畸形移除；直径粘连
+        # 同口径（C1.1E 2 的 E 作参数、C1.1E -2
+        # 整段捕获畸形移除）。
         r"(?<![A-Za-z])T(\d+)\s*"
         r"((?:[A-BD-SU-Z]\s*[+-]?(?:\d+(?:\.\d*)?|\.\d+)"
-        r"(?:[eE][+-]?\d+)?(?![eE](?![+-]?\d))(?![0-9.])\s*)*)"
+        r"(?:[eE][+-]?\d+)?(?!(?:(?-i:e)(?![+-]?\d)|(?-i:E)(?![+-]?\d|\s+(?:\d|\.\d))))(?![0-9.])\s*)*)"
         # C 后参数类排除 C（Round SF，SE 交叉验证）：
         # 此前 [A-SU-Z] 含 C，T1C0.5C0.6 第二直径被当
         # 参数吞、未降级；现 C 尾随进垃圾组移除。空格
@@ -4135,15 +4144,15 @@ def _parse_drill_text(text: str, source: str) -> list[DrillPoint]:
         # 合法选择参数（T1F00S00）与选择+坐标
         # （T1X3Y4）不误移除。
         r"C\s*(?:([+-]?(?:\d+(?:\.\d*)?|\.\d+)"
-        r"(?:[eE][+-]?\d*)?)"
+        r"(?:[eE](?:[+-]?\d+|[+-]|\s+[+-]\d*)|(?-i:e))?)"
         r"|(?![+-]?(?:\d|\.\d)))"
         r"((?:\s*[A-BD-SU-Z]\s*[+-]?(?:\d+(?:\.\d*)?|\.\d+)"
-        r"(?:[eE][+-]?\d+)?(?![eE](?![+-]?\d))(?![0-9.]))*)"
+        r"(?:[eE][+-]?\d+)?(?!(?:(?-i:e)(?![+-]?\d)|(?-i:E)(?![+-]?\d|\s+(?:\d|\.\d))))(?![0-9.]))*)"
         r"((?:(?![Tt]\d)[^\s]+)?)"
         r"(?:\s+(?![Tt]\d)([^\s]+))?"
         r"|(?<![A-Za-z])T(\d+)"
         r"(?!(?:\s*[A-BD-SU-Z]\s*[+-]?(?:\d+(?:\.\d*)?|\.\d+)"
-        r"(?:[eE][+-]?\d+)?(?![eE](?![+-]?\d)))*"
+        r"(?:[eE][+-]?\d+)?(?!(?:(?-i:e)(?![+-]?\d)|(?-i:E)(?![+-]?\d|\s+(?:\d|\.\d)))))*"
         r"(?:\s*[XY][+-]?(?:\d+(?:\.\d*)?|\.\d+)"
         # 负前瞻终结符认下一 T 段（Round SO）：G 码
         # 整段剥除后多工具段相邻（T2F00T3C1.1），
@@ -4199,10 +4208,10 @@ def _parse_drill_text(text: str, source: str) -> list[DrillPoint]:
             if m.group(7) is not None and re.fullmatch(
                     r"T\d+(?:\s*[A-BD-SU-Z]\s*[+-]?"
                     r"(?:\d+(?:\.\d*)?|\.\d+)"
-                    r"(?:[eE][+-]?\d+)?(?![eE](?![+-]?\d)))*\s*"
+                    r"(?:[eE][+-]?\d+)?(?!(?:(?-i:e)(?![+-]?\d)|(?-i:E)(?![+-]?\d|\s+(?:\d|\.\d)))))*\s*"
                     r"(?:T\d+(?:\s*[A-BD-SU-Z]\s*[+-]?"
                     r"(?:\d+(?:\.\d*)?|\.\d+)"
-                    r"(?:[eE][+-]?\d+)?(?![eE](?![+-]?\d)))*\s*)+",
+                    r"(?:[eE][+-]?\d+)?(?!(?:(?-i:e)(?![+-]?\d)|(?-i:E)(?![+-]?\d|\s+(?:\d|\.\d)))))*\s*)+",
                     m.group(0), re.IGNORECASE):
                 # 合法多工具选择序列（Round SG）整段被
                 # 第二式误作畸形重定义时不移除条目，
@@ -4294,11 +4303,11 @@ def _parse_drill_text(text: str, source: str) -> list[DrillPoint]:
         # segment_re 排除 G 同口径。
         segment_re = re.compile(
             r"T(\d+)((?:\s*[A-BD-FH-SU-Z]\s*[+-]?"
-            r"(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?(?![eE](?![+-]?\d)))*)"
+            r"(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?(?!(?:(?-i:e)(?![+-]?\d)|(?-i:E)(?![+-]?\d|\s+(?:\d|\.\d)))))*)"
             r"(\s*C\s*[+-]?(?:\d+(?:\.\d*)?|\.\d+)"
             r"(?:[eE][+-]?\d+)?"
             r"(?:\s*[A-BD-FH-SU-Z]\s*[+-]?"
-            r"(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?(?![eE](?![+-]?\d)))*)?"
+            r"(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?(?!(?:(?-i:e)(?![+-]?\d)|(?-i:E)(?![+-]?\d|\s+(?:\d|\.\d)))))*)?"
             r"\s*",
             re.IGNORECASE)
         pos = 0
@@ -4553,12 +4562,12 @@ def _parse_drill_text(text: str, source: str) -> list[DrillPoint]:
             segment_re = re.compile(
                 r"T\d+(?:\s*[A-BD-FH-SU-Z]\s*[+-]?"
                 r"(?:\d+(?:\.\d*)?|\.\d+)"
-                r"(?:[eE][+-]?\d+)?(?![eE](?![+-]?\d)))*"
+                r"(?:[eE][+-]?\d+)?(?!(?:(?-i:e)(?![+-]?\d)|(?-i:E)(?![+-]?\d|\s+(?:\d|\.\d)))))*"
                 r"(?:\s*C\s*[+-]?(?:\d+(?:\.\d*)?"
                 r"|\.\d+)(?:[eE][+-]?\d+)?"
                 r"(?:\s*[A-BD-FH-SU-Z]\s*[+-]?"
                 r"(?:\d+(?:\.\d*)?|\.\d+)"
-                r"(?:[eE][+-]?\d+)?(?![eE](?![+-]?\d)))*)?",
+                r"(?:[eE][+-]?\d+)?(?!(?:(?-i:e)(?![+-]?\d)|(?-i:E)(?![+-]?\d|\s+(?:\d|\.\d)))))*)?",
                 re.IGNORECASE)
 
             def parse_tail_segments(text):
@@ -4607,13 +4616,13 @@ def _parse_drill_text(text: str, source: str) -> list[DrillPoint]:
                             cont = re.match(
                                 r"(?:\s*[A-BD-FH-SU-Z]\s*[+-]?"
                                 r"(?:\d+(?:\.\d*)?|\.\d+)"
-                                r"(?:[eE][+-]?\d+)?(?![eE](?![+-]?\d)))*"
+                                r"(?:[eE][+-]?\d+)?(?!(?:(?-i:e)(?![+-]?\d)|(?-i:E)(?![+-]?\d|\s+(?:\d|\.\d)))))*"
                                 r"(?:\s*C\s*[+-]?"
                                 r"(?:\d+(?:\.\d*)?|\.\d+)"
                                 r"(?:[eE][+-]?\d+)?"
                                 r"(?:\s*[A-BD-FH-SU-Z]\s*[+-]?"
                                 r"(?:\d+(?:\.\d*)?|\.\d+)"
-                                r"(?:[eE][+-]?\d+)?(?![eE](?![+-]?\d)))*)?",
+                                r"(?:[eE][+-]?\d+)?(?!(?:(?-i:e)(?![+-]?\d)|(?-i:E)(?![+-]?\d|\s+(?:\d|\.\d)))))*)?",
                                 text[pos:], re.IGNORECASE)
                             tool_text += cont.group(0)
                             pos += cont.end()
@@ -4641,25 +4650,52 @@ def _parse_drill_text(text: str, source: str) -> list[DrillPoint]:
             mid_ok, mid_codes, mid_tool = (
                 parse_tail_segments(mid_tail)
                 if mid_tail.strip() else (True, [], ""))
+            tail_text = value[coord_end:]
             tail_ok, codes, tool_text = parse_tail_segments(
-                value[coord_end:])
-            if not value[coord_end:].strip():
+                tail_text)
+            if not tail_text.strip():
                 tail_ok = True
             tool_text = mid_tool + tool_text
             codes = mid_codes + codes
-            if mid_ok and tail_ok and (codes or tool_text):
-                valid, selected = (
-                    parse_tool_sequence(tool_text)
-                    if tool_text else (True, None))
-                if valid:
-                    tail_parsed = True
-                    pending_codes = (
-                        coord_codes + mid_codes
-                        + repeat_codes
-                        + codes[len(mid_codes):])
-                    if selected is not None:
-                        pending_tool = selected
-                        has_pending_tool = True
+            valid, selected = (
+                parse_tool_sequence(tool_text)
+                if tool_text else (True, None))
+            if mid_ok and tail_ok and valid \
+                    and (codes or tool_text):
+                tail_parsed = True
+                pending_codes = (
+                    coord_codes + mid_codes
+                    + repeat_codes
+                    + codes[len(mid_codes):])
+                if selected is not None:
+                    pending_tool = selected
+                    has_pending_tool = True
+            elif re.search(r"T\d", mid_tail + tail_text,
+                           re.IGNORECASE) and not (
+                    mid_ok and tail_ok and valid):
+                # 中段/尾段畸形工具段降级（Round SR）：
+                # 此前尾段选择参数指数符号空格
+                # （X1Y1T2S 1e -2，SQ 同族）/垃圾尾
+                # （X1Y1T2XYZ）整尾不匹配，pending
+                # 选择静默丢弃、次点沿用旧工具直径，
+                # 与同选择独立成行（T2S 1e -2/T2XYZ
+                # 整行降级 None）及工具表移除条目不
+                # 一致；R 尾段（..R2X5Y0T2S 1e -2）/
+                # 中段（..T2S 1e -2R..，重复已清）同。
+                # 现畸形工具段 pending 降级 None 不沿
+                # 用旧直径，畸形段前已消费的模式码按
+                # 文本序 pending（X1Y1G91T2XYZ 次点
+                # 增量、直径 None，与行首 G91 后畸形
+                # 选择同口径），畸形段后内容不猜；
+                # 无工具段的畸形尾（第二 G85 槽等）
+                # 维持旧口径不降级。
+                tail_parsed = True
+                pending_codes = (
+                    coord_codes + mid_codes
+                    + repeat_codes
+                    + codes[len(mid_codes):])
+                pending_tool = None
+                has_pending_tool = True
 
         def apply_pending_codes() -> None:
             nonlocal incremental, zero_x, zero_y
