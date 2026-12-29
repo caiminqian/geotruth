@@ -1232,7 +1232,9 @@ def test_symbol_pins_are_not_shared_between_instances():
     first, second = network_symbols[0], network_symbols[1]
     assert first.pins is not second.pins
     assert sum(1 for a in first.pins for b in second.pins if a is b) == 0
-    assert len(first.pins) == len(second.pins) == 2
+    # Round TO：Power/Ground 变体不再并集为 2 脚；
+    # 无选定者空模板，选定者各 1 脚。
+    assert [len(c.pins) for c in network_symbols] == [0, 1, 1]
 
 
 def test_pin_number_name_and_net_fields_are_readable():
@@ -6449,6 +6451,68 @@ def test_tm_symmetric_multiset_collapse_case_and_role_conflict():
                  pcb([("1", "GND"), ("2", "VCC")]), conflict) == []
 
 
+def test_to_hierarchy_multi_document_scope_isolation():
+    # Round TO：同 partId 符号变体按 Symbol 文档选模板，
+    # pin/component id 跨文档复用不串 ATTR，跨页同坐标
+    # 导线/标号不误赋网络；无选定多模板冲突计数不并集。
+    def rec(kind, rid, body):
+        return _join({"type": kind, "id": rid}, body)
+
+    def symbol_doc(uuid, model, number, name, pin_x):
+        return [
+            rec("DOCHEAD", uuid, {"uuid": uuid}),
+            rec("ATTR", "m", {"parentId": "root", "key": "Symbol",
+                              "partId": "P.1", "value": model}),
+            rec("PIN", "e1", {"partId": "P.1", "x": pin_x, "y": 0}),
+            rec("ATTR", "n", {"parentId": "e1", "partId": "P.1",
+                              "key": "Pin Number", "value": number}),
+            rec("ATTR", "a", {"parentId": "e1", "partId": "P.1",
+                              "key": "Pin Name", "value": name}),
+        ]
+
+    lines = []
+    lines += symbol_doc("symA", "ModelA", "1", "A", 0)
+    lines += symbol_doc("symB", "ModelB", "2", "B", 100)
+    lines += [
+        rec("DOCHEAD", "page1", {"uuid": "page1"}),
+        rec("COMPONENT", "c1", {"partId": "P.1", "x": 0, "y": 0}),
+        rec("ATTR", "d1", {"parentId": "c1", "key": "Designator",
+                           "value": "U1"}),
+        rec("ATTR", "s1", {"parentId": "c1", "key": "Symbol",
+                           "value": "symA"}),
+        rec("LINE", "w1", {"startX": -10, "startY": 0,
+                           "endX": 10, "endY": 0}),
+        rec("DOCHEAD", "page2", {"uuid": "page2"}),
+        rec("COMPONENT", "c1", {"partId": "FLAG", "x": 0, "y": 0}),
+        rec("ATTR", "d2", {"parentId": "c1", "key": "Designator",
+                           "value": "U1"}),
+        rec("ATTR", "s2", {"parentId": "c1", "key": "Symbol",
+                           "value": "symB"}),
+        rec("ATTR", "g2", {"parentId": "c1",
+                           "key": "Global Net Name",
+                           "value": "GND"}),
+        rec("LINE", "w2", {"startX": -10, "startY": 0,
+                           "endX": 10, "endY": 0}),
+        rec("DOCHEAD", "page3", {"uuid": "page3"}),
+        rec("COMPONENT", "c9", {"partId": "P.1", "x": 0, "y": 0}),
+        rec("ATTR", "d9", {"parentId": "c9", "key": "Designator",
+                           "value": "U9"}),
+    ]
+    stats = {}
+    components = _load_schematic(
+        _write_tmp(lines, ".esch2"), stats)
+    assert [c.designator for c in components] == [
+        "U1", "U1", "U9"], components
+    selected = components[0]
+    assert selected.model == "ModelA", selected
+    assert [(p.number, p.name, p.net) for p in selected.pins] == [
+        ("1", "A", None)], selected.pins
+    assert components[1].model == "ModelB", components[1]
+    assert components[2].pins == [], components[2]
+    assert stats == {"symbol_template_conflicts": 1,
+                     "symbol_model_conflicts": 1}, stats
+
+
 if __name__ == "__main__":
     test_baseline_is_handoff_clean()
     test_duplicate_designator_is_reported_not_silently_skipped()
@@ -6506,4 +6570,5 @@ if __name__ == "__main__":
     test_tk_auto_net_downgrade_and_model_casefold()
     test_tl_casefold_reference_conflict_disclosed()
     test_tm_symmetric_multiset_collapse_case_and_role_conflict()
-    print("56 check2 tests passed")
+    test_to_hierarchy_multi_document_scope_isolation()
+    print("57 check2 tests passed")
