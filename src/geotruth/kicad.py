@@ -3478,12 +3478,33 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
             # 计一入同账（空 font 已计一不
             # 叠加、畸形 face/thickness 在
             # 场只计值槽畸形不叠加缺失、重
-            # 复 font 逐个判）；bold/
-            # italic/line_spacing/color 可
-            # 选不虚构。只入披露账、非
-            # finding。
+            # 复 font 逐个判）。只入披露
+            # 账、非 finding。
             for required in ("face",
                              "thickness"):
+                if not font_seen.get(required):
+                    unknown += 1
+            # font bold/italic/line_spacing/
+            # color 必备性（Round XT）：XR
+            # 只扩 face/thickness，font 只
+            # 挂 face/size/thickness 缺粗
+            # 体/斜体/行距/颜色四槽与全形
+            # 态同零计数静默，字形声明缺失
+            # 无从归因。现非空 font 缺失逐
+            # 个计一入同账（空 font 已计一
+            # 不叠加、畸形在场只计值槽畸形
+            # 不叠加缺失、重复 font 逐个
+            # 判）。写出条件明示：KiCad 四
+            # 槽为可选节点、非默认（bold/
+            # italic 为 yes、line_spacing
+            # 非一、color 非默认）时才写
+            # 出，本账披露口径宽于写出条
+            # 件、缺失照计一（同 XS justify/
+            # XQ render_cache 先例）。只入
+            # 披露账、非 finding。
+            for required in ("bold", "italic",
+                             "line_spacing",
+                             "color"):
                 if not font_seen.get(required):
                     unknown += 1
         # effects font 必备性（Round XM）：
@@ -3514,7 +3535,16 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
         # 节点、默认居中时可省略（同
         # render_cache 先例），本账披露
         # 口径宽于写出条件、缺失照计
-        # 一。只入披露账、非 finding。
+        # 一。共享口径明示（XT，XS 交叉
+        # 残留）：本函数为板框标注
+        # （gr_text/fp_text/text_box/
+        # dimension 嵌套 gr_text）与
+        # footprint property effects 共
+        # 享，justify/font 及其内槽必备
+        # 性同口径适用于 property
+        # effects（入 footprint 账），非
+        # 板框专属。只入披露账、非
+        # finding。
         if not seen.get("justify"):
             unknown += 1
         return unknown
@@ -5965,8 +5995,15 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
             scheme = re.match(
                 r"([A-Za-z][A-Za-z0-9+.-]*):",
                 path)
+            # 冒号判定分支收敛（XT，XS 交
+            # 叉残留）：scheme 命中即首冒号
+            # 已入账——多字母为协议账、单
+            # 字母为盘符账，只判定一次，
+            # XS 非法字符账扣除同一首冒号
+            # 不再重判。
+            colon_accounted = scheme is not None
             dir_path = path
-            if scheme is not None \
+            if colon_accounted \
                     and len(scheme.group(1)) > 1:
                 unknown += 1
                 dir_path = path[scheme.end():]
@@ -5975,7 +6012,7 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
                         and dir_path[1] in "/\\":
                     dir_path = dir_path[2:]
             elif path[:1] in ("/", "\\") \
-                    or re.match(r"[A-Za-z]:", path):
+                    or colon_accounted:
                 unknown += 1
             segments = re.split(r"[/\\]", dir_path)
             seen_nonempty = False
@@ -6058,14 +6095,21 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
             # UTF-16 码元计，星平面字符
             # （emoji 等）一字占二码元，
             # 码点计会漏报临界超限；现按
-            # utf-16-le 字节数/2 计。只入
-            # 披露账、非 finding。
+            # utf-16-le 字节数/2 计。
+            # surrogatepass 防御（XT，XS
+            # 交叉残留）：孤代理项经 UTF-8
+            # 解码不可达（替换为 U+FFFD），
+            # 直构字符串仍不崩溃、按一码元
+            # 计；段长 utf-8 编码同防御。
+            # 只入披露账、非 finding。
             for segment in segments:
                 if len(segment.encode(
-                        "utf-8")) > 255:
+                        "utf-8",
+                        "surrogatepass")) > 255:
                     unknown += 1
             if len(path.encode(
-                    "utf-16-le")) // 2 > 259:
+                    "utf-16-le",
+                    "surrogatepass")) // 2 > 259:
                 unknown += 1
             # model 路径 Windows 非法字符
             # 形态（Round XS）：此前
@@ -6091,14 +6135,34 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
             unknown += sum(
                 1 for char in path
                 if char in _MODEL_ILLEGAL_CHARS)
-            colon_accounted = 1 if (
-                (scheme is not None
-                 and len(scheme.group(1)) > 1)
-                or re.match(r"[A-Za-z]:",
-                            path)) else 0
+            # model 路径段尾随空格形态
+            # （Round XT）：XM 只计路径首/
+            # 尾空白与内部非普通空格空白，
+            # dir /a.step、dir /sub /a.step
+            # 段尾随普通空格（分隔符前）与
+            # 合法内部空格（my model.step/
+            # dir name/a.step）同零计数静
+            # 默——Win32 打开时段尾随空格
+            # 被剥离（同 XQ 段尾随点），模
+            # 型文件声明在 Windows 上不可
+            # 复现、偏差无从归因。现逐段计
+            # 一入同账：段以普通空格结尾计
+            # 一（多空格仍一、纯空格段照
+            # 计）；尾段尾随空格已由 XM 路
+            # 径尾空白账计一（path 已
+            # strip，尾段不再以空格结尾，
+            # 不双计）；段内普通空格与段首
+            # 空格合法不收紧。与既有各账逐
+            # 项叠加不合并（CON /a.step 保
+            # 留名一与尾随空格一共二）。只
+            # 入披露账、非 finding。
+            for segment in segments:
+                if segment.endswith(" "):
+                    unknown += 1
             unknown += max(
                 0, path.count(":")
-                - colon_accounted)
+                - (1 if colon_accounted
+                   else 0))
         seen = {}
         for item in vals[1:]:
             if not isinstance(item, list) \
