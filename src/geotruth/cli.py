@@ -99,6 +99,9 @@ def _add_malformed_transform_keys(result: dict,
                 "malformed_record_duplicate_keys",
                 "malformed_record_nonfinite_constants",
                 "duplicate_placement_inputs",
+                "placement_label_conflicts",
+                "symbol_template_conflicts",
+                "symbol_model_conflicts",
                 "malformed_degenerate_polygon_inputs"):
         if stats.get(key):
             result[key] = stats[key]
@@ -346,7 +349,7 @@ def report(path: str, output: str,
         # os.fchmod 无 Windows 实现（Round TN，TM 交叉
         # 残留）：平台无此函数时跳过权限恢复，报告内容
         # 与原子写口径不变，不因权限细节整份失败。
-        if hasattr(os, "fchmod"):
+        if callable(getattr(os, "fchmod", None)):
             current_umask = os.umask(0)
             os.umask(current_umask)
             os.fchmod(fd, 0o666 & ~current_umask)
