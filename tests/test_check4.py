@@ -11387,6 +11387,111 @@ def test_tv_sr_region_crossing_derived_objects():
     assert layer.step_repeat_expanded_region_count == 1
 
 
+def test_tw_ab_sr_nested_modal_scope_and_tv_residual():
+    # Round TW：%AB 块光圈 × %SR 嵌套实例 modal
+    # 作用域。模板内 SR 多实例此前整块降级
+    # unknown（flash/draw/region 几何全丢），现
+    # 模板体解析展开 flash/draw 操作、region 环
+    # 集照常展开，bounds 含全部实例；块外操作不
+    # 幻影复制。SR 内 Dnn/G02 modal 不泄漏到块
+    # 后模板操作。主层 SR 内 FS/MO 此前泄漏块
+    # 后（坐标 10 倍/25.4 倍错位），现闭块恢复。
+    # TV 交叉残留：SR 内嵌套 G36 放弃旧 region、
+    # 闭块新 region 仍跨界时，旧 region 派生段/
+    # 环此前幻影展开，现按块内放弃 id 集合过滤。
+    from geotruth.check4 import _top_layer_summary
+    base = ("%FSLAX46Y46*%\n%MOMM*%\n"
+            "G04 Pad Start*\n")
+
+    def summary(text):
+        layer = parse_gerber(base + text, "top.gtl")
+        return layer, _top_layer_summary(layer)
+
+    # 模板内 SR flash/draw/region 多实例展开。
+    layer, got = summary(
+        "%ABD10*%\n%ADD11R,2X2*%\n"
+        "%SRX2Y1I20000000J0*%\nD11*\nX0Y0D03*\n%SR*%\n"
+        "%AB*%\nD10*\nX0Y0D03*\n")
+    assert _aperture_size_mm(layer, 10) == ((22.0, 2.0), "")
+    assert got["bbox_mm"] == [-1.0, -1.0, 21.0, 1.0], got
+    layer, got = summary(
+        "%ADD11C,1*%\n%ABD10*%\n"
+        "%SRX2Y1I20000000J0*%\nD11*\nX0Y0D02*\n"
+        "X10000000Y0D01*\n%SR*%\n%AB*%\nD10*\nX0Y0D03*\n")
+    assert _aperture_size_mm(layer, 10) == ((31.0, 1.0), "")
+    layer, got = summary(
+        "%ABD10*%\n%SRX2Y1I20000000J0*%\nG36*\n"
+        "X0Y0D02*\nX10000000Y0D01*\nX10000000Y10000000D01*\n"
+        "X0Y10000000D01*\nG37*\n%SR*%\n%AB*%\n"
+        "D10*\nX0Y0D03*\n")
+    assert _aperture_size_mm(layer, 10) == ((30.0, 10.0), "")
+    # SR 外模板操作不复制：块外 x=0、块内 x=10
+    # 两实例至 x=30，bounds 宽 32 非 52。
+    layer, got = summary(
+        "%ABD10*%\n%ADD11R,2X2*%\nD11*\nX0Y0D03*\n"
+        "%SRX2Y1I20000000J0*%\nX10000000Y0D03*\n%SR*%\n"
+        "%AB*%\nD10*\nX0Y0D03*\n")
+    assert _aperture_size_mm(layer, 10) == ((32.0, 2.0), "")
+    # SR 内 D12 选择不泄漏：块后 flash 按块前
+    # D11（2x2）判，右界 41 非 42。
+    layer, got = summary(
+        "%ABD10*%\n%ADD11R,2X2*%\n%ADD12R,4X4*%\nD11*\n"
+        "%SRX2Y1I20000000J0*%\nD12*\nX0Y0D03*\n%SR*%\n"
+        "X40000000Y0D03*\n%AB*%\nD10*\nX0Y0D03*\n")
+    assert got["bbox_mm"] == [-2.0, -2.0, 41.0, 2.0], got
+    # SR 内 G02 不泄漏：块后直线段按直线入
+    # bounds（弧采样不冒充）。
+    layer, got = summary(
+        "%ADD11C,1*%\n%ABD10*%\nD11*\n"
+        "%SRX1Y1I0J0*%\nG02*\nX0Y0D02*\n"
+        "X10000000Y0I5000000J0D01*\n%SR*%\n"
+        "X10000000Y0D02*\nX20000000Y10000000D01*\n"
+        "%AB*%\nD10*\nX0Y0D03*\n")
+    assert _aperture_size_mm(layer, 10) == ((21.0, 11.0), "")
+    # 主层 SR 内 FS/MO 闭块恢复：块后坐标按开
+    # 块时 6 位小数/mm 解码（0.1/1.0），块内
+    # 定义光圈单位快照不变。
+    layer, got = summary(
+        "%SRX2Y1I20000000J0*%\n%FSLAX25Y25*%\n"
+        "%ADD10R,2X2*%\nD10*\nX100000Y0D03*\n%SR*%\n"
+        "X100000Y0D03*\n")
+    assert got["bbox_mm"][0] == 0.1, got
+    layer, got = summary(
+        "%SRX2Y1I20000000J0*%\n%MOIN*%\n"
+        "%ADD10R,2X2*%\nD10*\nX1000000Y0D03*\n%SR*%\n"
+        "X1000000Y0D03*\n")
+    assert got["bbox_mm"][0] == 1.0, got
+    assert _aperture_size_mm(layer, 10) == ((50.8, 50.8), "")
+    # TV 残留组合：SR 内 G36#1 被嵌套 G36#2 放
+    # 弃、闭块 #2 仍跨界——#1 派生段与环集均
+    # 不展开；#2 在块内闭合时照常展开、#1 仍
+    # 过滤。
+    track_base = ("%FSLAX46Y46*%\n%MOMM*%\n"
+                  "%ADD10C,1.0*%\nG04 Track Start*\nD10*\n")
+    square = ("X0Y0D02*\nX10000000Y0D01*\n"
+              "X10000000Y10000000D01*\nX0Y10000000D01*\n"
+              "X0Y0D01*\n")
+    sr_open = "%SRX2Y1I20000000J0*%\n"
+    layer = parse_gerber(
+        track_base + sr_open + "G36*\n" + square
+        + "G36*\n" + square + "%SR*%\nG37*\nM02*\n",
+        "top.gtl")
+    assert len(layer.drawn_track_segments) == 8, \
+        layer.drawn_track_segments
+    assert layer.step_repeat_expanded_track_segment_count == 0
+    assert layer.step_repeat_expanded_region_count == 0
+    assert layer.step_repeat_unexpanded_region_count == 2
+    layer = parse_gerber(
+        track_base + sr_open + "G36*\n" + square
+        + "G36*\n" + square + "G37*\n%SR*%\nM02*\n",
+        "top.gtl")
+    assert len(layer.drawn_track_segments) == 12, \
+        layer.drawn_track_segments
+    assert layer.step_repeat_expanded_track_segment_count == 4
+    assert layer.step_repeat_expanded_region_count == 1
+    assert layer.step_repeat_unexpanded_region_count == 1
+
+
 if __name__ == "__main__":
     _tests = [
         fn for name, fn in sorted(globals().items())
