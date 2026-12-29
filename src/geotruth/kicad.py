@@ -33,6 +33,11 @@ KiCad 的原生渲染语义会再加一次足迹原点，得到 63.81 mm（板�
   ``gr_text`` / ``fp_line`` / ``fp_text`` 不进判定。
 - ``arc``（Round TQ）：圆弧走线三点采样折线进判定；
   ``dimension`` 等非铜标注不进判定。
+- 规则面（Round TR/TS）：netclass ``clearance`` /
+  ``diff_pair_gap``（仅差分对两网）/ pad 级
+  ``(clearance)`` 入间距对阈值；netclass
+  ``track_width`` / ``diff_pair_width`` 判走线线宽；
+  zone ``connect_pads`` 间隙判 POUR 假定余量降级。
 - 口径边界（Round TQ，TO 交叉残留明示）：B.Cu 封装
   镜像按局部 y 取负后叠加旋转（未经独立语料验证
   KiCad 翻转轴语义）；custom pad 的 ``gr_rect``
@@ -189,6 +194,11 @@ class Pad:
     # SHORT（反之漏报）。未列层回退基础形状/尺寸。
     padstack_layers: tuple[
         tuple[str, str, tuple[float, float]], ...] = ()
+    # pad 级 clearance 覆盖（Round TS）：(clearance mm)
+    # 此前整段忽略、只按全局/netclass 判，声明 0.3mm
+    # 的焊盘 0.2mm 边距假绿。None 表示未声明/畸形
+    # 不猜，口径不变。
+    clearance_mm: float | None = None
 
     @property
     def number(self) -> str:
@@ -249,6 +259,14 @@ class Zone:
     filled: tuple[tuple[str, tuple[Point, ...]], ...] = ()
     keepout: frozenset = frozenset()
     fill: bool = True
+    # connect_pads clearance（Round TS）：zone 声明的
+    # 焊盘间隙（mm）。POUR 外框内异网焊盘的假定
+    # anti-pad 余量此前恒按全局 pour_clearance 判：
+    # 声明 0.5mm 时余量 15.7mil 误降 WARN（假绿）、
+    # 声明 0.05mm 时余量 3.9mil 误报 HARD。None
+    # 表示未声明/畸形不猜，口径不变；filled 实际
+    # 铜皮不适用（已是填充结果）。
+    connect_pads_clearance_mm: float | None = None
 
 
 @dataclass
@@ -266,6 +284,19 @@ class KicadBoard:
     # 局 6 mil 判，高压网 0.3mm 规则下 7.9 mil 间
     # 距假绿。无 netclass 时为空、口径不变。
     net_clearances: dict[str, float] = field(
+        default_factory=dict)
+    # netclass 差分/线宽规则（Round TS，mil）：此前
+    # diff_pair_gap/diff_pair_width/track_width 整段
+    # 忽略——差分对 0.2mm 间距在 0.3mm gap 规则下
+    # 假绿、0.1mm 走线在 0.25mm 线宽规则下假绿。
+    # diff_pair_* 只绑定同类内互为差分对（_P/_N、
+    # +/- 后缀）的网；track_width 绑定全部 add_net。
+    # 无声明时为空、口径不变。
+    net_diff_pair_gaps: dict[str, float] = field(
+        default_factory=dict)
+    net_track_widths: dict[str, float] = field(
+        default_factory=dict)
+    net_diff_pair_widths: dict[str, float] = field(
         default_factory=dict)
     version: str = ""
     generator: str = ""
@@ -787,6 +818,18 @@ def _net_name(net_node: Sequence | None, nets: dict[int, str]) -> str | None:
 # ---------------------------------------------------------------------------
 
 
+def _diff_pair_counterpart(name: str) -> str | None:
+    """差分对网名互认（Round TS）：_P/_N、_+/_
+    -、+/- 后缀同基名互为对端；其余不猜。"""
+    for positive, negative in (("_P", "_N"), ("_+", "_-"),
+                               ("+", "-")):
+        if name.endswith(positive) and len(name) > len(positive):
+            return name[:-len(positive)] + negative
+        if name.endswith(negative) and len(name) > len(negative):
+            return name[:-len(negative)] + positive
+    return None
+
+
 def _arc_sample_points(start: Point, mid: Point,
                        end: Point) -> list[Point]:
     """三点定圆弧采样（Round TQ，mm）。
@@ -869,6 +912,9 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
     name_to_layer: dict[str, KiCadLayer] = {}
     nets: dict[int, str] = {}
     net_clearances: dict[str, float] = {}
+    net_diff_pair_gaps: dict[str, float] = {}
+    net_track_widths: dict[str, float] = {}
+    net_diff_pair_widths: dict[str, float] = {}
     for child in root[1:]:
         if not child:
             continue
@@ -889,20 +935,39 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
             if nid is not None:
                 nets[nid] = str(child[2]) if len(child) > 2 else ""
         elif child[0] == "net_class" and len(child) >= 2:
-            # netclass clearance（Round TR）：逐网取
-            # 最大声明值（mil）；畸形 clearance 不猜、
-            # 整类跳过。add_net 缺失的类不绑定任何网。
-            clearance_child = _first_child(child, "clearance")
-            clearance_mm = _size_mm(clearance_child[1]) \
-                if clearance_child is not None \
-                and len(clearance_child) > 1 else None
-            if clearance_mm is not None:
-                for add_child in _children(child, "add_net"):
-                    if len(add_child) > 1:
-                        net_name = str(add_child[1])
-                        net_clearances[net_name] = max(
-                            net_clearances.get(net_name, 0.0),
-                            clearance_mm * MIL_PER_MM)
+            # netclass 规则（Round TR clearance，TS 扩
+            # diff_pair_gap/diff_pair_width/track_width）：
+            # 逐网取最大声明值（mil）；单项畸形不猜、
+            # 只跳过该项不连带其余规则。add_net 缺失
+            # 的类不绑定任何网。diff_pair_* 只绑定同
+            # 类内互为差分对的网，单侧声明不猜对端。
+            add_nets = [str(add_child[1])
+                        for add_child in _children(child, "add_net")
+                        if len(add_child) > 1]
+            add_net_set = set(add_nets)
+
+            def rule_mm(rule_name: str) -> float | None:
+                rule_child = _first_child(child, rule_name)
+                if rule_child is None or len(rule_child) <= 1:
+                    return None
+                return _size_mm(rule_child[1])
+
+            for rule_name, table, pair_only in (
+                    ("clearance", net_clearances, False),
+                    ("track_width", net_track_widths, False),
+                    ("diff_pair_gap", net_diff_pair_gaps, True),
+                    ("diff_pair_width",
+                     net_diff_pair_widths, True)):
+                value_mm = rule_mm(rule_name)
+                if value_mm is None:
+                    continue
+                for net_name in add_nets:
+                    if pair_only and _diff_pair_counterpart(
+                            net_name) not in add_net_set:
+                        continue
+                    table[net_name] = max(
+                        table.get(net_name, 0.0),
+                        value_mm * MIL_PER_MM)
 
     all_copper_ids = tuple(layer.id for layer in layer_map.values()
                            if layer.is_copper)
@@ -1085,6 +1150,16 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
             fill = not (fill_child is not None
                         and len(fill_child) > 1
                         and str(fill_child[1]) == "no")
+            connect_child = _first_child(
+                child, "connect_pads")
+            connect_clearance = None
+            if connect_child is not None:
+                connect_rule = _first_child(
+                    connect_child, "clearance")
+                if connect_rule is not None \
+                        and len(connect_rule) > 1:
+                    connect_clearance = _size_mm(
+                        connect_rule[1])
             filled = []
             for filled_child in _children(child, "filled_polygon"):
                 filled_layer = _first_child(filled_child, "layer")
@@ -1100,7 +1175,8 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
                 net=net, net_number=nid,
                 layer_names=tuple(layer_names),
                 outline=pts_of(_first_child(child, "polygon")),
-                filled=tuple(filled), keepout=keepout, fill=fill))
+                filled=tuple(filled), keepout=keepout, fill=fill,
+                connect_pads_clearance_mm=connect_clearance))
         elif child[0] == "footprint" and len(child) >= 2:
             fprint_name = str(child[1]) if isinstance(child[1], str) else ""
             at = _first_child(child, "at")
@@ -1134,6 +1210,11 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
                 drill = _size_mm(drill_child[1]) \
                     if drill_child is not None and len(drill_child) > 1 \
                     else None
+                clearance_child = _first_child(
+                    pad_child, "clearance")
+                pad_clearance = _size_mm(clearance_child[1]) \
+                    if clearance_child is not None \
+                    and len(clearance_child) > 1 else None
                 net_child = _first_child(pad_child, "net")
                 nid = _net_id(net_child)
                 net = _net_name(net_child, nets) if nid is not None else None
@@ -1285,6 +1366,7 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
                     custom_anchor=custom_anchor,
                     custom_primitives=tuple(custom_primitives),
                     padstack_layers=tuple(padstack_layers),
+                    clearance_mm=pad_clearance,
                 ))
 
     return KicadBoard(
@@ -1295,6 +1377,9 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
         layers=tuple(layer_map.values()),
         nets=nets,
         net_clearances=net_clearances,
+        net_diff_pair_gaps=net_diff_pair_gaps,
+        net_track_widths=net_track_widths,
+        net_diff_pair_widths=net_diff_pair_widths,
         version=version,
         generator=generator,
     )
@@ -1338,19 +1423,46 @@ def check_board(
     # 扫描候选，再逐 finding 以两网规则阈值
     # max(全局, 两网 netclass) 过滤间距项；接触
     # SHORT 恒保留。无 netclass 时与此前逐字一致。
+    # Round TS 扩：pad 级 clearance 与差分对
+    # diff_pair_gap 同入对阈值。pad 以 primitive_id
+    # 定位（同封装同号多实例取最大声明，保守不假
+    # 绿）；diff_pair_gap 只在两网互为差分对时计。
     net_clearances = board.net_clearances or {}
+    diff_pair_gaps = board.net_diff_pair_gaps or {}
+    pad_clearances: dict[str, float] = {}
+    for pad in board.pads:
+        if pad.clearance_mm is not None:
+            primitive = f"pad:{pad.footprint or ''}:{pad.id}"
+            pad_clearances[primitive] = max(
+                pad_clearances.get(primitive, 0.0),
+                pad.clearance_mm * MIL_PER_MM)
     scan_threshold = max(
-        [min_spacing, *net_clearances.values()])
+        [min_spacing, *net_clearances.values(),
+         *diff_pair_gaps.values(), *pad_clearances.values()])
     findings = scan_elements(
         elements, scan_threshold, pour_clearance)
-    if net_clearances:
+    if net_clearances or diff_pair_gaps or pad_clearances:
         kept = []
         for finding in findings:
             detail = finding.detail or {}
+            net_a = detail.get("net_a") or ""
+            net_b = detail.get("net_b") or ""
+            pair_gap = 0.0
+            if net_a and _diff_pair_counterpart(net_a) == net_b:
+                pair_gap = max(
+                    diff_pair_gaps.get(net_a, 0.0),
+                    diff_pair_gaps.get(net_b, 0.0))
             pair_threshold = max(
                 min_spacing,
-                net_clearances.get(detail.get("net_a") or "", 0.0),
-                net_clearances.get(detail.get("net_b") or "", 0.0))
+                net_clearances.get(net_a, 0.0),
+                net_clearances.get(net_b, 0.0),
+                pair_gap,
+                pad_clearances.get(
+                    detail.get("primitive_id_a") or "", 0.0)
+                if detail.get("kind_a") == "PAD" else 0.0,
+                pad_clearances.get(
+                    detail.get("primitive_id_b") or "", 0.0)
+                if detail.get("kind_b") == "PAD" else 0.0)
             if finding.kind == "SPACING_VIOLATION" and not (
                     detail.get("clearance", 0.0)
                     < pair_threshold):
@@ -1366,6 +1478,102 @@ def check_board(
                     f"{detail.get('kind_b')}")
             kept.append(finding)
         findings = kept
+    # zone connect_pads clearance（Round TS）：POUR
+    # 外框内异网元素假定 anti-pad 余量按 zone 声明
+    # 间隙重判降级——声明大于全局 pour_clearance
+    # 时余量不足者恢复 HARD（此前误降 WARN 假
+    # 绿），声明更小时余量达标者降 WARN（此前误
+    # 报 HARD）。filled 实际铜皮（FILL）不适用。
+    zone_clearances = {
+        zone_index + 1: zone.connect_pads_clearance_mm
+        * MIL_PER_MM
+        for zone_index, zone in enumerate(board.zones)
+        if zone.connect_pads_clearance_mm is not None
+        and not zone.filled and not zone.keepout}
+    if zone_clearances:
+        for finding in findings:
+            detail = finding.detail or {}
+            pour_id = detail.get("pour_id") or ""
+            match = pour_id.split(":")
+            if len(match) < 3 or match[0] != "zone":
+                continue
+            try:
+                required = zone_clearances.get(int(match[1]))
+            except ValueError:
+                continue
+            if required is None:
+                continue
+            detail["pour_clearance"] = required
+            margin = detail.get("containment_margin")
+            if finding.kind != "FOREIGN_NET_SHORT" \
+                    or margin is None:
+                continue
+            if margin + 1e-6 >= required:
+                finding.level = "WARN"
+                detail["level"] = "WARN"
+                detail["tag"] = "pour-clearance-assumed"
+                detail["pour_clearance_assumed"] = True
+                detail["assumed_keepout_mil"] = required
+                finding.message = (
+                    f"POUR {pour_id!r} 的 "
+                    f"{detail.get('pour_net')!r} 铜包络与 "
+                    f"{detail.get('foreign_kind')} "
+                    f"重叠；按 zone 声明 connect_pads "
+                    f"间隙 {required:g} mil 处理由 fill "
+                    f"意图叠合，待人工复核")
+            else:
+                finding.level = "HARD"
+                detail["level"] = "HARD"
+                detail.pop("tag", None)
+                detail.pop("pour_clearance_assumed", None)
+                detail.pop("assumed_keepout_mil", None)
+                finding.message = (
+                    f"异网元素 POUR {detail.get('pour_net')!r} "
+                    f"与 {detail.get('foreign_kind')} "
+                    f"接触/重叠，包络余量 {margin:.3f} mil "
+                    f"小于 zone 声明 connect_pads 间隙 "
+                    f"{required:g} mil")
+    # netclass 线宽（Round TS）：走线（含 arc 采样段，
+    # 同 identifier 前缀只报一条）窄于声明
+    # track_width（差分对网另比 diff_pair_width 取
+    # 大）此前整段忽略假绿，现报
+    # TRACK_WIDTH_VIOLATION。等宽不报。
+    track_widths = board.net_track_widths or {}
+    diff_pair_widths = board.net_diff_pair_widths or {}
+    if track_widths or diff_pair_widths:
+        seen_width = set()
+        for trace in board.traces:
+            required = max(
+                track_widths.get(trace.net, 0.0),
+                diff_pair_widths.get(trace.net, 0.0))
+            if not required:
+                continue
+            width_mil = trace.width_mm * MIL_PER_MM
+            if width_mil >= required - 1e-6:
+                continue
+            group = trace.identifier.rsplit(":", 1)[0] \
+                if trace.identifier.startswith("arc:") \
+                else trace.identifier
+            if group in seen_width:
+                continue
+            seen_width.add(group)
+            findings.append(PourFinding(
+                "TRACK_WIDTH_VIOLATION",
+                f"走线 {trace.identifier!r}（{trace.net!r}）"
+                f"线宽 {width_mil:.3f} mil 小于 netclass "
+                f"声明 {required:g} mil",
+                net=trace.net,
+                x=trace.start.x * MIL_PER_MM,
+                y=trace.start.y * MIL_PER_MM,
+                level="HARD",
+                detail={
+                    "kind_a": "LINE",
+                    "primitive_id_a": trace.identifier,
+                    "net_a": trace.net,
+                    "layer": trace.layer,
+                    "width": round(width_mil, 3),
+                    "threshold": required,
+                }))
     # keepout 区（Round TP）：限制项 not_allowed 的铜元素
     # 与区多边形同层接触/重叠即 KEEPOUT_VIOLATION；
     # 此前 keepout 整段不可见。footprints 限制以焊盘
