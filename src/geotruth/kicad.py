@@ -3124,6 +3124,85 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
                     if seen[name] > 1 and _coord(
                             sub) is None:
                         unknown += 1
+                elif name == "pts" and kind in (
+                        "gr_poly", "fp_poly"):
+                    # poly pts 内部 xy 完整性
+                    # （Round WZ）：首 pts 畸形
+                    # xy/非 xy/arc 缺点已在绑定
+                    # 处逐项计，但 xy 多余
+                    # token、重复 pts 内部偏差、
+                    # arc 内未知/重复点/点内多
+                    # 余整段静默。现逐 pts 节点
+                    # 审计：xy 多余逐个计，重复
+                    # pts 内畸形 xy/非 xy 逐个
+                    # 计（首 pts 绑定账已计不叠
+                    # 加；与几何点节点口径差异明
+                    # 示，WZ WY 交叉残留：点节点
+                    # 重复只核坐标畸形+多余，
+                    # pts 是容器、重复内部全部偏
+                    # 差逐项审计不合并），arc 内
+                    # 未知子节点/裸
+                    # 标量/空节点逐个计、重复几
+                    # 何点计一且内部照核、点内
+                    # 多余逐个计、重复点畸形再
+                    # 计一；重复 pts 内 arc 缺点
+                    # 逐个计（首 pts 绑定账已计
+                    # 不叠加）。段表绑定不变。
+                    for inner in sub[1:]:
+                        if isinstance(inner, list) \
+                                and inner and str(
+                                    inner[0]) == "xy":
+                            unknown += max(
+                                0, len(inner) - 3)
+                            if seen[name] > 1 \
+                                    and _coord(
+                                        inner) is None:
+                                unknown += 1
+                            continue
+                        if not (isinstance(
+                                inner, list)
+                                and inner and str(
+                                    inner[0])
+                                == "arc"):
+                            if seen[name] > 1:
+                                unknown += 1
+                            continue
+                        arc_seen = {}
+                        for arc_sub in inner[1:]:
+                            if not isinstance(
+                                    arc_sub, list) \
+                                    or not arc_sub:
+                                unknown += 1
+                                continue
+                            arc_name = str(
+                                arc_sub[0])
+                            if arc_name not in (
+                                    "start", "mid",
+                                    "end"):
+                                unknown += 1
+                                continue
+                            arc_seen[arc_name] = \
+                                arc_seen.get(
+                                    arc_name, 0) + 1
+                            if arc_seen[
+                                    arc_name] > 1:
+                                unknown += 1
+                                if _coord(
+                                        arc_sub) \
+                                        is None:
+                                    unknown += 1
+                            unknown += max(
+                                0, len(arc_sub) - 3)
+                        if seen[name] > 1:
+                            unknown += sum(
+                                1 for point_name in
+                                ("start", "mid",
+                                 "end")
+                                if _coord(
+                                    _first_child(
+                                        inner,
+                                        point_name))
+                                is None)
             elif name == "hide":
                 # 图形图元 hide 值槽深核（Round
                 # WJ）：gr_*/fp_* 板框图元直挂
@@ -5092,7 +5171,9 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
                             "thermal_gap",
                             "remove_unused_layers",
                             "keep_end_layers",
-                            "pinfunction", "pintype"):
+                            "pinfunction", "pintype",
+                            "chamfer_ratio", "chamfer",
+                            "die_length"):
                 continue
             seen[name] = seen.get(name, 0) + 1
             if seen[name] > 1:
@@ -5132,8 +5213,11 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
                 # （Round WY）：两节点此前只在
                 # 白名单、值槽畸形整段静默。同
                 # locked/旗标口径只认裸声明或
-                # 单 yes/no，畸形值计一、多余
-                # 逐个计，重复计一且内部照核；
+                # 单 yes/no（值槽在场只认
+                # yes/no，true/false/1/0 等
+                # 异形态不认、计畸形一，WZ WY
+                # 交叉残留注释明示），多余逐
+                # 个计，重复计一且内部照核；
                 # 绑定口径不变（不入几何判定）。
                 if vals and str(vals[0]) not in (
                         "yes", "no"):
@@ -5151,6 +5235,48 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
                         vals[0], list):
                     unknown += 1
                 unknown += max(0, len(vals) - 1)
+            elif name in ("chamfer_ratio",
+                          "die_length"):
+                # pad chamfer_ratio/die_length
+                # 值槽完整性（Round WZ）：两节
+                # 点 WQ 只入白名单、值槽畸形/
+                # 重复整段静默。现 chamfer_
+                # ratio 只认单 [0,0.5] 有限数
+                # （倒角占短边比例上限半边），
+                # die_length 只认单非负有限
+                # 数；缺槽/畸形/超界计一、多余
+                # 逐个计，重复计一且内部照核。
+                # 绑定口径不变（不入几何判定）。
+                value = _size_mm(vals[0]) \
+                    if vals else None
+                if value is None or (
+                        name == "chamfer_ratio"
+                        and value > 0.5):
+                    unknown += 1
+                unknown += max(0, len(vals) - 1)
+            elif name == "chamfer":
+                # pad chamfer 角集完整性
+                # （Round WZ）：只认一至四个
+                # top_left/top_right/
+                # bottom_left/bottom_right 角
+                # token，空集计一、未知/列表
+                # token 逐个计、重复角逐个计；
+                # 重复节点计一且内部照核，绑
+                # 定口径不变。
+                if not vals:
+                    unknown += 1
+                corners = set()
+                for token in vals:
+                    if not isinstance(token, str) \
+                            or token not in (
+                                "top_left",
+                                "top_right",
+                                "bottom_left",
+                                "bottom_right") \
+                            or token in corners:
+                        unknown += 1
+                    else:
+                        corners.add(token)
             elif name == "uuid":
                 if not vals or not isinstance(
                         vals[0], str) \
