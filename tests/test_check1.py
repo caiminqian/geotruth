@@ -1687,6 +1687,1932 @@ def test_tr_hierarchy_sheet_port_group_attachment():
     assert check_connectivity(_write_records(lines)) == []
 
 
+def test_uv_cli_check1_kicad_sch_routing():
+    # Round UV：cli check1 原理图侧 KiCad
+    # .kicad_sch 路由。此前整页落入记录解析、
+    # 静默零 finding（只带 malformed 计数）。
+    # 现直解 lib_symbols 引脚/实例/wire/label
+    # 进同一判定：标号仅与引脚重合无导线穿过
+    # 报 NET_FLAG_UNATTACHED+PIN_UNCONNECTED，
+    # 电源符号 Value 为网名，no_connect 抑制
+    # 未连引脚，bus/sheet 计数披露不静默，
+    # 旋转/镜像/多 unit 引脚变换 pin。
+    sch = (
+        '(kicad_sch (version 20230121) (generator eeschema) '
+        '(lib_symbols '
+        '(symbol "Device:R" (symbol "R_1_1" '
+        '(pin passive line (at 0 3.81 270) (length 2.54) '
+        '(name "~") (number "1")) '
+        '(pin passive line (at 0 -3.81 90) (length 2.54) '
+        '(name "~") (number "2")))) '
+        '(symbol "power:GND" (symbol "GND_1_1" '
+        '(pin power_in line (at 0 0 270) (length 0) '
+        '(name "GND") (number "1"))))) '
+        # R1: pin1 (100,96.19) 导线接 GND 标号；
+        # pin2 (100,103.81) 只有 VCC 标号重合。
+        '(symbol (lib_id "Device:R") (at 100 100 0) (unit 1) '
+        '(property "Reference" "R1") '
+        '(property "Value" "10k")) '
+        '(wire (pts (xy 100 96.19) (xy 100 90))) '
+        '(label "GND" (at 100 90 0)) '
+        '(label "VCC" (at 100 103.81 0)) '
+        # R2 旋转 90: pin1 左 (46.19,50) pin2 右
+        # (53.81,50)，导线贯穿两脚零 finding。
+        '(symbol (lib_id "Device:R") (at 50 50 90) (unit 1) '
+        '(property "Reference" "R2")) '
+        '(wire (pts (xy 40 50) (xy 60 50))) '
+        # R3 mirror x: pin1 下 (150,103.81)
+        # pin2 上 (150,96.19)，no_connect 压 pin2，
+        # pin1 导线接电源符号 GND（同名异岛不报：
+        # 与 R1 的 GND 标号同名但异分量——同页
+        # 同名异岛应报，见下断言）。
+        '(symbol (lib_id "Device:R") (at 150 100 0) '
+        '(mirror x) (unit 1) '
+        '(property "Reference" "R3")) '
+        '(wire (pts (xy 150 103.81) (xy 150 110))) '
+        '(symbol (lib_id "power:GND") (at 150 110 0) '
+        '(property "Reference" "#PWR01") '
+        '(property "Value" "GND")) '
+        '(no_connect (at 150 96.19)) '
+        '(bus (pts (xy 0 0) (xy 10 0) (xy 10 10))) '
+        '(sheet (at 200 200) (size 20 20)))')
+    with tempfile.TemporaryDirectory() as tmp:
+        path = Path(tmp) / "probe.kicad_sch"
+        path.write_text(sch, encoding="utf-8")
+        result = cli.check1(str(path))
+    kinds = [f["kind"] for f in result["findings"]]
+    assert kinds.count("NET_FLAG_UNATTACHED") == 1, result
+    assert kinds.count("PIN_UNCONNECTED") == 1, result
+    # GND 标号与电源符号 GND 同页异分量：同名异岛。
+    assert kinds.count("SAME_NET_DISCONNECTED_ISLANDS") == 1, result
+    assert "malformed_record_lines" not in result
+    assert result["kicad_sch_bus_segments"] == 2
+    assert result["kicad_sch_sheet_instances"] == 1
+    pin = [f for f in result["findings"]
+           if f["kind"] == "PIN_UNCONNECTED"][0]
+    assert pin["detail"]["designator"] == "R1"
+    assert pin["detail"]["part_id"] == "Device:R"
+    # 畸形根节点不静默：ValueError（cli rc=1）。
+    with tempfile.TemporaryDirectory() as tmp:
+        path = Path(tmp) / "bad.kicad_sch"
+        path.write_text("(kicad_pcb (version 1))",
+                        encoding="utf-8")
+        try:
+            cli.check1(str(path))
+        except ValueError:
+            pass
+        else:
+            raise AssertionError("bad root must raise")
+
+
+
+def test_uw_kicad_sch_uv_residuals():
+    # Round UW 追加（UV 交叉验证窄残留）：
+    # wire 畸形 xy 计数并断开折线（不跨连幻影
+    # 段）、convert yes 映射 style 2、重复
+    # property 首胜计数、电源空 Value 计数、
+    # no_connect 0.01mm 容差、label inst_id
+    # 取 uuid、mirror 多 token 双翻计数。
+    sch = (
+        '(kicad_sch (version 20230121) (lib_symbols '
+        '(symbol "Device:R" (symbol "R_1_1" '
+        '(pin passive line (at 0 3.81 270) '
+        '(name "A") (number "1")) '
+        '(pin passive line (at 0 -3.81 90) '
+        '(name "B") (number "2"))) '
+        '(symbol "R_1_2" '
+        '(pin passive line (at 3.81 0 180) '
+        '(name "A") (number "1")) '
+        '(pin passive line (at -3.81 0 0) '
+        '(name "B") (number "2")))) '
+        '(symbol "power:GND" (symbol "GND_1_1" '
+        '(pin power_in line (at 0 0 270) '
+        '(name "GND") (number "1"))))) '
+        # R1 convert yes: style2 引脚左右分布，
+        # 导线贯穿零 finding；重复 Reference
+        # 首胜 R1、计数一。
+        '(symbol (lib_id "Device:R") (at 100 100 0) '
+        '(unit 1) (convert yes) '
+        '(property "Reference" "R1") '
+        '(property "Reference" "R9") '
+        '(property "Value" "10k")) '
+        '(wire (pts (xy 90 100) (xy 110 100))) '
+        # R2 mirror x y 双翻：pin1 下 pin2 上，
+        # no_connect 偏移 0.005 容差内抑制两脚。
+        '(symbol (lib_id "Device:R") (at 200 100 0) '
+        '(mirror x y) (unit 1) '
+        '(property "Reference" "R2")) '
+        '(no_connect (at 200.005 103.81)) '
+        '(no_connect (at 199.995 96.19)) '
+        # 畸形 xy 断开：标号端无段附着，uuid 入
+        # detail；电源空 Value 计数。
+        '(wire (pts (xy 300 90) (xy bogus 95) '
+        '(xy 300 100))) '
+        '(label "GND" (at 300 100 0) (uuid "lbl-1")) '
+        '(symbol (lib_id "power:GND") (at 400 100 0) '
+        '(property "Reference" "#PWR01") '
+        '(property "Value" "")))')
+    with tempfile.TemporaryDirectory() as tmp:
+        path = Path(tmp) / "probe.kicad_sch"
+        path.write_text(sch, encoding="utf-8")
+        result = cli.check1(str(path))
+    kinds = [f["kind"] for f in result["findings"]]
+    assert kinds == ["NET_FLAG_UNATTACHED"], result
+    assert result["findings"][0]["detail"][
+        "component_id"] == "lbl-1"
+    assert result["kicad_sch_malformed_wire_points"] == 1
+    assert result["kicad_sch_duplicate_properties"] == 1
+    assert result["kicad_sch_power_without_net_name"] == 1
+    assert result["kicad_sch_malformed_mirror_inputs"] == 1
+
+
+
+
+def test_ux_cli_scan_kicad_sch_routing():
+    # Round UX：cli scan 原理图侧 KiCad
+    # .kicad_sch 路由。此前落入 .esch2 记录
+    # 解析、inventory 空 placements 空只带
+    # malformed_record_lines（合成实测 12），
+    # check1/check2 已直解唯 scan 未收尾。
+    # 现直解计数/放置，bus/sheet 披露同
+    # check1 口径，at 畸形保留行坐标 None
+    # 计数，畸形根节点 ValueError（rc=1）。
+    sch = (
+        '(kicad_sch (version 20230121) '
+        '(lib_symbols (symbol "Device:R" '
+        '(symbol "R_1_1" '
+        '(pin passive line (at 0 2.54 270))))) '
+        '(symbol (lib_id "Device:R") (at 50 50 90) '
+        '(mirror x) (unit 2) '
+        '(property "Reference" "R1") '
+        '(property "Value" "10k") '
+        '(property "Footprint" "R_0603")) '
+        '(symbol (lib_id "power:GND") (at 50 60 0) '
+        '(property "Reference" "#PWR01") '
+        '(property "Value" "GND")) '
+        '(symbol (lib_id "Device:R") (at bogus 0 0) '
+        '(property "Reference" "R2")) '
+        '(wire (pts (xy 50 47.46) (xy 50 40))) '
+        '(label "NET1" (at 50 40 0)) '
+        '(global_label "VCC" (at 60 40 0)) '
+        '(bus (pts (xy 10 10) (xy 20 10))) '
+        '(sheet (at 80 80) (size 20 10)) '
+        '(no_connect (at 60 60)) '
+        '(junction (at 50 40)))')
+    with tempfile.TemporaryDirectory() as tmp:
+        path = Path(tmp) / "probe.kicad_sch"
+        path.write_text(sch, encoding="utf-8")
+        result = cli.scan(str(path))
+    assert result["units"] == "mm"
+    assert result["inventory"] == {
+        "lib_symbols": 1, "symbols": 3, "labels": 2,
+        "wires": 1, "buses": 1, "sheets": 1,
+        "no_connects": 1, "junctions": 1}, result
+    first, _power, bad = result["placements"]
+    assert first["part_id"] == "R1"
+    assert first["footprint"] == "R_0603"
+    assert first["value"] == "10k"
+    assert (first["x"], first["y"]) == (50.0, 50.0)
+    assert first["rotation"] == 90.0
+    assert first["mirror"] == "x"
+    assert first["unit"] == 2
+    assert bad["reference"] == "R2"
+    assert bad["x"] is None and bad["y"] == 0.0
+    assert result["kicad_sch_bus_segments"] == 1
+    assert result["kicad_sch_sheet_instances"] == 1
+    assert result[
+        "kicad_sch_malformed_symbol_positions"] == 1
+    assert "malformed_record_lines" not in result
+    # 干净页零披露键不虚构。
+    with tempfile.TemporaryDirectory() as tmp:
+        path = Path(tmp) / "clean.kicad_sch"
+        path.write_text(
+            '(kicad_sch (version 20230121) '
+            '(symbol (lib_id "Device:R") (at 10 10 0) '
+            '(property "Reference" "R1")))',
+            encoding="utf-8")
+        clean = cli.scan(str(path))
+    assert clean["inventory"]["symbols"] == 1
+    assert not [k for k in clean if k.startswith(
+        "kicad_sch_")], clean
+    # 畸形根节点不静默零元素。
+    with tempfile.TemporaryDirectory() as tmp:
+        path = Path(tmp) / "bad.kicad_sch"
+        path.write_text("(kicad_pcb (version 1))",
+                        encoding="utf-8")
+        try:
+            cli.scan(str(path))
+        except ValueError:
+            pass
+        else:
+            raise AssertionError("bad root must raise")
+        assert cli.main(["scan", str(path)]) == 1
+    # UW 交叉残留：wire xy 多余 token 逐个计
+    # 数、退化点 check1/check2 同键同账，bus
+    # 退化段计 bus_segments 两路一致。
+    with tempfile.TemporaryDirectory() as tmp:
+        path = Path(tmp) / "wire.kicad_sch"
+        path.write_text(
+            '(kicad_sch (version 20230121) '
+            '(wire (pts (xy 0 0 extra1 extra2) '
+            '(xy 10 0) (xy 10 0) (xy 20 0))) '
+            '(bus (pts (xy 0 10) (xy 0 10))))',
+            encoding="utf-8")
+        one = cli.check1(str(path))
+        two = cli.check2(
+            str(path),
+            str(Path(__file__).parent / "fixtures"
+                / "demo" / "PCB2.epcb2"))
+    assert one["kicad_sch_malformed_wire_points"] == 2
+    assert one["malformed_check1_degenerate_line_inputs"] == 1
+    assert one["kicad_sch_bus_segments"] == 1
+    assert two["coverage"][
+        "kicad_sch_malformed_wire_points"] == 2
+    assert two["coverage"][
+        "malformed_check1_degenerate_line_inputs"] == 1
+    assert two["coverage"]["kicad_sch_bus_segments"] == 1
+
+
+def test_uy_kicad_sch_sheet_pin_bus_label_propagation():
+    # Round UY：hierarchical sheet pin 与 bus
+    # label 网名传播。此前 sheet 整段只计数、
+    # pin 网名不传播（check2 引脚 net 为 None）
+    # 且未连不报；总线标号 DATA[0..7] 落 wire
+    # 整串冒充单网、落 bus 误报
+    # NET_FLAG_UNATTACHED。现 sheet pin 按标号
+    # 点入 check1/check2，总线标号/pin 计数不
+    # 猜单网，成员标号 DATA[0] 仍单网，畸形
+    # pin/bus_entry 计数披露。
+    sch = (
+        '(kicad_sch (version 20230121) '
+        '(lib_symbols (symbol "Device:R" '
+        '(symbol "R_1_1" '
+        '(pin passive line (at 0 3.81 270) '
+        '(name "~") (number "1")) '
+        '(pin passive line (at 0 -3.81 90) '
+        '(name "~") (number "2"))))) '
+        '(symbol (lib_id "Device:R") (at 100 100 0) '
+        '(unit 1) (property "Reference" "R1") '
+        '(property "Value" "10k")) '
+        '(wire (pts (xy 100 96.19) (xy 100 90) '
+        '(xy 80 90))) '
+        '(wire (pts (xy 100 103.81) (xy 100 110) '
+        '(xy 80 110))) '
+        '(sheet (at 50 80) (size 30 40) '
+        '(property "Sheetname" "sub") '
+        '(pin "SIG_A" input (at 80 90 180) '
+        '(uuid "u1")) '
+        '(pin "SIG_B" output (at 80 110 180) '
+        '(uuid "u2")) '
+        '(pin "DATA[0..7]" input (at 80 100 180)) '
+        '(pin "" input (at 80 95 180)) '
+        '(pin "ORPHAN" input (at 80 130 180))) '
+        '(label "DATA[0..7]" (at 100 90 0)) '
+        '(label "DATA[0]" (at 100 110 0)) '
+        '(bus (pts (xy 0 0) (xy 10 0))) '
+        '(label "{SDA SCL}" (at 5 0 0)) '
+        '(bus_entry (at 5 0) (size 2.54 2.54)))')
+    with tempfile.TemporaryDirectory() as tmp:
+        path = Path(tmp) / "probe.kicad_sch"
+        path.write_text(sch, encoding="utf-8")
+        result = cli.check1(str(path))
+        from geotruth.check2 import \
+            _load_kicad_sch_components
+        stats = {}
+        comps = _load_kicad_sch_components(
+            str(path), stats)
+    # 仅 ORPHAN sheet pin 未落 wire；总线标号
+    # 不误报、SIG_A/SIG_B/DATA[0] 同岛异名应
+    # 报 DIFFERENT_NETS_SAME_ISLAND 两岛。
+    kinds = [f["kind"] for f in result["findings"]]
+    assert kinds.count("NET_FLAG_UNATTACHED") == 1, result
+    unattached = [f for f in result["findings"]
+                  if f["kind"] == "NET_FLAG_UNATTACHED"][0]
+    assert unattached["net"] == "ORPHAN"
+    assert result["kicad_sch_bus_labels"] == 3
+    assert result["kicad_sch_bus_entries"] == 1
+    assert result["kicad_sch_malformed_sheet_pins"] == 1
+    assert result["kicad_sch_sheet_instances"] == 1
+    # check2：pin1 网名来自 sheet pin（总线标
+    # 号不覆盖），pin2 异名冲突不猜为 None。
+    nets = {pin.number: pin.net
+            for pin in comps[0].pins}
+    assert nets["1"] == "SIG_A", nets
+    assert nets["2"] is None, nets
+    assert stats["kicad_sch_bus_labels"] == 3
+    assert stats["kicad_sch_malformed_sheet_pins"] == 1
+    # UX 交叉残留：scan 角度/unit 畸形计数披
+    # 露（此前静默回退 0/1），check1 unit 畸形
+    # 同键同账。
+    with tempfile.TemporaryDirectory() as tmp:
+        path = Path(tmp) / "bad.kicad_sch"
+        path.write_text(
+            '(kicad_sch (version 20230121) '
+            '(symbol (lib_id "Device:R") '
+            '(at 10 10 bogus) (unit bogus) '
+            '(property "Reference" "R9")))',
+            encoding="utf-8")
+        scan = cli.scan(str(path))
+        one = cli.check1(str(path))
+    assert scan["placements"][0]["rotation"] == 0.0
+    assert scan["placements"][0]["unit"] == 1
+    assert scan["kicad_sch_malformed_symbol_angles"] == 1
+    assert scan["kicad_sch_malformed_unit_inputs"] == 1
+    assert one["kicad_sch_malformed_unit_inputs"] == 1
+
+
+def test_uz_kicad_sch_bus_member_entry_propagation():
+    # Round UZ：bus member label 与 bus_entry 网
+    # 名传播。合成证明：两桩同成员 DATA[0] 经
+    # bus_entry+同一 bus 此前误报同名异岛；异
+    # 成员同 bus 不得误连；一侧无标号不猜；成
+    # 员标号落 bus 段误报未连；overbar 成员
+    # ~{DATA[0]} 误计总线；畸形 bus_entry 只计
+    # 总数不分畸形。现同名经 bus 虚拟连接、落
+    # bus 标号计 bus_labels、overbar 按成员、
+    # 畸形 entry 逐个计数，check1/check2 同账。
+    head = (
+        '(kicad_sch (version 20230121) '
+        '(lib_symbols (symbol "Device:R" '
+        '(symbol "R_1_1" '
+        '(pin passive line (at 0 3.81 270) '
+        '(name "~") (number "1")) '
+        '(pin passive line (at 0 -3.81 90) '
+        '(name "~") (number "2"))))) ')
+
+    def sym(ref, x, y):
+        return (f'(symbol (lib_id "Device:R") '
+                f'(at {x} {y} 0) (unit 1) '
+                f'(property "Reference" "{ref}") '
+                f'(property "Value" "10k")) ')
+
+    bus = ('(bus_entry (at 60 90) (size -2.54 2.54)) '
+           '(bus (pts (xy 57.46 92.54) '
+           '(xy 57.46 132.54))) '
+           '(bus_entry (at 60 130) (size -2.54 2.54)) ')
+    stubs = (
+        '(wire (pts (xy 100 96.19) (xy 100 90) '
+        '(xy 60 90))) '
+        '(wire (pts (xy 60 130) (xy 100 130) '
+        '(xy 100 136.19))) ')
+
+    def run(body):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "probe.kicad_sch"
+            path.write_text(head + body + ")",
+                            encoding="utf-8")
+            result = cli.check1(str(path))
+            from geotruth.check2 import \
+                _load_kicad_sch_components
+            stats = {}
+            comps = _load_kicad_sch_components(
+                str(path), stats)
+        nets = {c.designator: {p.number: p.net
+                                for p in c.pins}
+                for c in comps}
+        return result, stats, nets
+
+    # 同成员（含括号空白归一 DATA[ 0 ]）经 bus
+    # 相连：无同名异岛，两脚同网。
+    result, stats, nets = run(
+        sym("R1", 100, 100) + sym("R2", 100, 140)
+        + stubs + bus
+        + '(label "DATA[0]" (at 80 90 0)) '
+          '(label "DATA[ 0 ]" (at 80 130 0))')
+    kinds = [f["kind"] for f in result["findings"]]
+    assert "SAME_NET_DISCONNECTED_ISLANDS" \
+        not in kinds, result
+    assert nets["R1"]["1"] == "DATA[0]"
+    assert nets["R2"]["1"] == "DATA[0]"
+    # 异成员同 bus 不连、不误判异名同岛。
+    result, _stats, nets = run(
+        sym("R1", 100, 100) + sym("R2", 100, 140)
+        + stubs + bus
+        + '(label "DATA[0]" (at 80 90 0)) '
+          '(label "DATA[1]" (at 80 130 0))')
+    kinds = [f["kind"] for f in result["findings"]]
+    assert "DIFFERENT_NETS_SAME_ISLAND" not in kinds
+    assert nets["R2"]["1"] == "DATA[1]"
+    # 一侧无标号：成员身份不明不猜，对侧脚无网。
+    _result, _stats, nets = run(
+        sym("R1", 100, 100) + sym("R2", 100, 140)
+        + stubs + bus
+        + '(label "DATA[0]" (at 80 90 0))')
+    assert nets["R1"]["1"] == "DATA[0]"
+    assert nets["R2"]["1"] is None
+    # 成员落 bus 段计 bus_labels 不误报未连；
+    # overbar 成员单网、overbar 范围仍总线；
+    # 畸形 bus_entry 逐个计数。
+    result, stats, nets = run(
+        sym("R1", 100, 100)
+        + '(wire (pts (xy 100 96.19) (xy 100 90))) '
+          '(bus (pts (xy 0 0) (xy 50 0))) '
+          '(label "DATA[0]" (at 25 0 0)) '
+          '(label "~{DATA[0]}" (at 100 90 0)) '
+          '(label "~{DATA[0..7]}" (at 100 90 0)) '
+          '(bus_entry) '
+          '(bus_entry (at 0 0) (size 0 0)) '
+          '(bus_entry (at 0 5) (size 1 1))')
+    kinds = [f["kind"] for f in result["findings"]]
+    assert "NET_FLAG_UNATTACHED" not in kinds, result
+    assert result["kicad_sch_bus_labels"] == 2
+    assert result["kicad_sch_bus_entries"] == 3
+    assert result["kicad_sch_malformed_bus_entries"] == 3
+    assert nets["R1"]["1"] == "~{DATA[0]}"
+    assert stats["kicad_sch_bus_labels"] == 2
+    assert stats["kicad_sch_malformed_bus_entries"] == 3
+    # UY 交叉残留：总线判定严格正则公共函数。
+    from geotruth.check1 import _kicad_label_kind
+    assert _kicad_label_kind("DATA[0]") == (
+        "member", "DATA[0]")
+    assert _kicad_label_kind("DATA[7..0]")[0] == "bus"
+    assert _kicad_label_kind("{SDA SCL}")[0] == "bus"
+    assert _kicad_label_kind("~{RESET}") == (
+        "net", "~{RESET}")
+    for bad in ("[0]", "DATA[]", "DATA[0]x",
+                "DATA[0..]", "DATA[0,1]", "DATA[0][1]"):
+        assert _kicad_label_kind(bad)[0] == "bus", bad
+
+
+def test_va_kicad_sch_junction_bus_entry_direct():
+    # Round VA：junction 与 bus_entry wire 侧直
+    # 连引脚/全局成员标号传播。合成证明：交叉
+    # 无 junction 此前判同岛（异名误报短路、
+    # 同名假连通）；全局成员标号恰落 entry
+    # wire 点无桩此前误报未连且虚拟连接不建；
+    # 引脚直连 entry 点此前误报 PIN_
+    # UNCONNECTED；畸形 junction 全静默。现交
+    # 叉须 junction、直连标号名归 entry 配对、
+    # 直连引脚附着（无标号不猜网名）、畸形
+    # junction 逐个计数，check1/check2 同账。
+    head = (
+        '(kicad_sch (version 20230121) '
+        '(lib_symbols (symbol "Device:R" '
+        '(symbol "R_1_1" '
+        '(pin passive line (at 0 3.81 270) '
+        '(name "~") (number "1")) '
+        '(pin passive line (at 0 -3.81 90) '
+        '(name "~") (number "2"))))) ')
+
+    def sym(ref, x, y):
+        return (f'(symbol (lib_id "Device:R") '
+                f'(at {x} {y} 0) (unit 1) '
+                f'(property "Reference" "{ref}") '
+                f'(property "Value" "10k")) ')
+
+    def run(body):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "probe.kicad_sch"
+            path.write_text(head + body + ")",
+                            encoding="utf-8")
+            result = cli.check1(str(path))
+            from geotruth.check2 import \
+                _load_kicad_sch_components
+            stats = {}
+            comps = _load_kicad_sch_components(
+                str(path), stats)
+        nets = {c.designator: {p.number: p.net
+                                for p in c.pins}
+                for c in comps}
+        return result, stats, nets
+
+    cross = ('(wire (pts (xy 0 50) (xy 100 50))) '
+             '(wire (pts (xy 50 0) (xy 50 100))) ')
+    # 异名交叉无 junction 不连；有 junction 连。
+    result, _s, _n = run(
+        cross + '(label "AAA" (at 10 50 0)) '
+                '(label "BBB" (at 50 10 0))')
+    assert result["findings"] == [], result
+    result, stats, _n = run(
+        cross + '(label "AAA" (at 10 50 0)) '
+                '(label "BBB" (at 50 10 0)) '
+                '(junction (at 50 50))')
+    kinds = [f["kind"] for f in result["findings"]]
+    assert kinds == ["DIFFERENT_NETS_SAME_ISLAND"]
+    assert result["kicad_sch_junctions"] == 1
+    assert stats["kicad_sch_junctions"] == 1
+    # 同名交叉无 junction 异岛；有 junction 连通。
+    result, _s, _n = run(
+        cross + '(label "AAA" (at 10 50 0)) '
+                '(label "AAA" (at 50 10 0))')
+    kinds = [f["kind"] for f in result["findings"]]
+    assert kinds == ["SAME_NET_DISCONNECTED_ISLANDS"]
+    result, _s, _n = run(
+        cross + '(label "AAA" (at 10 50 0)) '
+                '(label "AAA" (at 50 10 0)) '
+                '(junction (at 50 50))')
+    assert result["findings"] == [], result
+    # 畸形 junction 逐个计数（无 at/坐标畸形/
+    # 不落 wire·bus）。
+    result, stats, _n = run(
+        cross + '(junction) (junction (at abc 50)) '
+                '(junction (at 200 200))')
+    assert result["kicad_sch_junctions"] == 3
+    assert result["kicad_sch_malformed_junctions"] == 3
+    assert stats["kicad_sch_malformed_junctions"] == 3
+    # 全局成员标号直连 entry（无桩）与对侧桩同
+    # 名经 bus 相连，不误报未连/异岛。
+    bus = ('(bus_entry (at 60 90) (size -2.54 2.54)) '
+           '(bus (pts (xy 57.46 92.54) '
+           '(xy 57.46 132.54))) '
+           '(bus_entry (at 60 130) (size -2.54 2.54)) ')
+    result, _s, nets = run(
+        sym("R2", 100, 140)
+        + '(wire (pts (xy 60 130) (xy 100 130) '
+          '(xy 100 136.19) (xy 100 143.81))) '
+        + bus
+        + '(global_label "DATA[0]" (at 60 90 0)) '
+          '(label "DATA[0]" (at 80 130 0))')
+    assert result["findings"] == [], result
+    assert nets["R2"]["1"] == "DATA[0]"
+    # 引脚直连 entry 点 + 标号同点：引脚附着且
+    # 网名经虚拟段传播；无标号直连引脚附着但
+    # 不猜网名。
+    bus_c = ('(bus_entry (at 100 96.19) '
+             '(size -2.54 2.54)) '
+             '(bus (pts (xy 97.46 98.73) '
+             '(xy 57.46 98.73) (xy 57.46 132.54))) '
+             '(bus_entry (at 60 130) '
+             '(size -2.54 2.54)) ')
+    stub_c = ('(wire (pts (xy 60 130) (xy 100 130) '
+              '(xy 100 136.19) (xy 100 143.81))) ')
+    result, _s, nets = run(
+        sym("R1", 100, 100) + sym("R2", 100, 140)
+        + '(wire (pts (xy 100 103.81) (xy 100 110))) '
+          '(label "GND" (at 100 110 0)) '
+        + stub_c + bus_c
+        + '(label "DATA[0]" (at 80 130 0)) '
+          '(label "DATA[0]" (at 100 96.19 0))')
+    kinds = [f["kind"] for f in result["findings"]]
+    assert "PIN_UNCONNECTED" not in kinds, result
+    assert "NET_FLAG_UNATTACHED" not in kinds, result
+    assert nets["R1"]["1"] == "DATA[0]"
+    result, _s, nets = run(
+        sym("R1", 100, 100) + sym("R2", 100, 140)
+        + '(wire (pts (xy 100 103.81) (xy 100 110))) '
+          '(label "GND" (at 100 110 0)) '
+        + stub_c + bus_c
+        + '(label "DATA[0]" (at 80 130 0))')
+    kinds = [f["kind"] for f in result["findings"]]
+    assert "PIN_UNCONNECTED" not in kinds, result
+    assert nets["R1"]["1"] is None
+    # UZ 交叉残留：overbar net 空白归一。
+    from geotruth.check1 import _kicad_label_kind
+    assert _kicad_label_kind("~{ RESET }") == (
+        "net", "~{RESET}")
+    assert _kicad_label_kind("~{DATA[ 0 ]}") == (
+        "member", "~{DATA[0]}")
+
+
+
+def test_vb_kicad_sch_junction_on_bus_bus_side_direct():
+    # Round VB：junction 落 bus 段与 bus_entry
+    # bus 侧直连标号传播。合成证明：两 bus 内
+    # 部交叉无 junction 此前/现均不连（同名异
+    # 岛）、junction 落交叉点连通；成员/全局标
+    # 号恰落 entry bus 点此前只计 bus_labels
+    # 不传播（引脚网名 None），现归该 entry 配
+    # 对；落 bus 中段/bus 类标号仍不传播；wire
+    # 交叉 bus 带 junction 不误连。check1/
+    # check2 同账。
+    head = (
+        '(kicad_sch (version 20230121) '
+        '(lib_symbols (symbol "Device:R" '
+        '(symbol "R_1_1" '
+        '(pin passive line (at 0 3.81 270) '
+        '(name "~") (number "1")) '
+        '(pin passive line (at 0 -3.81 90) '
+        '(name "~") (number "2"))))) ')
+
+    def sym(ref, x, y):
+        return (f'(symbol (lib_id "Device:R") '
+                f'(at {x} {y} 0) (unit 1) '
+                f'(property "Reference" "{ref}") '
+                f'(property "Value" "10k")) ')
+
+    def run(body):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "probe.kicad_sch"
+            path.write_text(head + body + ")",
+                            encoding="utf-8")
+            result = cli.check1(str(path))
+            from geotruth.check2 import \
+                _load_kicad_sch_components
+            stats = {}
+            comps = _load_kicad_sch_components(
+                str(path), stats)
+        nets = {c.designator: {p.number: p.net
+                                for p in c.pins}
+                for c in comps}
+        return result, stats, nets
+
+    # 两 bus 交叉：无 junction 同名异岛，junction
+    # 落 bus 交叉点连通且不计畸形。
+    cross_bus = (
+        sym("R1", 100, 100) + sym("R2", 100, 160)
+        + '(wire (pts (xy 100 96.19) (xy 100 90) '
+          '(xy 60 90))) '
+          '(wire (pts (xy 60 150) (xy 100 150) '
+          '(xy 100 156.19))) '
+          '(bus_entry (at 60 90) (size -2.54 2.54)) '
+          '(bus (pts (xy 57.46 92.54) '
+          '(xy 57.46 132.54))) '
+          '(bus_entry (at 60 150) '
+          '(size -2.54 -2.54)) '
+          '(bus (pts (xy 57.46 147.46) (xy 20 147.46) '
+          '(xy 20 112) (xy 90 112))) '
+          '(label "DATA[0]" (at 80 90 0)) '
+          '(label "DATA[0]" (at 80 150 0))')
+    result, _s, _n = run(cross_bus)
+    kinds = [f["kind"] for f in result["findings"]]
+    assert "SAME_NET_DISCONNECTED_ISLANDS" in kinds
+    result, stats, nets = run(
+        cross_bus + '(junction (at 57.46 112))')
+    kinds = [f["kind"] for f in result["findings"]]
+    assert "SAME_NET_DISCONNECTED_ISLANDS" \
+        not in kinds, result
+    assert result["kicad_sch_junctions"] == 1
+    assert "kicad_sch_malformed_junctions" \
+        not in result
+    assert stats["kicad_sch_junctions"] == 1
+    assert nets["R1"]["1"] == "DATA[0]"
+    assert nets["R2"]["1"] == "DATA[0]"
+    # bus 侧直连：成员/全局标号恰落 entry bus
+    # 点归该 entry，对侧桩同名经 bus 传播。
+    bus = ('(bus_entry (at 60 90) (size -2.54 2.54)) '
+           '(bus (pts (xy 57.46 92.54) '
+           '(xy 57.46 132.54))) '
+           '(bus_entry (at 60 130) (size -2.54 2.54)) ')
+    stubs = ('(wire (pts (xy 100 96.19) (xy 100 90) '
+             '(xy 60 90))) '
+             '(wire (pts (xy 60 130) (xy 100 130) '
+             '(xy 100 136.19))) ')
+    for direct in ('(label "DATA[0]" '
+                   '(at 57.46 92.54 0)) ',
+                   '(global_label "DATA[0]" '
+                   '(at 57.46 92.54 0)) '):
+        result, stats, nets = run(
+            sym("R1", 100, 100) + sym("R2", 100, 140)
+            + stubs + bus + direct
+            + '(label "DATA[0]" (at 80 130 0))')
+        kinds = [f["kind"]
+                 for f in result["findings"]]
+        assert "SAME_NET_DISCONNECTED_ISLANDS" \
+            not in kinds, result
+        assert nets["R1"]["1"] == "DATA[0]"
+        assert nets["R2"]["1"] == "DATA[0]"
+        assert result["kicad_sch_bus_labels"] == 1
+        assert stats["kicad_sch_bus_labels"] == 1
+    # 落 bus 中段/bus 类标号落 bus 点：不传播。
+    for direct in ('(label "DATA[0]" '
+                   '(at 57.46 112 0)) ',
+                   '(label "DATA[0..7]" '
+                   '(at 57.46 92.54 0)) '):
+        _result, _s, nets = run(
+            sym("R1", 100, 100) + sym("R2", 100, 140)
+            + stubs + bus + direct
+            + '(label "DATA[0]" (at 80 130 0))')
+        assert nets["R1"]["1"] is None
+        assert nets["R2"]["1"] == "DATA[0]"
+    # wire 交叉 bus 带 junction 不误连异名。
+    result, _s, _n = run(
+        sym("R1", 100, 100) + stubs + bus
+        + '(wire (pts (xy 20 112) (xy 90 112))) '
+          '(junction (at 57.46 112)) '
+          '(label "AAA" (at 30 112 0)) '
+          '(label "DATA[0]" (at 80 90 0)) '
+          '(label "DATA[0]" (at 80 130 0))')
+    kinds = [f["kind"] for f in result["findings"]]
+    assert "DIFFERENT_NETS_SAME_ISLAND" not in kinds
+    assert "kicad_sch_malformed_junctions" \
+        not in result
+    # VA 交叉残留：同 entry 两直连标号坐标跨
+    # round(2) 舍入界（59.996/60.006）此前分裂
+    # 两合成根误报同名异岛；现以匹配 entry 点
+    # 坐标+scope 为键同根。
+    result, _s, _n = run(
+        bus
+        + '(label "DATA[0]" (at 59.996 90 0)) '
+          '(label "DATA[0]" (at 60.006 90 0))')
+    kinds = [f["kind"] for f in result["findings"]]
+    assert "SAME_NET_DISCONNECTED_ISLANDS" \
+        not in kinds, result
+    assert "NET_FLAG_UNATTACHED" not in kinds, result
+    # VA 交叉残留：at_attached_point 带 scope
+    # 过滤——异页同坐标 entry 不串页附着（单
+    # 元口径 pin，KiCad 单页 scope 恒 0）。
+    inst_other = check1_mod._Instance(
+        inst_id="x", part_id="label", x=60.0, y=90.0,
+        rotation=0.0, mirror=False, designator=None,
+        net_name="DATA[0]", scope=1)
+    findings = check1_mod._check_model(
+        [inst_other], [], {},
+        attached_points=frozenset({(0, (60.0, 90.0))}))
+    assert [f.kind for f in findings] == [
+        "NET_FLAG_UNATTACHED"]
+    inst_same = check1_mod._Instance(
+        inst_id="x", part_id="label", x=60.0, y=90.0,
+        rotation=0.0, mirror=False, designator=None,
+        net_name="DATA[0]", scope=0)
+    assert check1_mod._check_model(
+        [inst_same], [], {},
+        attached_points=frozenset(
+            {(0, (60.0, 90.0))})) == []
+    # VA 交叉残留口径明示：junction 两键非互
+    # 斥——kicad_sch_junctions 为总数（含畸
+    # 形），malformed 为其子集；非交叉 junction
+    # （偏离交叉点落单段）合法不计畸形、亦不
+    # 使交叉连通。
+    cross = ('(wire (pts (xy 0 50) (xy 100 50))) '
+             '(wire (pts (xy 50 0) (xy 50 100))) '
+             '(label "AAA" (at 10 50 0)) '
+             '(label "BBB" (at 50 10 0)) ')
+    result, stats, _n = run(
+        cross + '(junction (at 52 50)) '
+                '(junction (at 200 200))')
+    assert result["findings"] == [], result
+    assert result["kicad_sch_junctions"] == 2
+    assert result["kicad_sch_malformed_junctions"] == 1
+    assert stats["kicad_sch_junctions"] == 2
+    assert stats["kicad_sch_malformed_junctions"] == 1
+
+def test_vc_kicad_sch_bus_entry_both_side_conflict_sheet_pin():
+    # Round VC：bus_entry 双侧直连标号冲突与
+    # sheet pin bus 侧直连传播。合成证明：wire
+    # 桩 DATA[0]+bus 侧直连 DATA[1]+对侧
+    # DATA[0] 此前名集并集配对、bus 侧异名静
+    # 默吞零信号；双 bus 侧直连异名同；sheet
+    # pin bus 侧异名同。现逐冲突 entry 计
+    # kicad_sch_bus_entry_label_conflicts 且
+    # 整 entry 不配对（不猜成员、不桥接两成
+    # 员）；双侧同名/sheet pin bus 侧同名照
+    # 常传播。check1/check2 同账。
+    head = (
+        '(kicad_sch (version 20230121) '
+        '(lib_symbols (symbol "Device:R" '
+        '(symbol "R_1_1" '
+        '(pin passive line (at 0 3.81 270) '
+        '(name "~") (number "1")) '
+        '(pin passive line (at 0 -3.81 90) '
+        '(name "~") (number "2"))))) ')
+
+    def sym(ref, x, y):
+        return (f'(symbol (lib_id "Device:R") '
+                f'(at {x} {y} 0) (unit 1) '
+                f'(property "Reference" "{ref}") '
+                f'(property "Value" "10k")) ')
+
+    def run(body):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "probe.kicad_sch"
+            path.write_text(head + body + ")",
+                            encoding="utf-8")
+            result = cli.check1(str(path))
+            from geotruth.check2 import \
+                _load_kicad_sch_components
+            stats = {}
+            comps = _load_kicad_sch_components(
+                str(path), stats)
+        nets = {c.designator: {p.number: p.net
+                                for p in c.pins}
+                for c in comps}
+        return result, stats, nets
+
+    bus = ('(bus_entry (at 60 90) (size -2.54 2.54)) '
+           '(bus (pts (xy 57.46 92.54) '
+           '(xy 57.46 132.54))) '
+           '(bus_entry (at 60 130) (size -2.54 2.54)) ')
+    stubs = ('(wire (pts (xy 100 96.19) (xy 100 90) '
+             '(xy 60 90))) '
+             '(wire (pts (xy 60 130) (xy 100 130) '
+             '(xy 100 136.19))) ')
+    base = sym("R1", 100, 100) + sym("R2", 100, 140) \
+        + stubs + bus
+    # 双侧同名直连 + sheet pin bus 侧同名：照
+    # 常传播、无冲突计数。
+    sheet = ('(sheet (at 20 80) (size 20 20) '
+             '(pin "DATA[0]" input '
+             '(at 57.46 92.54 0))) ')
+    for direct in ('(label "DATA[0]" (at 60 90 0)) '
+                   '(label "DATA[0]" '
+                   '(at 57.46 92.54 0)) ', sheet):
+        result, stats, nets = run(
+            base + direct
+            + '(label "DATA[0]" (at 80 130 0))')
+        kinds = [f["kind"]
+                 for f in result["findings"]]
+        assert "SAME_NET_DISCONNECTED_ISLANDS" \
+            not in kinds, result
+        assert nets["R1"]["1"] == "DATA[0]"
+        assert nets["R2"]["1"] == "DATA[0]"
+        assert "kicad_sch_bus_entry_label_conflicts" \
+            not in result
+        assert "kicad_sch_bus_entry_label_conflicts" \
+            not in stats
+    # 冲突三形态：桩名 vs bus 侧异名、双 bus
+    # 侧异名、sheet pin bus 侧异名——逐 entry
+    # 计数、不配对（同名异岛或网名不传播）。
+    sheet1 = ('(sheet (at 20 80) (size 20 20) '
+              '(pin "DATA[1]" input '
+              '(at 57.46 92.54 0))) ')
+    conflicts = (
+        '(label "DATA[0]" (at 80 90 0)) '
+        '(label "DATA[1]" (at 57.46 92.54 0)) ',
+        '(label "DATA[0]" (at 57.46 92.54 0)) '
+        '(label "DATA[1]" (at 57.46 92.54 0)) ',
+        sheet1 + '(label "DATA[0]" (at 80 90 0)) ')
+    for direct in conflicts:
+        result, stats, _n = run(
+            base + direct
+            + '(label "DATA[0]" (at 80 130 0))')
+        assert result[
+            "kicad_sch_bus_entry_label_conflicts"] == 1
+        assert stats[
+            "kicad_sch_bus_entry_label_conflicts"] == 1
+    result, _s, _n = run(
+        base + conflicts[0]
+        + '(label "DATA[0]" (at 80 130 0))')
+    kinds = [f["kind"] for f in result["findings"]]
+    assert "SAME_NET_DISCONNECTED_ISLANDS" in kinds
+    # 桥接形态：冲突 entry 不再同时匹配两成员
+    # （此前虚拟段桥接 DATA[0]/DATA[1] 两岛）。
+    bus3 = bus + ('(bus_entry (at 60 110) '
+                  '(size -2.54 2.54)) '
+                  '(wire (pts (xy 60 110) '
+                  '(xy 100 110))) '
+                  '(label "DATA[1]" (at 80 110 0)) ')
+    result, _s, nets = run(
+        sym("R1", 100, 100) + sym("R2", 100, 140)
+        + stubs + bus3 + conflicts[0]
+        + '(label "DATA[0]" (at 80 130 0))')
+    kinds = [f["kind"] for f in result["findings"]]
+    assert "DIFFERENT_NETS_SAME_ISLAND" not in kinds
+    assert result[
+        "kicad_sch_bus_entry_label_conflicts"] == 1
+    assert nets["R1"]["1"] == "DATA[0]"
+    # VB 交叉残留：attached_points 类型注解带
+    # scope 语义（元素为 (scope, 点) 二元组，
+    # 附着只认同 scope，VB 单元 pin 锁定行为）。
+    import typing
+    hints = typing.get_type_hints(
+        check1_mod._check_model)
+    assert hints["attached_points"] == frozenset[
+        tuple[int, check1_mod.Point]]
+
+def test_vd_kicad_sch_sheet_pin_wire_direct_same_component_entries():
+    # Round VD：sheet pin wire 侧直连冲突与同
+    # wire 分量多 bus_entry 成员仲裁。合成证
+    # 明：sheet pin wire 侧异名冲突已同账计
+    # 1 不配对、同名照常传播（pin 锁定）；同
+    # 分量带 DATA[0]/DATA[1] 两标号挂两
+    # entry 此前逐 entry 重复计冲突（两分量
+    # 四 entry 计 4），现按分量去重计 2、不
+    # 配对口径不变；直连标号/sheet pin 恰落
+    # entry wire 点且 bus 段穿过该点、无 wire
+    # 桩时此前 divert 成 bus 侧候选永不匹配
+    # 丢名，现按 wire 侧直连传播。check1/
+    # check2 同账。
+    head = (
+        '(kicad_sch (version 20230121) '
+        '(lib_symbols (symbol "Device:R" '
+        '(symbol "R_1_1" '
+        '(pin passive line (at 0 3.81 270) '
+        '(name "~") (number "1")) '
+        '(pin passive line (at 0 -3.81 90) '
+        '(name "~") (number "2"))))) ')
+
+    def sym(ref, x, y):
+        return (f'(symbol (lib_id "Device:R") '
+                f'(at {x} {y} 0) (unit 1) '
+                f'(property "Reference" "{ref}") '
+                f'(property "Value" "10k")) ')
+
+    def run(body):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "probe.kicad_sch"
+            path.write_text(head + body + ")",
+                            encoding="utf-8")
+            result = cli.check1(str(path))
+            from geotruth.check2 import \
+                _load_kicad_sch_components
+            stats = {}
+            comps = _load_kicad_sch_components(
+                str(path), stats)
+        nets = {c.designator: {p.number: p.net
+                                for p in c.pins}
+                for c in comps}
+        return result, stats, nets
+
+    bus = ('(bus_entry (at 60 90) (size -2.54 2.54)) '
+           '(bus (pts (xy 57.46 92.54) '
+           '(xy 57.46 132.54))) '
+           '(bus_entry (at 60 130) (size -2.54 2.54)) ')
+    stubs = ('(wire (pts (xy 100 96.19) (xy 100 90) '
+             '(xy 60 90))) '
+             '(wire (pts (xy 60 130) (xy 100 130) '
+             '(xy 100 136.19))) ')
+    base = sym("R1", 100, 100) + sym("R2", 100, 140) \
+        + stubs + bus
+    # sheet pin wire 侧异名冲突计 1 不配对；
+    # 同名照常传播无冲突。
+    sheet1 = ('(sheet (at 20 80) (size 20 20) '
+              '(pin "DATA[1]" input (at 60 90 0))) ')
+    result, stats, _n = run(
+        base + sheet1
+        + '(label "DATA[0]" (at 80 90 0)) '
+        + '(label "DATA[0]" (at 80 130 0))')
+    assert result[
+        "kicad_sch_bus_entry_label_conflicts"] == 1
+    assert stats[
+        "kicad_sch_bus_entry_label_conflicts"] == 1
+    kinds = [f["kind"] for f in result["findings"]]
+    assert "SAME_NET_DISCONNECTED_ISLANDS" in kinds
+    sheet0 = sheet1.replace("DATA[1]", "DATA[0]")
+    result, _s, nets = run(
+        base + sheet0
+        + '(label "DATA[0]" (at 80 130 0))')
+    assert "kicad_sch_bus_entry_label_conflicts" \
+        not in result
+    assert nets["R1"]["1"] == "DATA[0]"
+    assert nets["R2"]["1"] == "DATA[0]"
+    # 同分量多 entry 冲突去重：上下两分量各
+    # 带两异名标号、各挂两 entry，计 2 非 4；
+    # 下分量异名、上分量单名形态计 1 非 2。
+    two_bus = (
+        '(bus (pts (xy 87.46 92.54) '
+        '(xy 87.46 132.54))) '
+        '(bus_entry (at 90 90) (size -2.54 2.54)) '
+        '(bus_entry (at 90 130) (size -2.54 2.54)) ')
+    result, stats, _n = run(
+        base + two_bus
+        + '(label "DATA[0]" (at 70 90 0)) '
+        + '(label "DATA[1]" (at 85 90 0)) '
+        + '(label "DATA[0]" (at 65 130 0)) '
+        + '(label "DATA[1]" (at 95 130 0))')
+    assert result[
+        "kicad_sch_bus_entry_label_conflicts"] == 2
+    assert stats[
+        "kicad_sch_bus_entry_label_conflicts"] == 2
+    result, _s, _n = run(
+        base + two_bus
+        + '(label "DATA[0]" (at 70 90 0)) '
+        + '(label "DATA[0]" (at 65 130 0)) '
+        + '(label "DATA[1]" (at 95 130 0))')
+    assert result[
+        "kicad_sch_bus_entry_label_conflicts"] == 1
+    # bus 穿 wire 点直连不丢名：R1 pin1 恰在
+    # entry wire 点 (60,90)，无 wire 桩，bus
+    # 横段穿过该点；标号/sheet pin 直连名经
+    # 虚拟段传播到 R1/R2，不计 bus_labels。
+    direct_base = (
+        sym("R1", 60, 93.81) + sym("R2", 100, 140)
+        + '(wire (pts (xy 60 130) (xy 100 130) '
+        '(xy 100 136.19))) ' + bus
+        + '(bus (pts (xy 40 90) (xy 80 90))) '
+        + '(label "DATA[0]" (at 80 130 0))')
+    for direct in (
+            '(label "DATA[0]" (at 60 90 0)) ', sheet0):
+        result, stats, nets = run(direct_base + direct)
+        assert "kicad_sch_bus_labels" not in result
+        assert "kicad_sch_bus_labels" not in stats
+        assert nets["R1"]["1"] == "DATA[0]"
+        assert nets["R2"]["1"] == "DATA[0]"
+    # VC 交叉残留：单侧多异名同计冲突（wire
+    # 侧两异名、无 bus 侧直连，成员不明不配
+    # 对）；孤立 entry（bus 点不落 bus 分量）
+    # 名集冲突不计披露（单元口径，loader 已
+    # 先计畸形 entry）。
+    result, stats, _n = run(
+        base + '(label "DATA[0]" (at 70 90 0)) '
+        + '(label "DATA[1]" (at 85 90 0)) '
+        + '(label "DATA[0]" (at 80 130 0))')
+    assert result[
+        "kicad_sch_bus_entry_label_conflicts"] == 1
+    assert stats[
+        "kicad_sch_bus_entry_label_conflicts"] == 1
+    unit_stats = {}
+    virtual = check1_mod._kicad_bus_virtual_segments(
+        [((60.0, 90.0), (100.0, 90.0))],
+        [((57.46, 92.54), (57.46, 132.54))],
+        [((60.0, 90.0), (10.0, 10.0))],
+        [((70.0, 90.0), "DATA[0]"),
+         ((85.0, 90.0), "DATA[1]")],
+        stats=unit_stats)
+    assert virtual == []
+    assert unit_stats == {}
+
+def test_ve_kicad_sch_sheet_pin_both_side_same_bus_entries():
+    # Round VE：sheet pin 双侧直连与同 bus
+    # 分量多 entry 成员仲裁。合成证明：sheet
+    # pin 双侧同名照常传播、双侧异名冲突计
+    # 1 不配对（pin 锁定）；同 bus 三 entry
+    # 成员 DATA[0]/DATA[1]/DATA[0] 此前外
+    # 侧虚拟段直线穿过中间 entry 桩把异成
+    # 员并岛（check1 误报异名同岛、check2
+    # 三桩网名全 None），现虚拟段只按端点
+    # 并岛、段身不作几何；中间冲突 entry
+    # 排除后外侧照常配对；重复同一 entry
+    # 直连冲突去重计 1、异点直连冲突逐个
+    # 计。check1/check2 同账。
+    head = (
+        '(kicad_sch (version 20230121) '
+        '(lib_symbols (symbol "Device:R" '
+        '(symbol "R_1_1" '
+        '(pin passive line (at 0 3.81 270) '
+        '(name "~") (number "1")) '
+        '(pin passive line (at 0 -3.81 90) '
+        '(name "~") (number "2"))))) ')
+
+    def sym(ref, x, y):
+        return (f'(symbol (lib_id "Device:R") '
+                f'(at {x} {y} 0) (unit 1) '
+                f'(property "Reference" "{ref}") '
+                f'(property "Value" "10k")) ')
+
+    def run(body):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "probe.kicad_sch"
+            path.write_text(head + body + ")",
+                            encoding="utf-8")
+            result = cli.check1(str(path))
+            from geotruth.check2 import \
+                _load_kicad_sch_components
+            stats = {}
+            comps = _load_kicad_sch_components(
+                str(path), stats)
+        nets = {c.designator: {p.number: p.net
+                                for p in c.pins}
+                for c in comps}
+        return result, stats, nets
+
+    def sheetpin(name, x, y):
+        return ('(sheet (at 20 80) (size 20 20) '
+                f'(pin "{name}" input '
+                f'(at {x} {y} 0))) ')
+
+    bus = ('(bus_entry (at 60 90) (size -2.54 2.54)) '
+           '(bus (pts (xy 57.46 92.54) '
+           '(xy 57.46 132.54))) '
+           '(bus_entry (at 60 130) (size -2.54 2.54)) ')
+    stubs = ('(wire (pts (xy 100 96.19) (xy 100 90) '
+             '(xy 60 90))) '
+             '(wire (pts (xy 60 130) (xy 100 130) '
+             '(xy 100 136.19))) ')
+    base = sym("R1", 100, 100) + sym("R2", 100, 140) \
+        + stubs + bus
+    opp = '(label "DATA[0]" (at 80 130 0))'
+    # sheet pin 双侧同名传播无冲突；双侧异
+    # 名冲突计 1 不配对（同名异岛）。
+    result, stats, nets = run(
+        base + sheetpin("DATA[0]", 60, 90)
+        + sheetpin("DATA[0]", 57.46, 92.54) + opp)
+    assert nets["R1"]["1"] == "DATA[0]"
+    assert nets["R2"]["1"] == "DATA[0]"
+    assert "kicad_sch_bus_entry_label_conflicts" \
+        not in result
+    result, stats, _n = run(
+        base + sheetpin("DATA[0]", 60, 90)
+        + sheetpin("DATA[1]", 57.46, 92.54) + opp)
+    assert result[
+        "kicad_sch_bus_entry_label_conflicts"] == 1
+    assert stats[
+        "kicad_sch_bus_entry_label_conflicts"] == 1
+    kinds = [f["kind"] for f in result["findings"]]
+    assert "SAME_NET_DISCONNECTED_ISLANDS" in kinds
+    # 同 bus 三 entry 0/1/0：外侧配对、中间
+    # 异成员不被虚拟段穿线并岛。
+    bus3 = bus + ('(bus_entry (at 60 110) '
+                  '(size -2.54 2.54)) '
+                  '(wire (pts (xy 60 110) '
+                  '(xy 100 110) (xy 100 116.19))) '
+                  + sym("R3", 100, 120))
+    base3 = sym("R1", 100, 100) + sym("R2", 100, 140) \
+        + stubs + bus3
+    result, _s, nets = run(
+        base3 + '(label "DATA[0]" (at 80 90 0)) '
+        + '(label "DATA[1]" (at 80 110 0)) ' + opp)
+    kinds = [f["kind"] for f in result["findings"]]
+    assert "DIFFERENT_NETS_SAME_ISLAND" not in kinds
+    assert "SAME_NET_DISCONNECTED_ISLANDS" not in kinds
+    assert nets["R1"]["1"] == "DATA[0]"
+    assert nets["R2"]["1"] == "DATA[0]"
+    assert nets["R3"]["1"] == "DATA[1]"
+    # 中间冲突 entry（桩 DATA[1]+bus 侧直连
+    # DATA[0]）排除计 1，外侧照常配对、中
+    # 间桩网名不被吞。
+    result, stats, nets = run(
+        base3 + '(label "DATA[0]" (at 80 90 0)) '
+        + '(label "DATA[1]" (at 80 110 0)) '
+        + '(label "DATA[0]" (at 57.46 112.54 0)) '
+        + opp)
+    assert result[
+        "kicad_sch_bus_entry_label_conflicts"] == 1
+    assert stats[
+        "kicad_sch_bus_entry_label_conflicts"] == 1
+    kinds = [f["kind"] for f in result["findings"]]
+    assert "DIFFERENT_NETS_SAME_ISLAND" not in kinds
+    assert nets["R1"]["1"] == "DATA[0]"
+    assert nets["R2"]["1"] == "DATA[0]"
+    assert nets["R3"]["1"] == "DATA[1]"
+    # 重复同一 entry 直连冲突去重计 1；异点
+    # 两直连冲突逐 entry 计 2。
+    direct = ('(label "DATA[0]" (at 60 90 0)) '
+              '(label "DATA[1]" '
+              '(at 57.46 92.54 0)) ')
+    result, stats, _n = run(
+        base + '(bus_entry (at 60 90) '
+        '(size -2.54 2.54)) ' + direct + opp)
+    assert result[
+        "kicad_sch_bus_entry_label_conflicts"] == 1
+    assert stats[
+        "kicad_sch_bus_entry_label_conflicts"] == 1
+    result, stats, _n = run(
+        sym("R1", 100, 100) + sym("R2", 100, 140)
+        + '(wire (pts (xy 60 130) (xy 100 130) '
+        '(xy 100 136.19))) ' + bus
+        + '(bus_entry (at 60 110) '
+        '(size -2.54 2.54)) ' + direct
+        + '(label "DATA[0]" (at 60 110 0)) '
+        + '(label "DATA[1]" (at 57.46 112.54 0)) '
+        + opp)
+    assert result[
+        "kicad_sch_bus_entry_label_conflicts"] == 2
+    assert stats[
+        "kicad_sch_bus_entry_label_conflicts"] == 2
+    # VD 交叉残留：两 entry 端点重合负例——
+    # entry B 的 bus 点恰为 entry A 的 wire
+    # 点 (60,90)，共享点标号 DATA[0] 对 A
+    # 是 wire 侧直连、对 B 是 bus 侧直连；
+    # B 桩 DATA[1] 与之冲突计 1 不配对、不
+    # 经重合端点桥接异成员，A 照常配对。
+    # 预扫共享辅助 _kicad_bus_prescan 同账
+    # （check1/check2 冲突计数一致即证）。
+    result, stats, nets = run(
+        base + '(bus (pts (xy 40 90) (xy 80 90))) '
+        + '(bus_entry (at 62.54 87.46) '
+        '(size -2.54 2.54)) '
+        + '(wire (pts (xy 62.54 87.46) '
+        '(xy 62.54 70) (xy 100 70) '
+        '(xy 100 76.19))) '
+        + sym("R3", 100, 80)
+        + '(label "DATA[1]" (at 80 70 0)) '
+        + '(label "DATA[0]" (at 60 90 0)) ' + opp)
+    assert result[
+        "kicad_sch_bus_entry_label_conflicts"] == 1
+    assert stats[
+        "kicad_sch_bus_entry_label_conflicts"] == 1
+    kinds = [f["kind"] for f in result["findings"]]
+    assert "DIFFERENT_NETS_SAME_ISLAND" not in kinds
+    assert nets["R1"]["1"] == "DATA[0]"
+    assert nets["R2"]["1"] == "DATA[0]"
+    assert nets["R3"]["1"] == "DATA[1]"
+
+def test_vf_kicad_sch_virtual_endpoint_direct_power_label():
+    # Round VF：bus_entry 虚拟段端点并岛与直
+    # 连引脚/标号/电源端点附着组合仲裁。合
+    # 成证明：双侧标号时直连引脚恰落 entry
+    # 端点得网、落虚拟段身中点不附着、标号/
+    # sheet pin 落段身不毒化传播、近端点容
+    # 差内附着外不附着，pin 锁定。真洞：电
+    # 源符号网名点此前 check1 不入 label_
+    # points、check2 无条件入 net_points——
+    # 电源落桩/entry 端点时 check1 虚拟连接
+    # 不建误报同名异岛而 check2 正确传播，
+    # 电源落 bus 端点时两边都不配对。现电
+    # 源点同标号路由（共享 _kicad_net_point_
+    # route），check1/check2 同账。
+    head = (
+        '(kicad_sch (version 20230121) '
+        '(lib_symbols (symbol "Device:R" '
+        '(symbol "R_1_1" '
+        '(pin passive line (at 0 3.81 270) '
+        '(name "~") (number "1")) '
+        '(pin passive line (at 0 -3.81 90) '
+        '(name "~") (number "2"))))) ')
+
+    def sym(ref, x, y):
+        return (f'(symbol (lib_id "Device:R") '
+                f'(at {x} {y} 0) (unit 1) '
+                f'(property "Reference" "{ref}") '
+                f'(property "Value" "10k")) ')
+
+    def power(val, x, y):
+        return ('(symbol (lib_id "power:GND") '
+                f'(at {x} {y} 0) (unit 1) '
+                '(property "Reference" "#PWR01") '
+                f'(property "Value" "{val}")) ')
+
+    def run(body):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "probe.kicad_sch"
+            path.write_text(head + body + ")",
+                            encoding="utf-8")
+            result = cli.check1(str(path))
+            from geotruth.check2 import \
+                _load_kicad_sch_components
+            stats = {}
+            comps = _load_kicad_sch_components(
+                str(path), stats)
+        nets = {c.designator: {p.number: p.net
+                                for p in c.pins}
+                for c in comps}
+        return result, stats, nets
+
+    bus = ('(bus_entry (at 60 90) (size -2.54 2.54)) '
+           '(bus (pts (xy 57.46 92.54) '
+           '(xy 57.46 132.54))) '
+           '(bus_entry (at 60 130) (size -2.54 2.54)) ')
+    stub1 = ('(wire (pts (xy 100 96.19) (xy 100 90) '
+             '(xy 60 90))) ')
+    stub2 = ('(wire (pts (xy 60 130) (xy 100 130) '
+             '(xy 100 136.19))) ')
+    lab1 = '(label "DATA[0]" (at 80 90 0)) '
+    lab2 = '(label "DATA[0]" (at 80 130 0)) '
+    base = sym("R1", 100, 100) + sym("R2", 100, 140) \
+        + stub1 + stub2 + bus + lab1 + lab2
+    # 直连引脚恰落 entry 端点得网；落虚拟段
+    # 身中点不附着；标号落段身不毒化。
+    _r, _s, nets = run(base + sym("R3", 60, 93.81))
+    assert nets["R3"]["1"] == "DATA[0]"
+    result, _s, nets = run(base + sym("R3", 60, 113.81))
+    assert nets["R3"]["1"] is None
+    assert nets["R1"]["1"] == "DATA[0]"
+    result, _s, nets = run(
+        base + '(label "DATA[1]" (at 60 110 0))')
+    assert nets["R1"]["1"] == "DATA[0]"
+    assert "NET_FLAG_UNATTACHED" in [
+        f["kind"] for f in result["findings"]]
+    # 电源落桩：check1 不再误报同名异岛，
+    # check2 同网传播。
+    result, _s, nets = run(
+        sym("R1", 100, 100) + sym("R2", 100, 140)
+        + stub1 + stub2 + bus
+        + power("DATA[0]", 80, 90) + lab2)
+    assert "SAME_NET_DISCONNECTED_ISLANDS" not in [
+        f["kind"] for f in result["findings"]]
+    assert nets["R1"]["1"] == "DATA[0]"
+    assert nets["R2"]["1"] == "DATA[0]"
+    # 电源恰落 entry wire 端点 + 直连引脚同
+    # 点：虚拟连接建、引脚得网。
+    result, _s, nets = run(
+        sym("R1", 60, 93.81) + sym("R2", 100, 140)
+        + stub2 + bus + lab2 + power("DATA[0]", 60, 90))
+    assert "SAME_NET_DISCONNECTED_ISLANDS" not in [
+        f["kind"] for f in result["findings"]]
+    assert nets["R1"]["1"] == "DATA[0]"
+    # 电源恰落 entry bus 端点：同 bus 侧标
+    # 号配对传播，计 bus_labels，不报未附着。
+    result, stats, nets = run(
+        sym("R1", 100, 100) + sym("R2", 100, 140)
+        + stub1 + stub2 + bus
+        + power("DATA[0]", 57.46, 92.54) + lab2)
+    assert nets["R1"]["1"] == "DATA[0]"
+    assert stats["kicad_sch_bus_labels"] == 1
+    assert "NET_FLAG_UNATTACHED" not in [
+        f["kind"] for f in result["findings"]]
+    # 电源异名落桩 + 同桩标号：冲突计 1 不
+    # 配对，check1/check2 同账。
+    result, stats, nets = run(
+        sym("R1", 100, 100) + sym("R2", 100, 140)
+        + stub1 + stub2 + bus
+        + power("DATA[1]", 80, 90) + lab1 + lab2)
+    assert result[
+        "kicad_sch_bus_entry_label_conflicts"] == 1
+    assert stats[
+        "kicad_sch_bus_entry_label_conflicts"] == 1
+    assert nets["R1"]["1"] is None
+    assert nets["R2"]["1"] == "DATA[0]"
+    # VE 交叉残留：虚拟-真实并岛容差与
+    # 0.01mm 附着口径统一——entry wire 点垂
+    # 偏桩段 0.005mm 此前附着成立、并岛不
+    # 成立（EPS 精确落段）岛口径漂移，现端
+    # 点距段 <=0.01 并岛；垂偏 1mm 包围盒预
+    # 筛后仍不并岛（同名异岛照报）。
+    stub_off = ('(wire (pts (xy 100 96.19) '
+                '(xy 100 90.005) (xy 60 90.005))) '
+                '(label "DATA[0]" (at 80 90.005 0)) ')
+    result, _s, nets = run(
+        sym("R1", 100, 100) + sym("R2", 100, 140)
+        + stub_off + stub2 + bus + lab2)
+    assert "SAME_NET_DISCONNECTED_ISLANDS" not in [
+        f["kind"] for f in result["findings"]]
+    assert nets["R1"]["1"] == "DATA[0]"
+    assert nets["R2"]["1"] == "DATA[0]"
+    stub_far = ('(wire (pts (xy 100 96.19) '
+                '(xy 100 91) (xy 60 91))) '
+                '(label "DATA[0]" (at 80 91 0)) ')
+    result, _s, nets = run(
+        sym("R1", 100, 100) + sym("R2", 100, 140)
+        + stub_far + stub2 + bus + lab2)
+    assert "SAME_NET_DISCONNECTED_ISLANDS" in [
+        f["kind"] for f in result["findings"]]
+    # VE 交叉残留：冲突去重键容差归一——重
+    # 复 entry 端点偏 0.005mm 的同名集直连
+    # 冲突只计 1（此前精确键重复计数）。
+    result, stats, _n = run(
+        sym("R1", 100, 100) + sym("R2", 100, 140)
+        + stub2 + bus
+        + '(bus_entry (at 60.005 90) '
+        '(size -2.545 2.54)) '
+        + '(label "DATA[0]" (at 60 90 0)) '
+        + '(label "DATA[0]" (at 60.005 90 0)) '
+        + '(label "DATA[1]" (at 57.46 92.54 0)) '
+        + lab2)
+    assert result[
+        "kicad_sch_bus_entry_label_conflicts"] == 1
+    assert stats[
+        "kicad_sch_bus_entry_label_conflicts"] == 1
+    # VE 交叉残留：虚拟对无序去重——entry
+    # 声明序 A/B/B/A 时同一对两序出现只留
+    # 一条虚拟段。
+    from geotruth.check1 import \
+        _kicad_bus_virtual_segments
+    entry_a = ((60.0, 90.0), (57.46, 92.54))
+    entry_b = ((60.0, 130.0), (57.46, 132.54))
+    virtual = _kicad_bus_virtual_segments(
+        [((60.0, 90.0), (100.0, 90.0)),
+         ((60.0, 130.0), (100.0, 130.0))],
+        [((57.46, 92.54), (57.46, 132.54))],
+        [entry_a, entry_b, entry_b, entry_a],
+        [((80.0, 90.0), "DATA[0]"),
+         ((80.0, 130.0), "DATA[0]")],
+        [], [], {})
+    assert virtual == [((60.0, 90.0), (60.0, 130.0))]
+
+
+def test_vg_kicad_sch_power_multi_pin_bus_entry():
+    # Round VG：电源符号多引脚点与 bus_entry
+    # 双侧直连组合仲裁。合成证明：双脚同落
+    # 桩、单脚附着+悬空脚、旋转/镜像 pin 锁
+    # 定。真洞两处：一脚落 entry bus 点配对
+    # 成功、另一脚悬空时实例只含悬空点误报
+    # NET_FLAG_UNATTACHED（wire 脚附着+悬空
+    # 脚按成组附着不报，两路不对称）；同坐
+    # 标叠脚逐脚路由 bus_labels 双计。现同
+    # 坐标去重，bus 附着在场时实例只保留真
+    # 附着 wire 点、全悬空不建实例，check1/
+    # check2 同账。
+    head = (
+        '(kicad_sch (version 20230121) '
+        '(lib_symbols (symbol "Device:R" '
+        '(symbol "R_1_1" '
+        '(pin passive line (at 0 3.81 270) '
+        '(name "~") (number "1")) '
+        '(pin passive line (at 0 -3.81 90) '
+        '(name "~") (number "2")))) '
+        '(symbol "power:DUAL" (symbol "DUAL_1_1" '
+        '(pin power_in line (at 0 0 0) '
+        '(name "A") (number "1")) '
+        '(pin power_in line (at 10 0 0) '
+        '(name "B") (number "2")))) '
+        '(symbol "power:SAME" (symbol "SAME_1_1" '
+        '(pin power_in line (at 0 0 0) '
+        '(name "A") (number "1")) '
+        '(pin power_in line (at 0 0 0) '
+        '(name "B") (number "2"))))) ')
+
+    def sym(ref, x, y):
+        return (f'(symbol (lib_id "Device:R") '
+                f'(at {x} {y} 0) (unit 1) '
+                f'(property "Reference" "{ref}") '
+                f'(property "Value" "10k")) ')
+
+    def power(val, x, y, lib="power:DUAL", extra=""):
+        return (f'(symbol (lib_id "{lib}") '
+                f'(at {x} {y} 0) {extra}(unit 1) '
+                '(property "Reference" "#PWR01") '
+                f'(property "Value" "{val}")) ')
+
+    def run(body):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "probe.kicad_sch"
+            path.write_text(head + body + ")",
+                            encoding="utf-8")
+            result = cli.check1(str(path))
+            from geotruth.check2 import \
+                _load_kicad_sch_components
+            stats = {}
+            comps = _load_kicad_sch_components(
+                str(path), stats)
+        nets = {c.designator: {p.number: p.net
+                                for p in c.pins}
+                for c in comps}
+        return result, stats, nets
+
+    bus = ('(bus_entry (at 60 90) (size -2.54 2.54)) '
+           '(bus (pts (xy 57.46 92.54) '
+           '(xy 57.46 132.54))) '
+           '(bus_entry (at 60 130) (size -2.54 2.54)) ')
+    stub1 = ('(wire (pts (xy 100 96.19) (xy 100 90) '
+             '(xy 60 90))) ')
+    stub2 = ('(wire (pts (xy 60 130) (xy 100 130) '
+             '(xy 100 136.19))) ')
+    lab2 = '(label "DATA[0]" (at 80 130 0)) '
+    base = sym("R1", 100, 100) + sym("R2", 100, 140) \
+        + stub1 + stub2 + bus
+    # 双脚同落桩传播；单脚附着+悬空脚不报
+    # 未附着（成组附着口径）。
+    result, _s, nets = run(
+        base + power("DATA[0]", 80, 90) + lab2)
+    assert nets["R1"]["1"] == "DATA[0]"
+    assert "NET_FLAG_UNATTACHED" not in [
+        f["kind"] for f in result["findings"]]
+    result, _s, nets = run(
+        base + power("DATA[0]", 95, 90) + lab2)
+    assert nets["R1"]["1"] == "DATA[0]"
+    assert "NET_FLAG_UNATTACHED" not in [
+        f["kind"] for f in result["findings"]]
+    # 一脚落 entry bus 点配对、另一脚悬空：
+    # 此前误报 NET_FLAG_UNATTACHED，现不报
+    # 且传播成立；镜像序同账。
+    result, stats, nets = run(
+        base + power("DATA[0]", 57.46, 92.54) + lab2)
+    assert nets["R1"]["1"] == "DATA[0]"
+    assert stats["kicad_sch_bus_labels"] == 1
+    assert "NET_FLAG_UNATTACHED" not in [
+        f["kind"] for f in result["findings"]]
+    result, _s, nets = run(
+        base + power("DATA[0]", 47.46, 92.54) + lab2)
+    assert nets["R1"]["1"] == "DATA[0]"
+    assert "NET_FLAG_UNATTACHED" not in [
+        f["kind"] for f in result["findings"]]
+    # 一脚落 bus 段中段、另一脚悬空：同单脚
+    # bus 口径不报未附着，bus_labels 披露，
+    # 不猜配对。
+    result, stats, nets = run(
+        base + power("DATA[0]", 57.46, 102.54) + lab2)
+    assert nets["R1"]["1"] is None
+    assert stats["kicad_sch_bus_labels"] == 1
+    assert "NET_FLAG_UNATTACHED" not in [
+        f["kind"] for f in result["findings"]]
+    # 同坐标叠脚落 bus 点只计一次 bus_labels
+    # （此前逐脚双计），传播照常。
+    result, stats, nets = run(
+        base + power("DATA[0]", 57.46, 92.54,
+                     lib="power:SAME") + lab2)
+    assert nets["R1"]["1"] == "DATA[0]"
+    assert result["kicad_sch_bus_labels"] == 1
+    assert stats["kicad_sch_bus_labels"] == 1
+    # 双脚全悬空仍报未附着（不因多脚放行）。
+    result, _s, _n = run(
+        base + power("DATA[0]", 80, 50) + lab2)
+    assert "NET_FLAG_UNATTACHED" in [
+        f["kind"] for f in result["findings"]]
+    # VF 交叉残留：bus 侧电源无配对负例——
+    # 电源落 entry bus 点、对侧桩无同名标号
+    # 时不猜配对（R1 网名 None）、bus_labels
+    # 披露、不报未附着，check1/check2 同账。
+    result, stats, nets = run(
+        sym("R1", 100, 100) + sym("R2", 100, 140)
+        + stub1 + stub2 + bus
+        + power("DATA[0]", 57.46, 92.54))
+    assert nets["R1"]["1"] is None
+    assert nets["R2"]["1"] is None
+    assert result["kicad_sch_bus_labels"] == 1
+    assert stats["kicad_sch_bus_labels"] == 1
+    assert "NET_FLAG_UNATTACHED" not in [
+        f["kind"] for f in result["findings"]]
+    # VF 交叉残留：冲突去重欧氏距离——重复
+    # 直连冲突 entry 对角偏 (0.008,0.008)
+    # 欧氏 0.0113 超容差逐个计 2（此前切比
+    # 雪夫盒误判同一漏计）；偏 (0.005,0.005)
+    # 欧氏内只计 1。虚拟对容差去重+自环跳
+    # 过：偏 0.005 的重复 entry 只留一条虚
+    # 拟段，同 wire 点两 entry 自环不产段。
+    from geotruth.check1 import \
+        _kicad_bus_virtual_segments
+    bus_seg = [((57.46, 92.54), (57.46, 132.54))]
+    for offset, expected in ((0.008, 2), (0.005, 1)):
+        stats = {}
+        _kicad_bus_virtual_segments(
+            [], bus_seg,
+            [((60.0, 90.0), (57.46, 92.54)),
+             ((60.0 + offset, 90.0 + offset),
+              (57.46 + offset, 92.54 + offset))],
+            [((60.0, 90.0), "DATA[0]"),
+             ((60.0 + offset, 90.0 + offset),
+              "DATA[0]")],
+            [],
+            [((57.46, 92.54), "DATA[1]"),
+             ((57.46 + offset, 92.54 + offset),
+              "DATA[1]")],
+            stats)
+        assert stats[
+            "kicad_sch_bus_entry_label_conflicts"] \
+            == expected, (offset, stats)
+    virtual = _kicad_bus_virtual_segments(
+        [((60.0, 90.0), (100.0, 90.0)),
+         ((60.0, 130.0), (100.0, 130.0))],
+        bus_seg,
+        [((60.0, 90.0), (57.46, 92.54)),
+         ((60.005, 90.0), (57.46, 92.54)),
+         ((60.0, 130.0), (57.46, 132.54))],
+        [((80.0, 90.0), "DATA[0]"),
+         ((80.0, 130.0), "DATA[0]")],
+        [], [], {})
+    assert virtual == [((60.0, 90.0), (60.0, 130.0))]
+    virtual = _kicad_bus_virtual_segments(
+        [], bus_seg,
+        [((60.0, 90.0), (57.46, 92.54)),
+         ((60.0, 90.0), (57.46, 102.54))],
+        [((60.0, 90.0), "DATA[0]")],
+        [], [], {})
+    assert virtual == []
+
+
+
+def test_vh_kicad_sch_power_unit_style_selection():
+    # Round VH：电源符号多 unit/style 引脚选择
+    # 与 bus_entry 双侧直连组合仲裁。合成证
+    # 明：unit2+convert yes 选 _2_2 脚落 entry
+    # bus 点配对 pin 锁定。真洞：unit 0/负值、
+    # style 3+ 非法值照常入选引脚整组落空且
+    # 电源回退原点冒充网名点；重复 unit/
+    # convert 只取首个、convert 与 body_style
+    # 冲突恒后者胜，全无信号；重复 lib 符号
+    # 后声明静默覆盖；lib pin at 畸形静默丢
+    # 弃。现共享 _kicad_unit_style 逐声明校验
+    # 计数，选脚落空计数且不回退原点，重复
+    # lib 首胜计数，畸形 pin 逐个计数，
+    # check1/check2/scan 同账。
+    lib = (
+        '(lib_symbols (symbol "power:GND" '
+        '(symbol "GND_1_1" (pin passive line '
+        '(at 0 0 0) (name "P") (number "1"))) '
+        '(symbol "GND_1_2" (pin passive line '
+        '(at 5 0 0) (name "P") (number "1"))) '
+        '(symbol "GND_2_1" (pin passive line '
+        '(at 0 5 0) (name "P") (number "1"))) '
+        '(symbol "GND_2_2" (pin passive line '
+        '(at 5 5 0) (name "P") (number "1"))))) ')
+
+    def run(extra, lib_text=lib, body=""):
+        text = ('(kicad_sch (version 20231120) ' + lib_text
+                + '(symbol (lib_id "power:GND") '
+                '(at 100 100 0) ' + extra
+                + ' (property "Reference" "#PWR1") '
+                '(property "Value" "GND")) ' + body + ')')
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "probe.kicad_sch"
+            path.write_text(text, encoding="utf-8")
+            result = cli.check1(str(path))
+            scan = cli.scan(str(path))
+            from geotruth.check2 import \
+                _load_kicad_sch_components
+            stats = {}
+            _load_kicad_sch_components(str(path), stats)
+        return result, scan, stats
+
+    # 合法多 unit/style 零计数；选 _2_2 脚
+    # (105,95) 落 wire 桩附着不报未附着。
+    wire = '(wire (pts (xy 105 95) (xy 110 95))) '
+    result, scan, stats = run(
+        '(unit 2) (convert yes)', body=wire)
+    assert result["findings"] == []
+    assert stats == {}
+    assert scan["placements"][0]["unit"] == 2
+    # 非法 unit/style 计畸形、按默认选脚。
+    for extra in ('(unit 0)', '(unit -1)',
+                  '(body_style 3)', '(unit)',
+                  '(unit 1) (unit 2)',
+                  '(convert yes) (convert no)',
+                  '(convert yes) (body_style 1)',
+                  '(body_style 1) (convert yes)',
+                  '(unit 2 3)'):
+        result, scan, stats = run(extra)
+        assert result[
+            "kicad_sch_malformed_unit_inputs"] == 1, extra
+        assert stats[
+            "kicad_sch_malformed_unit_inputs"] == 1, extra
+        assert scan[
+            "kicad_sch_malformed_unit_inputs"] == 1, extra
+    result, scan, _s = run('(unit 0)')
+    assert scan["placements"][0]["unit"] == 1
+    # 选脚落空：unit 3 无此 unit，计数且不回
+    # 退原点——原点落 wire 桩亦不假附着/不
+    # 报未附着（无实例），披露键在场。
+    result, scan, stats = run(
+        '(unit 3)',
+        body='(wire (pts (xy 100 100) (xy 110 100))) ')
+    assert result[
+        "kicad_sch_symbol_without_selected_pins"] == 1
+    assert stats[
+        "kicad_sch_symbol_without_selected_pins"] == 1
+    assert all(f["kind"] != "NET_FLAG_UNATTACHED"
+               for f in result["findings"])
+    # 重复 lib 符号首胜计数；畸形 pin 计数+
+    # 选脚落空计数。
+    dup_lib = lib[:-2] + (
+        ' (symbol "power:GND" (symbol "GND_1_1" '
+        '(pin passive line (at 9 9 0) '
+        '(name "P") (number "1"))))) ')
+    result, _scan, stats = run('(unit 1)', dup_lib)
+    assert result["kicad_sch_duplicate_lib_symbols"] == 1
+    assert stats["kicad_sch_duplicate_lib_symbols"] == 1
+    bad_lib = (
+        '(lib_symbols (symbol "power:GND" '
+        '(symbol "GND_1_1" (pin passive line '
+        '(at bogus 0 0) (name "P") '
+        '(number "1"))))) ')
+    result, _scan, stats = run('(unit 1)', bad_lib)
+    assert result["kicad_sch_malformed_lib_pins"] == 1
+    assert result[
+        "kicad_sch_symbol_without_selected_pins"] == 1
+    assert stats["kicad_sch_malformed_lib_pins"] == 1
+    # VG 交叉残留：电源脚落标号点（非 wire
+    # 段）+另一脚落 entry bus 点，bus 在场口
+    # 径 pin——电源实例不保留非真附着 wire
+    # 点、不报电源未附着；标号本身未落导线
+    # 的 NET_FLAG_UNATTACHED 照常（component
+    # 为标号自身），bus_labels 披露 1。
+    dual_lib = (
+        '(lib_symbols (symbol "power:DUAL" '
+        '(symbol "DUAL_1_1" (pin passive line '
+        '(at 0 0 0) (name "A") (number "1")) '
+        '(pin passive line (at 10 0 0) '
+        '(name "B") (number "2"))))) ')
+    body = (
+        '(label "GND" (at 90 90 0)) '
+        '(bus_entry (at 97.46 87.46) '
+        '(size 2.54 2.54)) '
+        '(bus (pts (xy 100 90) (xy 110 90))) ')
+    text = ('(kicad_sch (version 20231120) ' + dual_lib
+            + body
+            + '(symbol (lib_id "power:DUAL") '
+            '(at 90 90 0) (unit 1) '
+            '(property "Reference" "#PWR1") '
+            '(property "Value" "GND"))) ')
+    with tempfile.TemporaryDirectory() as tmp:
+        path = Path(tmp) / "probe.kicad_sch"
+        path.write_text(text, encoding="utf-8")
+        result = cli.check1(str(path))
+    assert result["kicad_sch_bus_labels"] == 1
+    assert [(f["kind"], f["detail"].get("component_id"))
+            for f in result["findings"]] == [
+                ("NET_FLAG_UNATTACHED", "")]
+    # VG 交叉残留：虚拟去重非传递/顺序依赖
+    # pin——链式偏移 0/0.008/0.016mm 两声明
+    # 序保留虚拟对条数 3 vs 2（贪心首胜，
+    # 不作传递闭包）。
+    virtual = check1_mod._kicad_bus_virtual_segments
+    bus = [((0.0, 0.0), (100.0, 0.0))]
+    points = {"A": (0.0, 10.0), "B": (50.0, 10.0),
+              "C": (0.008, 10.0), "D": (0.016, 10.0)}
+    kept = []
+    for order in ("ABCD", "CBAD"):
+        entries = [(points[k], (points[k][0], 0.0))
+                   for k in order]
+        labels = [(points[k], "DATA[0]") for k in order]
+        kept.append(virtual([], bus, entries, labels,
+                            (), (), {}))
+    assert [len(k) for k in kept] == [3, 2]
+    assert {frozenset(pair) for pair in kept[0]} != \
+        {frozenset(pair) for pair in kept[1]}
+
+
+def test_vi_kicad_sch_power_mirror_rotation_unit_style():
+    # Round VI：电源符号 mirror/旋转与多
+    # unit/style 选脚组合仲裁。合成证明：合法
+    # mirror x/y、rot90、rot90+mirror 与
+    # unit/style 组合落点零计数 pin 锁定。真
+    # 洞：重复 at/lib_id/mirror 节点只取首个
+    # 静默、空 (mirror) 静默、at 角度畸形在
+    # check1/check2 静默回退 0（scan 独计三路
+    # 分裂）、at 多余 token 静默、at 坐标畸形
+    # 整符号静默消失。现共享
+    # _kicad_symbol_placement 逐项计数，
+    # check1/check2/scan 同账。VH 交叉残留：
+    # 空 lib 与选脚落空分开计数、普通符号选
+    # 脚落空不回退原点、非法 unit/style 空选
+    # 裁决（不默认选 1，非法后合法补位照常）。
+    lib = (
+        '(lib_symbols (symbol "power:GND" '
+        '(symbol "GND_1_1" (pin passive line '
+        '(at 5 0 0) (name "P") (number "1"))) '
+        '(symbol "GND_1_2" (pin passive line '
+        '(at 0 5 0) (name "P") (number "1"))) '
+        '(symbol "GND_2_1" (pin passive line '
+        '(at -5 0 0) (name "P") (number "1"))) '
+        '(symbol "GND_2_2" (pin passive line '
+        '(at 0 -5 0) (name "P") (number "1"))))) ')
+
+    def run(extra, at="(at 100 100 0)", body="",
+            lib_text=lib, symbol=None):
+        if symbol is None:
+            symbol = ('(symbol (lib_id "power:GND") '
+                      + at + ' ' + extra
+                      + ' (property "Reference" "#PWR1") '
+                      '(property "Value" "GND")) ')
+        text = ('(kicad_sch (version 20231120) '
+                + lib_text + symbol + body + ')')
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "probe.kicad_sch"
+            path.write_text(text, encoding="utf-8")
+            result = cli.check1(str(path))
+            scan = cli.scan(str(path))
+            from geotruth.check2 import \
+                _load_kicad_sch_components
+            stats = {}
+            comps = _load_kicad_sch_components(
+                str(path), stats)
+        return result, scan, stats, comps
+
+    # 合法组合零计数、落点附着。
+    for extra, at, wire in (
+            ('(unit 2) (convert yes)', "(at 100 100 0)",
+             '(wire (pts (xy 100 105) (xy 110 105))) '),
+            ('(mirror x) (unit 2) (convert yes)',
+             "(at 100 100 0)",
+             '(wire (pts (xy 100 95) (xy 110 95))) '),
+            ('(mirror y) (unit 2) (convert yes)',
+             "(at 100 100 0)",
+             '(wire (pts (xy 100 105) (xy 110 105))) '),
+            ('(unit 1)', "(at 100 100 90)",
+             '(wire (pts (xy 100 95) (xy 110 95))) '),
+            ('(mirror x) (unit 1) (convert yes)',
+             "(at 100 100 90)",
+             '(wire (pts (xy 105 100) (xy 110 100))) ')):
+        result, _scan, stats, _comps = run(
+            extra, at=at, body=wire)
+        assert result["findings"] == [], extra
+        assert stats == {}, extra
+    wire105 = '(wire (pts (xy 105 100) (xy 110 100))) '
+    # 重复声明/空 mirror/角度畸形逐项计数，
+    # 三路同账，首声明胜落点不变。
+    for extra, at, key in (
+            ('(mirror x) (mirror y) (unit 1)',
+             "(at 100 100 0)",
+             "kicad_sch_malformed_symbol_declarations"),
+            ('(at 200 200 0) (unit 1)', "(at 100 100 0)",
+             "kicad_sch_malformed_symbol_declarations"),
+            ('(lib_id "power:OTHER") (unit 1)',
+             "(at 100 100 0)",
+             "kicad_sch_malformed_symbol_declarations"),
+            ('(mirror) (unit 1)', "(at 100 100 0)",
+             "kicad_sch_malformed_mirror_inputs"),
+            ('(unit 1)', "(at 100 100 bogus)",
+             "kicad_sch_malformed_symbol_angles"),
+            ('(unit 1)', "(at 100 100 nan)",
+             "kicad_sch_malformed_symbol_angles"),
+            ('(unit 1)', "(at 100 100 0 extra)",
+             "kicad_sch_malformed_symbol_angles"),
+            ('(unit 1)', "(at 100)",
+             "kicad_sch_malformed_symbol_positions")):
+        result, scan, stats, _comps = run(
+            extra, at=at, body=wire105)
+        assert result[key] == 1, (extra, result)
+        assert stats[key] == 1, (extra, stats)
+        assert scan[key] == 1, (extra, scan)
+    # VH 残留：空 lib 分开计数、普通符号选脚
+    # 落空不回退原点（原点落 wire 亦只报悬空
+    # 导线、不假附着）、非法 unit 空选。
+    lib_r = ('(lib_symbols (symbol "Device:R" '
+             '(symbol "R_1_1" (pin passive line '
+             '(at 5 0 0) (name "P") '
+             '(number "1"))))) ')
+    def regular(unit_decl):
+        return ('(symbol (lib_id "Device:R") '
+                '(at 100 100 0) ' + unit_decl
+                + ' (property "Reference" "R1") '
+                '(property "Value" "10k")) ')
+    wire_origin = '(wire (pts (xy 100 100) (xy 110 100))) '
+    result, _scan, stats, comps = run(
+        "", lib_text='(lib_symbols (symbol "Device:R")) ',
+        symbol=regular("(unit 1)"), body=wire_origin)
+    assert result["kicad_sch_empty_lib_symbols"] == 1
+    assert stats["kicad_sch_empty_lib_symbols"] == 1
+    assert "kicad_sch_symbol_without_selected_pins" \
+        not in result
+    for unit_decl in ("(unit 3)", "(unit 0)",
+                      "(unit bogus)", "(body_style 3)"):
+        result, _scan, stats, comps = run(
+            "", lib_text=lib_r,
+            symbol=regular(unit_decl), body=wire_origin)
+        assert result[
+            "kicad_sch_symbol_without_selected_pins"] == 1, \
+            unit_decl
+        assert stats[
+            "kicad_sch_symbol_without_selected_pins"] == 1
+        assert [f["kind"] for f in result["findings"]] == \
+            ["FLOATING_WIRE"], unit_decl
+        assert len(comps[0].pins) == 0, unit_decl
+    # 非法后合法补位照常选脚。
+    result, _scan, stats, comps = run(
+        "", lib_text=lib_r,
+        symbol=regular("(unit 0) (unit 1)"), body=wire105)
+    assert result["findings"] == []
+    assert result["kicad_sch_malformed_unit_inputs"] == 2
+    assert len(comps[0].pins) == 1
+
+
+def test_vj_kicad_sch_power_property_duplicate_malformed():
+    # Round VJ：KiCad 电源/普通符号 property
+    # Reference/Value 重复畸形仲裁。合成证明改
+    # 前：property 缺值/值非标量/名非标量/名
+    # 带空白/名大小写异写/额外标量 token 全静
+    # 默跳过、符号无声丢弃零信号；首声明空值
+    # 阻断后续合法同名（电源 Value "" 后
+    # "GND" 网名丢、Reference "" 后 "R1" 位
+    # 号丢）；旧式 fields 整段静默。现共享
+    # _kicad_symbol_properties：畸形逐项计
+    # kicad_sch_malformed_properties，名去空
+    # 白/已知五名大小写归一绑定，重复首非空
+    # 胜、首空后续非空补位，check1/check2/
+    # scan 同账。
+    lib = ('(lib_symbols (symbol "Device:R" '
+           '(symbol "R_1_1" (pin passive line '
+           '(at 0 3.81 270) (length 2.54) '
+           '(name "~") (number "1")) '
+           '(pin passive line (at 0 -3.81 90) '
+           '(length 2.54) (name "~") '
+           '(number "2")))) '
+           '(symbol "power:GND" (symbol "GND_1_1" '
+           '(pin power_in line (at 0 0 270) '
+           '(length 0) (name "GND") '
+           '(number "1"))))) ')
+    wire = ('(wire (pts (xy 100 96.19) (xy 100 90))) '
+            '(label "GND" (at 100 90 0)) ')
+
+    def run(props, lib_id="Device:R", at="100 100 0"):
+        sch = (f'(kicad_sch (version 20230121) {lib}'
+               f'(symbol (lib_id "{lib_id}") (at {at}) '
+               f'(unit 1) {props}) {wire})')
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "probe.kicad_sch"
+            path.write_text(sch, encoding="utf-8")
+            return cli.check1(str(path)), cli.scan(str(path))
+
+    # 畸形声明计数、符号不静默消失无从归因。
+    for props in (
+            '(property "Reference") (property "Value" "10k")',
+            '(property "Reference" (at 0 0))',
+            '(property (name "Reference") "R1")',
+            '(property) (property "Reference" "R1")'):
+        result, _scan = run(props)
+        assert result[
+            "kicad_sch_malformed_properties"] == 1, props
+    # 名空白/大小写异写归一绑定+计数，位号在场。
+    for props in ('(property " Reference " "R1")',
+                  '(property "reference" "R1")',
+                  '(property "Reference" "R1" "R2")'):
+        result, scan = run(props)
+        assert result[
+            "kicad_sch_malformed_properties"] == 1, props
+        assert scan["placements"][0]["reference"] == "R1"
+        assert [f["kind"] for f in result["findings"]] == [
+            "PIN_UNCONNECTED"], props
+    # 重复首畸形后合法补位；首合法后畸形两键同计。
+    result, scan = run(
+        '(property "Reference") '
+        '(property "Reference" "R1")')
+    assert result["kicad_sch_malformed_properties"] == 1
+    assert "kicad_sch_duplicate_properties" not in result
+    assert scan["placements"][0]["reference"] == "R1"
+    result, _scan = run(
+        '(property "Reference" "R1") '
+        '(property "Reference")')
+    assert result["kicad_sch_malformed_properties"] == 1
+    assert result["kicad_sch_duplicate_properties"] == 1
+    # 首空后续非空补位：电源网名/位号不丢。
+    result, scan = run(
+        '(property "Reference" "#PWR01") '
+        '(property "Value" "") (property "Value" "GND")',
+        lib_id="power:GND", at="100 90 0")
+    assert result["kicad_sch_duplicate_properties"] == 1
+    assert "kicad_sch_power_without_net_name" not in result
+    assert scan["placements"][0]["value"] == "GND"
+    result, scan = run(
+        '(property "Reference" "") '
+        '(property "Reference" "R1")')
+    assert scan["placements"][0]["reference"] == "R1"
+    assert [f["kind"] for f in result["findings"]] == [
+        "PIN_UNCONNECTED"]
+    # 首非空胜不变；单空 Reference 计畸形。
+    result, scan = run(
+        '(property "Reference" "R1") '
+        '(property "Value" "10k") (property "Value" "20k")')
+    assert scan["placements"][0]["value"] == "10k"
+    result, _scan = run('(property "Reference" "")')
+    assert result["kicad_sch_malformed_properties"] == 1
+    # 旧式 fields 每 field 计畸形不绑定；合法
+    # at/effects 附属节点零计数。
+    result, scan = run(
+        '(fields (field (name "Reference") "R1") '
+        '(field (name "Value") "10k"))')
+    assert result["kicad_sch_malformed_properties"] == 2
+    assert scan["placements"][0]["reference"] is None
+    result, _scan = run(
+        '(property "Reference" "R1" (at 100 95 0) '
+        '(effects (font (size 1.27 1.27))))')
+    assert "kicad_sch_malformed_properties" not in result
+    # 电源 Reference 畸形、lib 电源口径照常传播。
+    result, scan = run(
+        '(property "Reference") (property "Value" "GND")',
+        lib_id="power:GND", at="100 90 0")
+    assert result["kicad_sch_malformed_properties"] == 1
+    assert scan["placements"][0]["value"] == "GND"
+
+
 if __name__ == "__main__":
     test_good_fixture_zero_findings()
     test_missing_vcc_stub_flag_unattached()
@@ -1724,4 +3650,19 @@ if __name__ == "__main__":
     test_tn_hierarchy_port_and_package_variant_sweep()
     test_tp_cross_page_global_net_propagation()
     test_tr_hierarchy_sheet_port_group_attachment()
-    print("36 check1 tests passed")
+    test_uv_cli_check1_kicad_sch_routing()
+    test_uw_kicad_sch_uv_residuals()
+    test_ux_cli_scan_kicad_sch_routing()
+    test_uy_kicad_sch_sheet_pin_bus_label_propagation()
+    test_uz_kicad_sch_bus_member_entry_propagation()
+    test_va_kicad_sch_junction_bus_entry_direct()
+    test_vb_kicad_sch_junction_on_bus_bus_side_direct()
+    test_vc_kicad_sch_bus_entry_both_side_conflict_sheet_pin()
+    test_vd_kicad_sch_sheet_pin_wire_direct_same_component_entries()
+    test_ve_kicad_sch_sheet_pin_both_side_same_bus_entries()
+    test_vf_kicad_sch_virtual_endpoint_direct_power_label()
+    test_vg_kicad_sch_power_multi_pin_bus_entry()
+    test_vh_kicad_sch_power_unit_style_selection()
+    test_vi_kicad_sch_power_mirror_rotation_unit_style()
+    test_vj_kicad_sch_power_property_duplicate_malformed()
+    print("51 check1 tests passed")
