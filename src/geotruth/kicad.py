@@ -2654,21 +2654,32 @@ def check_board(
                 pair_gap = max(
                     diff_pair_gaps.get(net_a, 0.0),
                     diff_pair_gaps.get(net_b, 0.0))
-            pair_threshold = max(
-                min_spacing,
+            netclass_value = max(
                 net_clearances.get(net_a, 0.0),
-                net_clearances.get(net_b, 0.0),
-                pair_gap,
+                net_clearances.get(net_b, 0.0))
+            pad_value = max(
                 pad_clearances.get(
                     detail.get("primitive_id_a") or "", 0.0)
                 if detail.get("kind_a") == "PAD" else 0.0,
                 pad_clearances.get(
                     detail.get("primitive_id_b") or "", 0.0)
                 if detail.get("kind_b") == "PAD" else 0.0)
+            pair_threshold = max(
+                min_spacing, netclass_value, pair_gap,
+                pad_value)
             if finding.kind == "SPACING_VIOLATION" and not (
                     detail.get("clearance", 0.0)
                     < pair_threshold):
                 continue
+            # netclass 与 pad 声明并存披露（Round
+            # UL）：对阈值取大生效此前 detail 只剩
+            # threshold，冲突归因无从区分哪项声明
+            # 占优。两声明皆在场时逐项披露（同 UK
+            # zone 组合口径，不计规则冲突）。
+            if finding.kind == "SPACING_VIOLATION" and \
+                    netclass_value > 0 and pad_value > 0:
+                detail["netclass_clearance"] = netclass_value
+                detail["pad_clearance"] = pad_value
             # threshold 只写 SPACING_VIOLATION（Round
             # TT，TR 交叉残留）：SHORT 的 detail
             # threshold 还原全局 min_spacing，不被
@@ -2702,12 +2713,22 @@ def check_board(
     # 时 detail 披露两声明值；LINE/VIA 不受
     # connect 约束但受 netclass 约束（Round TT
     # 口径不变）。
+    # pad clearance / diff_pair_gap 组合（Round
+    # UL）：余量重判此前同样不看异网焊盘 pad 级
+    # clearance 与差分对 diff_pair_gap——pad 声明
+    # 0.5mm、余量 15.7mil 实测 WARN 假绿（无
+    # connect/netclass 时整段不入）。现要求取
+    # connect（仅 PAD）/全局假设与 netclass、pad、
+    # diff_pair_gap 之大，占优声明逐项 detail
+    # 披露；无 connect 时全局假设值同披露（UK
+    # 交叉残留）。
     zone_by_index = {
         zone_index + 1: zone
         for zone_index, zone in enumerate(board.zones)
         if not zone.filled and not zone.keepout}
     if zone_by_index and (
-            net_clearances or any(
+            net_clearances or diff_pair_gaps
+            or pad_clearances or any(
                 zone.connect_pads_clearance_mm is not None
                 for zone in zone_by_index.values())):
         for finding in findings:
@@ -2741,27 +2762,68 @@ def check_board(
             base_required = connect_required \
                 if connect_required is not None \
                 else pour_clearance
+            net_a = detail.get("net_a") or ""
+            net_b = detail.get("net_b") or ""
             netclass_required = max(
-                net_clearances.get(detail.get("net_a") or "", 0.0),
-                net_clearances.get(detail.get("net_b") or "", 0.0))
-            required = max(base_required, netclass_required)
+                net_clearances.get(net_a, 0.0),
+                net_clearances.get(net_b, 0.0))
+            pad_required = max(
+                pad_clearances.get(
+                    detail.get("primitive_id_a") or "", 0.0)
+                if detail.get("kind_a") == "PAD" else 0.0,
+                pad_clearances.get(
+                    detail.get("primitive_id_b") or "", 0.0)
+                if detail.get("kind_b") == "PAD" else 0.0)
+            diff_required = 0.0
+            if net_a and _diff_pair_counterpart(net_a) == net_b:
+                diff_required = max(
+                    diff_pair_gaps.get(net_a, 0.0),
+                    diff_pair_gaps.get(net_b, 0.0))
+            required = max(
+                base_required, netclass_required,
+                pad_required, diff_required)
             if connect_required is None and \
-                    required == base_required:
-                # 无 connect 声明且 netclass 不占优：
-                # check3 全局假设口径已判，不改写。
+                    not pad_required and not diff_required \
+                    and required == base_required:
+                # 无 connect/pad/diff 声明且 netclass
+                # 不占优：check3 全局假设口径已判，
+                # 不改写。
                 continue
             detail["pour_clearance"] = required
-            if netclass_required > base_required:
+            if connect_required is not None:
+                detail["connect_pads_clearance"] = \
+                    connect_required
+            else:
+                # 全局假设值披露（Round UK 交叉残
+                # 留）：netclass/pad/diff 占优无
+                # connect 时，此前 detail 只剩占优
+                # 值，被取代的全局假设无从归因。
+                detail["global_pour_clearance"] = \
+                    base_required
+            if netclass_required > 0:
                 detail["netclass_clearance"] = \
                     netclass_required
-                if connect_required is not None:
-                    detail["connect_pads_clearance"] = \
-                        connect_required
+            if pad_required > 0:
+                detail["pad_clearance"] = pad_required
+            if diff_required > 0:
+                detail["diff_pair_gap"] = diff_required
+            if pad_required >= required and pad_required > 0:
+                required_label = (
+                    f"pad clearance 间隙 {required:g} mil")
+            elif diff_required >= required \
+                    and diff_required > 0:
+                required_label = (
+                    f"diff_pair_gap 间隙 {required:g} mil")
+            elif netclass_required > base_required:
                 required_label = (
                     f"netclass 间隙 {required:g} mil")
-            else:
+            elif connect_required is not None:
                 required_label = (
                     f"zone 声明 connect_pads 间隙 "
+                    f"{required:g} mil")
+            else:
+                required_label = (
+                    f"全局 pour_clearance 假设 "
                     f"{required:g} mil")
             if margin + 1e-6 >= required:
                 finding.level = "WARN"
