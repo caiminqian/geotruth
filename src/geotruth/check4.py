@@ -3934,8 +3934,16 @@ def parse_gerber(text: str, path: str,
                                 crossing_pad_stroke_indices
                             ]
                         )
+                        # 展开 via 点同步 region id
+                        # （Round TZ，TY 交叉残留）：此前
+                        # 展开点只入 via_points 不入
+                        # via_point_region_ids，两序列失
+                        # 同步——第二 SR 块 via_start 按
+                        # via_points 计、region id 切片
+                        # 错位截断，块内 via 点整段不展
+                        # 开。现基点带 region id 成对展开。
                         base_via_points = [
-                            point
+                            (point, region_id)
                             for index, (point, region_id) in
                             enumerate(
                                 zip(
@@ -4061,18 +4069,25 @@ def parse_gerber(text: str, path: str,
                                         and math.isfinite(point[1])
                                     )
                                     expanded_via = [
-                                        point
-                                        for point in (
-                                            (
-                                                base[0] + offset_x,
-                                                base[1] + offset_y,
-                                            )
-                                            for base in base_via_points
+                                        (
+                                            (base[0] + offset_x,
+                                             base[1] + offset_y),
+                                            region_id,
                                         )
-                                        if math.isfinite(point[0])
-                                        and math.isfinite(point[1])
+                                        for base, region_id
+                                        in base_via_points
+                                        if math.isfinite(
+                                            base[0] + offset_x)
+                                        and math.isfinite(
+                                            base[1] + offset_y)
                                     ]
-                                    via_points.extend(expanded_via)
+                                    via_points.extend(
+                                        point for point, _rid
+                                        in expanded_via)
+                                    via_point_region_ids.extend(
+                                        region_id
+                                        for _point, region_id
+                                        in expanded_via)
                                     step_repeat_expanded_via_point_count += (
                                         len(expanded_via)
                                     )
@@ -4755,6 +4770,14 @@ def parse_gerber(text: str, path: str,
                                     via_floor - 1, -1):
                                 if via_points[index] == value:
                                     del via_points[index]
+                                    # region id 序列同步删
+                                    # （Round TZ）：两序列
+                                    # 恒等长，后续 SR 块
+                                    # via_start 切片不错位。
+                                    if index < len(
+                                            via_point_region_ids):
+                                        del via_point_region_ids[
+                                            index]
                                     step_repeat_expanded_via_point_count -= 1
                                     break
                         pending_stroke_retraction = None
@@ -7599,9 +7622,17 @@ def _expanded_aperture_bounds_mm(
         _macro_definitions=aperture_block_macro_definitions.get(
             code, {}),
         _expand_step_repeat_operations=True)
+    # 畸形极性/region 命令同降级（Round TZ）：模板
+    # 内 %LP 畸形形态与 region 内 LP/Dnn/D03 此前
+    # 只计数不应用，bounds 却照常按 dark/丢弃后
+    # 几何判尺寸——SR 块内 region 内 D03 flash 被
+    # 丢弃时 bounds 系统性偏小假绿。极性/图元去
+    # 向不可判即整块降级，不猜几何。
     if (parsed.clear_primitive_count or parsed.clear_regions
             or parsed.unclosed_aperture_block_count
             or parsed.unclosed_macro_block_count
+            or parsed.malformed_polarity_command_count
+            or parsed.malformed_region_command_count
             or parsed.unapplied_deprecated_command_count
             or parsed.step_repeat_malformed_block_count
             or parsed.step_repeat_expansion_downgraded_block_count
