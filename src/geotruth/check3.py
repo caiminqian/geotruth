@@ -339,6 +339,17 @@ class PourFinding(Finding):
 # --------------------------------------------------------------------------
 
 
+def _net_identity(net: object) -> str:
+    """声明网名的同一性口径：strip + casefold（Round TM）。
+
+    此前同网豁免用精确字符串相等：GND 与 gnd / " GND" 两
+    元素接触假报 FOREIGN_NET_SHORT，与 check1 标号分组、
+    check2 网对账的 casefold 口径分裂。显示名仍用原样，
+    只在同一性判定处归一。
+    """
+    return net.strip().casefold() if isinstance(net, str) else ""
+
+
 class CopperIslandIndex:
     """Union-find index of geometrically connected copper elements.
 
@@ -390,7 +401,10 @@ class CopperIslandIndex:
         sizes: dict[int, int] = {}
         for i, element in enumerate(elements):
             root = find(i)
-            labels.setdefault(root, set()).add(element.net)
+            # 标签计数与同网豁免同口径（Round TM）：GND/gnd/
+            # " GND" 是同一声明网的变体，不计多标签。
+            labels.setdefault(root, set()).add(
+                _net_identity(element.net))
             sizes[root] = sizes.get(root, 0) + 1
 
         self._parent = parent
@@ -2280,6 +2294,12 @@ def _pad_is_copper_free(pad: _PadDef) -> bool:
 
 _HEADS_WITH_ARC = frozenset(("ARC", "CARC"))
 _ARC_SAMPLE_STEP_DEG = 5.0
+# 弧采样弦高上限（mil，Round TM）：固定 5° 步长下弦高随半径
+# 线性放大，r=10000 mil 时每段弦高约 9.5 mil——弧帽区元素
+# 被假报 SHORT 或真接触漏报。现步长随半径自适应，弦高
+# 压到 0.02 mil（远低于 6 mil 间距带），步数封顶防爆炸。
+_ARC_MAX_SAGITTA_MIL = 0.02
+_ARC_MAX_STEPS = 8192
 
 
 def _arc_samples(start: Point, end: Point, sweep_deg: float) -> list[Point]:
@@ -2311,6 +2331,14 @@ def _arc_samples(start: Point, end: Point, sweep_deg: float) -> list[Point]:
     start_angle = math.atan2(start[1] - center[1],
                              start[0] - center[0])
     steps = max(1, int(math.ceil(abs(sweep_deg) / _ARC_SAMPLE_STEP_DEG)))
+    if radius > _ARC_MAX_SAGITTA_MIL:
+        # 每段弦高 r(1-cos(seg/2)) <= 上限 => seg 上限反解。
+        seg_rad = 2.0 * math.acos(
+            max(-1.0, 1.0 - _ARC_MAX_SAGITTA_MIL / radius))
+        if seg_rad > 0.0:
+            steps = max(steps, int(math.ceil(
+                abs(math.radians(sweep_deg)) / seg_rad)))
+    steps = min(steps, _ARC_MAX_STEPS)
     points: list[Point] = []
     delta = math.radians(sweep_deg) / steps
     for step in range(1, steps + 1):
@@ -3129,7 +3157,7 @@ def _element_identity_key(element) -> tuple:
         geometry = _polygon_key(element.points)
     else:  # pragma: no cover - scan only receives the three shapes above
         geometry = (repr(element),)
-    return (element.kind, element.net, layers, geometry)
+    return (element.kind, _net_identity(element.net), layers, geometry)
 
 
 def scan_elements(elements: Sequence,
@@ -3146,8 +3174,20 @@ def scan_elements(elements: Sequence,
     默认附加铜岛/POUR 外框证据；``attach_dispositions=False`` 只保留几何
     判定，供需要原始 finding 结构的只读分析使用。
     """
-    threshold = max(0.0, float(min_spacing))
-    keepout = max(0.0, float(pour_clearance))
+    # 阈值参数面（Round TM）：inf 此前在网格分桶处裸崩
+    # ValueError（cannot convert float NaN）、nan 静默退化为
+    # 0 阈值漏报间距、bool 静默当 1。直接调用本函数不受 CLI
+    # 参数守卫保护，现统一校验：有限非负数（bool 不算）。
+    for name, value in (("min_spacing", min_spacing),
+                        ("pour_clearance", pour_clearance)):
+        if (isinstance(value, bool)
+                or not isinstance(value, (int, float))
+                or not math.isfinite(value) or value < 0):
+            raise ValueError(
+                f"{name} must be a finite non-negative number, "
+                f"got {value!r}")
+    threshold = float(min_spacing)
+    keepout = float(pour_clearance)
     boxes = [_element_bbox(element) for element in elements]
     candidates = _candidate_indices(elements, threshold)
     findings: list[Finding] = []
@@ -3160,7 +3200,7 @@ def scan_elements(elements: Sequence,
             b = elements[j]
             if _bbox_gap(boxes[i], boxes[j]) > threshold + _TOUCH_EPS:
                 continue
-            if a.net == b.net:
+            if _net_identity(a.net) == _net_identity(b.net):
                 continue
             if not _layers_compatible(a, b):
                 continue
