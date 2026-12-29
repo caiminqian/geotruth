@@ -9790,5 +9790,139 @@ def test_wg_board_edge_gr_text_box():
     assert board.board_edge_unknown_count == 0
 
 
+def test_wh_pad_net_arbitration():
+    # Round WH：pad net 声明仲裁。合成证明改
+    # 前只取首节点：重复静默、畸形首节点阻
+    # 断后续合法致网名 None、小数/负 id 截断
+    # 改写网归属、未知 id 零信号。现首合法
+    # id 胜逐项计 pad_net_unknown_count，缺
+    # 节点未连接合法不计数。
+    # 合法（含无名回退网表、net 0 空名、缺
+    # 节点未连接）零计数、scan 不虚构键。
+    text = _VW_HEAD + (
+        '(footprint "R" (layer "F.Cu") (at 0 0) '
+        '(pad "1" smd rect (at 10 10) '
+        '(size 1 1) (layers "F.Cu") '
+        '(net 1 "GND")) '
+        '(pad "2" smd rect (at 20 10) '
+        '(size 1 1) (layers "F.Cu") (net 2)) '
+        '(pad "3" smd rect (at 30 10) '
+        '(size 1 1) (layers "F.Cu") '
+        '(net 0 "")) '
+        '(pad "4" smd rect (at 40 10) '
+        '(size 1 1) (layers "F.Cu"))))')
+    board, scan = _vw_parse(text)
+    assert [(p.net, p.net_number)
+            for p in board.pads] == [
+        ("GND", 1), ("VCC", 2), ("", 0),
+        (None, None)]
+    assert board.pad_net_unknown_count == 0
+    assert "pad_net_unknown_count" not in scan
+    # 重复计一首合法胜；畸形首节点不阻断后
+    # 续合法；未知 id 计一内联名照绑；小数/
+    # 负/非数/空 id 计一不绑定；重复未知 id
+    # 重复与未知分账计二；畸形多余 token 逐
+    # 个同计。
+    text = _VW_HEAD + (
+        '(footprint "R" (layer "F.Cu") (at 0 0) '
+        '(pad "1" smd rect (at 10 10) '
+        '(size 1 1) (layers "F.Cu") '
+        '(net 1 "GND") (net 2 "VCC")) '
+        '(pad "2" smd rect (at 20 10) '
+        '(size 1 1) (layers "F.Cu") '
+        '(net bogus) (net 1 "GND")) '
+        '(pad "3" smd rect (at 30 10) '
+        '(size 1 1) (layers "F.Cu") '
+        '(net 99 "FOO")) '
+        '(pad "4" smd rect (at 40 10) '
+        '(size 1 1) (layers "F.Cu") '
+        '(net 1.9 "GND")) '
+        '(pad "5" smd rect (at 50 10) '
+        '(size 1 1) (layers "F.Cu") '
+        '(net -1 "GND")) '
+        '(pad "6" smd rect (at 60 10) '
+        '(size 1 1) (layers "F.Cu") (net)) '
+        '(pad "7" smd rect (at 70 10) '
+        '(size 1 1) (layers "F.Cu") '
+        '(net 1 "GND") (net 99 "FOO")) '
+        '(pad "8" smd rect (at 80 10) '
+        '(size 1 1) (layers "F.Cu") '
+        '(net bogus "GND" extra (bogus 1)))))')
+    board, scan = _vw_parse(text)
+    assert [(p.net, p.net_number)
+            for p in board.pads] == [
+        ("GND", 1), ("GND", 1), ("FOO", 99),
+        (None, None), (None, None), (None, None),
+        ("GND", 1), (None, None)]
+    # 重复一 + 畸形首一 + 未知一 + 小数一 +
+    # 负一 + 空一 + 重复未知二 + 畸形多余三。
+    assert board.pad_net_unknown_count == 11
+    assert scan["pad_net_unknown_count"] == 11
+    # 多余 token/内联名冲突仍计 netclass
+    # unknown 同账，不叠加 pad_net 账。
+    text = _VW_HEAD + (
+        '(footprint "R" (layer "F.Cu") (at 0 0) '
+        '(pad "1" smd rect (at 10 10) '
+        '(size 1 1) (layers "F.Cu") '
+        '(net 1 "VCC" extra))))')
+    board, _scan = _vw_parse(text)
+    assert board.pads[0].net == "VCC"
+    assert board.pad_net_unknown_count == 0
+    assert board.netclass_unknown_count == 2
+
+
+def test_wh_board_edge_fp_text_box():
+    # Round WH：板框 Edge.Cuts fp_text_box 标
+    # 注未知子节点与内部畸形披露。合成证明
+    # 改前整段静默（条数/未知均零，WG 只扩
+    # 顶层 gr_text_box）。现逐条计
+    # board_edge_text_count、未知逐项计
+    # board_edge_unknown_count 同账，段表不
+    # 变，非 Edge.Cuts 不计数。
+    def box(body, layer="Edge.Cuts"):
+        return _VW_HEAD + (
+            '(footprint "R" (layer "F.Cu") '
+            '(at 0 0) (fp_text_box "hi" '
+            '(start 0 0) (end 10 5) (layer "'
+            + layer + '") ' + body + ")))")
+    # 合法形态（含 hide）零 unknown、条数一、
+    # scan 披露。
+    board, scan = _vw_parse(box(
+        '(uuid "u1") (hide yes) (effects '
+        '(font (size 1 1) (thickness 0.15)))'))
+    assert board.board_edge_text_count == 1
+    assert board.board_edge_unknown_count == 0
+    assert scan["board_edge_text_count"] == 1
+    assert "board_edge_unknown_count" not in scan
+    # 未知子节点+裸标量逐个计；角点畸形逐
+    # 槽计、重复角点计一内部照核；文本缺失
+    # 计一；effects 内部畸形同账。
+    board, _scan = _vw_parse(box('(bogus 1) extra'))
+    assert board.board_edge_text_count == 1
+    assert board.board_edge_unknown_count == 2
+    board, _scan = _vw_parse(_VW_HEAD + (
+        '(footprint "R" (layer "F.Cu") (at 0 0) '
+        '(fp_text_box "hi" (start bogus) '
+        '(start 0 0 extra) (end 10) '
+        '(layer "Edge.Cuts"))))'))
+    # start 畸形双槽二 + 重复一 + 多余一 +
+    # end 缺分量一。
+    assert board.board_edge_unknown_count == 5
+    board, _scan = _vw_parse(_VW_HEAD + (
+        '(footprint "R" (layer "F.Cu") (at 0 0) '
+        '(fp_text_box (start 0 0) (end 10 5) '
+        '(layer "Edge.Cuts"))))'))
+    assert board.board_edge_text_count == 1
+    assert board.board_edge_unknown_count == 1
+    board, _scan = _vw_parse(box(
+        '(effects (font (size 0 1)))'))
+    assert board.board_edge_unknown_count == 1
+    # 非 Edge.Cuts 文本框内部畸形不计数。
+    board, _scan = _vw_parse(box(
+        '(bogus 1)', layer="F.SilkS"))
+    assert board.board_edge_text_count == 0
+    assert board.board_edge_unknown_count == 0
+
+
 if __name__ == "__main__":
     _run_all()
