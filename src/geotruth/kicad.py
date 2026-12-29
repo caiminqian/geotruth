@@ -5042,11 +5042,33 @@ def check_board(
             # 判；零声明不虚构键（clearance 零
             # 为合法最小值、与未声明同不带键，
             # threshold 口径不变）。
+            # zone.net 空跳过查表（Round VP，VO
+            # 交叉残留）：空网名 zone 以 "" 键查
+            # net_clearances 会误绑 add_net ""
+            # 声明的 clearance 到无名区，逐侧披
+            # 露归因错误；空网不查不披露。
             clearance = net_clearances.get(
-                zone.net or "", 0.0)
+                zone.net, 0.0) if zone.net else 0.0
             if clearance > 0:
                 detail.setdefault(
                     f"clearance_{side}", clearance)
+            # track_width 逐侧披露（Round VP）：
+            # 同 via/clearance 口径，zone 网声明
+            # netclass track_width 时逐侧带值。
+            # 此前 zone-zone detail 有 via_dia/
+            # via_drill/clearance/diff_pair_width
+            # 逐侧/逐对披露，唯 track_width 缺席
+            # ——内联空白回退绑定后线宽规则是否
+            # 生效、两网声明不对称（HV 0.4/GND
+            # 0.25）逐区查无，只剩板级 unknown
+            # 总账。只披露不参与间距判定；未声
+            # 明不虚构键。
+            track_width = (board.net_track_widths
+                           or {}).get(zone.net, 0.0) \
+                if zone.net else 0.0
+            if track_width > 0:
+                detail.setdefault(
+                    f"track_width_{side}", track_width)
         net_a = detail.get("net_a") or ""
         net_b = detail.get("net_b") or ""
         if net_a and _diff_pair_counterpart(net_a) == net_b:
