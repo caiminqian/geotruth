@@ -1193,6 +1193,12 @@ class Polygon:
     # 挖空，铜区 = 外环减洞环；此前只取首环、洞环
     # 丢弃，落洞内异网元素假报。空表示实心。
     holes: tuple[tuple[Point, ...], ...] = ()
+    # KiCad zone 优先级（Round TU）：仅 KiCad zone
+    # 元素带此值（outline POUR / filled FILL），
+    # 其余来源 None。异网 zone 外框重叠时高优先
+    # 级 fill 胜出、低优先级被切，意图重叠不是
+    # 实体短路；scan_elements 据此降 WARN 披露。
+    zone_priority: int | None = None
 
     def center(self) -> Point:
         if not self.points:
@@ -3052,6 +3058,32 @@ def _load_elements(path: str | Path,
             valid = [ring for ring in rings
                      if len(ring) >= 3
                      and not _polygon_collinear(ring)]
+            # 部分退化环计数（Round TU，TT 交叉残留）：
+            # 多环中部分环退化（<3 点/全共线）此前
+            # 随 valid 过滤静默丢弃、只在全部退化时
+            # 计一条。现逐退化环计入同一动态键，有
+            # 效环照常进几何；无环 path 不计。
+            if stats is not None and len(valid) < len(rings):
+                stats["malformed_degenerate_polygon_inputs"] = \
+                    stats.get(
+                        "malformed_degenerate_polygon_inputs",
+                        0) + (len(rings) - len(valid))
+            # 重复环去重（Round TU）：同一环重复出现
+            # （含旋转起点/反向/闭合点变体）此前按
+            # 包含深度互判——重复外环两环深度皆奇
+            # 整铜消失、重复洞环深度变偶成铜假报。
+            # 按规范签名只留首环，奇偶分类口径不变。
+            seen_ring_keys: set[tuple] = set()
+            deduped: list = []
+            for ring in valid:
+                trimmed = ring[:-1] if len(ring) > 3 \
+                    and ring[0] == ring[-1] else ring
+                key = _polygon_key(tuple(trimmed))
+                if key in seen_ring_keys:
+                    continue
+                seen_ring_keys.add(key)
+                deduped.append(ring)
+            valid = deduped
             if valid:
                 # 多环分类（Round TT）：包含深度偶数环
                 # 为外环（并列岛各自成元素）、奇数环为
@@ -3079,16 +3111,8 @@ def _load_elements(path: str | Path,
                     elements.append(Polygon(
                         net, tuple(ring), layer_i, poly_id,
                         kind, (layer_i,), holes=holes))
-            elif rings:
-                # 退化多边形（<3 点 / 全共线零面积）此前：<3 点
-                # 静默丢弃、共线按零宽线参与判定可假报 SHORT
-                # （Round TI）。现整条不进几何并计数披露；
-                # path 不可解析（无环）不计，token 畸形
-                # 已由 malformed_path_token_inputs 披露。
-                if stats is not None:
-                    stats["malformed_degenerate_polygon_inputs"] = \
-                        stats.get(
-                            "malformed_degenerate_polygon_inputs", 0) + 1
+            # 全部退化时 valid 为空、整条不进几何，
+            # 计数已在上方逐环计入（Round TI/TU）。
 
     # ---- 焊盘：按封装 → PAD 图元 → 网络的顺序同步到画布 ----
     for link in pad_links:
@@ -3421,6 +3445,27 @@ def scan_elements(elements: Sequence,
                     # intention until the editor's DRC/reserved-area pass runs.
                     level = "WARN"
                     tag = "pour-clearance-assumed"
+            # KiCad zone 优先级（Round TU）：异网 zone
+            # 外框（POUR 意图）与另一 zone（外框或
+            # filled 实际铜皮）重叠/近距时，此前一律
+            # HARD——但 KiCad fill 按 priority 裁决，
+            # 高优先级胜出、低优先级外框被切，重叠
+            # 是正常设计意图而非实体短路。双方优先
+            # 级皆声明且不同、且至少一侧是未填充外
+            # 框时降 WARN 披露；同优先级（裁决未定）
+            # 与 filled-filled（实际铜皮相交）维持
+            # HARD，其余来源无优先级口径不变。
+            priority_a = getattr(a, "zone_priority", None)
+            priority_b = getattr(b, "zone_priority", None)
+            if (level == "HARD"
+                    and priority_a is not None
+                    and priority_b is not None
+                    and priority_a != priority_b
+                    and a.kind in ("POUR", "FILL")
+                    and b.kind in ("POUR", "FILL")
+                    and "POUR" in (a.kind, b.kind)):
+                level = "WARN"
+                tag = "zone-priority-resolved"
             anchor = _anchor(a)
             detail = {
                 "kind_a": a.kind,
@@ -3451,10 +3496,21 @@ def scan_elements(elements: Sequence,
                     None if margin is None else round(margin, 3))
             if tag is not None:
                 detail["tag"] = tag
-                detail["pour_clearance_assumed"] = True
-                detail["assumed_keepout_mil"] = keepout
+                if tag == "pour-clearance-assumed":
+                    detail["pour_clearance_assumed"] = True
+                    detail["assumed_keepout_mil"] = keepout
+                elif tag == "zone-priority-resolved":
+                    detail["zone_priority_a"] = priority_a
+                    detail["zone_priority_b"] = priority_b
             if kind == "FOREIGN_NET_SHORT":
-                if level == "WARN":
+                if level == "WARN" and tag == "zone-priority-resolved":
+                    message = (f"异网 zone {a.kind} {a.net!r}"
+                               f"（priority {priority_a}）与 "
+                               f"{b.kind} {b.net!r}"
+                               f"（priority {priority_b}）外框重叠；"
+                               f"fill 按优先级裁决、低优先级被切，"
+                               f"待人工复核")
+                elif level == "WARN":
                     message = (f"POUR {pour.primitive_id!r} 的 {pour.net!r} "
                                f"铜包络与 {foreign.kind} {foreign.primitive_id!r} "
                                f"（{foreign.net!r}）重叠；按假定 keepout "
@@ -3468,6 +3524,50 @@ def scan_elements(elements: Sequence,
             findings.append(PourFinding(kind, message,
                                         net=a.net, x=anchor[0], y=anchor[1],
                                         level=level, detail=detail))
+    # 相交环重叠区重复 finding 去重（Round TU，TT
+    # 交叉残留）：同一 POLY/POUR/FILL 记录的多环
+    # 相交时，异网元素落重叠区会对每环各报一条
+    # 同 kind、同 primitive_id 对的 finding（甚至
+    # WARN+HARD 并存）。同记录同异网元素只留最
+    # 强 level 一条（位置取首条）；异网元素以其
+    # 中心区分，不同位置的同 id 实例不误吞。
+    deduped_findings: list[Finding] = []
+    record_pair_index: dict[tuple, int] = {}
+    for finding in findings:
+        detail = finding.detail or {}
+        kind_a = detail.get("kind_a")
+        kind_b = detail.get("kind_b")
+        id_a = detail.get("primitive_id_a") or ""
+        id_b = detail.get("primitive_id_b") or ""
+        if not (id_a and id_b
+                and (kind_a in ("POLY", "POUR", "FILL")
+                     or kind_b in ("POLY", "POUR", "FILL"))):
+            deduped_findings.append(finding)
+            continue
+        if kind_a in ("POLY", "POUR", "FILL") \
+                and kind_b not in ("POLY", "POUR", "FILL"):
+            foreign_center = tuple(detail.get("center_b") or ())
+        elif kind_b in ("POLY", "POUR", "FILL") \
+                and kind_a not in ("POLY", "POUR", "FILL"):
+            foreign_center = tuple(detail.get("center_a") or ())
+        else:
+            foreign_center = tuple(sorted((
+                tuple(detail.get("center_a") or ()),
+                tuple(detail.get("center_b") or ()))))
+        key = (finding.kind,
+               tuple(sorted((id_a, id_b))),
+               tuple(sorted((detail.get("net_a") or "",
+                             detail.get("net_b") or ""))),
+               foreign_center)
+        existing = record_pair_index.get(key)
+        if existing is None:
+            record_pair_index[key] = len(deduped_findings)
+            deduped_findings.append(finding)
+        elif getattr(deduped_findings[existing], "level",
+                     "HARD") != "HARD" \
+                and getattr(finding, "level", "HARD") == "HARD":
+            deduped_findings[existing] = finding
+    findings = deduped_findings
     if attach_dispositions and findings:
         annotate_dispositions(findings, elements)
     return findings
