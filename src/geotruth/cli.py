@@ -366,6 +366,15 @@ def scan(path: str) -> dict:
                     "rotation": fp.angle,
                     "mirror": fp.mirrored,
                     "layer": fp.layer,
+                    # 装配属性动态披露（Round VQ）：
+                    # dnp/排除标志非默认才入放置表，
+                    # 同原理图侧标志披露口径。
+                    **({"dnp": True} if fp.dnp else {}),
+                    **({"exclude_from_bom": True}
+                       if fp.exclude_from_bom else {}),
+                    **({"exclude_from_pos_files": True}
+                       if fp.exclude_from_pos_files
+                       else {}),
                 }
                 for fp in board.footprints
             ],
