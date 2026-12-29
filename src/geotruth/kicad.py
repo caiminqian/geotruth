@@ -38,7 +38,13 @@ KiCad 的原生渲染语义会再加一次足迹原点，得到 63.81 mm（板�
   Edge.Cuts dimension 标注计
   board_edge_dimension_count、板框真交叉计
   board_edge_self_intersection_count，Round
-  VV）。
+  VV；板框重复段/共线重叠段计
+  board_edge_duplicate_segment_count /
+  board_edge_collinear_overlap_count，Round
+  VW）。pad 级 solder_mask_margin /
+  solder_paste_margin（/ratio）逐焊盘绑定
+  披露（Round VW），开窗/钢网几何未建模
+  只解析披露不判定。
 - ``arc``（Round TQ）：圆弧走线三点采样折线进判定；
   ``dimension`` 等非铜标注不进判定。
 - 规则面（Round TR/TS）：netclass ``clearance`` /
@@ -281,6 +287,21 @@ class Pad:
     # 类型对账，未知类型计
     # footprint_unknown_pad_type_count。
     pad_type: str = ""
+    # 逐焊盘阻焊/钢网余量声明（Round VW）：
+    # (solder_mask_margin mm) /
+    # (solder_paste_margin mm) /
+    # (solder_paste_margin_ratio 比值) 此前整段
+    # 忽略，声明开窗收缩/钢网内缩的焊盘与未
+    # 声明不可区分，畸形/重复声明零信号。现
+    # 带符号绑定（负值合法：开窗小于焊盘/钢
+    # 网内缩），None 为未声明/畸形不猜；畸形
+    # /重复/多余 token 逐项计
+    # pad_margin_unknown_count，首合法胜。开
+    # 窗/钢网几何未建模，只解析披露不判定
+    # （同 setup 阻焊声明口径，Round VV）。
+    solder_mask_margin_mm: float | None = None
+    solder_paste_margin_mm: float | None = None
+    solder_paste_margin_ratio: float | None = None
 
     @property
     def number(self) -> str:
@@ -897,6 +918,26 @@ class KicadBoard:
     # 不计不猜），只披露不报 finding。
     board_edge_dimension_count: int = 0
     board_edge_self_intersection_count: int = 0
+    # 板框重复/共线重叠段披露（Round VW）：
+    # 整框复制一份时端点全偶、自交为零，与
+    # 完好单环不可区分；单边重复/共线部分
+    # 重叠只表现为未闭合端点，归因误导（误
+    # 读为缺边）。现逐段计完全重复的冗余份
+    # 数 board_edge_duplicate_segment_count，
+    # 去重后逐对计共线正长度重叠
+    # board_edge_collinear_overlap_count（端
+    # 点相接/延续不计），只披露不报 finding，
+    # 段表与铜边距判定不变。
+    board_edge_duplicate_segment_count: int = 0
+    board_edge_collinear_overlap_count: int = 0
+    # 逐焊盘余量声明计数（Round VW）：绑定成
+    # 功的声明焊盘数（含零声明，声明在场即
+    # 披露）与畸形/重复/多余 token 逐项计数，
+    # 入披露白名单动态入 summary/scan。
+    pad_solder_mask_margin_count: int = 0
+    pad_solder_paste_margin_count: int = 0
+    pad_solder_paste_margin_ratio_count: int = 0
+    pad_margin_unknown_count: int = 0
     # attr 安装类型与 pad type 不一致计数（Round
     # VR）：声明 smd 含 thru_hole 电镀焊盘、或
     # 声明 through_hole 只有 smd/connect 焊盘无
@@ -2392,6 +2433,10 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
     seen_setup = False
     footprint_mount_type_mismatch_count = 0
     footprint_unknown_pad_type_count = 0
+    pad_solder_mask_margin_count = 0
+    pad_solder_paste_margin_count = 0
+    pad_solder_paste_margin_ratio_count = 0
+    pad_margin_unknown_count = 0
     # 内联网名空白形态逐处计数（Round VJ）：
     # body 解析期 _net_name/zone net_name 汇入，
     # 板构造前合并入 netclass unknown 同账。
@@ -5145,6 +5190,46 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
                             if entry_layer is None or \
                                     entry_layer.id not in layer_ids:
                                 padstack_unrecognized_layer_count += 1
+                # 逐焊盘余量声明绑定（Round VW）：
+                # solder_mask_margin /
+                # solder_paste_margin / ratio 此前
+                # 整段忽略。带符号解析（负值合法），
+                # 畸形/重复/多余 token 逐项计
+                # pad_margin_unknown_count，首合法
+                # 胜、畸形首声明不阻断后续合法，
+                # 多余 token 整项不绑定（同 setup
+                # 声明口径）。只计入模焊盘。
+                pad_margins: dict[str, float | None] = {}
+                for margin_name in (
+                        "solder_mask_margin",
+                        "solder_paste_margin",
+                        "solder_paste_margin_ratio"):
+                    margin_value = None
+                    for margin_child in _children(
+                            pad_child, margin_name):
+                        if margin_value is not None:
+                            pad_margin_unknown_count += 1
+                            continue
+                        if len(margin_child) != 2:
+                            pad_margin_unknown_count += 1
+                            continue
+                        parsed_margin = _signed_mm(
+                            margin_child[1])
+                        if parsed_margin is None:
+                            pad_margin_unknown_count += 1
+                            continue
+                        margin_value = parsed_margin
+                    pad_margins[margin_name] = margin_value
+                if pad_margins["solder_mask_margin"] \
+                        is not None:
+                    pad_solder_mask_margin_count += 1
+                if pad_margins["solder_paste_margin"] \
+                        is not None:
+                    pad_solder_paste_margin_count += 1
+                if pad_margins[
+                        "solder_paste_margin_ratio"] \
+                        is not None:
+                    pad_solder_paste_margin_ratio_count += 1
                 pads.append(Pad(
                     id=pad_id,
                     shape=shape,
@@ -5170,6 +5255,12 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
                     reference=reference,
                     footprint_index=len(footprints) - 1,
                     pad_type=pad_type,
+                    solder_mask_margin_mm=pad_margins[
+                        "solder_mask_margin"],
+                    solder_paste_margin_mm=pad_margins[
+                        "solder_paste_margin"],
+                    solder_paste_margin_ratio=pad_margins[
+                        "solder_paste_margin_ratio"],
                 ))
 
     # 内联网名空白计数合并（Round VJ）：逐处
@@ -5206,48 +5297,52 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
     # 聚类（Round VV，VU 交叉残留）：此前坐
     # 标 0.1μm 舍入归并，角点落在舍入边界
     # 两侧（相距 20nm）被拆成两悬空端误计
-    # 未闭合。现 0.1μm 容差内端点并查集合
-    # 并（网格桶预筛），弧采样首尾浮点差同
-    # 口径不误计；超容差真悬空照计。
+    # 未闭合。聚类口径收紧（Round VW，VV 交
+    # 叉残留）：旧并查集链式传递合并，端点
+    # 每步 0.09μm 链移可并任意远端点掩盖悬
+    # 空，且切比雪夫方形容差对角 0.127μm
+    # 亦合并。现代表点（簇首点）+ 欧氏
+    # 0.1μm 判定（网格桶只存代表点预筛），
+    # 链移不传递、对角不合并；轴向容差内与
+    # 弧采样首尾浮点差照常合并，超容差真悬
+    # 空照计。代表点取段表序首点，口径确定。
     _edge_points = [
         _point for _seg in board_edge_segments
         for _point in _seg]
-    _edge_parent = list(range(len(_edge_points)))
-
-    def _edge_find(_idx):
-        while _edge_parent[_idx] != _idx:
-            _edge_parent[_idx] = \
-                _edge_parent[_edge_parent[_idx]]
-            _idx = _edge_parent[_idx]
-        return _idx
-
     _edge_tol = 1e-4
+    _edge_reps: list = []
+    _edge_degree: list[int] = []
     _edge_buckets: dict[
         tuple[int, int], list[int]] = {}
-    for _idx, _point in enumerate(_edge_points):
+    for _point in _edge_points:
         _cell = (math.floor(_point.x / _edge_tol),
                  math.floor(_point.y / _edge_tol))
+        _cluster = None
         for _dx in (-1, 0, 1):
             for _dy in (-1, 0, 1):
-                for _other in _edge_buckets.get(
+                for _rep_idx in _edge_buckets.get(
                         (_cell[0] + _dx,
                          _cell[1] + _dy), ()):
-                    _q = _edge_points[_other]
-                    if abs(_q.x - _point.x) <= _edge_tol \
-                            and abs(_q.y - _point.y) \
+                    _rep = _edge_reps[_rep_idx]
+                    if math.hypot(
+                            _rep.x - _point.x,
+                            _rep.y - _point.y) \
                             <= _edge_tol:
-                        _ra = _edge_find(_idx)
-                        _rb = _edge_find(_other)
-                        if _ra != _rb:
-                            _edge_parent[_ra] = _rb
-        _edge_buckets.setdefault(_cell, []).append(_idx)
-    _edge_degree: dict[int, int] = {}
-    for _idx in range(len(_edge_points)):
-        _root = _edge_find(_idx)
-        _edge_degree[_root] = \
-            _edge_degree.get(_root, 0) + 1
+                        _cluster = _rep_idx
+                        break
+                if _cluster is not None:
+                    break
+            if _cluster is not None:
+                break
+        if _cluster is None:
+            _cluster = len(_edge_reps)
+            _edge_reps.append(_point)
+            _edge_degree.append(0)
+            _edge_buckets.setdefault(
+                _cell, []).append(_cluster)
+        _edge_degree[_cluster] += 1
     board_edge_open_endpoint_count = sum(
-        1 for _degree in _edge_degree.values()
+        1 for _degree in _edge_degree
         if _degree % 2)
 
     # 板框自交计数（Round VV）：bowtie 自交
@@ -5256,8 +5351,12 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
     # 交叉（交点在两段内部，方向符号严格反
     # 号；端点相接是闭合环常态、共线重叠另
     # 属重复段，均不计不猜）。按 x 包围盒排
-    # 序预筛（圆板框采样段多，防 O(n^2) 全
-    # 对比较，同 VS 铜边距预筛口径）。
+    # 序预筛（同 VS 铜边距预筛口径）；复杂度
+    # 降级明示（Round VW，VV 交叉残留）：预
+    # 筛只剪 x 区间不交叠对，同 x 区间密集
+    # 段（竖线阵/长横段穿全宽）y 方向无剪
+    # 枝、最坏仍 O(n^2) 逐对比较，不宣称近
+    # 线性；正确性不依赖预筛。
     def _orient(_a, _b, _c):
         return ((_b.x - _a.x) * (_c.y - _a.y)
                 - (_b.y - _a.y) * (_c.x - _a.x))
@@ -5285,6 +5384,59 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
                     and (_o3 > 0) != (_o4 > 0)
                     and _o3 and _o4):
                 board_edge_self_intersection_count += 1
+
+    # 板框重复/共线重叠段计数（Round VW）：
+    # 整框复制端点全偶、自交为零，与完好单
+    # 环不可区分；单边重复/共线部分重叠只表
+    # 现为未闭合端点，误读为缺边。完全重复
+    # （端点无序全等）逐冗余份计数；去重后
+    # 逐对计共线正长度重叠（投影交叠大于容
+    # 差，端点相接/延续交叠为零不计，完全重
+    # 复已去重不双计）。x 包围盒排序预筛同
+    # 自交口径（最坏 O(n^2) 降级说明同上）。
+    # 只披露，段表不变。
+    _edge_seen: set = set()
+    _edge_unique = []
+    board_edge_duplicate_segment_count = 0
+    for _seg in board_edge_segments:
+        _key = tuple(sorted(
+            ((_seg[0].x, _seg[0].y),
+             (_seg[1].x, _seg[1].y))))
+        if _key in _edge_seen:
+            board_edge_duplicate_segment_count += 1
+        else:
+            _edge_seen.add(_key)
+            _edge_unique.append(_seg)
+    _edge_unique_sorted = sorted(
+        _edge_unique,
+        key=lambda _seg: min(_seg[0].x, _seg[1].x))
+    board_edge_collinear_overlap_count = 0
+    for _i, (_a, _b) in enumerate(
+            _edge_unique_sorted):
+        _max_x = max(_a.x, _b.x)
+        _min_y = min(_a.y, _b.y)
+        _max_y = max(_a.y, _b.y)
+        _dx = _b.x - _a.x
+        _dy = _b.y - _a.y
+        _len = math.hypot(_dx, _dy)
+        for _c, _d in _edge_unique_sorted[_i + 1:]:
+            if min(_c.x, _d.x) > _max_x:
+                break
+            if min(_c.y, _d.y) > _max_y or \
+                    max(_c.y, _d.y) < _min_y:
+                continue
+            if _orient(_a, _b, _c) or \
+                    _orient(_a, _b, _d):
+                continue
+            _proj = sorted((
+                ((_c.x - _a.x) * _dx
+                 + (_c.y - _a.y) * _dy) / _len,
+                ((_d.x - _a.x) * _dx
+                 + (_d.y - _a.y) * _dy) / _len))
+            _overlap = min(_len, _proj[1]) - max(
+                0.0, _proj[0])
+            if _overlap > 1e-6:
+                board_edge_collinear_overlap_count += 1
 
     return KicadBoard(
         pads=tuple(pads),
@@ -5379,6 +5531,18 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
             board_edge_dimension_count),
         board_edge_self_intersection_count=(
             board_edge_self_intersection_count),
+        board_edge_duplicate_segment_count=(
+            board_edge_duplicate_segment_count),
+        board_edge_collinear_overlap_count=(
+            board_edge_collinear_overlap_count),
+        pad_solder_mask_margin_count=(
+            pad_solder_mask_margin_count),
+        pad_solder_paste_margin_count=(
+            pad_solder_paste_margin_count),
+        pad_solder_paste_margin_ratio_count=(
+            pad_solder_paste_margin_ratio_count),
+        pad_margin_unknown_count=(
+            pad_margin_unknown_count),
         footprint_mount_type_mismatch_count=(
             footprint_mount_type_mismatch_count),
         footprint_unknown_pad_type_count=(
@@ -6824,6 +6988,12 @@ ZONE_DISCLOSURE_KEYS = (
     "board_edge_text_count",
     "board_edge_dimension_count",
     "board_edge_self_intersection_count",
+    "board_edge_duplicate_segment_count",
+    "board_edge_collinear_overlap_count",
+    "pad_solder_mask_margin_count",
+    "pad_solder_paste_margin_count",
+    "pad_solder_paste_margin_ratio_count",
+    "pad_margin_unknown_count",
     "footprint_mount_type_mismatch_count",
     "footprint_unknown_pad_type_count",
 )
