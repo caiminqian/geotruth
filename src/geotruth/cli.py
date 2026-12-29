@@ -380,6 +380,14 @@ def scan(path: str) -> dict:
                     # 放置表，未声明不虚构键。
                     **({"mount_type": fp.mount_type}
                        if fp.mount_type else {}),
+                    # 容忍声明动态披露（Round VS）：
+                    # allow_* 非默认才入放置表。
+                    **({"allow_soldermask_bridges": True}
+                       if fp.allow_soldermask_bridges
+                       else {}),
+                    **({"allow_missing_courtyard": True}
+                       if fp.allow_missing_courtyard
+                       else {}),
                 }
                 for fp in board.footprints
             ],
