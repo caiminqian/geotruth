@@ -288,6 +288,10 @@ class GerberLayer:
     path: str
     display_name: str
     units: str
+    # decimal_places 仅 X 轴小数位（Round UI，
+    # UH 交叉残留注明）：X/Y 小数位不同时 Y 位
+    # 只在解析期格式状态内生效，summary 字段不
+    # 承载 Y 位，读方不得按此字段解码 Y 坐标。
     decimal_places: int
     apertures: dict[int, dict[str, object]]
     pad_strokes: tuple[_Stroke, ...]
@@ -3023,7 +3027,7 @@ def parse_gerber(text: str, path: str,
     extra_aperture_parameter_count = 0
     aperture_bounds_cache: dict[
         int, tuple[float, float, float, float] | None] = {}
-    am_capture: tuple[str, list[str]] | None = None
+    am_capture: tuple[str, list[str], bool] | None = None
     in_region = False
     arc_bbox_points: list[Point] = []
     interpolation = 1  # G01 直线 / G02 顺时针弧 / G03 逆时针弧（modal）
@@ -3350,6 +3354,7 @@ def parse_gerber(text: str, path: str,
         return "*".join(parts[index:]).strip()
 
     def scan_ab_tokens(segment: str, depth: int) -> tuple[int, str | None]:
+        nonlocal malformed_region_command_count
         # 逐个扫描 %ABDnn*% 开块 / %AB*% 闭块 token 调整
         # 深度；深度归零返回其后余段，未归零返回 None。
         # 同步捕获模板体（Round TO）：token 前文本进全部
@@ -3365,8 +3370,18 @@ def parse_gerber(text: str, path: str,
                 code: int | None = None
                 try:
                     code = int(token.group(1))
-                    apertures[code] = {"shape": "AB", "raw": ""}
-                    aperture_units[code] = units
+                    if in_region:
+                        # region 内 %ABD（Round UI）：同
+                        # %ADD/%AM 口径计畸形 region 命
+                        # 令、不入表不注册模板，块体仍
+                        # 吞噬不污染环点；嵌套开块同抑
+                        # 制（捕获第五元标记）。
+                        malformed_region_command_count += 1
+                        apertures.pop(code, None)
+                    else:
+                        apertures[code] = {"shape": "AB", "raw": ""}
+                    if not in_region:
+                        aperture_units[code] = units
                     # 重定义先清除旧模板：未闭合时 flash 不得
                     # 沿用旧几何判尺寸/bbox。
                     aperture_block_bodies.pop(code, None)
@@ -3387,7 +3402,8 @@ def parse_gerber(text: str, path: str,
                     capture[1].append(token.group(0))
                 if code is not None:
                     ab_capture_stack.append(
-                        [code, [], units, decimals])
+                        [code, [], units, decimals,
+                         in_region])
                     depth += 1
             else:
                 if depth <= 0:
@@ -3397,7 +3413,8 @@ def parse_gerber(text: str, path: str,
                     continue
                 if ab_capture_stack:
                     capture = ab_capture_stack.pop()
-                    if capture[0] is not None:
+                    if capture[0] is not None and not (
+                            len(capture) > 4 and capture[4]):
                         aperture_block_bodies[capture[0]] = "".join(
                             capture[1])
                         aperture_block_contexts[capture[0]] = (
@@ -3431,10 +3448,17 @@ def parse_gerber(text: str, path: str,
             swallow_until = None
             if line[end] != "%" and am_capture is not None:
                 # 真终结闭合才注册宏定义（Round TN）；纯 "0"
-                # 救援点是未闭合，不注册。
+                # 救援点是未闭合，不注册。region 内 %AM
+                # （Round UI）：region 语句只许轮廓命令，
+                # 定义命令此前照常注册泄漏 region 后且
+                # 零披露；现计畸形 region 命令、不注册，
+                # 宏体仍吞噬不污染环点。
                 am_capture[1].append(line[:end])
-                macro_definitions[am_capture[0]] = "*".join(
-                    am_capture[1])
+                if am_capture[2]:
+                    malformed_region_command_count += 1
+                else:
+                    macro_definitions[am_capture[0]] = "*".join(
+                        am_capture[1])
                 # 宏定义注册失效 bounds 缓存（Round
                 # UA）：引用未定义宏的 %ADD 先 flash
                 # 缓存降级 None，其后 %AM 定义该宏再
@@ -3606,9 +3630,11 @@ def parse_gerber(text: str, path: str,
                         am_open_match.group(1).strip(),
                         [am_open_match.group(2)]
                         if am_open_match.group(2) else [],
+                        in_region,
                     )
                 else:
-                    am_capture = (line[3:].strip(), [])
+                    am_capture = (line[3:].strip(), [],
+                                  in_region)
                 continue
             # 判无闭合计数披露（Round SE，见字段注释）：
             # 不进吞噬、落回旧逐行口径（真命令救援不变），
@@ -3858,13 +3884,17 @@ def parse_gerber(text: str, path: str,
                 # 单行真闭合 %AM 注册宏定义（Round TN）；
                 # 本行已计未闭合（注释链救援）者不注册。
                 am_match = re.match(r"%AM([^*]*)\*(.*)\*%$", line)
-                if am_match:
+                if am_match and in_region:
+                    # region 内单行 %AM 同多行口径（Round
+                    # UI）：计数披露、不注册。
+                    malformed_region_command_count += 1
+                elif am_match:
                     macro_definitions[
                         am_match.group(1).strip()] = am_match.group(2)
                     # 同上（Round UA）：单行 %AM 注册同
                     # 失效 bounds 缓存。
                     aperture_bounds_cache.clear()
-            if re.match(r"%[Ff][Ss][^*%]*\*?%$", line):
+            if re.match(r"%[Ff][Ss][^*%]*\*?%?$", line):
                 # %FS 格式命令（Round UH）：规范形态
                 # %FSLA/%FSTA（首/尾零省略+绝对记法）
                 # 按 X/Y 各自整数/小数位生效；增量
@@ -3874,7 +3904,10 @@ def parse_gerber(text: str, path: str,
                 # 应用（不猜模式/小数位）。region 内
                 # %FS（规范形态亦然）同 %MO 口径按
                 # 畸形 region 命令计数不应用，环点维
-                # 持原格式且不泄漏 region 后。
+                # 持原格式且不泄漏 region 后。无终止
+                # 符 %FS… 行（Round UI，UH 交叉残
+                # 留）此前不进本分支静默忽略，现同
+                # 计 malformed 不应用。
                 fs_match = re.match(
                     r"%FS([LT])AX(\d)(\d)Y(\d)(\d)\*%$",
                     line)
@@ -4578,7 +4611,15 @@ def parse_gerber(text: str, path: str,
                     r"(?:\s*,\s*(.*?))?\*%$",
                     line,
                 )
-                if m:
+                if m and in_region:
+                    # region 内 %ADD（Round UI）：region
+                    # 语句只许轮廓命令，定义此前照常入
+                    # 表泄漏 region 后（其后 flash 按区
+                    # 域内定义判尺寸）零披露；现计畸形
+                    # region 命令、不入表，与 region 内
+                    # %MO/%FS/%LP 同口径。
+                    malformed_region_command_count += 1
+                elif m:
                     try:
                         code = int(m.group(1))
                         apertures[code] = {
