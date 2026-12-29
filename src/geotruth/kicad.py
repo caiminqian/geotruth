@@ -3515,8 +3515,8 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
                 # 限带符号数逐槽计，角度可选只
                 # 认有限带符号数，多余逐个计，
                 # 重复计一且内部照核；at 节点缺
-                # 失不计（不虚构必备槽，同 WD
-                # dimension 值槽口径）。
+                # 失必备性另计（Round WT，见
+                # 下 gr_text/fp_text 必备性）。
                 vals = sub[1:]
                 for i in (0, 1):
                     if i >= len(vals) or _signed_mm(
@@ -3714,6 +3714,22 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
                              "effects"):
                 if not seen.get(required):
                     unknown += 1
+        if kind in ("gr_text", "fp_text"):
+            # gr_text/fp_text at/effects 节点
+            # 必备性（Round WT）：WA/WB/WE 只
+            # 核在场 at 值槽与 effects 内部，
+            # 节点整体缺失整段静默——无 at 的
+            # 板框文字位置无从归因、无 effects
+            # 的字体声明偏差零信号（KiCad 写
+            # 出形态恒含 at/effects，dimension
+            # 嵌套 gr_text 同口径）。现缺失逐
+            # 个计一入同账（空节点在场不计缺
+            # 失、只计值槽畸形，同 WS 口径）；
+            # 非 Edge.Cuts 不计数（调用方先筛
+            # layer，嵌套显式非板框整段不核）。
+            for required in ("at", "effects"):
+                if not seen.get(required):
+                    unknown += 1
         if kind == "dimension":
             # dimension 专属值槽随 type 必备性
             # （Round WL）：WD 只核各值槽形态，
@@ -3895,48 +3911,16 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
             # dimension 不计数（调用方先筛）。
             if not seen.get("gr_text"):
                 unknown += 1
-            # dimension effects 节点必备性
-            # （Round WQ）：嵌套 gr_text 的
-            # effects 此前只核在场时内部偏差，
-            # 节点整体缺失整段静默——无字体/
-            # 对齐声明的尺寸标注文本偏差无从
-            # 归因（KiCad 规范 dimension 嵌套
-            # gr_text 恒写 effects，同 WM/WN
-            # format/style/gr_text 口径）。现
-            # 受核嵌套 gr_text（无 layer 继承
-            # 或任一 layer 为 Edge.Cuts）缺
-            # effects 逐个计一入同账；显式非
-            # Edge.Cuts 层整段不核口径不变，
-            # gr_text 整体缺失只计缺 gr_text
-            # 一不叠加，重复 gr_text 各自判
-            # （重复计一在位），非 Edge.Cuts
-            # dimension 不计数（调用方先筛）。
-            for sub in item[1:]:
-                if not isinstance(sub, list) \
-                        or not sub \
-                        or str(sub[0]) != "gr_text":
-                    continue
-                nested_layers = []
-                for layer_item in sub[1:]:
-                    if not isinstance(
-                            layer_item, list) \
-                            or not layer_item \
-                            or str(layer_item[0]) \
-                            != "layer":
-                        continue
-                    for token in layer_item[1:]:
-                        if isinstance(token, str) \
-                                and _signed_mm(
-                                    token) is None \
-                                and token.strip():
-                            nested_layers.append(
-                                token.strip())
-                if nested_layers and \
-                        "Edge.Cuts" not in \
-                        nested_layers:
-                    continue
-                if not _children(sub, "effects"):
-                    unknown += 1
+            # dimension 嵌套 gr_text effects
+            # 必备性（Round WQ，WT 归并）：
+            # WQ 在 dimension 层逐个核嵌套
+            # gr_text 缺 effects 计一；WT 起
+            # gr_text/fp_text at/effects 必备
+            # 性在标注层统一计（嵌套递归同
+            # 口径），dimension 层循环删除防
+            # 双计。显式非 Edge.Cuts 嵌套整
+            # 段不核、gr_text 整体缺失只计缺
+            # gr_text 一不叠加，口径不变。
             # dimension layer/uuid 必备性（Round
             # WO）：layer/uuid 此前只核在场时值槽
             # 形态，uuid 节点整体缺失整段静默
@@ -5250,7 +5234,17 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
                             "path", "sheetname",
                             "sheetfile",
                             "autoplace_cost90",
-                            "autoplace_cost180"):
+                            "autoplace_cost180",
+                            "zone_connect",
+                            "thermal_width",
+                            "thermal_gap",
+                            "net_tie_pad_groups",
+                            "duplicate_pad_numbers_"
+                            "are_jumpers",
+                            "private_layers",
+                            "allow_soldermask_"
+                            "bridges",
+                            "embedded_fonts"):
                 continue
             seen[name] = seen.get(name, 0) + 1
             # descr/tags/model 值槽完整性
@@ -5301,6 +5295,77 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
                         "autoplace_cost180"):
                 if not vals or _size_mm(
                         vals[0]) is None:
+                    unknown += 1
+                unknown += max(0, len(vals) - 1)
+                continue
+            # zone_connect/thermal_*/net_tie/
+            # jumpers/private_layers/bridges/
+            # embedded_fonts 值槽完整性
+            # （Round WT）：WQ 只核子节点名，
+            # 八节点值槽畸形整段静默——
+            # (zone_connect bogus extra)/
+            # (thermal_width -1)/(thermal_gap)/
+            # (net_tie_pad_groups (bogus))/
+            # (duplicate_pad_numbers_are_
+            # jumpers maybe)/(private_layers
+            # 123)/(allow_soldermask_bridges
+            # maybe)/(embedded_fonts maybe)
+            # 均零计数，覆铜连接/热焊盘/跳线
+            # /私有层声明偏差无从归因。现逐
+            # 项计同账：zone_connect 只认单
+            # 0-3 整数模式，thermal_width/
+            # thermal_gap 只认单非负有限数，
+            # net_tie_pad_groups 只认一至多非
+            # 空字符串组，private_layers 只认
+            # 一至多非空非数值层名字符串，
+            # duplicate_pad_numbers_are_
+            # jumpers/allow_soldermask_
+            # bridges/embedded_fonts 只认裸
+            # 声明或单 yes/no（同 locked 口
+            # 径）；缺槽/畸形计一、多余逐个
+            # 计，八节点重复均计一且内部照
+            # 核。绑定口径不变（attr 内
+            # allow_soldermask_bridges 旗标另
+            # 账 VR，不双计）。
+            if name == "zone_connect":
+                mode = _signed_mm(vals[0]) \
+                    if vals else None
+                if mode is None or mode != int(mode) \
+                        or not 0 <= mode <= 3:
+                    unknown += 1
+                unknown += max(0, len(vals) - 1)
+                continue
+            if name in ("thermal_width",
+                        "thermal_gap"):
+                if not vals or _size_mm(
+                        vals[0]) is None:
+                    unknown += 1
+                unknown += max(0, len(vals) - 1)
+                continue
+            if name == "net_tie_pad_groups":
+                if not vals:
+                    unknown += 1
+                unknown += sum(
+                    1 for token in vals
+                    if not isinstance(token, str)
+                    or not token.strip())
+                continue
+            if name == "private_layers":
+                if not vals:
+                    unknown += 1
+                unknown += sum(
+                    1 for token in vals
+                    if not isinstance(token, str)
+                    or not token.strip()
+                    or _signed_mm(token) is not None)
+                continue
+            if name in (
+                    "duplicate_pad_numbers_are_"
+                    "jumpers",
+                    "allow_soldermask_bridges",
+                    "embedded_fonts"):
+                if vals and str(vals[0]) not in (
+                        "yes", "no"):
                     unknown += 1
                 unknown += max(0, len(vals) - 1)
                 continue
@@ -7526,6 +7591,16 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
                 # （at/size 畸形）时仍有信号。
                 pad_unknown_count += \
                     _pad_unknown_subnodes(pad_child)
+                # pad shape 缺失与 malformed 账
+                # 分工（Round WT，WS 交叉残
+                # 留）：头槽不足四（shape 缺失，
+                # 如 (pad "1" smd)/(pad "2")）整
+                # 焊盘丢弃计 malformed_footprint_
+                # pad 一，不入 pad_unknown；shape
+                # 槽在场但畸形（未知标量 WS/列表
+                # 占位 WR）计 pad_unknown 一，焊
+                # 盘按无铜/照绑口径继续，不入
+                # malformed 账。两账不双计。
                 if len(pad_child) < 4:
                     malformed_footprint_pad_count += 1
                     continue
