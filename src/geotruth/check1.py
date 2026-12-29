@@ -32,6 +32,11 @@ v1 不覆盖（数据或方法尚不支持，不假装）：
   不判"连对没连对"。
 - isMirror 变换按"先镜像后旋转"的通行约定实现，当前 fixture 无镜像实例，
   该分支未经实测语料验证。
+- 导线交叉（十字交叉、无端点落在对方段上）按接触判连通：fixture 无
+  junction 连接点记录类型可区分"交叉不连接"与"交叉带连接点"，改判
+  会对以交叉段表达的连接点制造假分岛，故维持接触口径并在此披露
+  （Round TJ pin 住）。退化零长 LINE 不构成连接（与 check2 同口径，
+  Round TJ）：排除出几何并计数披露。
 - 无 Designator 且无 Global Net Name 的器件实例会被当作"其他图元"跳过，
   其引脚不检（图框即属此类；真实器件若缺位号属性也会被漏检，属已知缺口）。
 """
@@ -70,7 +75,12 @@ def _cross(o: Point, a: Point, b: Point) -> float:
 
 
 def point_on_segment(p: Point, a: Point, b: Point) -> bool:
-    if abs(_cross(a, b, p)) > EPS:
+    # 叉积是面积量：容差须随段长缩放（垂距 <= EPS），绝对 EPS
+    # 在长段上把精确共线点因浮点舍入误判未附着（Round TJ 合成
+    # 证明：1e9 量级长对角线随机共线点约 35% 被拒）。短段以
+    # max(1, len) 保底，垂距口径与包围盒 EPS 一致。
+    length = math.hypot(b[0] - a[0], b[1] - a[1])
+    if abs(_cross(a, b, p)) > EPS * max(1.0, length):
         return False
     return (
         min(a[0], b[0]) - EPS <= p[0] <= max(a[0], b[0]) + EPS
@@ -79,7 +89,13 @@ def point_on_segment(p: Point, a: Point, b: Point) -> bool:
 
 
 def segments_touch(a: Point, b: Point, c: Point, d: Point) -> bool:
-    """两线段相交或接触（含端点落在对方上、共线重叠）。"""
+    """两线段相交或接触（含端点落在对方上、共线重叠）。
+
+    内部交叉用叉积精确符号判定：此前以绝对 EPS 作符号阈值，
+    小正叉积被当负侧，长段/短段口径不一致（Round TJ）。端点
+    共线（含共线重叠、T 形）已由 point_on_segment 先行判定，
+    此处只剩严格异侧的内部交叉。
+    """
     if point_on_segment(a, c, d) or point_on_segment(b, c, d):
         return True
     if point_on_segment(c, a, b) or point_on_segment(d, a, b):
@@ -88,7 +104,8 @@ def segments_touch(a: Point, b: Point, c: Point, d: Point) -> bool:
     d2 = _cross(c, d, b)
     d3 = _cross(a, b, c)
     d4 = _cross(a, b, d)
-    return ((d1 > EPS) != (d2 > EPS)) and ((d3 > EPS) != (d4 > EPS))
+    return ((d1 > 0) != (d2 > 0) and d1 != 0 and d2 != 0
+            and (d3 > 0) != (d4 > 0) and d3 != 0 and d4 != 0)
 
 
 def _dist(p: Point, q: Point) -> float:
@@ -484,6 +501,18 @@ def _load(path: str | Path,
                         stats.get(
                             "malformed_check1_line_endpoint_inputs", 0) + 1
                 continue
+            if start_x == end_x and start_y == end_y:
+                # 退化零长线段不构成连接（Round TJ，与 check2
+                # start != end 同口径）：此前一个零长段落在引脚/
+                # 标号重合点上即可同时压掉 NET_FLAG_UNATTACHED
+                # 与 PIN_UNCONNECTED，把"仅坐标重合不构成连接"
+                # 的核心判据绕过。排除出几何并计数披露。
+                if stats is not None:
+                    stats["malformed_check1_degenerate_line_inputs"] = \
+                        stats.get(
+                            "malformed_check1_degenerate_line_inputs",
+                            0) + 1
+                continue
             segments.append(_Segment(
                 wire_id=wire_id,
                 a=(start_x, start_y),
@@ -543,13 +572,22 @@ def check_connectivity(path: str | Path,
 
     # 收集全部连接点（引脚 + 标号），供 near-miss 与悬空判定
     pin_points: list[tuple[Point, _Instance]] = []
+    seen_pin_points: set[tuple[str, Point]] = set()
     for inst in instances:
-        if inst.net_name or not inst.designator:
+        # 同时带 Designator 与 Global Net Name 的实例此前只当
+        # 标号、引脚整组漏检（Round TJ）；现两者都检：标号点
+        # 仍是原点，引脚按模板变换逐点判附着。重复引脚模板/
+        # 重复实例产生的同实例同坐标点只报一次，不重复 finding。
+        if not inst.designator:
             continue
         for tp in pin_templates.get(inst.part_id, []):
-            pin_points.append(
-                (_transform(tp[0], tp[1], inst.rotation, inst.mirror,
-                            inst.x, inst.y), inst))
+            point = _transform(tp[0], tp[1], inst.rotation, inst.mirror,
+                               inst.x, inst.y)
+            key = (inst.inst_id, point)
+            if key in seen_pin_points:
+                continue
+            seen_pin_points.add(key)
+            pin_points.append((point, inst))
     flag_points: list[tuple[Point, _Instance]] = [
         ((inst.x, inst.y), inst) for inst in instances if inst.net_name
     ]
