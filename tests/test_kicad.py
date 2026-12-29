@@ -1178,6 +1178,71 @@ def test_to_footprint_variants_rotation_mirror_and_shapes():
     assert len(parsed.to_check3_elements()) == 4
 
 
+def test_tp_zone_fill_outline_and_keepout():
+    # Round TP：zone filled_polygon 实际铜皮进判定、
+    # 无填充外框走 POUR 意图、fill no 不产铜、keepout
+    # 限制判 KEEPOUT_VIOLATION。
+    def board_text(zone):
+        return f"""(kicad_pcb (version 20211014) (generator test)
+ (layers (0 "F.Cu" signal) (2 "B.Cu" signal))
+ (net 0 "") (net 1 "GND") (net 2 "VCC")
+ (footprint "R" (layer "F.Cu") (at 5 5)
+   (pad "1" smd rect (at 5 5) (size 1 1) (layers "F.Cu")
+        (net 2 "VCC")))
+ {zone}
+)"""
+
+    def write(text):
+        handle = tempfile.NamedTemporaryFile(
+            "w", suffix=".kicad_pcb", delete=False)
+        handle.write(text)
+        handle.close()
+        return handle.name
+
+    outline = ('(polygon (pts (xy 0 0) (xy 10 0) '
+               '(xy 10 10) (xy 0 10)))')
+    filled = (f'(zone (net 1) (net_name "GND") (layer "F.Cu") '
+              f'{outline} (filled_polygon (layer "F.Cu") '
+              f'(pts (xy 0 0) (xy 10 0) (xy 10 10) (xy 0 10))))')
+    path = write(board_text(filled))
+    board = kicad.parse_kicad_pcb(path)
+    kinds = [e.kind for e in board.to_check3_elements()]
+    assert "FILL" in kinds, kinds
+    findings = kicad.check_kicad_pcb(path)
+    assert [(f.kind, f.level) for f in findings] == [
+        ("FOREIGN_NET_SHORT", "HARD")], findings
+
+    # 无填充结果：外框意图，焊盘完整包络+余量降 WARN。
+    intent = (f'(zone (net 1) (net_name "GND") '
+              f'(layer "F.Cu") {outline})')
+    path = write(board_text(intent))
+    board = kicad.parse_kicad_pcb(path)
+    assert "POUR" in [e.kind for e in board.to_check3_elements()]
+    findings = kicad.check_kicad_pcb(path)
+    assert [(f.kind, f.level) for f in findings] == [
+        ("FOREIGN_NET_SHORT", "WARN")], findings
+
+    # fill no 不产铜。
+    no_fill = (f'(zone (net 1) (net_name "GND") '
+               f'(layer "F.Cu") (fill no) {outline})')
+    path = write(board_text(no_fill))
+    assert kicad.check_kicad_pcb(path) == []
+
+    # keepout：pads not_allowed 焊盘落入判违规，
+    # 只禁 tracks 时焊盘不报。
+    keepout = (f'(zone (net 0) (net_name "") (layer "F.Cu") '
+               f'(keepout (tracks not_allowed) '
+               f'(pads not_allowed)) {outline})')
+    path = write(board_text(keepout))
+    findings = kicad.check_kicad_pcb(path)
+    assert [(f.kind, f.level) for f in findings] == [
+        ("KEEPOUT_VIOLATION", "HARD")], findings
+    keepout = (f'(zone (net 0) (net_name "") (layer "F.Cu") '
+               f'(keepout (tracks not_allowed)) {outline})')
+    path = write(board_text(keepout))
+    assert kicad.check_kicad_pcb(path) == []
+
+
 def _run_all():
     tests = sorted(name for name, value in globals().items()
                    if name.startswith("test_") and callable(value))
