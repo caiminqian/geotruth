@@ -6739,6 +6739,85 @@ def test_tt_pour_hole_and_island_rings():
         ("FOREIGN_NET_SHORT", "WARN")], findings
 
 
+def test_tu_poly_fill_duplicate_ring_parity():
+    # Round TU：POLY/FILL/POUR 多环 path 重复环
+    # 此前按包含深度互判——重复外环两环深度皆
+    # 奇整铜消失（异网 via 落铜内零 finding）、
+    # 重复洞环深度变偶成铜假报 HARD。现按规范
+    # 签名（旋转/反向不变）去重后分类；岛中洞
+    # 奇偶口径三 kind 同 pin。
+    def ring(x0, y0, x1, y1):
+        return [x0, y0, "L", x1, y0, "L", x1, y1, "L", x0, y1]
+
+    def doc(kind, rings, via_xy):
+        return [
+            _join({"type": "DOCHEAD", "ticket": 1},
+                  {"docType": "PCB", "uuid": "u"}),
+            _join({"type": "LAYER", "ticket": 2,
+                   "id": '["LAYER",1]'}, {"layerType": "TOP"}),
+            _join({"type": kind, "ticket": 3, "id": "p1"},
+                  {"netName": "GND", "layerId": 1,
+                   "path": rings}),
+            _join({"type": "VIA", "ticket": 4, "id": "v1"},
+                  {"netName": "VCC", "layerId": 1,
+                   "centerX": via_xy[0], "centerY": via_xy[1],
+                   "viaDiameter": 10, "holeDiameter": 4})]
+
+    from geotruth.check3 import load_elements, scan_elements
+    outer = ring(0, 0, 100, 100)
+    hole = ring(40, 40, 60, 60)
+    for kind in ("POUR", "POLY", "FILL"):
+        # 重复外环（含反向变体）：铜不消失。
+        for rings in ([outer, outer],
+                      [outer, list(reversed(outer))]):
+            elements = load_elements(
+                _write_tmp(doc(kind, rings, (50, 50))))
+            polys = [e for e in elements if e.kind == kind]
+            assert len(polys) == 1, (kind, elements)
+            findings = scan_elements(elements, 6.0, 6.0)
+            assert [(f.kind,) for f in findings] == [
+                ("FOREIGN_NET_SHORT",)], (kind, findings)
+        # 重复洞环：洞不变成铜，落洞心只报间距。
+        elements = load_elements(
+            _write_tmp(doc(kind, [outer, hole, hole],
+                           (50, 50))))
+        polys = [e for e in elements if e.kind == kind]
+        assert len(polys) == 1 and len(polys[0].holes) == 1
+        findings = scan_elements(elements, 6.0, 6.0)
+        assert [(f.kind, f.level) for f in findings] == [
+            ("SPACING_VIOLATION", "HARD")], (kind, findings)
+        # 岛在洞内：岛铜被看见，via 落岛心报接触。
+        elements = load_elements(_write_tmp(doc(
+            kind, [outer, hole, ring(45, 45, 55, 55)],
+            (50, 50))))
+        polys = [e for e in elements if e.kind == kind]
+        assert len(polys) == 2, (kind, elements)
+        findings = scan_elements(elements, 6.0, 6.0)
+        assert ("FOREIGN_NET_SHORT", "HARD") in [
+            (f.kind, f.level) for f in findings], findings
+    # TT 交叉残留：相交环重叠区同记录重复
+    # finding 去重，只留最强 level 一条。
+    for kind in ("POUR", "POLY", "FILL"):
+        elements = load_elements(_write_tmp(doc(
+            kind, [outer, ring(40, 40, 160, 60)], (50, 50))))
+        findings = scan_elements(elements, 6.0, 6.0)
+        shorts = [f for f in findings
+                  if f.kind == "FOREIGN_NET_SHORT"]
+        assert len(shorts) == 1, (kind, findings)
+        assert shorts[0].level == "HARD", (kind, findings)
+    # TT 交叉残留：多环部分退化环逐环计数，
+    # 有效环照常进几何。
+    stats = {}
+    elements = load_elements(
+        _write_tmp(doc("POUR", [outer, ring(0, 0, 100, 0),
+                                [0, 0, "L", 50, 0]],
+                       (50, 50))), stats)
+    assert stats["malformed_degenerate_polygon_inputs"] == 2, \
+        stats
+    assert len([e for e in elements
+                if e.kind == "POUR"]) == 1, elements
+
+
 if __name__ == "__main__":
     test_clean_fixture_has_no_foreign_net_short()
     test_clean_fixture_models_expected_elements()
@@ -6806,4 +6885,5 @@ if __name__ == "__main__":
     test_tm_spacing_band_same_net_arc_and_threshold_sweep()
     test_tq_ellipse_pad_and_full_circle_arc()
     test_tt_pour_hole_and_island_rings()
-    print("66 check3 tests passed")
+    test_tu_poly_fill_duplicate_ring_parity()
+    print("67 check3 tests passed")
