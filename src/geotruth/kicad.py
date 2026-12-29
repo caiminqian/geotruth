@@ -440,6 +440,17 @@ class KicadBoard:
     # 项计数披露，判定口径不变（首 polygon 胜、
     # 畸形点丢弃、filled 层回退 zone 首层）。
     zone_unknown_polygon_count: int = 0
+    # zone 未知 net/layer 子节点形态计数（Round
+    # UE）：重复 net/net_name/layer/layers（首胜）、
+    # net 与 net_name 名冲突、net id 不在网表/缺
+    # 值/多余项、layer 与 layers 并存（合并）、
+    # 层名重复、layer/layers 缺值/空/多余项、无
+    # net 无 layer 此前全静默——第二声明被吞、
+    # 并存合并扩层，判定无从归因。现逐项计数披
+    # 露，判定口径不变（首声明胜、layer+layers
+    # 合并、net 名优先于 net_name）。正常形态
+    # (net id) + (net_name 同名) 不计数。
+    zone_unknown_net_layer_count: int = 0
     version: str = ""
     generator: str = ""
 
@@ -1402,6 +1413,7 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
     zone_unknown_connect_pads_count = 0
     zone_unknown_hatch_count = 0
     zone_unknown_polygon_count = 0
+    zone_unknown_net_layer_count = 0
     for child in root[1:]:
         if not child:
             continue
@@ -1604,6 +1616,14 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
                 # 畸形点/重复 pts/pts 内非 xy 项逐项
                 # 计数（Round UD）：此前静默丢弃，外框
                 # 形状被悄悄改写。返回 (点集, 畸形数)。
+                # pts 内 arc 合法形态（Round UE，UD
+                # 交叉残留）：KiCad 弧形 zone 边写
+                # (arc (start)(mid)(end))，此前当畸形
+                # 点丢弃、弧外凸铜区不可见且误计
+                # unknown；现三点采样入环（同 TQ 弧
+                # 走线采样口径），合法 arc 不计数，
+                # 畸形 arc（缺/重 start/mid/end、多余
+                # 子节点、坐标畸形）逐项计数丢弃。
                 points = []
                 bad = 0
                 if node is None:
@@ -1612,6 +1632,34 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
                 bad += max(0, len(pts_children) - 1)
                 if pts_children:
                     for xy in pts_children[0][1:]:
+                        if isinstance(xy, list) and xy \
+                                and str(xy[0]) == "arc":
+                            arc_points = None
+                            names = [
+                                str(item[0])
+                                for item in xy[1:]
+                                if isinstance(item, list)
+                                and item]
+                            if names == ["start", "mid",
+                                         "end"] and len(
+                                    xy) == 4:
+                                coords = [
+                                    _coord(item)
+                                    for item in xy[1:]]
+                                if all(coord is not None
+                                       for coord in coords):
+                                    arc_points = \
+                                        _arc_sample_points(
+                                            *coords)
+                            if arc_points is None:
+                                bad += 1
+                            else:
+                                for point in arc_points:
+                                    if points and points[-1] \
+                                            == point:
+                                        continue
+                                    points.append(point)
+                            continue
                         point = _coord(["xy", xy[1], xy[2]]) \
                             if isinstance(xy, list) \
                             and len(xy) > 2 \
@@ -1640,22 +1688,79 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
                 if not isinstance(item, list) or not item
                 or str(item[0]) not in known_zone_children)
 
+            # 未知 net/layer 子节点形态逐项计数
+            # （Round UE）：重复声明首胜、net 名与
+            # net_name 冲突以 net 为准、layer 与
+            # layers 并存合并，此前全静默。正常
+            # (net id)+(net_name 同名) 不计数。
+            net_children = _children(child, "net")
+            net_name_children = _children(child, "net_name")
+            layer_children = _children(child, "layer")
+            layers_children = _children(child, "layers")
+            zone_unknown_net_layer_count += (
+                max(0, len(net_children) - 1)
+                + max(0, len(net_name_children) - 1)
+                + max(0, len(layer_children) - 1)
+                + max(0, len(layers_children) - 1))
+            if layer_children and layers_children:
+                zone_unknown_net_layer_count += 1
+            if not net_children and not net_name_children:
+                zone_unknown_net_layer_count += 1
+            if not layer_children and not layers_children:
+                zone_unknown_net_layer_count += 1
             net_child = _first_child(child, "net")
             nid = _net_id(net_child)
             net = _net_name(net_child, nets) \
                 if nid is not None else None
+            if net_child is not None:
+                if nid is None:
+                    zone_unknown_net_layer_count += 1
+                elif nid not in nets:
+                    zone_unknown_net_layer_count += 1
+                if len(net_child) > 3:
+                    zone_unknown_net_layer_count += (
+                        len(net_child) - 3)
+                if nid is not None and len(net_child) > 2 \
+                        and nid in nets and str(
+                            net_child[2]) != nets[nid]:
+                    zone_unknown_net_layer_count += 1
             net_name_child = _first_child(child, "net_name")
+            if net_name_child is not None:
+                if len(net_name_child) <= 1:
+                    zone_unknown_net_layer_count += 1
+                elif len(net_name_child) > 2:
+                    zone_unknown_net_layer_count += (
+                        len(net_name_child) - 2)
+                if net and len(net_name_child) > 1 \
+                        and str(net_name_child[1]) \
+                        and str(net_name_child[1]) != net:
+                    zone_unknown_net_layer_count += 1
             if not net and net_name_child is not None \
                     and len(net_name_child) > 1:
                 net = str(net_name_child[1]) or None
             layer_names = []
             layer_child = _first_child(child, "layer")
-            if layer_child is not None and len(layer_child) > 1:
-                layer_names.append(str(layer_child[1]))
+            if layer_child is not None:
+                if len(layer_child) <= 1:
+                    zone_unknown_net_layer_count += 1
+                else:
+                    if isinstance(layer_child[1], list):
+                        zone_unknown_net_layer_count += 1
+                    layer_names.append(str(layer_child[1]))
+                    if len(layer_child) > 2:
+                        zone_unknown_net_layer_count += (
+                            len(layer_child) - 2)
             layers_child = _first_child(child, "layers")
             if layers_child is not None:
+                if len(layers_child) <= 1:
+                    zone_unknown_net_layer_count += 1
+                zone_unknown_net_layer_count += sum(
+                    1 for x in layers_child[1:]
+                    if isinstance(x, list))
                 layer_names.extend(
                     str(x) for x in layers_child[1:])
+            zone_unknown_net_layer_count += (
+                len(layer_names) - len(set(layer_names)))
             # zone 声明层名不在层表内逐项计数披露
             # （Round UA）；"*.Cu" 通配不计。
             zone_unknown_layer_count += sum(
@@ -2159,6 +2264,8 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
             zone_unknown_connect_pads_count),
         zone_unknown_hatch_count=zone_unknown_hatch_count,
         zone_unknown_polygon_count=zone_unknown_polygon_count,
+        zone_unknown_net_layer_count=(
+            zone_unknown_net_layer_count),
         version=version,
         generator=generator,
     )
@@ -2584,7 +2691,8 @@ def summarize_board(board: KicadBoard) -> dict[str, int]:
             "zone_unknown_fill_count",
             "zone_unknown_connect_pads_count",
             "zone_unknown_hatch_count",
-            "zone_unknown_polygon_count"):
+            "zone_unknown_polygon_count",
+            "zone_unknown_net_layer_count"):
         value = getattr(board, key, 0)
         if value:
             summary[key] = value
