@@ -387,6 +387,17 @@ class KicadBoard:
     # 数供归因不作违规。to_check3_elements 计算
     # 赋值，一致时为 0。
     zone_fill_area_mismatch_count: int = 0
+    # filled 岛间重叠/自交环计数（Round TX）：同一
+    # zone 同层多个 filled_polygon 岛部分重叠此前
+    # 零披露——异网元素落重叠区逐岛各报一条重复
+    # HARD，面积比又双计重叠区可掩盖 mismatch。
+    # 现逐对计重叠披露（判定按并集铜不变，finding
+    # 以 zone 共享 primitive_id 去重）；重复岛跨
+    # filled 条目去重不再双计面积。自交（bowtie）
+    # filled 环鞋带面积不可靠、奇偶判定照常，逐
+    # 环计自交披露。to_check3_elements 计算赋值。
+    zone_fill_island_overlap_count: int = 0
+    zone_fill_self_intersecting_count: int = 0
     # 畸形 zone priority 计数（Round TV，TU 交
     # 叉残留）：KiCad priority 为非负整数，负
     # 值此前原样保留并参与优先级裁决（与 0
@@ -715,6 +726,8 @@ class KicadBoard:
                             if layer.is_copper}
         stale_zone_fill_count = 0
         zone_fill_area_mismatch_count = 0
+        zone_fill_island_overlap_count = 0
+        zone_fill_self_intersecting_count = 0
         for zone_index, zone in enumerate(self.zones):
             if zone.keepout or not zone.fill or not zone.net:
                 if zone.filled:
@@ -831,7 +844,93 @@ class KicadBoard:
                             in holes_by_parent.get(index, ()))
                         for name in expand([layer_name]):
                             rings.append((name, loop, holes))
-                rings = tuple(rings)
+                # 跨 filled 条目重复岛去重（Round TX）：
+                # 同层同环（含洞）重复 filled_polygon
+                # 此前逐条成元素、面积双计；与单条内
+                # 重复子环同口径只留首个。
+                def _canon_pts(pts):
+                    seq = tuple((pt.x, pt.y) for pt in pts)
+                    return min(
+                        tuple(rot[k:] + rot[:k])
+                        for rot in (seq, seq[::-1])
+                        for k in range(len(rot))) if seq else ()
+
+                seen_islands: set[tuple] = set()
+                deduped_rings = []
+                for entry in rings:
+                    entry_key = (
+                        entry[0], _canon_pts(entry[1]),
+                        tuple(sorted(
+                            _canon_pts(hole)
+                            for hole in entry[2])))
+                    if entry_key in seen_islands:
+                        continue
+                    seen_islands.add(entry_key)
+                    deduped_rings.append(entry)
+                rings = tuple(deduped_rings)
+                # 岛间重叠/自交披露（Round TX，见字段
+                # 注释）：同层岛对边严格交叉或一岛顶
+                # 点严格落另一岛铜区（外环减洞）计重
+                # 叠；贴边/共顶点/岛落洞内不计。自交
+                # 环边与自身严格交叉逐环计。
+                from .check3 import (
+                    _point_in_polygon_region,
+                    _point_segment_closest,
+                    _rings_properly_cross,
+                )
+
+                def _xy(pts):
+                    return tuple((pt.x, pt.y) for pt in pts)
+
+                def _strictly_in_region(point, loop, holes):
+                    if not _point_in_polygon_region(
+                            point, loop, holes):
+                        return False
+                    return all(
+                        _point_segment_closest(
+                            point, ring[i],
+                            ring[(i + 1) % len(ring)])[1]
+                        > 1e-9
+                        for ring in (loop, *holes)
+                        for i in range(len(ring)))
+
+                for name, loop, holes in rings:
+                    if _rings_properly_cross(
+                            _xy(loop), _xy(loop)):
+                        zone_fill_self_intersecting_count += 1
+                for i in range(len(rings)):
+                    for j in range(i + 1, len(rings)):
+                        if rings[i][0] != rings[j][0]:
+                            continue
+                        loop_i, holes_i = (
+                            _xy(rings[i][1]),
+                            tuple(_xy(h) for h in rings[i][2]))
+                        loop_j, holes_j = (
+                            _xy(rings[j][1]),
+                            tuple(_xy(h) for h in rings[j][2]))
+                        def _samples(loop):
+                            # 顶点+边中点：边界对齐的部分
+                            # 重叠（共线边）顶点全落对方
+                            # 边界，边中点才严格入内。
+                            return list(loop) + [
+                                ((loop[k][0]
+                                  + loop[(k + 1) % len(loop)][0])
+                                 / 2.0,
+                                 (loop[k][1]
+                                  + loop[(k + 1) % len(loop)][1])
+                                 / 2.0)
+                                for k in range(len(loop))]
+
+                        if _rings_properly_cross(
+                                loop_i, loop_j) or any(
+                                _strictly_in_region(
+                                    point, loop_j, holes_j)
+                                for point in _samples(loop_i)) \
+                                or any(
+                                _strictly_in_region(
+                                    point, loop_i, holes_i)
+                                for point in _samples(loop_j)):
+                            zone_fill_island_overlap_count += 1
                 kind = "FILL"
                 # filled/outline 面积比（Round TW，见
                 # 字段注释）：逐声明层净面积比 <0.5
@@ -858,9 +957,13 @@ class KicadBoard:
                         filled_area[name] = (
                             filled_area.get(name, 0.0)
                             + net_area)
+                    # 阈值对称容差（Round TX，TW 交叉
+                    # 残留）：上界此前带 1e-9 容差、下
+                    # 界裸比，浮点噪声在 0.5 附近单侧
+                    # 误计；两界同加 1e-9。
                     if any(
                             filled_area.get(name, 0.0)
-                            / outline_area < 0.5
+                            / outline_area < 0.5 - 1e-9
                             or filled_area.get(name, 0.0)
                             / outline_area > 1.0 + 1e-9
                             for name in declared_layers):
@@ -921,12 +1024,21 @@ class KicadBoard:
                     continue
                 elements.append(Check3Polygon(
                     zone.net, points, layer_id,
-                    f"zone:{zone_index + 1}:{ring_index + 1}",
+                    # 同 zone 各环共享 primitive_id
+                    # （Round TX）：重叠岛对同一异网元
+                    # 素此前逐岛重复 HARD；共享 id 后
+                    # scan 同记录去重只留最强一条，层
+                    # 标识在去重键内跨层不误吞。
+                    f"zone:{zone_index + 1}",
                     kind, (layer_id,), holes=hole_points,
                     zone_priority=zone.priority))
         self.stale_zone_fill_count = stale_zone_fill_count
         self.zone_fill_area_mismatch_count = (
             zone_fill_area_mismatch_count)
+        self.zone_fill_island_overlap_count = (
+            zone_fill_island_overlap_count)
+        self.zone_fill_self_intersecting_count = (
+            zone_fill_self_intersecting_count)
         for trace in self.traces:
             if trace.width_mm <= 0.0:
                 continue
@@ -1880,7 +1992,9 @@ def check_board(
             detail = finding.detail or {}
             pour_id = detail.get("pour_id") or ""
             match = pour_id.split(":")
-            if len(match) < 3 or match[0] != "zone":
+            # zone 共享 primitive_id（Round TX）：
+            # "zone:<序号>" 两段，旧三段形态同认。
+            if len(match) < 2 or match[0] != "zone":
                 continue
             try:
                 required = zone_clearances.get(int(match[1]))
@@ -2134,14 +2248,34 @@ def check_board(
 
 
 def summarize_board(board: KicadBoard) -> dict[str, int]:
-    """语料盘点：焊盘、走线、过孔、网络数。"""
-    return {
+    """语料盘点：焊盘、走线、过孔、网络数。
+
+    zone 披露计数非零时动态入 summary（Round TX，
+    TW 交叉残留）：stale/面积比/岛重叠/自交/
+    priority 畸形等计数此前只在 board 字段、cli
+    输出不可见；全零时 schema 不变。stale/面积
+    类计数在 to_check3_elements 计算，先触发再读。
+    """
+    board.to_check3_elements()
+    summary = {
         "pads": len(board.pads),
         "traces": len(board.traces),
         "vias": len(board.vias),
         "nets": len(board.nets),
         "copper_layers": len(board.copper_layer_ids),
     }
+    for key in (
+            "stale_zone_fill_count",
+            "zone_fill_area_mismatch_count",
+            "zone_fill_island_overlap_count",
+            "zone_fill_self_intersecting_count",
+            "malformed_zone_priority_count",
+            "zone_rule_conflict_count",
+            "padstack_unrecognized_layer_count"):
+        value = getattr(board, key, 0)
+        if value:
+            summary[key] = value
+    return summary
 
 
 if __name__ == "__main__":
