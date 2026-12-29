@@ -13917,7 +13917,7 @@ def test_xb_dimension_override_value_slots():
         .board_edge_unknown_count == 1
 
 
-def test_xc_footprint_attr_value_slots():
+def test_xc_footprint_attr_value_slots_and_xb_residuals():
     # Round XC：footprint attr 值槽完整性
     # 披露。合成证明改前真洞：空 (attr)
     # 无 token 可核、与合法声明同零计数
@@ -14041,6 +14041,125 @@ def test_xc_dimension_format_enum_ranges():
     assert board.board_edge_dimension_count == 0
     assert board.board_edge_unknown_count == 0
 
+
+
+def test_xd_footprint_locked_placed_tedit_uuid_slots():
+    # Round XD：footprint locked/placed/
+    # tedit/uuid 值槽完整性披露。合成证
+    # 明改前真洞：官方裸 token locked/
+    # placed 反计未知一，placed/tedit 不
+    # 在白名单合法/畸形同计一无归因。现
+    # 裸旗标首声明合法、重复逐个计（跨
+    # 形态共用 seen 账），placed 节点同
+    # locked 口径，tedit 只认单十六进制
+    # token，uuid 既有口径 pin 锁定。
+    def fp(extra):
+        return _vw_parse(_VW_HEAD + (
+            f'(footprint "R" {extra} '
+            '(layer "F.Cu") (at 20 10) '
+            '(pad "1" smd rect (at 20 10) '
+            '(size 1 1) (layers "F.Cu") '
+            '(net 1 "GND"))))'))
+
+    for extra in ("", "locked", "placed",
+                  "locked placed", "(locked)",
+                  "(locked yes)", "(locked no)",
+                  "(placed)", "(placed yes)",
+                  "(placed no)",
+                  "(tedit 5F3A2B1C)",
+                  "(tedit deadbeef)",
+                  'locked placed (tedit 5F3A) '
+                  '(uuid "abc-def")'):
+        board, scan = fp(extra)
+        assert board.footprint_unknown_count \
+            == 0, extra
+        assert "footprint_unknown_count" \
+            not in scan, extra
+    for extra, want in (
+            ("locked locked", 1),
+            ("placed placed", 1),
+            ("locked (locked yes)", 1),
+            ("(placed yes) placed", 1),
+            ("(locked maybe)", 1),
+            ("(placed maybe)", 1),
+            ("(locked yes extra)", 1),
+            ("(tedit)", 1),
+            ("(tedit bogus!)", 1),
+            ("(tedit (5F3A))", 1),
+            ("(tedit 5F3A extra)", 1),
+            ("(tedit 5F3A) (tedit 5F3B)", 1),
+            ("(tedit 5F3A) (tedit bogus!)", 2),
+            ('(uuid 12345)', 1),
+            ("stray", 1)):
+        board, scan = fp(extra)
+        assert board.footprint_unknown_count \
+            == want, extra
+        assert scan["footprint_unknown_count"] \
+            == want, extra
+
+
+def test_xd_dimension_style_enum_ranges():
+    # Round XD：板框 dimension style
+    # text_position_mode/arrow_direction
+    # 枚举范围完整性披露。合成证明改前
+    # 真洞：text_position_mode 只认非负
+    # 整数，越界 3/99 与合法值同零计数
+    # 静默。现按 KiCad 枚举集核 0..2
+    # （outside/inline/manual），越界计
+    # 一入 board_edge_unknown；arrow_
+    # direction 只认 inward/outward 既有
+    # 口径 pin 锁定，边界/整值小数合法、
+    # 非板框不计数。
+    def dim(style):
+        return _VW_HEAD + (
+            '(dimension (type aligned) '
+            '(layer "Edge.Cuts") (uuid "d-xd") '
+            '(pts (xy 0 0) (xy 10 0)) '
+            '(height 5) (format (units 2)) '
+            f'(style (thickness 0.1) {style}) '
+            '(gr_text "10" (at 5 5) '
+            '(layer "Edge.Cuts") '
+            '(effects (font (size 1 1))))))')
+
+    for style in ("", "(text_position_mode 0)",
+                  "(text_position_mode 1)",
+                  "(text_position_mode 2)",
+                  "(text_position_mode 2.0)",
+                  "(arrow_direction inward)",
+                  "(arrow_direction outward)"):
+        board, scan = _vw_parse(dim(style))
+        assert board.board_edge_unknown_count \
+            == 0, style
+        assert "board_edge_unknown_count" \
+            not in scan, style
+    for style, want in (
+            ("(text_position_mode 3)", 1),
+            ("(text_position_mode 99)", 1),
+            ("(text_position_mode -1)", 1),
+            ("(text_position_mode 3) "
+             "(arrow_direction sideways)", 2),
+            ("(arrow_direction sideways)", 1),
+            ("(arrow_direction 1)", 1)):
+        board, _scan = _vw_parse(dim(style))
+        assert board.board_edge_unknown_count \
+            == want, style
+    # XC 交叉残留：format 三枚举负值
+    # pin（负值经 _size_mm 拒、计一，
+    # 与越界上界分账不合并）。
+    for fmt in ("(units -1)",
+                "(units 2) (units_format -1)",
+                "(units 2) (precision -1)"):
+        board, _scan = _vw_parse(
+            dim("").replace("(format (units 2))",
+                            f"(format {fmt})", 1))
+        assert board.board_edge_unknown_count \
+            == 1, fmt
+    board, _scan = _vw_parse(
+        dim("(text_position_mode 99)")
+        .replace('"Edge.Cuts") (uuid',
+                 '"F.SilkS") (uuid', 1))
+    assert board.board_edge_dimension_count == 0
+    assert board.board_edge_unknown_count == 0
 
 if __name__ == "__main__":
     _run_all()
