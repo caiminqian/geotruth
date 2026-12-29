@@ -8255,7 +8255,11 @@ def _expanded_aperture_bounds_mm(
     # 8192 角点）物化逾 200 万角点、解析逾
     # 6 秒，各层单独均未超 8192 上限、组合绕
     # 过。bounds 只依赖编号（seen 固定），同
-    # 编号只算一次，几何口径不变。
+    # 编号只算一次，几何口径不变。缓存键前提
+    # （Round US 固化）：本调用内 parsed/父层表
+    # 不可变、seen 固定、编号解析路径确定，且
+    # 重定义时序歧义已在上方整块降级——任一前
+    # 提变化（表可变/seen 随操作变）时键须扩维。
     operation_bounds_cache: dict[
         int | None,
         tuple[float, float, float, float] | None] = {}
