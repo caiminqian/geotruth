@@ -184,6 +184,9 @@ class _Instance:
     designator: str | None
     net_name: str | None  # 非空 ⇒ 网络标号实例
     scope: int = 0  # DOCHEAD 文档作用域（Round TP）
+    # finding detail 显示名（Round UV）：KiCad 实例
+    # part_id 为逐实例唯一模板键，显示 lib_id。
+    part_label: str | None = None
 
 
 @dataclass
@@ -616,12 +619,250 @@ class _DSU:
             self.p[rj] = ri
 
 
+# ---------- KiCad .kicad_sch 直解（Round UV） ----------
+
+def _load_kicad_sch(path: str | Path,
+                    stats: dict[str, int] | None = None
+                    ) -> tuple[list[_Instance], list[_Segment],
+                               dict[str, list[Point]], frozenset]:
+    """直解 KiCad 6/7 ``.kicad_sch`` 进 check1 语义模型。
+
+    覆盖：``lib_symbols`` 引脚模板（子符号 ``_unit_style``
+    后缀按实例 unit/convert 选）、``symbol`` 实例
+    （lib_id/at/mirror/unit、Reference/Value 属性）、
+    ``wire`` 折线、``label``/``global_label``/
+    ``hierarchical_label``、电源符号（Reference 以
+    ``#PWR``/``#FLG`` 开头或 lib_id ``power:`` 前缀，
+    Value 为网名）、``no_connect`` 标记。坐标 mm；
+    符号引脚坐标 Y 向上、原理图 Y 向下，变换为
+    镜像（符号空间）-> Y 翻转 -> 逆时针视觉旋转
+    -> 平移，逐实例预变换为绝对点存模板（实例
+    原点归零，核心变换恒等）。
+
+    不覆盖且计数披露不静默：``bus`` 段（多网总线
+    不猜单网几何）计 ``kicad_sch_bus_segments``；
+    层次 ``sheet`` 实例（子页引脚不在本文件）计
+    ``kicad_sch_sheet_instances``。lib_symbols 缺失
+    或 lib_id 对不上时实例无模板，核心按
+    ``check1_instances_without_pin_template`` 计数。
+    根节点非 ``kicad_sch``/括号不平衡抛 ValueError，
+    cli 同畸形 .kicad_pcb 口径 rc=1。
+    """
+    from .kicad import _children, _first_child, \
+        _parse_s_expressions, _tokenize_s_expression
+    text = Path(path).read_text(encoding="utf-8")
+    roots = _parse_s_expressions(_tokenize_s_expression(text))
+    if not roots or not isinstance(roots[0], list) \
+            or not roots[0] or roots[0][0] != "kicad_sch":
+        raise ValueError(f"not a KiCad schematic: {path}")
+    root = roots[0]
+
+    def bump(key: str) -> None:
+        if stats is not None:
+            stats[key] = stats.get(key, 0) + 1
+
+    def num(value: object) -> float | None:
+        return _line_endpoint_coordinate(value)
+
+    def at_point(node: list | None) -> tuple[Point, float] | None:
+        if node is None or len(node) < 3:
+            return None
+        x, y = num(node[1]), num(node[2])
+        if x is None or y is None:
+            return None
+        angle = num(node[3]) if len(node) > 3 else 0.0
+        return (x, y), (angle if angle is not None else 0.0)
+
+    # lib_symbols: name -> [(unit, style, x, y)]
+    lib_pins: dict[str, list[tuple[int, int, float, float]]] = {}
+    for lib in _children(root, "lib_symbols"):
+        for symbol in _children(lib, "symbol"):
+            if len(symbol) < 2 or not isinstance(symbol[1], str):
+                continue
+            name = symbol[1]
+            pins: list[tuple[int, int, float, float]] = []
+
+            def collect(node: list, unit: int, style: int) -> None:
+                for pin in _children(node, "pin"):
+                    got = at_point(_first_child(pin, "at"))
+                    if got is not None:
+                        (px, py), _ang = got
+                        pins.append((unit, style, px, py))
+                for sub in _children(node, "symbol"):
+                    sub_unit, sub_style = unit, style
+                    if len(sub) >= 2 and isinstance(sub[1], str):
+                        parts = sub[1].rsplit("_", 2)
+                        if len(parts) == 3 and parts[1].isdigit() \
+                                and parts[2].isdigit():
+                            sub_unit = int(parts[1])
+                            sub_style = int(parts[2])
+                    collect(sub, sub_unit, sub_style)
+
+            collect(symbol, 0, 0)
+            lib_pins[name] = pins
+
+    instances: list[_Instance] = []
+    segments: list[_Segment] = []
+    pin_templates: dict[str, list[Point]] = {}
+    no_connect: set[Point] = set()
+
+    def add_instance(inst_id: str, part_id: str,
+                     designator: str | None,
+                     net_name: str | None,
+                     points: list[Point],
+                     origin: Point) -> None:
+        # 模板点已是绝对坐标：实例原点归零使核心
+        # _transform 恒等；无模板时原点为标号点。
+        key = f"{part_id}#{len(instances)}"
+        if points:
+            pin_templates[key] = points
+            instances.append(_Instance(
+                inst_id=inst_id, part_id=key, x=0.0, y=0.0,
+                rotation=0.0, mirror=False,
+                designator=designator, net_name=net_name,
+                part_label=part_id))
+        else:
+            instances.append(_Instance(
+                inst_id=inst_id, part_id=key,
+                x=origin[0], y=origin[1],
+                rotation=0.0, mirror=False,
+                designator=designator, net_name=net_name,
+                part_label=part_id))
+
+    for node in root[1:]:
+        if not isinstance(node, list) or not node:
+            continue
+        kind = node[0]
+        if kind == "wire" or kind == "bus":
+            pts_node = _first_child(node, "pts")
+            points = []
+            if pts_node is not None:
+                for xy in _children(pts_node, "xy"):
+                    got = at_point(xy)
+                    if got is not None:
+                        points.append(got[0])
+            for first, second in zip(points, points[1:]):
+                if kind == "bus":
+                    bump("kicad_sch_bus_segments")
+                elif first == second:
+                    bump("malformed_check1_degenerate_line_inputs")
+                else:
+                    segments.append(_Segment(
+                        wire_id="", a=first, b=second))
+        elif kind in ("label", "global_label",
+                      "hierarchical_label"):
+            if len(node) < 2 or not isinstance(node[1], str):
+                continue
+            name = node[1].strip()
+            got = at_point(_first_child(node, "at"))
+            if not name or got is None:
+                continue
+            add_instance("", kind, None, name, [], got[0])
+        elif kind == "no_connect":
+            got = at_point(_first_child(node, "at"))
+            if got is not None:
+                no_connect.add((round(got[0][0], 6),
+                                round(got[0][1], 6)))
+        elif kind == "sheet":
+            bump("kicad_sch_sheet_instances")
+        elif kind == "symbol":
+            lib_node = _first_child(node, "lib_id")
+            lib_id = lib_node[1] if lib_node is not None \
+                and len(lib_node) >= 2 \
+                and isinstance(lib_node[1], str) else ""
+            got = at_point(_first_child(node, "at"))
+            if got is None:
+                continue
+            (cx, cy), angle = got
+            mirror_node = _first_child(node, "mirror")
+            mirror = mirror_node[1] if mirror_node is not None \
+                and len(mirror_node) >= 2 else None
+            unit = 1
+            style = 1
+            for token in ("unit", "convert", "body_style"):
+                child = _first_child(node, token)
+                if child is not None and len(child) >= 2:
+                    try:
+                        value = int(child[1])
+                    except (TypeError, ValueError):
+                        continue
+                    if token == "unit":
+                        unit = value
+                    else:
+                        style = value
+            props: dict[str, str] = {}
+            for prop in _children(node, "property"):
+                if len(prop) >= 3 and isinstance(prop[1], str) \
+                        and isinstance(prop[2], str) \
+                        and prop[1] not in props:
+                    props[prop[1]] = prop[2]
+            reference = props.get("Reference", "").strip()
+            value = props.get("Value", "").strip()
+            uuid_node = _first_child(node, "uuid")
+            inst_id = uuid_node[1] if uuid_node is not None \
+                and len(uuid_node) >= 2 \
+                and isinstance(uuid_node[1], str) else reference
+            rad = math.radians(angle)
+            cosr, sinr = math.cos(rad), math.sin(rad)
+            points = []
+            for pin_unit, pin_style, px, py in \
+                    lib_pins.get(lib_id, []):
+                if pin_unit not in (0, unit) \
+                        or pin_style not in (0, style):
+                    continue
+                if mirror == "x":
+                    py = -py
+                elif mirror == "y":
+                    px = -px
+                points.append((
+                    cx + px * cosr - py * sinr,
+                    cy - px * sinr - py * cosr))
+            is_power = reference.startswith(("#PWR", "#FLG")) \
+                or lib_id.startswith("power:")
+            if is_power:
+                if value:
+                    add_instance(inst_id, lib_id, None, value,
+                                 points, (cx, cy))
+            elif reference and not reference.startswith("#"):
+                add_instance(inst_id, lib_id, reference, None,
+                             points, (cx, cy))
+            elif points:
+                # 无位号非电源符号（图框等）：同 LCEDA
+                # 口径跳过不检，不猜位号。
+                continue
+    return instances, segments, pin_templates, frozenset(no_connect)
+
+
 # ---------- 检查主体 ----------
 
 def check_connectivity(path: str | Path,
                        stats: dict[str, int] | None = None
                        ) -> list[Finding]:
+    if Path(path).suffix.lower() == ".kicad_sch":
+        # KiCad 原理图路由（Round UV）：.kicad_sch
+        # 此前落入 .esch2 记录解析，整页静默零
+        # finding（只带 malformed_record_lines）。
+        # 现直解 lib_symbols 引脚模板/实例/wire/
+        # label 进同一判定核心；坐标 mm，near-miss
+        # 容差取一格栅 1.27mm（LCEDA 画布 10 单位
+        # 口径不迁移）。bus/层次 sheet 不猜几何，
+        # 计数披露（见 _load_kicad_sch）。
+        instances, segments, pin_templates, no_connect = \
+            _load_kicad_sch(path, stats)
+        return _check_model(
+            instances, segments, pin_templates, stats,
+            near_miss_tol=1.27, no_connect=no_connect)
     instances, segments, pin_templates = _load(path, stats)
+    return _check_model(instances, segments, pin_templates, stats)
+
+
+def _check_model(instances: list[_Instance],
+                 segments: list[_Segment],
+                 pin_templates: dict[str, list[Point]],
+                 stats: dict[str, int] | None = None,
+                 near_miss_tol: float = NEAR_MISS_TOL,
+                 no_connect: frozenset = frozenset()
+                 ) -> list[Finding]:
     findings: list[Finding] = []
 
     # 导线连通分量（线段两两接触即同分量）
@@ -665,6 +906,13 @@ def check_connectivity(path: str | Path,
             if key in seen_pin_points:
                 continue
             seen_pin_points.add(key)
+            # KiCad no_connect 标记（Round UV）：引脚
+            # 显式声明不连接，不报 PIN_UNCONNECTED，
+            # 亦不作 near-miss/悬空附着点。LCEDA 路
+            # no_connect 恒空，口径不变。
+            if (round(point[0], 6), round(point[1], 6)) \
+                    in no_connect:
+                continue
             pin_points.append((point, inst))
     # 标号连接点取引脚模板（Round TN）：此前恒取实例原点，
     # 端口/标号符号引脚不在原点（模板偏移）时导线穿引脚点
@@ -798,7 +1046,7 @@ def check_connectivity(path: str | Path,
                          f"未落在任何导线段上"),
                 x=p[0], y=p[1],
                 detail={"designator": inst.designator,
-                        "part_id": inst.part_id,
+                        "part_id": inst.part_label or inst.part_id,
                         "component_id": inst.inst_id},
             ))
 
@@ -814,7 +1062,7 @@ def check_connectivity(path: str | Path,
                 if point_scope != s.scope or flag_attached:
                     continue
                 d = _dist(ep, p)
-                if EPS < d <= NEAR_MISS_TOL and not point_on_segment(p, s.a, s.b):
+                if EPS < d <= near_miss_tol and not point_on_segment(p, s.a, s.b):
                     if best is None or d < best[0]:
                         best = (d, p)
             if best is not None:
