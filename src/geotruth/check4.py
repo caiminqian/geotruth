@@ -7329,7 +7329,9 @@ def _macro_aperture_bounds_mm(
     引用此类宏整块 unknown）；5/6 的旋转是图元自身朝
     向，顶点/十字线包围盒精确计算，任意角可判。无铜
     图元（零宽向量线、无环无十字莫尔、热焊盘间隙吞
-    全铜）不入 bounds，此前幻影外形撑大尺寸/bbox。
+    全铜、退化轮廓）不入 bounds，此前幻影外形撑大
+    尺寸/bbox；轮廓未闭合整宏降级，自交 bowtie 包
+    围盒精确照常判（Round UC）。
     6/7 无曝光字段（恒曝光）；
     曝光关闭图元（挖孔/切边改变外形语义）、未知图元、
     参数缺失/畸形、非正尺寸一律 None 降级
@@ -7554,6 +7556,31 @@ def _macro_aperture_bounds_mm(
                 (values[2 + 2 * i], values[3 + 2 * i])
                 for i in range(int(vertex_count) + 1)
             ]
+            # 轮廓退化/自交（Round UC）：规范要求首尾
+            # 点重合闭合，未闭合此前照常按顶点判尺寸
+            # （外形语义不可靠）现整宏降级；退化轮廓
+            # （ distinct 点 <3 或全共线）无铜面积，
+            # 此前与真图元混合时幻影撑大 bounds（共
+            # 线段 ±5 与 2x1 矩形判 10x1）、单独出现
+            # 时线形 bounds 入 flash bbox，现同 UB 无
+            # 铜图元口径跳过不入 bounds。自交 bowtie
+            # 两叶有铜、包围盒精确，照常判。
+            if math.hypot(corners[0][0] - corners[-1][0],
+                          corners[0][1] - corners[-1][1]) > 1e-9:
+                return None
+            distinct = list(dict.fromkeys(corners[:-1]))
+            if len(distinct) < 3:
+                continue
+            (x0, y0), (x1, y1) = distinct[0], max(
+                distinct[1:],
+                key=lambda p: (p[0] - distinct[0][0]) ** 2
+                + (p[1] - distinct[0][1]) ** 2)
+            span2 = (x1 - x0) ** 2 + (y1 - y0) ** 2
+            if all(abs((x1 - x0) * (py - y0)
+                       - (y1 - y0) * (px - x0))
+                   <= 1e-12 * (span2 + 1.0)
+                   for px, py in distinct):
+                continue
         for corner in corners:
             rotated = rotate(corner, rotation)
             if rotated is None or not all(
