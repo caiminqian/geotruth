@@ -16779,7 +16779,9 @@ def test_xt_footprint_model_path_segment_trailing_space():
             '(hide no) (opacity 1)')
     for raw in (
             "a.step", "my model.step",
-            "dir name/a.step", "dir/ a.step",
+            # 段首空格 dir/ a.step YD 起
+            # 计披露一，不再列合法。
+            "dir name/a.step", "dir/a.step",
             "a .step",
             "${KICAD6_3DMODEL_DIR}/a.step"):
         board, scan = _vw_parse(
@@ -18559,8 +18561,16 @@ def test_yc_footprint_model_path_internal_dot_segment():
             # 分隔/绝对/盘符/协议/UNC/
             # 设备次点段。
             (f"dir/.{_bs}a.step", 2),
+            # YC 残留首段口径 pin：/./ 与
+            # C:/./ 点段段序一照计（尾随
+            # 形态另叠扩展名账共三），唯
+            # C:./ 点段段序零豁免（上表
+            # 合法列只计盘符一）。
             ("/./a.step", 2),
             ("C:/./a.step", 2),
+            ("/./", 3),
+            ("C:/./", 3),
+            ("./", 1),
             ("http://h/./a.step", 2),
             ("//server/./a.step", 3),
             ("//././a.step", 3),
@@ -18672,6 +18682,156 @@ def test_yc_board_edge_dimension_orientation_angle_bound():
     assert board.board_edge_unknown_count == 2
     board, _scan = _vw_parse(dim(
         "720", layer="F.SilkS"))
+    assert board.board_edge_unknown_count == 0
+
+
+def test_yd_footprint_model_path_segment_leading_space():
+    # Round YD：footprint model 路径段首
+    # 空格形态完整性披露。合成证明改前
+    # 真洞：dir/ a.step、dir/ sub/ a.step
+    # 段首普通空格与合法段内空格同零计
+    # 数静默（XT 只计段尾随并明示段首
+    # 合法）。现逐段计一；纯空格段不双
+    # 计、段内空格合法、首段首空白只
+    # 入 XM 账。
+    def fp(model):
+        return _VW_HEAD + (
+            '(footprint "R" (layer "F.Cu") '
+            f'(at 0 0) {model} '
+            '(pad "1" smd rect (at 0 0) '
+            '(size 1 1) (layers "F.Cu") '
+            '(net 1 "GND"))))')
+
+    full = ('(offset (xyz 0 0 0)) '
+            '(scale (xyz 1 1 1)) '
+            '(rotate (xyz 0 0 0)) '
+            '(hide no) (opacity 1)')
+    _bs = chr(92)
+    for raw, want in (
+            # 段内空格/首段首空白（XM 一）/
+            # 纯空格段（XT 尾随一）口径不
+            # 变，合法零计不虚构键。
+            ("a.step", 0),
+            ("my model.step", 0),
+            ("dir name/a.step", 0),
+            (" a.step", 1),
+            ("dir/ /a.step", 1)):
+        esc = raw.replace(_bs, _bs * 2)
+        board, scan = _vw_parse(
+            fp(f'(model "{esc}" {full})'))
+        assert len(board.pads) == 1, raw
+        assert board.footprint_unknown_count \
+            == want, raw
+        if want:
+            assert scan[
+                "footprint_unknown_count"] == want
+        else:
+            assert "footprint_unknown_count" \
+                not in scan, raw
+    for raw, want in (
+            # 段首空格逐段计（多空格仍
+            # 一），反斜杠分隔同口径。
+            ("dir/ a.step", 1),
+            ("dir/  a.step", 1),
+            ("dir/ sub/ a.step", 2),
+            (f"dir{_bs} a.step", 1),
+            ("${FOO}/ a.step", 1),
+            # 与既有各账逐项叠加：段尾随
+            # 空格/盘符/协议/路径尾空白；
+            # 保留名段首空格只计段首一
+            # （主干带空格非保留名）。
+            ("dir/ sub /a.step", 2),
+            ("C:/ a.step", 2),
+            ("http://h/ a.step", 2),
+            ("dir/ a.step ", 2),
+            ("dir/ CON/a.step", 1),
+            ("dir/ .hidden/a.step", 1)):
+        esc = raw.replace(_bs, _bs * 2)
+        board, scan = _vw_parse(
+            fp(f'(model "{esc}" {full})'))
+        assert board.footprint_unknown_count \
+            == want, raw
+        assert scan["footprint_unknown_count"] \
+            == want, raw
+    # 路径畸形只计路径一；重复 model
+    # 逐个判（两段首空格各一共二）。
+    board, _scan = _vw_parse(fp(
+        f'(model 42 {full})'))
+    assert board.footprint_unknown_count == 1
+    board, _scan = _vw_parse(fp(
+        f'(model "dir/ a.step" {full}) '
+        f'(model "sub/ b.step" {full})'))
+    assert board.footprint_unknown_count == 2
+
+
+def test_yd_board_edge_effects_font_color_integer_domain():
+    # Round YD：板框标注 effects font
+    # color 通道整数值域完整性披露。合
+    # 成证明改前真洞：WB 只核四槽数值
+    # 0..255，(color 1.5 0 0 255) 非整
+    # 数通道/alpha 254.5 与整数形态同
+    # 零计数静默。现只认规范整数形态
+    # 0..255 逐槽计一（整数值非规范形
+    # 态同计）；畸形/超界不双计，非
+    # Edge.Cuts 不计数。
+    def gr(color, layer="Edge.Cuts",
+           extra_color=""):
+        font = ('(font (face "KiCad Font") '
+                '(size 1 1) (thickness 0.15) '
+                '(bold no) (italic no) '
+                '(line_spacing 1.0) '
+                f'(color {color}){extra_color})')
+        eff = (f'(effects {font} '
+               '(justify left) (hide no))')
+        return _VW_HEAD + (
+            f'(gr_text "T" (uuid "t1") '
+            f'(at 1 2) (layer "{layer}") '
+            f'{eff} (render_cache "T" 0)))')
+
+    for color, want in (
+            ("0 0 0 255", 0),
+            ("255 255 255 255", 0),
+            ("10 20 30 40", 0),
+            # 非整数通道逐槽计，alpha 同
+            # 口径；双分数通道共二。
+            ("1.5 0 0 255", 1),
+            ("0 2.5 0 255", 1),
+            ("0 0 0 254.5", 1),
+            ("1.5 2.5 0 255", 2),
+            # 整数值非规范形态同计一。
+            ("1.0 0 0 255", 1),
+            ("1e2 0 0 255", 1),
+            ("+1 0 0 255", 1),
+            ("01 0 0 255", 1),
+            ("1_0 0 0 255", 1),
+            ("-0 0 0 255", 1),
+            # 畸形/缺槽/超界既有计一不双
+            # 计（256.5 单槽只一）；多余
+            # token 逐个计叠加。
+            ("256 0 0 255", 1),
+            ("256.5 0 0 255", 1),
+            ("-1 0 0 255", 1),
+            ("bogus 0 0 255", 1),
+            ("0 0 0", 1),
+            ("0 0 0 255 9", 1)):
+        board, scan = _vw_parse(gr(color))
+        assert board.board_edge_unknown_count \
+            == want, color
+        if want:
+            assert scan[
+                "board_edge_unknown_count"] == want
+        else:
+            assert "board_edge_unknown_count" \
+                not in scan, color
+    # 重复 color 重复一与非整数一叠加
+    # 共二，内部照核；非 Edge.Cuts 非
+    # 整数通道不计数。
+    board, _scan = _vw_parse(gr(
+        "0 0 0 255",
+        extra_color=" (color 1.5 0 0 255)"))
+    assert board.board_edge_unknown_count == 2
+    board, _scan = _vw_parse(gr(
+        "1.5 0 0 255", layer="F.SilkS"))
     assert board.board_edge_unknown_count == 0
 
 
