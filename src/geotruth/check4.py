@@ -7304,6 +7304,10 @@ def _eval_macro_expression(
             return float(payload)  # type: ignore[arg-type]
         if kind == "var":
             position += 1
+            # 变量自 $1 起（Round UD）：$0 不是合法
+            # 变量，未定义变量同降级不猜。
+            if not payload:
+                return None
             return variables.get(int(payload))  # type: ignore[arg-type]
         return None
 
@@ -7342,10 +7346,14 @@ def _macro_aperture_bounds_mm(
     if raw_params.strip():
         for index, part in enumerate(
                 re.split(r"[Xx]", raw_params), start=1):
-            try:
-                value = float(part)
-            except ValueError:
+            # 参数严格十进制（Round UD）：float() 此前
+            # 接受下划线分隔（1_0=10）等非 Gerber
+            # 形态，尺寸按猜测值判；现整段锚定降级。
+            if not re.fullmatch(
+                    r"[+-]?(?:\d+(?:\.\d*)?|\.\d+)"
+                    r"(?:[eE][+-]?\d+)?", part.strip()):
                 return None
+            value = float(part)
             if not math.isfinite(value):
                 return None
             variables[index] = value
@@ -7368,6 +7376,12 @@ def _macro_aperture_bounds_mm(
             continue
         assignment = re.match(r"\$(\d+)\s*=(.+)$", segment)
         if assignment:
+            # 超长变量号/图元码（Round UD）：int() 对
+            # >4300 位数字抛 ValueError，此前整层解析
+            # 裸崩；$0 赋值同非法。现一律降级不猜。
+            if len(assignment.group(1)) > 9 \
+                    or int(assignment.group(1)) == 0:
+                return None
             value = _eval_macro_expression(
                 assignment.group(2), variables)
             if value is None:
@@ -7375,7 +7389,7 @@ def _macro_aperture_bounds_mm(
             variables[int(assignment.group(1))] = value
             continue
         fields = [field.strip() for field in segment.split(",")]
-        if not re.fullmatch(r"\d+", fields[0]):
+        if not re.fullmatch(r"\d{1,9}", fields[0]):
             return None
         code = int(fields[0])
         values: list[float] = []
