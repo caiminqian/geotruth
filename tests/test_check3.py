@@ -11216,6 +11216,111 @@ def test_vv_annulus_custom_anchor_oval_gr_circle_fill_solid_gap():
     assert len(board.to_check3_elements()) == 2
 
 
+def test_vw_annulus_custom_anchor_oval_gr_rect_fill_solid_gap():
+    # Round VW：check3 anchor oval 与 gr_rect
+    # fill solid 舌形 gap。合成复核几何 sound
+    # pin 锁定：实心矩形边/角舌尖 gap 精确
+    # 0.5、矩形内舌负 gap、宽描边圆角外扩
+    # 后边/对角 0.5、零宽 solid 仍成矩形
+    # （与 fill none 零宽只剩胶囊对照）、偏
+    # 心矩形舌尖 0.5、小矩形胶囊尖外露舌尖
+    # 0.5、旋转 90° 胶囊随转矩形不变。
+    # 文件解析 anchor oval + gr_rect fill
+    # solid 零 unknown、锚点+矩形两元素。
+    import math
+
+    from geotruth import kicad, cli
+    mil = kicad.MIL_PER_MM
+
+    def elements(size=(30.0, 10.0),
+                 rect=(-15.0, -15.0, 15.0, 15.0),
+                 width=0.0, fill=True, angle=0.0):
+        prim = kicad.CustomPrimitive(
+            "gr_rect",
+            (kicad.Point(rect[0] / mil, rect[1] / mil),
+             kicad.Point(rect[2] / mil, rect[3] / mil)),
+            width / mil, fill=fill)
+        pad = kicad.Pad(
+            "1", "custom", kicad.Point(0.0, 0.0),
+            (size[0] / mil, size[1] / mil),
+            net="GND", copper_layer_ids=(0,),
+            custom_anchor="oval",
+            custom_primitives=(prim,),
+            pad_angle=angle)
+        return kicad.KicadBoard(
+            pads=(pad,)).to_check3_elements()
+
+    def min_gap(els, center):
+        return min(
+            check3_mod._distance(
+                el, check3_mod.Circle(
+                    "VCC", center, 2.0, 0,
+                    "tongue", "VIA", (0,)))
+            for el in els)
+
+    els = elements()
+    assert len(els) == 2
+    # 边舌尖/顶舌尖/角对角舌尖精确 0.5，
+    # 矩形内舌负 gap。
+    assert abs(min_gap(els, (17.5, 0.0)) - 0.5) < 1e-9
+    assert abs(min_gap(els, (0.0, 17.5)) - 0.5) < 1e-9
+    corner = 15.0 + 2.5 / math.sqrt(2.0)
+    assert abs(min_gap(els, (corner, corner))
+               - 0.5) < 1e-9
+    assert min_gap(els, (0.0, 10.5)) < 0
+    # 宽描边 4 圆角外扩 2：边舌尖/对角舌尖
+    # gap 仍 0.5（对角采样口径）；零宽 solid
+    # 仍成矩形两元素，fill none 零宽只剩胶
+    # 囊一元素（UX 对照）。
+    assert abs(min_gap(elements(width=4.0),
+                       (19.5, 0.0)) - 0.5) < 1e-9
+    corner = 15.0 + 4.5 / math.sqrt(2.0)
+    gap = min_gap(elements(width=4.0),
+                  (corner, corner))
+    assert 0.48 <= gap <= 0.52, gap
+    assert len(elements(width=0.0)) == 2
+    assert len(elements(width=0.0, fill=False)) == 1
+    # 偏心矩形 (10,-10)-(30,10)：右舌/顶舌
+    # 对矩形边精确 0.5，胶囊尖没入矩形内。
+    els = elements(rect=(10.0, -10.0, 30.0, 10.0))
+    assert abs(min_gap(els, (32.5, 0.0)) - 0.5) < 1e-9
+    assert abs(min_gap(els, (20.0, 12.5)) - 0.5) < 1e-9
+    assert min_gap(els, (15.0, 0.0)) < 0
+    # 小矩形胶囊尖外露：轴向舌尖对胶囊尖
+    # 0.5，顶舌对矩形边 0.5，矩形内舌负。
+    els = elements(rect=(-10.0, -10.0, 10.0, 10.0))
+    assert abs(min_gap(els, (17.5, 0.0)) - 0.5) < 1e-9
+    assert abs(min_gap(els, (0.0, 12.5)) - 0.5) < 1e-9
+    assert min_gap(els, (0.0, 7.5)) < 0
+    # 旋转 90°：胶囊长轴转竖，顶舌/侧舌对
+    # 矩形边精确 0.5。
+    els = elements(angle=90.0)
+    assert abs(min_gap(els, (0.0, 17.5)) - 0.5) < 1e-9
+    assert abs(min_gap(els, (17.5, 0.0)) - 0.5) < 1e-9
+    # 文件解析：anchor oval + gr_rect fill
+    # solid 零 unknown，锚点+矩形两元素。
+    text = (
+        '(kicad_pcb (version 20240108) '
+        '(layers (0 "F.Cu" signal)) (net 0 "") '
+        '(net 1 "GND") (footprint "X" '
+        '(layer "F.Cu") (at 0 0) (pad "1" smd '
+        'custom (at 0 0) (size 2 1) '
+        '(layers "F.Cu") (net 1 "GND") '
+        '(options (anchor oval)) '
+        '(primitives (gr_rect (start -1 -1) '
+        '(end 1 1) (stroke (width 0)) '
+        '(fill solid))))))')
+    with tempfile.TemporaryDirectory() as tmp:
+        path = Path(tmp) / "probe.kicad_pcb"
+        path.write_text(text, encoding="utf-8")
+        board = kicad.parse_kicad_pcb(str(path))
+        scan = cli.scan(str(path))
+    assert board.pads[0].custom_anchor == "oval"
+    assert board.custom_primitive_unknown_count == 0
+    assert "custom_primitive_unknown_count" not in scan
+    assert len(board.to_check3_elements()) == 2
+
+
 if __name__ == "__main__":
     test_clean_fixture_has_no_foreign_net_short()
     test_clean_fixture_models_expected_elements()
@@ -11338,4 +11443,5 @@ if __name__ == "__main__":
     test_vt_annulus_custom_anchor_oval_gr_line_wide_stroke_gap()
     test_vu_annulus_custom_anchor_oval_gr_poly_fill_solid_gap()
     test_vv_annulus_custom_anchor_oval_gr_circle_fill_solid_gap()
-    print("121 check3 tests passed")
+    test_vw_annulus_custom_anchor_oval_gr_rect_fill_solid_gap()
+    print("122 check3 tests passed")
