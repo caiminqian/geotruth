@@ -1073,6 +1073,17 @@ class KicadBoard:
     # 单；畸形/未知/非铜不绑定不阻断后续合
     # 法，空白去空白绑定并计数，缺节点计一。
     footprint_layer_unknown_count: int = 0
+    # footprint at 声明畸形计数（Round WE）：
+    # (at x y [angle]) 此前只取首节点——重复
+    # 节点静默丢弃，畸形首节点阻断后续合法
+    # 致原点回退 (0,0)（整封装几何错位假
+    # 绿），畸形角度静默回 0，多余 token/
+    # 缺节点/缺分量零信号。现首合法坐标胜逐
+    # 项计数入披露白名单；畸形坐标不绑定不
+    # 阻断后续合法，畸形角度计一角度回 0
+    # 坐标照绑，重复节点计一且内部逐项照
+    # 核，缺节点计一原点 (0,0) 不猜。
+    footprint_at_unknown_count: int = 0
     # 板框段 fill 非 none 计数（Round VY）：
     # Edge.Cuts 图元 (fill solid) 时切割轮廓
     # 与填充面口径含糊（KiCad 板框应为
@@ -2616,6 +2627,7 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
     pad_clearance_unknown_count = 0
     pad_layers_unknown_count = 0
     footprint_layer_unknown_count = 0
+    footprint_at_unknown_count = 0
     board_edge_non_none_fill_count = 0
     pad_rect_delta_unknown_count = 0
     pad_rect_delta_out_of_range_count = 0
@@ -3022,7 +3034,13 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
             seen[name] = seen.get(name, 0) + 1
             if seen[name] > 1:
                 unknown += 1
-                if name != "layer" and not (
+                # 重复节点内部照核（Round WE 扩
+                # uuid/at/gr_text）：此前重复
+                # uuid/at/嵌套 gr_text 只计重复
+                # 一、内部畸形整段跳过。
+                if name not in (
+                        "layer", "uuid", "at",
+                        "gr_text") and not (
                         kind == "dimension" and name in (
                             "type", "pts", "height",
                             "orientation",
@@ -3042,6 +3060,42 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
                         or _signed_mm(sub[1]) is not None:
                     unknown += 1
                 unknown += max(0, len(sub) - 2)
+            elif name == "uuid":
+                # uuid 值槽深核（Round WE）：WA 只
+                # 核子节点名，(uuid)/(uuid 12345)/
+                # (uuid "x" extra) 整段静默。现只
+                # 认单非空非数值字符串 token，缺
+                # 值/空/纯数值计一，多余逐个计，
+                # 重复计一且内部照核。标注条数/
+                # 段表不变。
+                vals = sub[1:]
+                if not vals or not isinstance(
+                        vals[0], str) \
+                        or not vals[0].strip() \
+                        or _signed_mm(vals[0]) is not None:
+                    unknown += 1
+                unknown += max(0, len(vals) - 1)
+            elif name == "at":
+                # 标注 at 值槽深核（Round WE）：
+                # dimension 嵌套 gr_text（及顶层
+                # gr_text/fp_text）(at ...) 此前
+                # 只核子节点名，畸形坐标/角度/多
+                # 余 token 整段静默，标注位置声
+                # 明偏差无从归因。现 x/y 只认有
+                # 限带符号数逐槽计，角度可选只
+                # 认有限带符号数，多余逐个计，
+                # 重复计一且内部照核；at 节点缺
+                # 失不计（不虚构必备槽，同 WD
+                # dimension 值槽口径）。
+                vals = sub[1:]
+                for i in (0, 1):
+                    if i >= len(vals) or _signed_mm(
+                            vals[i]) is None:
+                        unknown += 1
+                if len(vals) > 2 and _signed_mm(
+                        vals[2]) is None:
+                    unknown += 1
+                unknown += max(0, len(vals) - 3)
             elif name == "effects":
                 # effects 内部深核（Round WB）：
                 # font/justify/hide 内部畸形逐项
@@ -5163,11 +5217,49 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
             else:
                 fprint_name = ""
                 footprint_property_conflict_count += 1
-            at = _first_child(child, "at")
-            origin = _coord(at)
-            if origin is None:
-                origin = Point(0.0, 0.0)
-            angle = _angle_deg(at[3]) if at is not None and len(at) > 3 else 0.0
+            # footprint at 声明仲裁（Round WE）：
+            # 此前只取首个 (at ...) 节点——重复
+            # 节点静默丢弃，畸形首节点阻断后续
+            # 合法致原点回退 (0,0) 整封装错位，
+            # 畸形角度静默回 0，多余 token/缺
+            # 节点/缺分量零信号。现按文档序首
+            # 合法坐标胜，逐项计
+            # footprint_at_unknown_count：坐标
+            # 分量缺失/畸形逐槽计且不绑定不阻
+            # 断后续合法，角度畸形计一回 0 坐
+            # 标照绑，多余 token 逐个计，重复
+            # 节点计一且内部逐项照核，缺节点
+            # 计一原点 (0,0) 角度 0 不猜。
+            origin = Point(0.0, 0.0)
+            angle = 0.0
+            at_bound = False
+            at_nodes = _children(child, "at")
+            if not at_nodes:
+                footprint_at_unknown_count += 1
+            for at_node in at_nodes:
+                if at_bound:
+                    footprint_at_unknown_count += 1
+                vals = at_node[1:]
+                coords = [
+                    _signed_mm(vals[i])
+                    if i < len(vals) else None
+                    for i in (0, 1)]
+                bad = sum(1 for c in coords
+                          if c is None)
+                footprint_at_unknown_count += bad
+                node_angle = 0.0
+                if len(vals) > 2:
+                    parsed_angle = _signed_mm(vals[2])
+                    if parsed_angle is None:
+                        footprint_at_unknown_count += 1
+                    else:
+                        node_angle = parsed_angle
+                footprint_at_unknown_count += max(
+                    0, len(vals) - 3)
+                if not bad and not at_bound:
+                    origin = Point(coords[0], coords[1])
+                    angle = node_angle
+                    at_bound = True
             # footprint layer 声明仲裁（Round
             # WD）：此前只取首个 (layer ...) 节
             # 点原样 str() 绑定——重复节点静默
@@ -6886,6 +6978,8 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
             pad_layers_unknown_count),
         footprint_layer_unknown_count=(
             footprint_layer_unknown_count),
+        footprint_at_unknown_count=(
+            footprint_at_unknown_count),
         board_edge_non_none_fill_count=(
             board_edge_non_none_fill_count),
         pad_rect_delta_unknown_count=(
@@ -8492,6 +8586,7 @@ ZONE_DISCLOSURE_KEYS = (
     "pad_clearance_unknown_count",
     "pad_layers_unknown_count",
     "footprint_layer_unknown_count",
+    "footprint_at_unknown_count",
     "board_edge_non_none_fill_count",
     "pad_rect_delta_unknown_count",
     "pad_rect_delta_out_of_range_count",
