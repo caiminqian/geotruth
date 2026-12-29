@@ -356,7 +356,11 @@ def scan(path: str) -> dict:
                     ("solder_paste_margins_mm",
                      pad.solder_paste_margin_mm),
                     ("solder_paste_margin_ratios",
-                     pad.solder_paste_margin_ratio)):
+                     pad.solder_paste_margin_ratio),
+                    # 逐焊盘 clearance 有效值同账
+                    # 披露（Round VY，覆盖仲裁后）。
+                    ("pad_clearances_mm",
+                     pad.clearance_mm)):
                 if value is not None and value != 0.0:
                     pad_margins.setdefault(
                         pad.footprint_index, {}
@@ -409,17 +413,38 @@ def scan(path: str) -> dict:
                     # （Round VX）：默认声明与逐焊
                     # 盘有效值分开归因，零/未声明
                     # 不虚构键（声明计数入板级键）。
+                    # 零过滤显式化（Round VY，VX 交
+                    # 叉残留）：与逐焊盘值表同口径
+                    # is not None and != 0.0，不靠
+                    # 真值隐式过滤（零声明计数入板
+                    # 级键、放置表不虚构键）。
                     **({"footprint_solder_mask_margin_mm":
                         fp.solder_mask_margin_mm}
                        if fp.solder_mask_margin_mm
+                       is not None
+                       and fp.solder_mask_margin_mm != 0.0
                        else {}),
                     **({"footprint_solder_paste_margin_mm":
                         fp.solder_paste_margin_mm}
                        if fp.solder_paste_margin_mm
+                       is not None
+                       and fp.solder_paste_margin_mm != 0.0
                        else {}),
                     **({"footprint_solder_paste_margin_ratio":
                         fp.solder_paste_margin_ratio}
                        if fp.solder_paste_margin_ratio
+                       is not None
+                       and fp.solder_paste_margin_ratio
+                       != 0.0
+                       else {}),
+                    # footprint 级 clearance 默认非
+                    # 零披露（Round VY）：与逐焊盘
+                    # 有效值分开归因，零/未声明不
+                    # 虚构键（声明计数入板级键）。
+                    **({"footprint_clearance_mm":
+                        fp.clearance_mm}
+                       if fp.clearance_mm is not None
+                       and fp.clearance_mm != 0.0
                        else {}),
                     # 逐焊盘余量非零值去重披露
                     # （Round VW，mm/比值；Round
