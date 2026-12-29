@@ -467,7 +467,7 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Mapping, Sequence
 
-from .check1 import point_on_segment
+from .check1 import point_on_segment, segments_touch
 from .parse import iter_records
 
 
@@ -1927,14 +1927,67 @@ def _load_schematic(path: str | Path,
         if net_name:
             net_points.append((component, net_name))
 
-    # 一条线段上的网络标号唯一时，该线段才有明确网络；多标号不猜。
+    # 网络沿导线连通分量传播（Round TP）：此前只认标号
+    # 直接落上的线段，引脚落在相连的下一段上 pin.net
+    # 静默为 None（链式导线/偏移端口/大小写变体三形态
+    # 均漏赋网，下游 PIN_PAD_NET_MISMATCH 随之漏检）。
+    # 标号连接点：纯标号实例取引脚模板点（与 check1
+    # Round TN 同口径，偏移端口导线穿引脚点才算附着），
+    # 无模板/带位号回退原点。分量内具名网唯一（casefold
+    # 归一）才赋网；异名冲突不猜（check1 异名同岛另报），
+    # $ 自动网名不参与冲突、具名优先。
+    def label_points(component: _SchematicComponent):
+        if not component.designator and component.pins:
+            return [_transform(
+                pin.x, pin.y, component.rotation,
+                component.mirror, component.x, component.y)
+                for pin in component.pins]
+        return [(component.x, component.y)]
+
+    parent = list(range(len(segments)))
+
+    def find(i: int) -> int:
+        while parent[i] != i:
+            parent[i] = parent[parent[i]]
+            i = parent[i]
+        return i
+
+    for i, (scope_i, start_i, end_i) in enumerate(segments):
+        for j in range(i + 1, len(segments)):
+            scope_j, start_j, end_j = segments[j]
+            if scope_i != scope_j:
+                continue
+            if (max(start_i[0], end_i[0])
+                    < min(start_j[0], end_j[0]) - 1e-6
+                    or max(start_j[0], end_j[0])
+                    < min(start_i[0], end_i[0]) - 1e-6
+                    or max(start_i[1], end_i[1])
+                    < min(start_j[1], end_j[1]) - 1e-6
+                    or max(start_j[1], end_j[1])
+                    < min(start_i[1], end_i[1]) - 1e-6):
+                continue
+            if segments_touch(start_i, end_i, start_j, end_j):
+                ri, rj = find(i), find(j)
+                if ri != rj:
+                    parent[rj] = ri
+
+    names_by_root: dict[int, dict[str, str]] = {}
+    for component, net_name in net_points:
+        for point in label_points(component):
+            for idx, (scope, start, end) in enumerate(segments):
+                if scope == component.doc_scope \
+                        and point_on_segment(point, start, end):
+                    names_by_root.setdefault(
+                        find(idx), {}).setdefault(
+                            net_name.casefold(), net_name)
     wire_net: dict[int, str] = {}
-    for idx, (scope, start, end) in enumerate(segments):
-        names = {net_name for component, net_name in net_points
-                 if component.doc_scope == scope and point_on_segment(
-                     (component.x, component.y), start, end)}
-        if len(names) == 1:
-            wire_net[idx] = next(iter(names))
+    for idx in range(len(segments)):
+        names = names_by_root.get(find(idx), {})
+        named = {key: value for key, value in names.items()
+                 if not value.startswith("$")}
+        chosen = named if named else names
+        if len(chosen) == 1:
+            wire_net[idx] = next(iter(chosen.values()))
 
     for component in components:
         for pin in component.pins:
