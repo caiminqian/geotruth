@@ -548,6 +548,37 @@ def test_tk_cause_id_falsy_non_string_rejected():
         assert len(nodes) == 1 and nodes[0].cause_id, ok
 
 
+def test_tm_evidence_integrity_and_candidate_ordering():
+    # Round TM：cause_id 与根节点保留名碰撞整份拒绝；完全
+    # 重复候选只留首条且顺序稳定；set/bytes/自引用证据
+    # 数据不再让 to_dict 序列化裸崩。
+    finding = {"kind": "FOREIGN_NET_SHORT",
+               "detail": {"kind_a": "LINE", "clearance": 0.0,
+                          "net_a": "GND", "net_b": "VCC"}}
+    request = attribute.AttributionRequest(
+        "FOREIGN_NET_SHORT", attribute.build_evidence(finding))
+    base = {"claim": "same", "evidence_ids": ["ev-geometry"],
+            "action": "inspect_geometry"}
+    try:
+        attribute.normalize_model_proposal(
+            {"candidates": [dict(base, cause_id="finding-context")]},
+            request)
+    except attribute.AttributionModelError:
+        pass
+    else:
+        raise AssertionError("reserved cause_id should be rejected")
+    nodes = attribute.normalize_model_proposal({"candidates": [
+        dict(base, cause_id="b"), dict(base, cause_id="a"),
+        dict(base, cause_id="c", claim="other")]}, request)
+    assert [node.cause_id for node in nodes] == ["b", "c"], nodes
+    circular = {"kind_a": "LINE", "evidence_tags": {"b", "a"}}
+    circular["self"] = circular
+    for detail in (circular, {"kind_a": b"LINE"}):
+        tree = attribute.build_deterministic_tree(
+            {"kind": "FOREIGN_NET_SHORT", "detail": detail})
+        json.dumps(tree.to_dict())  # 不裸崩即可
+
+
 if __name__ == "__main__":
     import traceback
 
