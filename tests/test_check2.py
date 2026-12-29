@@ -7053,7 +7053,7 @@ def test_vl_description_lib_property_fallback_arbitration():
       (at 100 100) (property "Reference" "R1")
       (property "Value" "20k")
       (pad "1" smd rect (at -0.8 0)
-       (size 0.8 0.8) (layers "F.Cu") (net 1 "GND"))
+       (size 0.8 0.8) (layers "F.Cu") (net 2 "VCC"))
       (pad "2" smd rect (at 0.8 0)
        (size 0.8 0.8) (layers "F.Cu") (net 2 "VCC"))))"""
 
@@ -7107,6 +7107,102 @@ def test_vl_description_lib_property_fallback_arbitration():
         "description"] == "inst desc"
     assert scan["placements"][0][
         "description"] == "inst desc"
+
+def test_vm_ki_keywords_alternate_pin_function_arbitration():
+    # Round VM：KiCad lib 符号 ki_keywords 与
+    # alternate pin-function 回退仲裁。合成证
+    # 明改前：ki_keywords 解析入表无出口、实例
+    # 省略不回退 lib；实例 (pin "1" (alternate
+    # "ADC1")) 整段忽略，check2 恒报基础名
+    # GPIO1，参照期望 ADC1 误报 PIN_FUNCTION_
+    # MISMATCH。现 ki_keywords 实例非空胜、空/
+    # 缺失回退 lib 并入 scan/check2 摘要；合法
+    # alternate 选择替代基础名入功能对账，lib
+    # alternate 畸形/重复、实例选择重复/未知逐
+    # 项计 malformed_pin_alternates。VL 交叉残
+    # 留：lib_id 未注册逐实例计数披露（原点回
+    # 退不再静默）；property 直挂 (hide yes)/
+    # (show_name yes) 合法形态不计 malformed。
+    lib = ('(lib_symbols (symbol "MCU:X" '
+           '(property "Reference" "U") '
+           '(property "Value" "MCU") '
+           '(property "Footprint" "QFN") '
+           '(property "ki_keywords" "mcu gpio adc") '
+           '(symbol "X_1_1" '
+           '(pin bidirectional line (at -5 0 0) '
+           '(length 2.54) (name "GPIO1") '
+           '(number "1") '
+           '(alternate "ADC1" input line) '
+           '(alternate "PWM1" output line) '
+           '(alternate "ADC1" input line) '
+           '(alternate "BROKEN" input)) '
+           '(pin power_in line (at 5 0 180) '
+           '(length 2.54) (name "GND") '
+           '(number "2"))))) ')
+    pcb = """(kicad_pcb (version 20221018)
+     (layers (0 "F.Cu" signal)) (net 0 "") (net 1 "GND")
+     (net 2 "VCC") (footprint "QFN" (layer "F.Cu") (at 100 100)
+      (property "Reference" "U1")
+      (property "Value" "MCU")
+      (pad "1" smd rect (at -1 0) (size 0.5 0.5)
+       (layers "F.Cu") (net 2 "VCC"))
+      (pad "2" smd rect (at 1 0) (size 0.5 0.5)
+       (layers "F.Cu") (net 1 "GND"))))"""
+    refs = [{"model": "MCU",
+             "pins": {"1": "ADC1", "2": "GND"}}]
+
+    def run(inst):
+        sch = (f'(kicad_sch (version 20230121) {lib}'
+               f'(symbol (lib_id "MCU:X") (at 100 100 0) '
+               f'(unit 1) {inst})'
+               '(symbol (lib_id "Missing:X") '
+               '(at 150 100 0) (unit 1) '
+               '(property "Reference" "U2")))')
+        with tempfile.TemporaryDirectory() as tmp:
+            sp = Path(tmp) / "a.kicad_sch"
+            pp = Path(tmp) / "b.kicad_pcb"
+            sp.write_text(sch, encoding="utf-8")
+            pp.write_text(pcb, encoding="utf-8")
+            return (check_pin_mapping(str(sp), str(pp),
+                               references=refs),
+                    cli.check1(str(sp)), cli.scan(str(sp)))
+
+    result, result1, scan = run(
+        '(property "Reference" "U1" (hide yes) '
+        '(show_name yes)) '
+        '(pin "1" (uuid "u1") (alternate "ADC1"))')
+    assert result["findings"] == [], result
+    comp = result["components"][0]
+    assert comp["symbol_pins"][0]["name"] == "ADC1"
+    assert comp["ki_keywords"] == "mcu gpio adc"
+    assert scan["placements"][0]["ki_keywords"] == \
+        "mcu gpio adc"
+    # lib alternate 畸形 2（重复 ADC1、BROKEN 缺
+    # 图形样式）三路同账；未注册 lib_id 计 1。
+    for out in (result["coverage"], result1, scan):
+        assert out[
+            "kicad_sch_malformed_pin_alternates"] == 2, out
+        assert out["kicad_sch_unregistered_lib_ids"] == 1
+    assert "kicad_sch_malformed_properties" not in result1
+    # 实例 ki_keywords 非空胜；未知选择 + 重复
+    # 选择各计 1，基础名不被未知选择改写。
+    result, result1, scan = run(
+        '(property "Reference" "U1") '
+        '(property "ki_keywords" "inst kw") '
+        '(pin "1" (alternate "BOGUS")) '
+        '(pin "1" (alternate "PWM1"))')
+    assert result["components"][0]["ki_keywords"] == \
+        "inst kw"
+    assert scan["placements"][0]["ki_keywords"] == \
+        "inst kw"
+    assert result["components"][0][
+        "symbol_pins"][0]["name"] == "GPIO1"
+    assert "PIN_FUNCTION_MISMATCH" in [
+        f["kind"] for f in result["findings"]]
+    for out in (result["coverage"], result1, scan):
+        assert out[
+            "kicad_sch_malformed_pin_alternates"] == 4, out
+
 
 if __name__ == "__main__":
     test_baseline_is_handoff_clean()
@@ -7173,4 +7269,5 @@ if __name__ == "__main__":
     test_uw_cli_check2_kicad_sch_routing()
     test_vk_footprint_datasheet_property_model_arbitration()
     test_vl_description_lib_property_fallback_arbitration()
-    print("64 check2 tests passed")
+    test_vm_ki_keywords_alternate_pin_function_arbitration()
+    print("65 check2 tests passed")
