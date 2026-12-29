@@ -6361,21 +6361,28 @@ def test_tl_casefold_reference_conflict_disclosed():
          "polarity_sensitive": True,
          "polarity_roles": {"A": "anode", "K": "cathode"},
          "pins": {"1": "K", "2": "A"}},
+        # Round TM 计数语义：同 fold 第三型号再计 1（共 2）；
+        # 完全同名重复行计 duplicate_reference_models、不进
+        # 本计数。
+        {"model": "Kt-0603R", "symmetric": False,
+         "pins": {"1": "A", "2": "K"}},
+        {"model": "KT-0603R", "symmetric": False,
+         "pins": {"1": "A", "2": "K"}},
     ]
     schematic = _write_tmp([_join(h, b) for h, b in [
         ({"type": "COMPONENT", "id": "c0"},
-         {"partId": "Kt-0603R.1", "x": 0, "y": 0}),
+         {"partId": "kT-0603R.1", "x": 0, "y": 0}),
         ({"type": "ATTR", "id": "a0"},
          {"parentId": "c0", "key": "Designator", "value": "D1"}),
         ({"type": "PIN", "id": "pin1"},
-         {"partId": "Kt-0603R.1", "x": -10, "y": 0}),
+         {"partId": "kT-0603R.1", "x": -10, "y": 0}),
         ({"type": "ATTR", "id": "ap1"},
-         {"parentId": "pin1", "partId": "Kt-0603R.1",
+         {"parentId": "pin1", "partId": "kT-0603R.1",
           "key": "Pin Number", "value": "1"}),
         ({"type": "PIN", "id": "pin2"},
-         {"partId": "Kt-0603R.1", "x": 10, "y": 0}),
+         {"partId": "kT-0603R.1", "x": 10, "y": 0}),
         ({"type": "ATTR", "id": "ap2"},
-         {"parentId": "pin2", "partId": "Kt-0603R.1",
+         {"parentId": "pin2", "partId": "kT-0603R.1",
           "key": "Pin Number", "value": "2"}),
     ]], ".esch2")
     pcb_file = _write_tmp([_join(h, b) for h, b in [
@@ -6384,17 +6391,62 @@ def test_tl_casefold_reference_conflict_disclosed():
          {"parentId": "b1", "key": "Designator", "value": "D1"}),
         ({"type": "ATTR", "id": "ba2"},
          {"parentId": "b1", "key": "DeviceName",
-          "value": "Kt-0603R"}),
+          "value": "kT-0603R"}),
         ({"type": "PAD", "id": "pad1"},
          {"centerX": -10, "centerY": 0, "num": "1"}),
         ({"type": "PAD", "id": "pad2"},
          {"centerX": 10, "centerY": 0, "num": "2"}),
     ]], ".epcb2")
     result = check_pin_mapping(schematic, pcb_file, references=refs)
-    assert result["coverage"]["casefold_reference_model_conflicts"] == 1, \
+    assert result["coverage"]["casefold_reference_model_conflicts"] == 2, \
+        result["coverage"]
+    assert result["coverage"]["duplicate_reference_models"] == 1, \
         result["coverage"]
     kinds = [f["kind"] for f in result["findings"]]
     assert "NO_REFERENCE" in kinds, result["findings"]
+
+
+def test_tm_symmetric_multiset_collapse_case_and_role_conflict():
+    # Round TM：对称只豁免置换——任意网错配/同名异号多重集
+    # 不一致须报；collapse 大小写变体须报；symmetric+polarity
+    # 角色冲突不对称优先不报 suspect；置换形态仍零 finding。
+    mod = check2_mod
+
+    def sym(pins):
+        return mod._SchematicComponent(
+            "c1", "M.1", "M", "R1", 0, 0, 0, False,
+            [mod._SchematicPin(f"p{n}", "M.1", n, name, 0, 0, 0, net)
+             for n, name, net in pins])
+
+    def pcb(pads):
+        return mod._PcbComponent(
+            "c1", "R1", "M", 0, 0, 0, False,
+            {f"pad{n}": mod._PcbPad(f"pad{n}", n, net, 0, 0, (0, 0))
+             for n, net in pads})
+
+    def kinds(s, p, ref=None):
+        findings = []
+        mod._detect_errors(s, p, ref, findings)
+        return [(f.kind, f.severity) for f in findings]
+
+    sym_ref = mod._Reference("M", {"1": "1", "2": "2"}, True, False,
+                             {}, None, "")
+    assert kinds(sym([("1", "1", "VCC"), ("2", "2", "GND")]),
+                 pcb([("1", "SIGA"), ("2", "SIGB")]), sym_ref) == \
+        [("PIN_PAD_NET_MISMATCH", "error")]
+    assert kinds(sym([("1", "1", "VCC"), ("2", "2", "GND")]),
+                 pcb([("1", "GND"), ("2", "VCC")]), sym_ref) == []
+    assert kinds(sym([("1", "1", "VCC"), ("2", "1", "GND")]),
+                 pcb([("1", "VCC"), ("2", "GND")]), sym_ref) == \
+        [("PIN_FUNCTION_MISMATCH", "error")]
+    assert kinds(sym([("1", "A", "GND"), ("2", "K", "gnd")]),
+                 pcb([("1", "GND"), ("2", "gnd")])) == \
+        [("PIN_NET_COLLAPSE", "error")]
+    conflict = mod._Reference(
+        "M", {"1": "A", "2": "K"}, True, True,
+        {"A": "anode", "K": "cathode"}, None, "")
+    assert kinds(sym([("1", "A", "GND"), ("2", "K", "VCC")]),
+                 pcb([("1", "GND"), ("2", "VCC")]), conflict) == []
 
 
 if __name__ == "__main__":
@@ -6453,4 +6505,5 @@ if __name__ == "__main__":
     test_tj_symbol_footprint_mapping_sweep()
     test_tk_auto_net_downgrade_and_model_casefold()
     test_tl_casefold_reference_conflict_disclosed()
-    print("55 check2 tests passed")
+    test_tm_symmetric_multiset_collapse_case_and_role_conflict()
+    print("56 check2 tests passed")
