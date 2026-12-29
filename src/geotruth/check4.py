@@ -636,6 +636,14 @@ class ComponentSource:
     center_mm: Point
     rotation: float
     mirror: bool
+    # 装配排除标志（Round VQ）：KiCad footprint
+    # (attr dnp exclude_from_bom
+    # exclude_from_pos_files) 此前不入模，BOM/PnP
+    # 对账对合法排除器件照报 MISSING。EDA 源无
+    # 此形态恒 False，口径不变。
+    dnp: bool = False
+    exclude_from_bom: bool = False
+    exclude_from_pos_files: bool = False
 
 
 @dataclass
@@ -2279,6 +2287,10 @@ def _load_kicad_pcb(path: str | Path) -> PcbModel:
             center_mm=(fp.at.x, -fp.at.y),
             rotation=fp.angle,
             mirror=fp.mirrored,
+            dnp=fp.dnp,
+            exclude_from_bom=fp.exclude_from_bom,
+            exclude_from_pos_files=(
+                fp.exclude_from_pos_files),
         )
     pads: list[PadSource] = []
     holes: list[tuple[str, str, Point, float | None]] = []
@@ -10829,12 +10841,30 @@ def check_production(
 
     source_components = _designator_component(model)
     source_ids = set(source_components)
+    # 装配排除对账披露（Round VQ）：dnp/
+    # exclude_from_bom 器件不在 BOM、dnp/
+    # exclude_from_pos_files 器件不在坐标文件
+    # 是合法排除，此前照报 MISSING 假 HARD。现
+    # 不报 finding、位号入 excluded_designators
+    # 动态披露（空时不虚构键，零案例 schema 不
+    # 变）；反之 exclude_from_bom 器件出现在
+    # BOM、exclude_from_pos_files 器件出现在坐
+    # 标文件是排除声明与生产包不一致，报
+    # *_DEVICE_EXCLUDED。dnp 出现在 BOM/坐标文
+    # 件可合法（BOM 标注 DNP），只披露不报。
+    excluded_designators: dict[str, list[str]] = {}
 
     if bom_info is not None:
-        _bom_matched, bom_extra, bom_missing = _match_designators(
+        bom_matched, bom_extra, bom_missing = _match_designators(
             list(dict.fromkeys(bom_info["designators"])),  # type: ignore[arg-type]
             source_ids)
         for designator in bom_missing:
+            component = source_components[designator]
+            if component.exclude_from_bom or component.dnp:
+                excluded_designators.setdefault(
+                    "bom_missing_excluded", []).append(
+                        designator)
+                continue
             _append_finding(
                 findings,
                 "BOM_DEVICE_MISSING",
@@ -10842,6 +10872,23 @@ def check_production(
                 designator=designator,
                 detail={"designator": designator, "source": "pcb"},
             )
+        for external_id, designator in sorted(
+                bom_matched.items()):
+            component = source_components[designator]
+            if component.exclude_from_bom:
+                _append_finding(
+                    findings,
+                    "BOM_DEVICE_EXCLUDED",
+                    f"BOM 中有 {external_id}，但源工程器件 "
+                    f"{designator} 声明 exclude_from_bom",
+                    designator=designator,
+                    detail={"designator": designator,
+                            "source": "bom",
+                            "exclude_from_bom": True},
+                )
+            elif component.dnp:
+                excluded_designators.setdefault(
+                    "dnp_in_bom", []).append(designator)
         for designator in sorted(bom_extra):
             _append_finding(
                 findings,
@@ -10879,6 +10926,13 @@ def check_production(
         pnp_matched, pnp_extra, pnp_missing = _match_designators(
             list(pnp_positions), source_ids)
         for designator in pnp_missing:
+            component = source_components[designator]
+            if component.exclude_from_pos_files \
+                    or component.dnp:
+                excluded_designators.setdefault(
+                    "pickplace_missing_excluded",
+                    []).append(designator)
+                continue
             _append_finding(
                 findings,
                 "PICKPLACE_DEVICE_MISSING",
@@ -10886,6 +10940,25 @@ def check_production(
                 designator=designator,
                 detail={"designator": designator, "source": "pcb"},
             )
+        for external_id, designator in sorted(
+                pnp_matched.items()):
+            component = source_components[designator]
+            if component.exclude_from_pos_files:
+                _append_finding(
+                    findings,
+                    "PICKPLACE_DEVICE_EXCLUDED",
+                    f"坐标文件中有 {external_id}，但源工程器件 "
+                    f"{designator} 声明 "
+                    f"exclude_from_pos_files",
+                    designator=designator,
+                    detail={"designator": designator,
+                            "source": "pick_and_place",
+                            "exclude_from_pos_files": True},
+                )
+            elif component.dnp:
+                excluded_designators.setdefault(
+                    "dnp_in_pickplace", []).append(
+                        designator)
         for designator in sorted(pnp_extra):
             _append_finding(
                 findings,
@@ -11056,8 +11129,10 @@ def check_production(
     sort_order = {
         "BOM_DEVICE_MISSING": 0,
         "BOM_DEVICE_EXTRA": 0,
+        "BOM_DEVICE_EXCLUDED": 0,
         "PICKPLACE_DEVICE_MISSING": 1,
         "PICKPLACE_DEVICE_EXTRA": 1,
+        "PICKPLACE_DEVICE_EXCLUDED": 1,
         "PICKPLACE_POSITION_DEVIATION": 2,
         "GERBER_PAD_MISSING": 3,
         "GERBER_PAD_EXTRA": 3,
@@ -11086,6 +11161,10 @@ def check_production(
             "GERBER_VIA_EXTRA",
             "GERBER_TRACK_MISSING",
             "GERBER_TRACK_EXTRA",
+            # 排除不一致键仅在确有时出现（Round
+            # VQ），零时 summary schema 不变。
+            "BOM_DEVICE_EXCLUDED",
+            "PICKPLACE_DEVICE_EXCLUDED",
         ) and not count:
             continue
         summary[kind.lower()] = count
@@ -11525,6 +11604,13 @@ def check_production(
         ),
         "not_covered": not_covered,
         "summary": summary,
+        # 排除对账披露仅在非空时出现（Round
+        # VQ），零案例 schema 逐字不变。
+        **({"excluded_designators": {
+            key: sorted(values)
+            for key, values in
+            excluded_designators.items()}}
+           if excluded_designators else {}),
         "findings": finding_dicts,
     }
 
