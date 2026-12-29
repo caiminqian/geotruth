@@ -238,8 +238,14 @@ def normalize_model_proposal(
                 evidence_ids.append(evidence_id)
 
         action = _coerce_action(raw.get("action"))
-        raw_cause_id = raw.get("cause_id") or raw.get("id")
-        if raw_cause_id is not None and not isinstance(raw_cause_id, str):
+        # falsy 非字符串（0/False/[]）此前被 or 跳过、静默
+        # 落到 id/默认 id（Round TK，TJ 交叉残留）：在场即
+        # 校验，None/空串才视为未设。
+        raw_cause_id = raw.get("cause_id")
+        if raw_cause_id is None or raw_cause_id == "":
+            raw_cause_id = raw.get("id")
+        if raw_cause_id is not None and raw_cause_id != "" \
+                and not isinstance(raw_cause_id, str):
             raise AttributionModelError("model candidate cause_id must be a string")
         cause_id = (raw_cause_id or f"model-candidate-{index + 1}").strip()
         if not cause_id or len(cause_id) > 128:
