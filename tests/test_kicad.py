@@ -1741,5 +1741,129 @@ def test_tu_zone_priority_and_filled_keyhole_holes():
     assert board.zone_rule_conflict_count == 0
 
 
+
+def test_tv_stale_zone_fill_disclosure_and_fallback():
+    # Round TV：filled_polygon 与 outline/层声明
+    # 不一致（陈旧填充）此前静默——filled 层未知
+    # 整区无元素且 outline 意图不回退（铜皮消失
+    # 假绿）、filled 落错层判到错层、filled 点落
+    # outline 外零披露、fill no 残留 filled 被忽
+    # 略。现逐 zone 计 stale_zone_fill_count 披露，
+    # filled 仍按实际铜皮判；filled 全部不可用且
+    # 外框可用时回退 POUR 意图口径。
+    head = ('(kicad_pcb (version 1) '
+            '(layers (0 "F.Cu" signal) (31 "B.Cu" signal)) '
+            '(net 1 "GND") (net 2 "VCC") ')
+
+    def findings(text):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "b.kicad_pcb"
+            path.write_text(head + text, encoding="utf-8")
+            board = kicad.parse_kicad_pcb(path)
+            return board, kicad.check_board(board)
+
+    def zone(extra, filled):
+        return ('(zone (net 1) (net_name "GND") '
+                '(layer "F.Cu") ' + extra + ' '
+                '(polygon (pts (xy 0 0) (xy 10 0) '
+                '(xy 10 10) (xy 0 10))) ' + filled + ')')
+
+    pad = ('(footprint "X" (layer "F.Cu") (at 0 0) '
+           '(pad "1" smd rect (at {x} {y}) (size 1 1) '
+           '(layers "F.Cu") (net 2 "VCC")))')
+    # 一致 filled：零计数、FILL 判定不变。
+    board, found = findings(
+        zone("", '(filled_polygon (layer "F.Cu") '
+                 '(pts (xy 0 0) (xy 10 0) (xy 10 10) '
+                 '(xy 0 10)))') + pad.format(x=5, y=5) + ")")
+    assert board.stale_zone_fill_count == 0
+    assert [(f.kind, f.level) for f in found] == [
+        ("FOREIGN_NET_SHORT", "HARD")], found
+    # filled 层未知：计数披露 + 回退 POUR 意图，
+    # 落外框内异网焊盘不再假绿。
+    board, found = findings(
+        zone("", '(filled_polygon (layer "In1.Cu") '
+                 '(pts (xy 0 0) (xy 10 0) (xy 10 10) '
+                 '(xy 0 10)))') + pad.format(x=5, y=5) + ")")
+    assert board.stale_zone_fill_count == 1
+    kinds = [e.kind for e in board.to_check3_elements()]
+    assert "POUR" in kinds and "FILL" not in kinds, kinds
+    assert [(f.kind, f.level) for f in found] == [
+        ("FOREIGN_NET_SHORT", "WARN")], found
+    # filled 落错层：计数披露，仍按 filled 实际
+    # 层判（B.Cu 铜不与 F.Cu 焊盘误判）。
+    board, found = findings(
+        zone("", '(filled_polygon (layer "B.Cu") '
+                 '(pts (xy 0 0) (xy 10 0) (xy 10 10) '
+                 '(xy 0 10)))') + pad.format(x=5, y=5) + ")")
+    assert board.stale_zone_fill_count == 1
+    assert found == [], found
+    # filled 点落 outline 外：计数披露，filled
+    # 实际铜皮照常判 HARD。
+    board, found = findings(
+        zone("", '(filled_polygon (layer "F.Cu") '
+                 '(pts (xy 20 20) (xy 30 20) (xy 30 30) '
+                 '(xy 20 30)))') + pad.format(x=25, y=25)
+        + ")")
+    assert board.stale_zone_fill_count == 1
+    assert [(f.kind, f.level) for f in found] == [
+        ("FOREIGN_NET_SHORT", "HARD")], found
+    # fill no 残留 filled：计数披露、不产铜。
+    board, found = findings(
+        zone("(fill no)",
+             '(filled_polygon (layer "F.Cu") '
+             '(pts (xy 0 0) (xy 10 0) (xy 10 10) '
+             '(xy 0 10)))') + pad.format(x=5, y=5) + ")")
+    assert board.stale_zone_fill_count == 1
+    assert found == [], found
+    # 无 filled 的 POUR 意图口径不变、零计数。
+    board, found = findings(
+        zone("", "") + pad.format(x=5, y=5) + ")")
+    assert board.stale_zone_fill_count == 0
+    assert [(f.kind, f.level) for f in found] == [
+        ("FOREIGN_NET_SHORT", "WARN")], found
+    # TU 交叉残留一：四层嵌套 filled（外环/洞/
+    # 岛/岛洞分两 filled_polygon）洞环只挂最近
+    # 偶深度祖先——岛洞内异网无 finding、岛铜
+    # 异网只报一条 HARD。
+    four = (
+        '(zone (net 1) (net_name "GND") (layer "F.Cu") '
+        '(polygon (pts (xy 0 0) (xy 20 0) (xy 20 20) '
+        '(xy 0 20))) '
+        '(filled_polygon (layer "F.Cu") (pts (xy 0 0) '
+        '(xy 20 0) (xy 20 20) (xy 0 20) (xy 0 0) '
+        '(xy 4 4) (xy 16 4) (xy 16 16) (xy 4 16) '
+        '(xy 4 4))) '
+        '(filled_polygon (layer "F.Cu") (pts (xy 7 7) '
+        '(xy 13 7) (xy 13 13) (xy 7 13) (xy 7 7) '
+        '(xy 9 9) (xy 11 9) (xy 11 11) (xy 9 11) '
+        '(xy 9 9))))')
+    board, found = findings(
+        four + pad.format(x=10, y=10) + ")")
+    assert found == [], found
+    board, found = findings(
+        four + pad.format(x=8, y=10) + ")")
+    assert [(f.kind, f.level) for f in found] == [
+        ("FOREIGN_NET_SHORT", "HARD")], found
+    # TU 交叉残留三：负 priority 回退 0 并计数
+    # 披露——与 0 优先级异网 zone 重叠不再降
+    # WARN（同优先级 HARD）；合法 priority 不计。
+    board, found = findings(
+        '(zone (net 1) (net_name "GND") (layer "F.Cu") '
+        '(priority -2) (polygon (pts (xy 0 0) (xy 20 0) '
+        '(xy 20 20) (xy 0 20)))) '
+        '(zone (net 2) (net_name "VCC") (layer "F.Cu") '
+        '(polygon (pts (xy 10 0) (xy 30 0) (xy 30 20) '
+        '(xy 10 20)))))')
+    assert board.zones[0].priority == 0
+    assert board.malformed_zone_priority_count == 1
+    assert [(f.kind, f.level) for f in found] == [
+        ("FOREIGN_NET_SHORT", "HARD")], found
+    board, found = findings(
+        zone("(priority 2)", "") + ")")
+    assert board.zones[0].priority == 2
+    assert board.malformed_zone_priority_count == 0
+
+
 if __name__ == "__main__":
     _run_all()
