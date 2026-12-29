@@ -14085,6 +14085,7 @@ def test_xd_footprint_locked_placed_tedit_uuid_slots():
             ("(locked yes extra)", 1),
             ("(tedit)", 1),
             ("(tedit bogus!)", 1),
+            ("(tedit 5F3A2B1C9)", 1),
             ("(tedit (5F3A))", 1),
             ("(tedit 5F3A extra)", 1),
             ("(tedit 5F3A) (tedit 5F3B)", 1),
@@ -14160,6 +14161,134 @@ def test_xd_dimension_style_enum_ranges():
                  '"F.SilkS") (uuid', 1))
     assert board.board_edge_dimension_count == 0
     assert board.board_edge_unknown_count == 0
+
+
+def test_xe_pad_drill_offset_value_slots():
+    # Round XE：pad drill offset 值槽完
+    # 整性披露。合成证明改前真洞：offset
+    # 整项只计一，缺双槽/多余二/双畸形/
+    # 重复内部畸形同计一无槽级归因；drill
+    # 仲裁在 at/size 丢弃之后，丢弃焊盘
+    # offset 偏差整段静默。现逐槽审计（缺
+    # 槽/畸形逐槽、多余逐个、重复计一且
+    # 内部照核），仲裁前移至丢弃判定之
+    # 前，oval 有效计数只计入模焊盘，绑
+    # 定/连坐口径不变。
+    def pad(drill, at="(at 0 0)",
+            size="(size 1 1)"):
+        return _vw_parse(_VW_HEAD + (
+            '(footprint "R" (layer "F.Cu") '
+            '(at 0 0) (pad "1" thru_hole '
+            f'circle {at} {size} {drill} '
+            '(layers "*.Cu") '
+            '(net 1 "GND"))))'))
+
+    board, scan = pad("(drill 0.6 (offset 0.1 0))")
+    assert board.pad_drill_unknown_count == 0
+    assert "pad_drill_unknown_count" not in scan
+    assert board.pads[0].drill == 0.6
+    assert board.pads[0].drill_offset.x == 0.1
+    board, _scan = pad(
+        "(drill oval 0.8 0.6 (offset -0.1 0.2))")
+    assert board.pad_drill_unknown_count == 0
+    assert board.pad_oval_drill_count == 1
+    for drill, want in (
+            ("(drill 0.6 (offset))", 2),
+            ("(drill 0.6 (offset 0.1))", 1),
+            ("(drill 0.6 (offset 0.1 0 extra))", 1),
+            ("(drill 0.6 (offset 0.1 0 extra "
+             "more))", 2),
+            ("(drill 0.6 (offset bogus 0))", 1),
+            ("(drill 0.6 (offset bogus also))", 2),
+            ("(drill 0.6 (offset (0.1) 0))", 1),
+            ("(drill 0.6 (offset 0.1 0) "
+             "(offset 0 0.1))", 1),
+            ("(drill 0.6 (offset 0.1 0) "
+             "(offset bogus 0))", 2),
+            ("(drill 0.6 (offset bogus 0) "
+             "(offset 0.1 0))", 2),
+            ("(drill 0.6 (bogus 1))", 1),
+            ("(drill oval 0.8 0.6 (offset))", 2)):
+        board, scan = pad(drill)
+        assert board.pad_drill_unknown_count \
+            == want, drill
+        assert scan["pad_drill_unknown_count"] \
+            == want, drill
+        assert board.pads[0].drill is None, drill
+        assert board.pads[0].drill_oval is None, \
+            drill
+    # 丢弃焊盘（at/size 畸形）drill 偏差
+    # 仍计，oval 有效计数不计丢弃焊盘。
+    board, _scan = pad(
+        "(drill 0.6 (offset bogus 0))",
+        at="(at bogus 0)")
+    assert board.pad_drill_unknown_count == 1
+    assert board.malformed_footprint_pad_count \
+        == 1
+    assert board.pads == ()
+    board, _scan = pad(
+        "(drill oval 0.8 0.6 (offset 0.1 0))",
+        size="(size bogus 1)")
+    assert board.pad_drill_unknown_count == 0
+    assert board.pad_oval_drill_count == 0
+    assert board.pads == ()
+
+
+def test_xe_dimension_height_leader_length_ranges():
+    # Round XE：板框 dimension height/
+    # leader_length 值域完整性披露。合成
+    # 证明改前真洞：零值与合法值同零计数
+    # 静默，延伸线高/引线长为零时标注几
+    # 何退化无从归因。现零值计一入
+    # board_edge_unknown（重复零值逐节
+    # 点计）；height 负值方向合法、非板
+    # 框不计数，leader_length 负值既有
+    # 拒计不变。
+    def dim(extra, typ="aligned"):
+        return _VW_HEAD + (
+            f'(dimension (type {typ}) '
+            '(layer "Edge.Cuts") (uuid "d-xe") '
+            '(pts (xy 0 0) (xy 10 0)) '
+            f'{extra} (format (units 2)) '
+            '(style (thickness 0.1)) '
+            '(gr_text "10" (at 5 5) '
+            '(layer "Edge.Cuts") '
+            '(effects (font (size 1 1))))))')
+
+    for extra, typ in (
+            ("(height 5)", "aligned"),
+            ("(height -5)", "aligned"),
+            ("(height 5) (orientation 90)",
+             "orthogonal"),
+            ("(leader_length 5)", "radial")):
+        board, scan = _vw_parse(dim(extra, typ))
+        assert board.board_edge_unknown_count \
+            == 0, (extra, typ)
+        assert "board_edge_unknown_count" \
+            not in scan, (extra, typ)
+    for extra, typ, want in (
+            ("(height 0)", "aligned", 1),
+            ("(height 0.0)", "aligned", 1),
+            ("(height 0) (height 0)",
+             "aligned", 3),
+            ("(height 0) (orientation 0)",
+             "orthogonal", 1),
+            ("(leader_length 0)", "radial", 1),
+            ("(leader_length -1)", "radial", 1),
+            ("(height (5))", "aligned", 1),
+            ("(leader_length (5))", "radial", 1)):
+        board, scan = _vw_parse(dim(extra, typ))
+        assert board.board_edge_unknown_count \
+            == want, (extra, typ)
+        assert scan["board_edge_unknown_count"] \
+            == want, (extra, typ)
+    board, _scan = _vw_parse(
+        dim("(height 0)").replace(
+            '"Edge.Cuts") (uuid',
+            '"F.SilkS") (uuid', 1))
+    assert board.board_edge_dimension_count == 0
+    assert board.board_edge_unknown_count == 0
+
 
 if __name__ == "__main__":
     _run_all()
