@@ -266,6 +266,21 @@ def _scan_kicad_sch(p: Path) -> dict:
             props, lib_props, "ki_keywords")
         if keywords:
             placement["ki_keywords"] = keywords
+        # ki_fp_filters/ki_locked/ki_description
+        # 动态披露（Round VN）：同 ki_keywords
+        # 回退口径；ki_locked 值恒空、实例或
+        # lib 任一侧声明即锁定。
+        fp_filters = _kicad_property_fallback(
+            props, lib_props, "ki_fp_filters")
+        if fp_filters:
+            placement["ki_fp_filters"] = fp_filters
+        if "ki_locked" in props or "ki_locked" in (
+                lib_props or {}):
+            placement["ki_locked"] = True
+        ki_description = _kicad_property_fallback(
+            props, lib_props, "ki_description")
+        if ki_description:
+            placement["ki_description"] = ki_description
         placements.append(placement)
     lib_count = sum(
         len(_children(lib, "symbol"))
