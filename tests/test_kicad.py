@@ -2615,5 +2615,110 @@ def test_ue_zone_net_layer_unknown_disclosure():
         "zone_unknown_polygon_count") == 2
 
 
+def test_uf_zone_meta_unknown_disclosure():
+    # Round UF：KiCad zone 未知 name/uuid/locked/
+    # min_thickness 子节点形态披露。真洞：四子节点
+    # 此前只认名字不验取值——重复声明首胜、缺值/
+    # 多余项、locked 未知值、min_thickness 畸形回
+    # 退 None 全静默。现逐项计 zone_unknown_meta_
+    # count 入 summary，判定口径不变；(locked)/
+    # (locked yes)/(locked no)、空 name、min_
+    # thickness 0 为合法形态不计数。
+    head = ('(kicad_pcb (version 1) '
+            '(layers (0 "F.Cu" signal) (31 "B.Cu" signal)) '
+            '(net 0 "") (net 1 "GND") (net 2 "VCC") ')
+    outline = ('(polygon (pts (xy 0 0) (xy 10 0) '
+               '(xy 10 10) (xy 0 10)))')
+
+    def board_of(zone):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "b.kicad_pcb"
+            path.write_text(head + zone + ")",
+                            encoding="utf-8")
+            return kicad.parse_kicad_pcb(path)
+
+    cases = (
+        # (zone 附加子节点, 计数, min_thickness)
+        ('(name "z1") (uuid "abc") (locked yes) '
+         '(min_thickness 0.25)', 0, 0.25),
+        ('(locked)', 0, None),
+        ('(locked no) (name "") (min_thickness 0)',
+         0, 0.0),
+        ('(name) (uuid) (locked) (min_thickness)',
+         3, None),
+        ('(name "a" "b") (uuid "a" "b") '
+         '(locked yes no) (min_thickness 0.25 0.5)',
+         4, 0.25),
+        ('(name "a") (name "b") (uuid "a") (uuid "b") '
+         '(locked yes) (locked no) '
+         '(min_thickness 0.25) (min_thickness 0.5)',
+         4, 0.25),
+        ('(uuid "") (locked maybe) '
+         '(min_thickness abc)', 3, None),
+        ('(min_thickness -1)', 1, None),
+        ('(min_thickness (0.25))', 1, None),
+        ('(name (nested))', 1, None),
+    )
+    for extra, count, thickness in cases:
+        board = board_of(
+            f'(zone (net 1) (layer "F.Cu") {extra} '
+            f'{outline})')
+        summary = kicad.summarize_board(board)
+        assert summary.get(
+            "zone_unknown_meta_count", 0) == count, \
+            (extra, summary)
+        assert board.zones[0].min_thickness_mm == \
+            thickness, extra
+        if count == 0:
+            assert "zone_unknown_meta_count" not in summary
+    # UE 交叉残留：arc 子节点坐标个数严格校验
+    # （多余坐标此前被静默忽略）、arc 链连续性
+    # （起点与前一点不重合计数丢弃不猜）、list 型
+    # 层名计数后不追加 layer_names、net/layer 三
+    # 组合计数口径（缺一计 1、双缺计 2）。
+    arc_head = ('(zone (net 1) (layer "F.Cu") (fill yes) '
+                '(polygon (pts (xy 0 0) (xy 10 0) ')
+    arc_tail = ' (xy 0 10))))'
+    board = board_of(
+        arc_head + '(arc (start 10 0 99) (mid 15 5) '
+        '(end 10 10))' + arc_tail)
+    assert kicad.summarize_board(board).get(
+        "zone_unknown_polygon_count") == 1
+    assert max(point.x for point in
+               board.zones[0].outline) == 10.0
+    board = board_of(
+        arc_head + '(arc (start 12 0) (mid 15 5) '
+        '(end 10 10))' + arc_tail)
+    assert kicad.summarize_board(board).get(
+        "zone_unknown_polygon_count") == 1
+    assert max(point.x for point in
+               board.zones[0].outline) == 10.0
+    board = board_of(
+        arc_head + '(arc (start 10 0) (mid 15 5) '
+        '(end 10 10))' + arc_tail)
+    assert "zone_unknown_polygon_count" not in \
+        kicad.summarize_board(board)
+    assert max(point.x for point in
+               board.zones[0].outline) > 14.9
+    board = board_of(
+        f'(zone (net 1) (layer ("F.Cu")) {outline})')
+    summary = kicad.summarize_board(board)
+    assert summary.get("zone_unknown_net_layer_count") == 1
+    assert "zone_unknown_layer_count" not in summary
+    assert board.zones[0].layer_names == ()
+    board = board_of(
+        f'(zone (net 1) (layers "F.Cu" ("B.Cu")) '
+        f'{outline})')
+    assert kicad.summarize_board(board).get(
+        "zone_unknown_net_layer_count") == 1
+    assert board.zones[0].layer_names == ("F.Cu",)
+    for zone, count in (
+            (f'(zone (layer "F.Cu") {outline})', 1),
+            (f'(zone (net 1) {outline})', 1),
+            (f'(zone {outline})', 2)):
+        assert kicad.summarize_board(board_of(zone)).get(
+            "zone_unknown_net_layer_count") == count, zone
+
+
 if __name__ == "__main__":
     _run_all()
