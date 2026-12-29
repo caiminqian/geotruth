@@ -207,7 +207,9 @@ _ARC_BBOX_STEP_RAD = math.radians(5.0)
 # 图元总数（块内基础 pad 端点+via 点+track 绘制段+dark
 # region 环集之和 x 实例数）超限时整块降级为只披露、不展开，
 # 计 step_repeat_expansion_downgraded_blocks。clear 图元不复制、
-# 不计入上限（Round NR，只披露未展开数）。
+# 不计入上限（Round NR，只披露未展开数）。region 按环点数
+# 计（Round UO）：此前整 region 只计 1 个对象，2 万点环 x
+# 256 实例展开 512 万环点绕过 8192 上限。
 _STEP_REPEAT_EXPANSION_MAX_INSTANCES = 256
 _STEP_REPEAT_EXPANSION_MAX_ENDPOINTS = 8192
 
@@ -4290,7 +4292,14 @@ def parse_gerber(text: str, path: str,
                             len(base_endpoints)
                             + len(base_via_points)
                             + len(base_drawn)
-                            + len(base_regions)
+                            # region 按环点计（Round
+                            # UO）：展开成本与内存随环
+                            # 点数走，整 region 计 1
+                            # 可被大环绕过上限。
+                            + sum(
+                                len(ring)
+                                for region in base_regions
+                                for ring in region.rings)
                             + len(base_geometry_points)
                             + len(base_flash_operations)
                             + len(base_draw_operations)
@@ -5167,11 +5176,18 @@ def parse_gerber(text: str, path: str,
                                 for dy in (bounds[1], bounds[3]))
                     elif aperture.get("shape") and \
                             aperture.get("shape") not in (
-                                "R", "C", "O", "P", "AB"):
+                                "R", "C", "O", "P", "AB") \
+                            and aperture.get("shape") \
+                            not in macro_definitions:
                         # 前向宏 flash 待回填（Round
                         # UN）：形状非标准/块且宏未定
                         # 义、无快照者登记，首定义后
-                        # 解析末回填几何角点。
+                        # 解析末回填几何角点。宏已定
+                        # 义但 bounds 不可判形态显式
+                        # 排除（Round UO，UN 交叉残
+                        # 留）：此类永不回填，登记只
+                        # 留死条目；维持 unknown 降级
+                        # 与首定义快照口径。
                         pending_flash = {
                             "point": point,
                             "shape": aperture.get("shape"),
