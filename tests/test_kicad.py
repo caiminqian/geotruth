@@ -1516,5 +1516,101 @@ def test_tr_keepout_merge_caliber():
     assert keepouts[0].detail["layer"] == "F.Cu", keepouts
 
 
+def test_tt_via_thermal_and_residual_sweep():
+    # Round TT：netclass via_dia/via_drill、zone
+    # thermal_bridge_width<min_thickness 此前忽略；
+    # thermal_gap 不改异网 anti-pad 口径。TR 残留：
+    # SHORT detail threshold 不被 netclass 覆写、
+    # padstack *.Cu 通配展开+未识别层计数。TS 残
+    # 留：connect_pads 重判限 PAD、pour_clearance
+    # 只在 SHORT+margin 分支赋值。
+    head = ('(kicad_pcb (version 20221018) (generator test) '
+            '(layers (0 "F.Cu" signal) (31 "B.Cu" signal)) '
+            '(net 0 "") (net 1 "GND") (net 2 "VCC") ')
+
+    def check(text):
+        handle = tempfile.NamedTemporaryFile(
+            "w", suffix=".kicad_pcb", delete=False)
+        handle.write(text)
+        handle.close()
+        return kicad.check_kicad_pcb(handle.name)
+
+    cls = ('(net_class "Default" "" (clearance 0.2) '
+           '(via_dia 0.8) (via_drill 0.4) '
+           '(add_net "GND")) ')
+    via = ('(via (at 5 5) (size 0.6) (drill 0.3) '
+           '(layers "F.Cu" "B.Cu") (net 1))')
+    findings = check(head + cls + via + ")")
+    assert [f.kind for f in findings] == [
+        "VIA_DIAMETER_VIOLATION", "VIA_DRILL_VIOLATION"], \
+        findings
+    via_ok = ('(via (at 5 5) (size 0.8) (drill 0.4) '
+              '(layers "F.Cu" "B.Cu") (net 1))')
+    assert check(head + cls + via_ok + ")") == []
+    zone = ('(zone (net 1) (net_name "GND") (layer "F.Cu") '
+            '(connect_pads (clearance 0.05)) '
+            '(min_thickness 0.25) '
+            '(fill yes (thermal_gap 0.5) '
+            '(thermal_bridge_width 0.1)) '
+            '(polygon (pts (xy 0 0) (xy 0.3 0) '
+            '(xy 0.3 0.3) (xy 0 0.3))))')
+    pad = ('(footprint "R" (layer "F.Cu") (at 0 0) '
+           '(pad "1" smd rect (at 0.15 0.15) (size 0.1 0.1) '
+           '(layers "F.Cu") (net 2 "VCC")))')
+    findings = check(head + zone + pad + ")")
+    kinds = [(f.kind, f.level) for f in findings]
+    assert ("THERMAL_BRIDGE_WIDTH_VIOLATION", "HARD") \
+        in kinds, kinds
+    # thermal_gap 0.5 不放大异网余量：connect 0.05
+    # 口径下 margin 3.9mil 仍 WARN 不升 HARD。
+    assert ("FOREIGN_NET_SHORT", "WARN") in kinds, kinds
+    # TS 残留：LINE 不被 connect_pads 小间隙降级。
+    line = ('(segment (start 0.14 0.15) (end 0.16 0.15) '
+            '(width 0.02) (layer "F.Cu") (net 2))')
+    findings = check(head + zone + line + ")")
+    shorts = [f for f in findings
+              if f.kind == "FOREIGN_NET_SHORT"]
+    assert [(f.level, f.detail.get("foreign_kind"),
+             f.detail.get("pour_clearance"))
+            for f in shorts] == [("HARD", "LINE", 6.0)], \
+        findings
+    # TR 残留：SHORT threshold 还原全局 6。
+    cls2 = ('(net_class "Default" "" (clearance 0.3) '
+            '(add_net "GND") (add_net "VCC")) ')
+    pads = ('(footprint "R" (layer "F.Cu") (at 0 0) '
+            '(pad "1" smd rect (at 0 0) (size 1 1) '
+            '(layers "F.Cu") (net 1 "GND")) '
+            '(pad "2" smd rect (at 0.5 0) (size 1 1) '
+            '(layers "F.Cu") (net 2 "VCC")))')
+    findings = check(head + cls2 + pads + ")")
+    shorts = [f for f in findings
+              if f.kind == "FOREIGN_NET_SHORT"]
+    assert shorts and all(
+        f.detail.get("threshold") == 6.0 for f in shorts), \
+        findings
+    # TR 残留：padstack *.Cu 展开小尺寸、不假报；
+    # 未识别列明层计数披露。
+    stack = ('(footprint "R" (layer "F.Cu") (at 0 0) '
+             '(pad "1" thru_hole rect (at 0 0) (size 2 2) '
+             '(drill 0.5) (layers "*.Cu") (net 1 "GND") '
+             '(options (clearance outline) (anchor rect)) '
+             '(padstack (layer "*.Cu" (shape rect) '
+             '(size 0.5 0.5)) '
+             '(layer "Nope.Cu" (shape rect) '
+             '(size 0.5 0.5)))) '
+             '(pad "2" smd rect (at 1.2 0) (size 1 1) '
+             '(layers "F.Cu") (net 2 "VCC")))')
+    findings = check(head + stack + ")")
+    assert [f for f in findings
+            if f.kind == "FOREIGN_NET_SHORT"] == [], findings
+    handle = tempfile.NamedTemporaryFile(
+        "w", suffix=".kicad_pcb", delete=False)
+    handle.write(head + stack + ")")
+    handle.close()
+    board = kicad.parse_kicad_pcb(handle.name)
+    assert board.padstack_unrecognized_layer_count == 1, \
+        board.padstack_unrecognized_layer_count
+
+
 if __name__ == "__main__":
     _run_all()
