@@ -6617,6 +6617,48 @@ def test_tq_symbol_fallback_and_undesignated_conflict_disclosed():
     assert [pin.number for pin in components[0].pins] == ["1"]
 
 
+def test_tr_hierarchy_sheet_port_net_propagation():
+    # Round TR：带位号层次符号原点未附着、引脚附着
+    # 时网络此前不传播（pin.net 静默 None）；原点附
+    # 着时只取原点，器件引脚异网不被标号命名。
+    def rec(kind, rid, body):
+        return _join({"type": kind, "id": rid}, body)
+
+    def comp(cid, part, x, attrs):
+        out = [rec("COMPONENT", cid,
+                   {"partId": part, "x": x, "y": 0})]
+        for i, (key, value) in enumerate(attrs):
+            out.append(rec("ATTR", f"{cid}a{i}",
+                           {"parentId": cid, "key": key,
+                            "value": value}))
+        return out
+
+    base = [rec("DOCHEAD", "p1", {"uuid": "p1"}),
+            rec("PIN", "pin1", {"partId": "SHEET", "x": 10, "y": 0}),
+            rec("PIN", "pin2", {"partId": "R", "x": 0, "y": 0})]
+    sheet = comp("s1", "SHEET", 0,
+                 [("Designator", "S1"),
+                  ("Global Net Name", "SIG")])
+    device = comp("c1", "R", 200, [("Designator", "R1")])
+    lines = base + sheet + device + [
+        rec("LINE", "w1", {"startX": 10, "startY": 0,
+                           "endX": 200, "endY": 0})]
+    components = _load_schematic(_write_tmp(lines, ".esch2"))
+    assert [(c.designator, [pin.net for pin in c.pins])
+            for c in components] == [
+                ("S1", ["SIG"]), ("R1", ["SIG"])], components
+    # 原点附着：标号只命名原点分量，引脚分量不命名。
+    lines = base + sheet + device + [
+        rec("LINE", "w1", {"startX": 0, "startY": 0,
+                           "endX": 0, "endY": 50}),
+        rec("LINE", "w2", {"startX": 10, "startY": 0,
+                           "endX": 200, "endY": 0})]
+    components = _load_schematic(_write_tmp(lines, ".esch2"))
+    assert [(c.designator, [pin.net for pin in c.pins])
+            for c in components] == [
+                ("S1", [None]), ("R1", [None])], components
+
+
 if __name__ == "__main__":
     test_baseline_is_handoff_clean()
     test_duplicate_designator_is_reported_not_silently_skipped()
@@ -6677,4 +6719,5 @@ if __name__ == "__main__":
     test_to_hierarchy_multi_document_scope_isolation()
     test_tp_net_propagation_chain_port_and_casefold()
     test_tq_symbol_fallback_and_undesignated_conflict_disclosed()
-    print("59 check2 tests passed")
+    test_tr_hierarchy_sheet_port_net_propagation()
+    print("60 check2 tests passed")
