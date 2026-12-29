@@ -2966,5 +2966,82 @@ def test_uh_zone_priority_keepout_repeat_nested():
         "zone_unknown_attr_count") == 3
 
 
+def test_ui_zone_connect_thermal_repeat_nested():
+    # Round UI：KiCad zone 未知 connect_pads
+    # thermal 子节点重复与嵌套形态披露。真洞：
+    # thermal_gap/thermal_bridge_width/min_
+    # thickness 在 connect_pads/fill/zone 直挂
+    # 三父节点只认名字取首声明合法值，重复声
+    # 明、缺值/多余项/嵌套列表/非数值全静默，
+    # 畸形值使规则整段消失零披露。现逐声明验
+    # 形态计数（connect 父计 zone_unknown_
+    # connect_pads_count、fill 父计 zone_
+    # unknown_fill_count、直挂 thermal 计 zone_
+    # unknown_attr_count），判定首声明合法值胜。
+    head = ('(kicad_pcb (version 1) '
+            '(layers (0 "F.Cu" signal) (31 "B.Cu" signal)) '
+            '(net 0 "") (net 1 "GND") (net 2 "VCC") ')
+    outline = ('(polygon (pts (xy 0 0) (xy 10 0) '
+               '(xy 10 10) (xy 0 10)))')
+
+    def board_of(zone):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "b.kicad_pcb"
+            path.write_text(head + zone + ")",
+                            encoding="utf-8")
+            return kicad.parse_kicad_pcb(path)
+
+    for extra, key, count in (
+            ('(connect_pads yes (clearance 0.5) '
+             '(thermal_gap 0.3) (thermal_bridge_width 0.4)) '
+             '(fill yes)', "zone_unknown_connect_pads_count", 0),
+            ('(connect_pads yes (thermal_gap 0.3) '
+             '(thermal_gap 0.9)) (fill yes)',
+             "zone_unknown_connect_pads_count", 1),
+            ('(connect_pads yes (thermal_gap abc)) (fill yes)',
+             "zone_unknown_connect_pads_count", 1),
+            ('(connect_pads yes (thermal_gap (0.3))) '
+             '(fill yes)',
+             "zone_unknown_connect_pads_count", 1),
+            ('(connect_pads yes (thermal_bridge_width 0.3 0.9)) '
+             '(fill yes)',
+             "zone_unknown_connect_pads_count", 1),
+            ('(connect_pads yes (thermal_gap)) (fill yes)',
+             "zone_unknown_connect_pads_count", 1),
+            ('(connect_pads yes (min_thickness abc)) '
+             '(fill yes)',
+             "zone_unknown_connect_pads_count", 1),
+            # 重复 connect 子节点内畸形 thermal 逐项
+            # 计（重复父节点 1 + 畸形值 1）。
+            ('(connect_pads yes (clearance 0.5)) '
+             '(connect_pads yes (thermal_gap abc)) '
+             '(fill yes)',
+             "zone_unknown_connect_pads_count", 2),
+            ('(fill yes (thermal_gap abc) '
+             '(thermal_bridge_width))',
+             "zone_unknown_fill_count", 2),
+            ('(fill yes) (thermal_gap 0.3) '
+             '(thermal_gap 0.9)',
+             "zone_unknown_attr_count", 1),
+            ('(fill yes) (thermal_bridge_width xyz)',
+             "zone_unknown_attr_count", 1)):
+        board = board_of(
+            f'(zone (net 1) (layer "F.Cu") {extra} '
+            f'{outline})')
+        assert kicad.summarize_board(board).get(
+            key, 0) == count, extra
+    # 首声明合法值胜、畸形不猜。
+    board = board_of(
+        f'(zone (net 1) (layer "F.Cu") '
+        f'(connect_pads yes (thermal_gap 0.3) '
+        f'(thermal_gap 0.9)) (fill yes) {outline})')
+    assert board.zones[0].thermal_gap_mm == 0.3
+    board = board_of(
+        f'(zone (net 1) (layer "F.Cu") '
+        f'(connect_pads yes (thermal_gap abc)) '
+        f'(fill yes) {outline})')
+    assert board.zones[0].thermal_gap_mm is None
+
+
 if __name__ == "__main__":
     _run_all()
