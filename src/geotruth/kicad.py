@@ -3407,7 +3407,8 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
         # keep_text_aligned 只认 yes/no；style
         # thickness/arrow_length/
         # extension_height/extension_offset 只
-        # 认单非负数，text_position_mode 只认
+        # 认单非负数（extension 两槽零值计
+        # 一，Round XF），text_position_mode 只认
         # 单非负整数，arrow_direction 只认
         # inward/outward。缺槽/畸形/多余逐槽计。
         if len(item) <= 1:
@@ -3516,7 +3517,24 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
             else:
                 parsed = _size_mm(vals[0]) \
                     if vals else None
-                if parsed is None:
+                if parsed is None or (
+                        inner_name in (
+                            "extension_height",
+                            "extension_offset")
+                        and not parsed):
+                    # extension 两槽零值披露
+                    # （Round XF）：此前只认单非
+                    # 负数，(extension_height 0)/
+                    # (extension_offset 0) 零值与
+                    # 合法值同零计数静默，延伸线
+                    # 高/偏移为零时标注几何退化
+                    # 无从归因（同 XE height/
+                    # leader_length 零值口径）。
+                    # 现零值计一入同账，重复零
+                    # 值逐节点计（重复账另计）；
+                    # 负值既有 _size_mm 拒计不
+                    # 变，thickness/arrow_length
+                    # 零值口径不在本轮收紧。
                     unknown += 1
             unknown += max(0, len(vals) - 1)
         # format/style 内部必备槽（Round
@@ -3898,7 +3916,17 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
                     # 同账（重复零值逐节点计）；
                     # height 负值方向合法不收
                     # 紧，leader_length 负值既有
-                    # _size_mm 拒计不变。
+                    # _size_mm 拒计不变。解析器
+                    # 差异明示（Round XF，XE 交
+                    # 叉残留）：height 走
+                    # _signed_mm（带符号，负值合
+                    # 法、仅零退化），
+                    # leader_length 走 _size_mm
+                    # （非负，负值与零同计畸形
+                    # 一）；零值退化只入
+                    # board_edge_unknown_count
+                    # 披露账，非 finding、段表与
+                    # 几何绑定不变。
                     parsed = _size_mm(vals[0]) \
                         if vals else None
                     if parsed is None or not parsed:
@@ -5453,12 +5481,23 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
         # 裸标量/空节点/重复附属逐项计，
         # 重复内部照核。model 本身可多节
         # 点合法，重复判定在调用方豁免。
+        # offset/scale/rotate 必备性
+        # （Round XF）：WR 只核在场附属，
+        # 路径合法却缺三附属（裸路径/只挂
+        # hide）与 KiCad 写出全形态同零计
+        # 数静默，模型位姿声明无从归因。
+        # 现路径合法时缺失逐个计一入同
+        # 账；路径缺失/畸形只计路径一不
+        # 叠加必备性（同 XB property 名/值
+        # 在场门控），hide/opacity 可选不
+        # 虚构。
         unknown = 0
         vals = sub[1:]
-        if not vals or not isinstance(
-                vals[0], str) \
-                or not vals[0].strip() \
-                or _signed_mm(vals[0]) is not None:
+        path_ok = bool(vals) and isinstance(
+            vals[0], str) \
+            and bool(vals[0].strip()) \
+            and _signed_mm(vals[0]) is None
+        if not path_ok:
             unknown += 1
         seen = {}
         for item in vals[1:]:
@@ -5513,6 +5552,11 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
                             unknown += 1
                     unknown += max(
                         0, len(node) - 4)
+        if path_ok:
+            for required in ("offset", "scale",
+                             "rotate"):
+                if not seen.get(required):
+                    unknown += 1
         return unknown
 
     def _footprint_property_unknown(sub):
