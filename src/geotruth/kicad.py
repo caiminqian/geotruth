@@ -3897,6 +3897,36 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
         unknown = 0
         if not vals or isinstance(vals[0], list):
             unknown += 1
+        elif isinstance(vals[0], str) and any(
+                (char.isspace()
+                 and char not in " \n\t\r")
+                or (not char.isspace()
+                    and unicodedata.category(char)
+                    in ("Cc", "Cf", "Co", "Cn"))
+                for char in vals[0]):
+            # render_cache 文本值域（Round
+            # YA）：WF 只核文本槽单标量在
+            # 场，dimension 嵌套 gr_text
+            # render_cache 文本含零宽/私有
+            # 区/未分配/控制字符或 NBSP 等
+            # 非普通空格空白与合法字形缓存
+            # 文本同零计数静默，标注字形声
+            # 明不可见偏差无从归因（XY/XZ
+            # 只扩标注文本本体）。现同 XY
+            # 值域计一（单槽一计、多缺陷不
+            # 叠加）：非普通空格空白（多行
+            # 换行/制表/回车合法同 XY）或
+            # 非空白 Cc/Cf/Co/Cn 任一在场
+            # 计一；空串/纯普通空格为无字
+            # 形合法形态不变（WF pin），可
+            # 打印非 ASCII/纯数值合法。本
+            # 函数为标注共享口径，顶层
+            # gr_text/fp_text/text_box
+            # render_cache 同核；非
+            # Edge.Cuts 不计数（调用方先筛
+            # layer）。只入披露账、非
+            # finding。
+            unknown += 1
         if len(vals) < 2 or _signed_mm(vals[1]) is None:
             unknown += 1
         for polygon in vals[2:]:
@@ -6238,9 +6268,8 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
                 # / \ . 且非路径结尾逐个计一
                 # 入同账（. 为扩展名界，
                 # ${FOO}.step 变量作主干合法
-                # 不变，XK pin；变量前字面
-                # 前缀 pre${FOO}/a.step 非本
-                # 面、合法零计）。嵌套形态
+                # 不变，XK pin；变量前字面前
+                # 缀拼接见 YA）。嵌套形态
                 # ${${FOO}}/a.step 外层 $ 非
                 # 合法变量已由畸形账计一、内
                 # 层变量后紧跟 } 再计邻接一
@@ -6248,8 +6277,39 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
                 # KICAD 变量拼接同叠加。只入
                 # 披露账、非 finding。
                 after = index + match.end()
+                # } 走邻接账（XZ 交叉残留明
+                # 示）：变量后紧跟 }（嵌套内
+                # 层/多余闭合）非分隔符、计
+                # 后邻接一，不另设闭合括号账；
+                # 变量前 } 则为相邻变量界、YA
+                # 前账豁免防双计，两向分账不
+                # 对称属明示口径。
                 if after < len(path) and path[
                         after] not in "/\\.":
+                    unknown += 1
+                # model 路径变量前紧跟非分隔
+                # 符形态（Round YA）：XZ 只核
+                # 变量后邻接，pre${FOO}/a.step
+                # 字面前缀拼接、dir/pre${FOO}/
+                # a.step 与段界形态同零计数静
+                # 默——KiCad 写出变量恒占整段、
+                # 前跟分隔符或路径首，拼接形
+                # 态展开边界（变量值前导分隔
+                # 符与否）不可复现。现合法变
+                # 量前紧跟字符非 / \ . 且非路
+                # 径首逐个计一入同账（. 为段
+                # 界/扩展名界，.${FOO}/a.step
+                # 隐藏段变量合法不变）；前字
+                # 为 } 时相邻双变量已由 XZ 后
+                # 邻接计一不双计，前字为 { 时
+                # 嵌套外层畸形账已计不叠加，
+                # 前后双拼接 a${FOO}b.step 两
+                # 账共二（XZ 期望一更新注
+                # 明）。坏 KICAD 变量前缀拼接
+                # 同叠加。只入披露账、非
+                # finding。
+                if index and path[index - 1] \
+                        not in "/\\.{}":
                     unknown += 1
                 index += match.end()
             # model 路径目录形态（Round XK）：
