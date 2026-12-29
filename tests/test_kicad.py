@@ -10127,13 +10127,15 @@ def test_wi_board_edge_text_hide_value():
     assert board.board_edge_unknown_count == 3
     board, _scan = _vw_parse(gr('(hide (yes))'))
     assert board.board_edge_unknown_count == 1
-    # effects 内 hide 畸形同 WB 口径照计；
-    # 非 Edge.Cuts 标注 hide 畸形不计数。
+    # effects 内 hide 畸形同 WB 口径照计
+    # （XM 起 effects 缺 font 另计一，
+    # 共二）；非 Edge.Cuts 标注 hide 畸
+    # 形不计数。
     board, _scan = _vw_parse(_VW_HEAD + (
         '(gr_text "T" (at 0 0) '
         '(layer "Edge.Cuts") '
         '(effects (hide maybe))))'))
-    assert board.board_edge_unknown_count == 1
+    assert board.board_edge_unknown_count == 2
     board, _scan = _vw_parse(
         fp('(hide bogus)', layer="F.SilkS"))
     assert board.board_edge_text_count == 0
@@ -10446,24 +10448,26 @@ def test_wj_cross_residuals():
     assert board.via_net_unknown_count == 0
     # hide 共用校验三处同账：effects 内/标注
     # 直挂/图形直挂 (hide bogus extra) 均计
-    # 二，合法 (hide yes) 均零计数。
-    for text in (
-            _VW_HEAD + (
+    # 二（XM 起 effects 内案缺 font 另计
+    # 一、共三），合法 (hide yes) 均零
+    # 计数。
+    for text, want in (
+            (_VW_HEAD + (
                 '(gr_text "T" (at 0 0) '
                 '(layer "Edge.Cuts") '
-                '(effects (hide bogus extra))))'),
-            _VW_HEAD + (
+                '(effects (hide bogus extra))))'), 3),
+            (_VW_HEAD + (
                 '(gr_text "T" (at 0 0) '
                 '(layer "Edge.Cuts") '
                 '(effects (font (size 1 1))) '
-                '(hide bogus extra)))'),
-            _VW_HEAD + (
+                '(hide bogus extra)))'), 2),
+            (_VW_HEAD + (
                 '(gr_line (start 0 0) (end 10 0) '
                 '(stroke (width 0)) '
                 '(layer "Edge.Cuts") '
-                '(hide bogus extra)))')):
+                '(hide bogus extra)))'), 2)):
         board, _scan = _vw_parse(text)
-        assert board.board_edge_unknown_count == 2
+        assert board.board_edge_unknown_count == want
     # 畸形重复节点计数：绑定后畸形节点只计
     # 畸形本身（多余 token 逐个），不另计重
     # 复；连续畸形逐个计、后续合法照绑。
@@ -15380,6 +15384,177 @@ def test_xl_dimension_format_units_format_precision_necessity():
             1))
     assert board.board_edge_unknown_count == 3
     _text = dim('(units 2)')
+    assert '"Edge.Cuts") (uuid' in _text
+    board, _scan = _vw_parse(
+        _text.replace(
+            '"Edge.Cuts") (uuid',
+            '"F.SilkS") (uuid', 1))
+    assert board.board_edge_dimension_count == 0
+    assert board.board_edge_unknown_count == 0
+
+
+def test_xm_footprint_model_path_whitespace_percent():
+    # Round XM：footprint model 路径空白/
+    # 百分号编码形态完整性披露。合成证
+    # 明改前真洞：路径先 strip 再核，首
+    # 尾空白静默吞掉、内部制表与
+    # a%20b.step/%41.step 百分号编码形
+    # 态零计数。现首/尾空白各计一、内
+    # 部非普通空格空白逐字计、每个
+    # %XX 编码序列逐个计；内部普通空
+    # 格与裸 % 合法不收紧，逐项叠加。
+    def fp(model):
+        return _VW_HEAD + (
+            '(footprint "R" (layer "F.Cu") '
+            f'(at 0 0) {model} '
+            '(pad "1" smd rect (at 0 0) '
+            '(size 1 1) (layers "F.Cu") '
+            '(net 1 "GND"))))')
+
+    full = ('(offset (xyz 0 0 0)) '
+            '(scale (xyz 1 1 1)) '
+            '(rotate (xyz 0 0 0)) '
+            '(hide no) (opacity 1)')
+    for path in (
+            '"a.step"', '"dir/a.step"',
+            '"my model.step"', '"100%.step"',
+            '"a%2.step"', '"a%zz.step"',
+            '"${KICAD6_3DMODEL_DIR}/a.step"'):
+        board, scan = _vw_parse(
+            fp(f'(model {path} {full})'))
+        assert len(board.pads) == 1, path
+        assert board.footprint_unknown_count \
+            == 0, path
+        assert "footprint_unknown_count" \
+            not in scan, path
+    for path, want in (
+            ('" a.step"', 1),
+            ('"a.step "', 1),
+            ('" a.step "', 2),
+            ('"a%20b.step"', 1),
+            ('"%41.step"', 1),
+            ('"a%20%20b.step"', 2),
+            ('"dir%2Fa.step"', 1),
+            ('"a%2Fb.txt"', 2),
+            ('" http://h/a.step"', 2)):
+        board, scan = _vw_parse(
+            fp(f'(model {path} {full})'))
+        assert board.footprint_unknown_count \
+            == want, path
+        assert scan["footprint_unknown_count"] \
+            == want, path
+    # 内部控制空白逐字计、首尾控制空白
+    # 只计首/尾一不双计；路径畸形只计
+    # 路径一；重复 model 逐个判。
+    for raw, want in (
+            ("a\tb.step", 1),
+            ("a\t\tb.step", 2),
+            ("\ta.step", 1),
+            ("a.step\n", 1),
+            ("a\rb.step", 1)):
+        board, _scan = _vw_parse(
+            fp(f'(model "{raw}" {full})'))
+        assert board.footprint_unknown_count \
+            == want, repr(raw)
+    board, _scan = _vw_parse(fp(
+        f'(model 42 {full})'))
+    assert board.footprint_unknown_count == 1
+    board, _scan = _vw_parse(fp(
+        f'(model "a.step" {full}) '
+        f'(model "b%20c.step" {full})'))
+    assert board.footprint_unknown_count == 1
+    # XL 交叉残留：scheme 不设白名单
+    # （foo/git+ssh/a.b-c 均计一），单
+    # 斜杠与混合分隔只计协议一；查询
+    # 串/片段无协议只计扩展名一、与协
+    # 议叠加共二。
+    _bs = chr(92)
+    for path, want in (
+            ('"foo://h/a.step"', 1),
+            ('"git+ssh://h/a.step"', 1),
+            ('"a.b-c:h/a.step"', 1),
+            ('"http:/h/a.step"', 1),
+            (f'"http:{_bs}/h/a.step"', 1),
+            (f'"http:/{_bs}h/a.step"', 1),
+            (f'"http:{_bs}{_bs}h/a.step"', 1),
+            ('"a.step?dl=1"', 1),
+            ('"a.step#frag"', 1),
+            ('"dir/a.step?x"', 1),
+            ('"http://h/a.step?dl=1"', 2)):
+        board, _scan = _vw_parse(
+            fp(f'(model {path} {full})'))
+        assert board.footprint_unknown_count \
+            == want, path
+
+
+def test_xm_dimension_gr_text_effects_font_size_necessity():
+    # Round XM：板框 dimension gr_text
+    # effects font/size 必备性披露。合
+    # 成证明改前真洞：effects 只挂
+    # justify/hide 缺 font、font 只挂
+    # face/thickness 缺 size 均零计数
+    # 静默。现非空 effects 缺 font 计
+    # 一、非空 font 缺 size 计一（空节
+    # 点已计一不叠加、畸形在场不叠加
+    # 缺失、重复逐个判），共享 effects
+    # 口径；非板框不计数。既有 fixture
+    # 更新注明：WI effects 内 hide 案
+    # 1→2、WJ effects 内 hide 案 2→3。
+    def dim(eff):
+        return _VW_HEAD + (
+            '(dimension (type aligned) '
+            '(layer "Edge.Cuts") '
+            '(uuid "d-xm") '
+            '(pts (xy 0 0) (xy 10 0)) '
+            '(height 5) '
+            '(format (prefix "") (suffix "") '
+            '(units 2) (units_format 1) '
+            '(precision 2) '
+            '(suppress_zeroes yes)) '
+            '(style (thickness 0.1) '
+            '(arrow_length 1) '
+            '(arrow_direction inward) '
+            '(text_position_mode 0) '
+            '(keep_text_aligned yes) '
+            '(extension_height 0.5) '
+            '(extension_offset 0.5)) '
+            '(gr_text "10" (at 5 5) '
+            '(layer "Edge.Cuts") '
+            f'{eff})))')
+
+    board, scan = _vw_parse(dim(
+        '(effects (font (size 1 1)))'))
+    assert board.board_edge_unknown_count == 0
+    assert "board_edge_unknown_count" not in scan
+    for eff, want in (
+            ('(effects (justify left))', 1),
+            ('(effects (hide yes))', 1),
+            ('(effects (font (thickness 0.15)))',
+             1),
+            ('(effects (font (face "x")))', 1),
+            ('(effects (font (bold)))', 1),
+            ('(effects (font))', 1),
+            ('(effects)', 1),
+            ('', 1),
+            ('(effects (font (size 0 1)))', 1),
+            ('(effects (bogus 1))', 2),
+            ('(effects (font (bogus 1)))', 2),
+            ('(effects (font (size 1 1)) '
+             '(font (thickness 0.15)))', 2)):
+        board, scan = _vw_parse(dim(eff))
+        assert board.board_edge_unknown_count \
+            == want, eff
+        assert scan["board_edge_unknown_count"] \
+            == want, eff
+    # 重复 effects 逐个判：首全形态、重
+    # 复缺 font 计重复一+缺失一，共二；
+    # 非板框不计数（子串断言防 replace
+    # 静默失效）。
+    board, _scan = _vw_parse(dim(
+        '(effects (font (size 1 1))) '
+        '(effects (justify left))'))
+    assert board.board_edge_unknown_count == 2
+    _text = dim('(effects (justify left))')
     assert '"Edge.Cuts") (uuid' in _text
     board, _scan = _vw_parse(
         _text.replace(
