@@ -1692,9 +1692,302 @@ def _schematic_part_id(value: object,
     return None
 
 
+def _load_kicad_sch_components(
+        path: str | Path,
+        stats: dict[str, int] | None = None
+        ) -> list[_SchematicComponent]:
+    """KiCad 源原理图侧建模（Round UW）。
+
+    check2 原理图侧此前对 .kicad_sch 落入 .esch2
+    记录解析：器件静默为零、matched=0、只带
+    malformed_record_lines 披露（合成证明：R1
+    两脚网络与 PCB 焊盘全交换亦零 finding，
+    PIN_PAD_NET_MISMATCH 整组不可见；check1
+    UV 与 check2 PCB 侧 UU 已路由，命令面只
+    剩原理图侧）。现直解 lib_symbols 引脚模板
+    （编号/名称/unit/style 选择同 check1 UV
+    口径）、symbol 实例（Reference 位号、Value
+    型号、lib_id part_id）、wire 折线、label/
+    global/hierarchical 标号与电源符号网名，
+    建同一 _SchematicComponent；引脚逐实例预
+    变换为绝对点后存相对实例原点偏移（组件
+    rotation/mirror 归零，下游 _transform 恒
+    等回绝对点）。网络沿导线连通分量传播同
+    LCEDA 口径（具名唯一才赋网、异名冲突不
+    猜、$ 自动名不参与冲突）；标号连接点为
+    标号点/电源符号引脚点。bus/sheet 不猜几
+    何，计数 kicad_sch_bus_segments/
+    kicad_sch_sheet_instances 动态披露（同
+    check1 键）；lib 对不上时实例无引脚入账
+    （位号仍配对、编号集合不一致可见），不
+    静默消失。根节点非 kicad_sch 抛
+    ValueError（cli rc=1）。
+    """
+    from .kicad import _children, _first_child, \
+        _parse_s_expressions, _tokenize_s_expression
+    text = Path(path).read_text(encoding="utf-8")
+    roots = _parse_s_expressions(_tokenize_s_expression(text))
+    if not roots or not isinstance(roots[0], list) \
+            or not roots[0] or roots[0][0] != "kicad_sch":
+        raise ValueError(f"not a KiCad schematic: {path}")
+    root = roots[0]
+
+    def bump(key: str) -> None:
+        if stats is not None:
+            stats[key] = stats.get(key, 0) + 1
+
+    def at_point(node):
+        if node is None or len(node) < 3:
+            return None
+        x = _line_endpoint_coordinate(node[1])
+        y = _line_endpoint_coordinate(node[2])
+        if x is None or y is None:
+            return None
+        angle = _line_endpoint_coordinate(node[3]) \
+            if len(node) > 3 else 0.0
+        return (x, y), (angle if angle is not None else 0.0)
+
+    # lib_symbols: name -> [(unit, style, x, y, number, name)]
+    lib_pins: dict[str, list[tuple]] = {}
+    for lib in _children(root, "lib_symbols"):
+        for symbol in _children(lib, "symbol"):
+            if len(symbol) < 2 or not isinstance(symbol[1], str):
+                continue
+            pins: list[tuple] = []
+
+            def collect(node, unit, style):
+                for pin in _children(node, "pin"):
+                    got = at_point(_first_child(pin, "at"))
+                    if got is None:
+                        continue
+                    (px, py), _ang = got
+                    number = name = None
+                    for token in ("number", "name"):
+                        child = _first_child(pin, token)
+                        if child is not None and len(child) >= 2 \
+                                and isinstance(child[1], str):
+                            if token == "number":
+                                number = child[1].strip() or None
+                            else:
+                                name = child[1].strip() or None
+                    pins.append((unit, style, px, py, number, name))
+                for sub in _children(node, "symbol"):
+                    sub_unit, sub_style = unit, style
+                    if len(sub) >= 2 and isinstance(sub[1], str):
+                        parts = sub[1].rsplit("_", 2)
+                        if len(parts) == 3 and parts[1].isdigit() \
+                                and parts[2].isdigit():
+                            sub_unit = int(parts[1])
+                            sub_style = int(parts[2])
+                    collect(sub, sub_unit, sub_style)
+
+            collect(symbol, 0, 0)
+            lib_pins[symbol[1]] = pins
+
+    components: list[_SchematicComponent] = []
+    segments: list[tuple[tuple[float, float],
+                         tuple[float, float]]] = []
+    net_points: list[tuple[tuple[float, float], str]] = []
+
+    for node in root[1:]:
+        if not isinstance(node, list) or not node:
+            continue
+        kind = node[0]
+        if kind in ("wire", "bus"):
+            # 畸形 xy 计数并断开折线（Round UW，UV
+            # 交叉残留，同 check1 口径）：不跨畸
+            # 形点直连伪造网络传播。
+            pts_node = _first_child(node, "pts")
+            prev = None
+            if pts_node is None:
+                bump("kicad_sch_malformed_wire_points")
+            else:
+                for xy in _children(pts_node, "xy"):
+                    got = at_point(xy)
+                    if got is None:
+                        bump("kicad_sch_malformed_wire_points")
+                        prev = None
+                        continue
+                    point = got[0]
+                    if prev is not None and prev != point:
+                        if kind == "bus":
+                            bump("kicad_sch_bus_segments")
+                        else:
+                            segments.append((prev, point))
+                    prev = point
+        elif kind in ("label", "global_label",
+                      "hierarchical_label"):
+            if len(node) < 2 or not isinstance(node[1], str):
+                continue
+            name = node[1].strip()
+            got = at_point(_first_child(node, "at"))
+            if name and got is not None:
+                net_points.append((got[0], name))
+        elif kind == "sheet":
+            bump("kicad_sch_sheet_instances")
+        elif kind == "symbol":
+            lib_node = _first_child(node, "lib_id")
+            lib_id = lib_node[1] if lib_node is not None \
+                and len(lib_node) >= 2 \
+                and isinstance(lib_node[1], str) else ""
+            got = at_point(_first_child(node, "at"))
+            if got is None:
+                continue
+            (cx, cy), angle = got
+            mirror_node = _first_child(node, "mirror")
+            # mirror 多 token（Round UW，UV 交叉残
+            # 留）：规范单 token x/y；多 token 逐个
+            # 应用翻转（x y 同场等价双翻），未知
+            # token 计数不猜、额外 token 计数披露。
+            mirror_tokens = []
+            if mirror_node is not None:
+                for token in mirror_node[1:]:
+                    if token in ("x", "y"):
+                        mirror_tokens.append(token)
+                    else:
+                        bump("kicad_sch_malformed_mirror_inputs")
+                if len(mirror_tokens) > 1:
+                    bump("kicad_sch_malformed_mirror_inputs")
+            mirror = mirror_tokens[0] if mirror_tokens else None
+            unit = style = 1
+            for token in ("unit", "convert", "body_style"):
+                child = _first_child(node, token)
+                if child is not None and len(child) >= 2:
+                    # convert yes/no 映射（Round UW，
+                    # UV 交叉残留）：KiCad convert
+                    # yes 为备选 body style 2、no
+                    # 为 1；此前 int() 失败静默按
+                    # style 1 选引脚，备选符号引脚
+                    # 整组错位。数字形态照旧。
+                    if token != "unit" and child[1] in (
+                            "yes", "no"):
+                        value = 2 if child[1] == "yes" else 1
+                    else:
+                        try:
+                            value = int(child[1])
+                        except (TypeError, ValueError):
+                            continue
+                    if token == "unit":
+                        unit = value
+                    else:
+                        style = value
+            props: dict[str, str] = {}
+            for prop in _children(node, "property"):
+                if len(prop) >= 3 and isinstance(prop[1], str) \
+                        and isinstance(prop[2], str):
+                    # 重复 property 计数（Round UW，
+                    # UV 交叉残留）：首声明胜不变，
+                    # 后续同名逐条计数披露，不静默
+                    # 吞掉异值位号/型号。
+                    if prop[1] in props:
+                        bump("kicad_sch_duplicate_properties")
+                    else:
+                        props[prop[1]] = prop[2]
+            reference = props.get("Reference", "").strip()
+            value = props.get("Value", "").strip()
+            uuid_node = _first_child(node, "uuid")
+            inst_id = uuid_node[1] if uuid_node is not None \
+                and len(uuid_node) >= 2 \
+                and isinstance(uuid_node[1], str) else reference
+            rad = math.radians(angle)
+            cosr, sinr = math.cos(rad), math.sin(rad)
+            pins: list[_SchematicPin] = []
+            abs_points: list[tuple[float, float]] = []
+            for pin_unit, pin_style, px, py, number, pname in \
+                    lib_pins.get(lib_id, []):
+                if pin_unit not in (0, unit) \
+                        or pin_style not in (0, style):
+                    continue
+                for token in mirror_tokens:
+                    if token == "x":
+                        py = -py
+                    else:
+                        px = -px
+                ax = cx + px * cosr - py * sinr
+                ay = cy - px * sinr - py * cosr
+                abs_points.append((ax, ay))
+                pins.append(_SchematicPin(
+                    pin_id=f"kicad:{len(components)}:{len(pins)}",
+                    part_id=lib_id, number=number, name=pname,
+                    x=ax - cx, y=ay - cy, rotation=0.0))
+            is_power = reference.startswith(("#PWR", "#FLG")) \
+                or lib_id.startswith("power:")
+            if is_power:
+                if value:
+                    for point in abs_points or [(cx, cy)]:
+                        net_points.append((point, value))
+                else:
+                    bump("kicad_sch_power_without_net_name")
+            elif reference and not reference.startswith("#"):
+                components.append(_SchematicComponent(
+                    component_id=inst_id or
+                    f"kicad:{len(components)}",
+                    part_id=lib_id,
+                    model=value or None,
+                    designator=reference,
+                    x=cx, y=cy, rotation=0.0, mirror=False,
+                    pins=pins))
+
+    # 网络沿导线连通分量传播（同 LCEDA 口径）。
+    parent = list(range(len(segments)))
+
+    def find(i: int) -> int:
+        while parent[i] != i:
+            parent[i] = parent[parent[i]]
+            i = parent[i]
+        return i
+
+    for i, (start_i, end_i) in enumerate(segments):
+        for j in range(i + 1, len(segments)):
+            start_j, end_j = segments[j]
+            if (max(start_i[0], end_i[0])
+                    < min(start_j[0], end_j[0]) - 1e-6
+                    or max(start_j[0], end_j[0])
+                    < min(start_i[0], end_i[0]) - 1e-6
+                    or max(start_i[1], end_i[1])
+                    < min(start_j[1], end_j[1]) - 1e-6
+                    or max(start_j[1], end_j[1])
+                    < min(start_i[1], end_i[1]) - 1e-6):
+                continue
+            if segments_touch(start_i, end_i, start_j, end_j):
+                ri, rj = find(i), find(j)
+                if ri != rj:
+                    parent[rj] = ri
+
+    names_by_root: dict[int, dict[str, str]] = {}
+    for point, net_name in net_points:
+        for idx, (start, end) in enumerate(segments):
+            if point_on_segment(point, start, end):
+                names_by_root.setdefault(
+                    find(idx), {}).setdefault(
+                        net_name.casefold(), net_name)
+    wire_net: dict[int, str] = {}
+    for idx in range(len(segments)):
+        names = names_by_root.get(find(idx), {})
+        named = {key: val for key, val in names.items()
+                 if not val.startswith("$")}
+        chosen = named if named else names
+        if len(chosen) == 1:
+            wire_net[idx] = next(iter(chosen.values()))
+
+    for component in components:
+        for pin in component.pins:
+            point = (component.x + pin.x, component.y + pin.y)
+            nets = {wire_net[i]
+                    for i, (start, end) in enumerate(segments)
+                    if i in wire_net
+                    and point_on_segment(point, start, end)}
+            # 标号/电源点直接与引脚重合（无导线）同
+            # check1 口径不算附着，不赋网。
+            pin.net = next(iter(nets)) if len(nets) == 1 else None
+    return components
+
+
 def _load_schematic(path: str | Path,
                     stats: dict[str, int] | None = None
                     ) -> list[_SchematicComponent]:
+    if Path(path).suffix.lower() == ".kicad_sch":
+        return _load_kicad_sch_components(path, stats)
     # 文档作用域隔离（Round TO）：同 parentId/pin id/
     # component id 跨符号文档/原理图页复用时，ATTR、引脚
     # 模板、导线与网络标号只在同一文档内相连；此前全
