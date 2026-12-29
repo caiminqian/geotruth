@@ -196,8 +196,14 @@ def normalize_model_proposal(
     if not isinstance(raw_candidates, (list, tuple)):
         raise AttributionModelError("model candidates must be a list")
 
+    # 候选数量/文本长度限界（Round TJ）：直接调用本函数的
+    # 模型输出形态不受 max_tokens 约束，无界候选/claim 会
+    # 原样进报告。超界整份拒绝、回退确定性树。
+    if len(raw_candidates) > 64:
+        raise AttributionModelError("model returned too many candidates")
     known_ids = {item.evidence_id for item in request.evidence}
     candidates: list[CauseNode] = []
+    seen_cause_ids: set[str] = set()
     for index, raw in enumerate(raw_candidates):
         if not isinstance(raw, Mapping):
             raise AttributionModelError("model candidate must be a mapping")
@@ -205,6 +211,8 @@ def normalize_model_proposal(
         claim = raw.get("claim")
         if not isinstance(claim, str) or not claim.strip():
             raise AttributionModelError("model candidate has no claim text")
+        if len(claim) > 4000:
+            raise AttributionModelError("model candidate claim is too long")
 
         raw_ids = raw.get("evidence_ids")
         if raw_ids is None:
@@ -216,7 +224,12 @@ def normalize_model_proposal(
 
         evidence_ids: list[str] = []
         for item in raw_ids:
-            evidence_id = str(item)
+            # evidence id 只认字符串原样（Round TJ）：此前
+            # str(item) 强制转换，非字符串形态可伪造命中。
+            if not isinstance(item, str):
+                raise AttributionModelError(
+                    "model candidate evidence id must be a string")
+            evidence_id = item
             if evidence_id not in known_ids:
                 raise AttributionModelError(
                     f"model candidate references unknown evidence {evidence_id!r}"
@@ -225,11 +238,18 @@ def normalize_model_proposal(
                 evidence_ids.append(evidence_id)
 
         action = _coerce_action(raw.get("action"))
-        cause_id = str(
-            raw.get("cause_id") or raw.get("id") or f"model-candidate-{index + 1}"
-        ).strip()
-        if not cause_id:
+        raw_cause_id = raw.get("cause_id") or raw.get("id")
+        if raw_cause_id is not None and not isinstance(raw_cause_id, str):
+            raise AttributionModelError("model candidate cause_id must be a string")
+        cause_id = (raw_cause_id or f"model-candidate-{index + 1}").strip()
+        if not cause_id or len(cause_id) > 128:
             raise AttributionModelError("model candidate has no cause_id")
+        if cause_id in seen_cause_ids:
+            # 重复 cause_id 此前原样保留两条同 id 候选，
+            # 下游按 id 引用时歧义（Round TJ）。
+            raise AttributionModelError(
+                f"model candidate duplicates cause_id {cause_id!r}")
+        seen_cause_ids.add(cause_id)
         candidates.append(CauseNode(
             cause_id=cause_id,
             claim=claim.strip(),
@@ -278,22 +298,42 @@ class BohriumAttributionModel:
         max_tokens: int = 4000,
         opener: Any | None = None,
     ) -> None:
+        # 构造参数严格判定（Round TJ）：此前 api_key=123 被
+        # str() 强制成 "123" 当密钥、base_url=123 裸抛
+        # AttributeError、timeout<=0 照常接受（请求时才在
+        # urllib 层炸）、max_tokens="abc" 裸抛 ValueError、
+        # True 变 1、负数照常进 payload。现统一包装配置错误。
         key = api_key if api_key is not None else load_bohrium_api_key()
-        key = str(key or "").strip()
-        if not key:
+        if not isinstance(key, str) or not key.strip():
             raise AttributionModelConfigError("empty BOHRIUM_API_KEY")
-        self._api_key = key
+        self._api_key = key.strip()
+        if base_url is not None and (
+                not isinstance(base_url, str) or not base_url.strip()):
+            raise AttributionModelConfigError("invalid base_url")
         self.base_url = (base_url or load_bohrium_base_url()).rstrip("/")
-        self.model = str(model or DEFAULT_BOHRIUM_MODEL)
+        if model is not None and not isinstance(model, str):
+            raise AttributionModelConfigError("invalid model")
+        self.model = model or DEFAULT_BOHRIUM_MODEL
+        if isinstance(timeout, bool):
+            raise AttributionModelConfigError("invalid timeout")
         try:
             timeout_value = float(timeout)
         except (TypeError, ValueError, OverflowError) as exc:
             # None/非法字符串此前裸抛 TypeError/ValueError
             # （Round RR），与非有限/溢出同口径包装配置错误。
             raise AttributionModelConfigError("invalid timeout") from exc
-        if not math.isfinite(timeout_value):
+        if not math.isfinite(timeout_value) or timeout_value <= 0:
             raise AttributionModelConfigError("invalid timeout")
         self.timeout = timeout_value
+        if isinstance(max_tokens, bool) or not isinstance(
+                max_tokens, (int, float)):
+            raise AttributionModelConfigError("invalid max_tokens")
+        if isinstance(max_tokens, float) and (
+                not math.isfinite(max_tokens)
+                or not max_tokens.is_integer()):
+            raise AttributionModelConfigError("invalid max_tokens")
+        if int(max_tokens) <= 0:
+            raise AttributionModelConfigError("invalid max_tokens")
         self.max_tokens = int(max_tokens)
         self._opener = opener
         self.tree_source = f"bohrium-model:{self.model}"
@@ -351,9 +391,20 @@ class BohriumAttributionModel:
         try:
             response = opener(request, timeout=self.timeout)
         except TypeError:
-            # 便于测试的 opener 不一定接受 timeout 关键字；网络层 TypeError 仍会
-            # 在 propose() 中被统一转换成可回退的 AttributionModelError。
-            response = opener(request)
+            # 便于测试的 opener 不一定接受 timeout 关键字。
+            try:
+                response = opener(request)
+            except Exception as exc:
+                raise AttributionModelError(
+                    f"Bohrium request failed: {exc}") from None
+        except urllib.error.HTTPError:
+            raise
+        except Exception as exc:
+            # URLError/超时/OSError 此前裸抛（Round TJ）：
+            # propose() 只包装 HTTPError，直接调用方拿到
+            # 原始网络异常而非统一的 AttributionModelError。
+            raise AttributionModelError(
+                f"Bohrium request failed: {exc}") from None
         try:
             raw = response.read()
         except AttributeError:
@@ -362,13 +413,19 @@ class BohriumAttributionModel:
                     raw = entered.read()
             else:
                 raise AttributionModelError("Bohrium response is not readable")
+        except Exception as exc:
+            raise AttributionModelError(
+                f"Bohrium response read failed: {exc}") from None
         if isinstance(raw, str):
             text = raw
-        else:
+        elif isinstance(raw, (bytes, bytearray)):
             text = bytes(raw).decode("utf-8", errors="replace")
+        else:
+            raise AttributionModelError("Bohrium response is not readable")
         try:
             return json.loads(text)
-        except ValueError:
+        except (ValueError, RecursionError):
+            # 深嵌套 JSON 此前 RecursionError 裸崩（Round TJ）。
             raise AttributionModelError("Bohrium returned invalid JSON") from None
 
     @staticmethod
@@ -377,6 +434,11 @@ class BohriumAttributionModel:
             raise AttributionModelError("Bohrium response is not a JSON object")
         choices = data.get("choices")
         if choices:
+            if not isinstance(choices, (list, tuple)):
+                # choices 为 dict 等形态此前 choices[0] 裸抛
+                # KeyError（Round TJ）。
+                raise AttributionModelError(
+                    "Bohrium response has an invalid choice")
             choice = choices[0]
             if not isinstance(choice, Mapping):
                 raise AttributionModelError("Bohrium response has an invalid choice")
@@ -413,16 +475,32 @@ def _loads_json_or_fenced(text: str) -> Mapping[str, Any]:
         if lines and lines[-1].strip() == "```":
             lines = lines[:-1]
         cleaned = "\n".join(lines).strip()
+    def _no_duplicate_keys(pairs: list) -> dict:
+        # 重复 JSON 键此前静默后值覆盖（Round TJ，与 TH
+        # pin_refs 同口径）：模型输出同键两值不可猜，拒绝。
+        result: dict = {}
+        for key, item in pairs:
+            if key in result:
+                raise AttributionModelError(
+                    "model response contains duplicate JSON keys")
+            result[key] = item
+        return result
+
     try:
-        value = json.loads(cleaned)
-    except ValueError:
+        value = json.loads(cleaned, object_pairs_hook=_no_duplicate_keys)
+    except AttributionModelError:
+        raise
+    except (ValueError, RecursionError):
         start = cleaned.find("{")
         end = cleaned.rfind("}")
         if start < 0 or end <= start:
             raise AttributionModelError("model response contains no JSON object") from None
         try:
-            value = json.loads(cleaned[start:end + 1])
-        except ValueError:
+            value = json.loads(cleaned[start:end + 1],
+                               object_pairs_hook=_no_duplicate_keys)
+        except AttributionModelError:
+            raise
+        except (ValueError, RecursionError):
             raise AttributionModelError("model response contains invalid JSON") from None
     if not isinstance(value, Mapping):
         raise AttributionModelError("model response is not a JSON object")
@@ -538,8 +616,14 @@ def _detail(finding: object) -> dict[str, Any]:
     """
 
     value = getattr(finding, "detail", None)
-    if value is None and isinstance(finding, Mapping):  # 兼容 JSON/dict 形态
+    if isinstance(finding, Mapping):  # 兼容 JSON/dict 形态
         value = finding.get("detail", finding)
+        if not isinstance(value, Mapping):
+            # detail 畸形（非映射）时回退顶层字段（Round TJ）：
+            # 此前整表几何/网络字段被丢弃、归因降级为无证据
+            # 升级，即便顶层字段齐全。
+            value = {key: item for key, item in finding.items()
+                     if key != "detail"}
     if isinstance(value, Mapping):
         try:
             return dict(value)
@@ -552,7 +636,7 @@ def _kind(finding: object) -> str:
     value = getattr(finding, "kind", None)
     if value is None and isinstance(finding, Mapping):
         value = finding.get("kind")
-    return str(value or "")
+    return value if isinstance(value, str) else ""
 
 
 def _field(finding: object, detail: Mapping[str, Any], name: str):
@@ -579,10 +663,29 @@ _ISLAND_ID = "ev-island"
 _POUR_ID = "ev-pour"
 
 
+def _json_safe(value: Any) -> Any:
+    """证据数据 JSON 安全化（Round TJ）。
+
+    非有限浮点（NaN/inf）此前原样进 Evidence.data，
+    ``to_dict``/请求 payload 序列化出非法 JSON ``NaN``；
+    嵌套容器同理递归清洗，非有限数降级 ``None``（未知），
+    其余值原样保留。
+    """
+    if isinstance(value, float) and not math.isfinite(value):
+        return None
+    if isinstance(value, Mapping):
+        return {key: _json_safe(item) for key, item in value.items()}
+    if isinstance(value, list):
+        return [_json_safe(item) for item in value]
+    if isinstance(value, tuple):
+        return tuple(_json_safe(item) for item in value)
+    return value
+
+
 def build_evidence(finding: object) -> tuple[Evidence, ...]:
     """从同一条 finding 派生证据；不读取 finding 之外的全局状态。"""
 
-    detail = _detail(finding)
+    detail = {key: _json_safe(item) for key, item in _detail(finding).items()}
     evidence: list[Evidence] = []
 
     geometry_fields = {
@@ -615,7 +718,7 @@ def build_evidence(finding: object) -> tuple[Evidence, ...]:
         "checker level",
         "检查器给出的 level/tag 及其 evidence tags。",
         {
-            "level": _field(finding, detail, "level"),
+            "level": _json_safe(_field(finding, detail, "level")),
             "tag": detail.get("tag"),
             "evidence_tags": detail.get("evidence_tags", []),
         },
@@ -725,9 +828,15 @@ def build_deterministic_tree(finding: object) -> AttributionTree:
         ))
 
     island_n = detail.get("island_n_labels")
+    # 整数值浮点（2.0，JSON 往返常见）此前不认、多标签
+    # 候选静默丢失；bool 不算计数（Round TJ）。
+    island_n_ok = (
+        (isinstance(island_n, int) and not isinstance(island_n, bool))
+        or (isinstance(island_n, float) and math.isfinite(island_n)
+            and island_n.is_integer()))
     if (detail.get("co_island") is True
             and (detail.get("multi_label_island") is True
-                 or isinstance(island_n, int) and island_n >= 2)
+                 or island_n_ok and island_n >= 2)
             and _ISLAND_ID in evidence_ids and _GEOMETRY_ID in evidence_ids):
         children.append(CauseNode(
             "multi_net_copper_island",
