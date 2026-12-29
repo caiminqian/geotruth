@@ -6358,5 +6358,78 @@ def test_vn_zone_priority_via_dia_drill_inline_blank():
             not in finding.detail
 
 
+def test_vo_zone_priority_clearance_inline_blank():
+    # Round VO：zone priority 与 netclass
+    # clearance 内联空白逐区披露。合成证明改
+    # 前：两网 clearance 不对称（HV 0.5/GND
+    # 0.2）、HV zone 内联空白回退绑定后
+    # zone-zone 间距 detail 只剩取大
+    # threshold，哪侧声明抬高门槛逐区查无
+    # （netclass_clearance 最大值仅 pad 共存
+    # 或 priority 裁决时披露）。现逐侧
+    # clearance_a/b 非零披露，判定不变；零/
+    # 未声明侧不虚构键，干净形态 unknown 键
+    # 不出现。
+    def poly(x0, x1):
+        pts = (f"(pts (xy {x0} 0) (xy {x1} 0) "
+               f"(xy {x1} 10) (xy {x0} 10))")
+        return (f"(polygon {pts}) "
+                f'(filled_polygon (layer "F.Cu") {pts})')
+
+    def run(znet, prio_a, prio_b, lv=True):
+        lv_class = ('(net_class "LV" "d" '
+                    '(clearance 0.2) '
+                    '(add_net "GND")) ') if lv else ""
+        text = (
+            "(kicad_pcb (version 20240108) "
+            '(layers (0 "F.Cu" signal)) (net 0 "") '
+            '(net 1 "HV") (net 2 "GND") '
+            '(net_class "HV" "d" (clearance 0.5) '
+            '(add_net "HV")) ' + lv_class +
+            f'(zone {znet} (layer "F.Cu") '
+            f'(priority {prio_a}) (fill yes) '
+            f'{poly(0, 10)}) '
+            '(zone (net 2 "GND") (layer "F.Cu") '
+            f'(priority {prio_b}) (fill yes) '
+            f'{poly(10.3, 20.3)}))')
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "b.kicad_pcb"
+            path.write_text(text, encoding="utf-8")
+            board = kicad.parse_kicad_pcb(path)
+            return board, kicad.check_board(board)
+
+    for prio_a, prio_b in ((1, 1), (2, 1)):
+        board, findings = run('(net 1 " ")',
+                              prio_a, prio_b)
+        assert board.netclass_unknown_by_net == \
+            {"HV": 1}
+        spacing = [f for f in findings
+                   if f.kind == "SPACING_VIOLATION"]
+        assert len(spacing) == 1, findings
+        detail = spacing[0].detail
+        assert detail["zone_priority_a"] == prio_a
+        assert detail["zone_priority_b"] == prio_b
+        assert detail[
+            "zone_netclass_unknown_count_a"] == 1
+        assert abs(detail["clearance_a"]
+                   - 0.5 * kicad.MIL_PER_MM) < 1e-9
+        assert abs(detail["clearance_b"]
+                   - 0.2 * kicad.MIL_PER_MM) < 1e-9
+        assert abs(detail["threshold"]
+                   - 0.5 * kicad.MIL_PER_MM) < 1e-9
+    # GND 无声明：b 侧不虚构键；干净内联名
+    # unknown 键不出现、clearance 照常披露。
+    board, findings = run('(net 1 "HV")', 1, 1,
+                          lv=False)
+    assert board.netclass_unknown_by_net == {}
+    detail = next(f.detail for f in findings
+                  if f.kind == "SPACING_VIOLATION")
+    assert abs(detail["clearance_a"]
+               - 0.5 * kicad.MIL_PER_MM) < 1e-9
+    assert "clearance_b" not in detail
+    assert "zone_netclass_unknown_count_a" \
+        not in detail
+
+
 if __name__ == "__main__":
     _run_all()
