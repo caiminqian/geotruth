@@ -101,6 +101,12 @@ _VALUE_BOUND = 1e9
 # 首 options 绑定与非首 options 值核查共用，防两处漂移。
 _CUSTOM_ANCHOR_SHAPES = ("rect", "circle", "oval")
 
+# model rotate 分量界（Round XH，XI 抽命名常量，XH 交叉
+# 残留）：只认 [-360, 360] 度。口径明示：这是未归一声明
+# 的披露界、非归一判定——720 度与 0 度几何等价但非
+# KiCad 写出形态，照计披露 unknown，不做取模归一后放行。
+_MODEL_ROTATE_LIMIT_DEG = 360
+
 
 def _size_mm(value: object) -> float | None:
     """尺寸只认有限、非负、界内数；畸形返回 None。
@@ -3563,14 +3569,27 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
         # 因。现非空 style 缺两槽逐个计一
         # 入同账（空节点已计一不叠加、重
         # 复节点逐个判、畸形在场不叠加缺
-        # 失）；arrow_length/extension 两
-        # 槽可选不虚构。只入披露账、非
+        # 失）；extension 两槽可选不虚构
+        # （arrow_length XI 起必备）。只入
+        # 披露账、非
         # finding。
+        # style keep_text_aligned/
+        # arrow_length 必备性（Round XI）：
+        # XH 只把 thickness/arrow_direction/
+        # text_position_mode 列必备，style 缺
+        # 文本对齐声明/箭头长度与 KiCad 写出
+        # 全形态同零计数静默。现非空 style
+        # 缺两槽逐个计一入同账（空节点已计
+        # 一不叠加、畸形在场不叠加缺失、重
+        # 复节点逐个判）；extension 两槽可
+        # 选不虚构。只入披露账、非 finding。
         required_inner = {
             "format": ("units",),
             "style": ("thickness",
                       "arrow_direction",
-                      "text_position_mode"),
+                      "text_position_mode",
+                      "arrow_length",
+                      "keep_text_aligned"),
         }.get(name, ())
         for required in required_inner:
             if not seen.get(required):
@@ -5508,8 +5527,7 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
         # 现路径合法时缺失逐个计一入同
         # 账；路径缺失/畸形只计路径一不
         # 叠加必备性（同 XB property 名/值
-        # 在场门控），hide/opacity 可选不
-        # 虚构。口径明示（XG，XF 交叉残
+        # 在场门控）。口径明示（XG，XF 交叉残
         # 留）：三附属格式上可选（缺省
         # offset 零/scale 一/rotate 零），
         # KiCad 写出恒全形态，故缺失只计
@@ -5579,7 +5597,7 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
                                 name == "scale"
                                 and parsed <= 0) or (
                                 name == "rotate"
-                                and abs(parsed) > 360):
+                                and abs(parsed) > _MODEL_ROTATE_LIMIT_DEG):
                             # scale xyz 值域披露
                             # （Round XG）：此前
                             # offset/scale/rotate
@@ -5627,8 +5645,23 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
                     unknown += max(
                         0, len(node) - 4)
         if path_ok:
+            # hide/opacity 必备性与值域
+            # （Round XI）：XF 只把 offset/
+            # scale/rotate 列必备、hide/
+            # opacity 可选不虚构，路径合法却
+            # 缺可见性/不透明度声明与 KiCad
+            # 写出全形态同零计数静默。现缺失
+            # 逐个计一入同账（畸形在场不叠加
+            # 缺失、路径畸形不叠加必备性）；
+            # 值域既有口径 pin 锁定：hide 只
+            # 认裸声明或单 yes/no，opacity 只
+            # 认单 [0,1] 数（0 全透明/1 全不
+            # 透明合法）。格式上可选、写出恒
+            # 全形态，只计披露 unknown、非
+            # finding（同 XF 口径）。
             for required in ("offset", "scale",
-                             "rotate"):
+                             "rotate", "hide",
+                             "opacity"):
                 if not seen.get(required):
                     unknown += 1
         return unknown
