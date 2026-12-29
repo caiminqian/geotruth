@@ -13121,6 +13121,77 @@ def test_up_sr_expansion_mixed_object_count_boundary():
             16, second]
 
 
+def test_uq_sr_expansion_ab_template_mixed_object_count_boundary():
+    # Round UQ：Gerber %SR 展开上限与 %AB 模板
+    # 内混合对象计数边界复核。真洞：模板内
+    # flash/draw 操作此前每操作只计 1，bounds
+    # 每 flash 实例物化 4 角点、每 draw 实例
+    # 物化路径点 x4 角点（弧含采样点）——32
+    # flash x 256 物化 32768 角点、32 弧 draw
+    # 物化逾百万角点绕过 8192 上限。现按物化
+    # 角点计，超限整块降级、模板 bounds 降级
+    # unknown；region 环点边界不变。
+    base = "%FSLAX46Y46*%\n%MOMM*%\nG04 Pad Start*\n"
+    sr = "%SRX256Y1I20000000J0*%\n"
+
+    def tpl(inner):
+        return ("%ABD10*%\n" + inner
+                + "%AB*%\nD10*\nX0Y0D03*\n")
+
+    def size(inner):
+        layer = parse_gerber(base + tpl(inner), "top.gtl")
+        return _aperture_size_mm(layer, 10)
+
+    # flash 8 x 4 角点 x 256 = 8192 恰界展开，
+    # 16 超限降级 unknown。
+    for n, want in ((8, ((5109.0, 2.0), "")),
+                    (16, (None, "unknown_aperture_shape"))):
+        inner = ("%ADD11C,2*%\n" + sr + "D11*\n"
+                 + "".join(f"X{i * 1000000}Y0D03*\n"
+                           for i in range(n)) + "%SR*%\n")
+        assert size(inner) == want, n
+    # draw 4 x 8 角点 x 256 = 8192 恰界，8 超限。
+    for n, want in ((4, ((5105.5, 2.0), "")),
+                    (8, (None, "unknown_aperture_shape"))):
+        inner = ("%ADD11C,2*%\n" + sr + "D11*\n"
+                 + "".join(
+                     f"X{i * 1000000}Y0D02*\n"
+                     f"X{i * 1000000 + 500000}Y0D01*\n"
+                     for i in range(n)) + "%SR*%\n")
+        assert size(inner) == want, n
+    # 弧 draw 路径点含采样点：单弧 152 角点，
+    # X32 展开、X64 超限降级。
+    for reps, want in ((32, ((632.0, 7.0), "")),
+                       (64, (None, "unknown_aperture_shape"))):
+        inner = ("%ADD11C,2*%\n"
+                 f"%SRX{reps}Y1I20000000J0*%\n"
+                 "D11*\nG75*\nG02*\nX0Y0D02*\n"
+                 "X10000000Y0I5000000J0D01*\nG01*\n%SR*%\n")
+        assert size(inner) == want, reps
+    # 混合计数：4 flash(16 角点) + 16 环点
+    # region = 32 x 256 恰界展开；5 flash 超限。
+    ring = "".join(
+        f"X{i * 1000000}Y{(i % 2) * 2000000}D01*\n"
+        for i in range(1, 16))
+    for n, want in ((4, ((5116.0, 21.0), "")),
+                    (5, (None, "unknown_aperture_shape"))):
+        inner = ("%ADD11C,2*%\n" + sr + "D11*\n"
+                 + "".join(
+                     f"X{i * 1000000}Y20000000D03*\n"
+                     for i in range(n))
+                 + "G36*\nX0Y0D02*\n" + ring
+                 + "G37*\n%SR*%\n")
+        assert size(inner) == want, n
+    # region 单独环点边界不变：32 恰界、33 超限。
+    for n, want in ((32, ((5131.0, 2.0), "")),
+                    (33, (None, "unknown_aperture_shape"))):
+        pts = "".join(
+            f"X{i * 1000000}Y{(i % 2) * 2000000}D01*\n"
+            for i in range(1, n))
+        inner = ("%ADD11C,2*%\n" + sr + "D11*\n"
+                 "G36*\nX0Y0D02*\n" + pts + "G37*\n%SR*%\n")
+        assert size(inner) == want, n
+
 
 if __name__ == "__main__":
     _tests = [
