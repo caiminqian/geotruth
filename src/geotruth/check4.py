@@ -4316,8 +4316,7 @@ def _parse_drill_text(text: str, source: str) -> list[DrillPoint]:
             # E+空白+符号判无效段；E+空白+无符号
             # （C1.1E 2，SR 口径）与空格分隔 E 参数
             # （C1.1 E -2）仍合法。
-            r"(?:[eE][+-]?\d+)?"
-            r"(?!(?:(?-i:e)\s|(?-i:E)\s+[+-]))"
+            r"(?:[eE][+-]?\d+|(?!(?:(?-i:e)\s|(?-i:E)\s+[+-])))"
             r"(?:\s*[A-BD-FH-SU-Z]\s*[+-]?"
             r"(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?(?!(?:(?-i:e)(?![+-]?\d)|(?-i:E)(?![+-]?\d|\s+(?:\d|\.\d)))))*)?"
             r"\s*",
@@ -4410,11 +4409,11 @@ def _parse_drill_text(text: str, source: str) -> list[DrillPoint]:
             # 失且模式/零点 pending 一并静默丢失。现
             # 轴 token 前可连写多个 G 码，序同坐标段。
             r"(?<![A-Za-z])R(\d+)((?:\s*"
-            r"(?:G(?!85(?!\d))\d+\s*)*[XY]\s*"
+            r"(?:G(?!0*85(?!\d))\d+\s*)*[XY]\s*"
             r"[+-]?(?:\d+(?:\.\d*)?|\.\d+)"
             r"(?:[eE][+-]?\d*)?){0,4})"
-            r"(?:\s*G85\s*((?:\s*"
-            r"(?:G(?!85(?!\d))\d+\s*)*[XY]\s*"
+            r"(?:\s*G0*85(?!\d)\s*((?:\s*"
+            r"(?:G(?!0*85(?!\d))\d+\s*)*[XY]\s*"
             r"[+-]?(?:\d+(?:\.\d*)?|\.\d+)"
             r"(?:[eE][+-]?\d*)?){1,2}))?"
             # R 尾段任意 G 码（Round SN）：此前尾段只认
@@ -4443,7 +4442,7 @@ def _parse_drill_text(text: str, source: str) -> list[DrillPoint]:
             axis = token.group(1).upper()
             if coord_specs and axis in coord_specs[-1]:
                 if len(coord_specs) == 1 and re.search(
-                        r"G85", value[:token.start()],
+                        r"G0*85(?!\d)", value[:token.start()],
                         re.IGNORECASE):
                     slot_between = main_value[
                         coord_end:token.start()]
@@ -4532,14 +4531,24 @@ def _parse_drill_text(text: str, source: str) -> list[DrillPoint]:
                 # 槽端点码前，畸形段清槽与重复整组降
                 # 级同 SS），其后轴段（单轴同）作槽第
                 # 二端点，余段仍作尾段；无轴段不救援。
+                # 空指数轴段（Round SU，ST 交叉验证）：
+                # axis_seg 指数 \d* 使 X3e/X3e+ 被认轴
+                # 段、槽 token 值 "3e" float 失败整组
+                # 丢基点，与无轴段（基点+重复照常）不
+                # 一致。现指数 \d+，空指数落无轴段
+                # 口径不救援。G085 前导零（Round SU）：
+                # 外层 G85(?!\d) 不认 G085、内层 int
+                # 判定认第二槽，口径不一致；G090/91/93
+                # 前导零既已生效，现槽分隔统一
+                # G0*85(?!\d)（G850 非槽同 int 口径）。
                 tail_group = repeat_match.group(4)
                 sep = re.search(
-                    r"G85(?!\d)", tail_group, re.IGNORECASE)
+                    r"G0*85(?!\d)", tail_group, re.IGNORECASE)
                 if sep and tail_group[:sep.start()].strip():
                     axis_seg = re.match(
-                        r"(?:\s*(?:G(?!85(?!\d))\d+\s*)*"
+                        r"(?:\s*(?:G(?!0*85(?!\d))\d+\s*)*"
                         r"[XY]\s*[+-]?(?:\d+(?:\.\d*)?"
-                        r"|\.\d+)(?:[eE][+-]?\d*)?){1,2}",
+                        r"|\.\d+)(?:[eE][+-]?\d+)?){1,2}",
                         tail_group[sep.end():],
                         re.IGNORECASE)
                     if axis_seg:
@@ -4646,8 +4655,7 @@ def _parse_drill_text(text: str, source: str) -> list[DrillPoint]:
                 # 直径后畸形指数续段同 parse_tool_
                 # sequence 口径（Round SU）：尾段/
                 # 分隔前段 C1.1E -2 不作 E 参数。
-                r"|\.\d+)(?:[eE][+-]?\d+)?"
-                r"(?!(?:(?-i:e)\s|(?-i:E)\s+[+-]))"
+                r"|\.\d+)(?:[eE][+-]?\d+|(?!(?:(?-i:e)\s|(?-i:E)\s+[+-])))"
                 r"(?:\s*[A-BD-FH-SU-Z]\s*[+-]?"
                 r"(?:\d+(?:\.\d*)?|\.\d+)"
                 r"(?:[eE][+-]?\d+)?(?!(?:(?-i:e)(?![+-]?\d)|(?-i:E)(?![+-]?\d|\s+(?:\d|\.\d)))))*)?",
@@ -4737,8 +4745,7 @@ def _parse_drill_text(text: str, source: str) -> list[DrillPoint]:
                                 r"(?:[eE][+-]?\d+)?(?!(?:(?-i:e)(?![+-]?\d)|(?-i:E)(?![+-]?\d|\s+(?:\d|\.\d)))))*"
                                 r"(?:\s*C\s*[+-]?"
                                 r"(?:\d+(?:\.\d*)?|\.\d+)"
-                                r"(?:[eE][+-]?\d+)?"
-                                r"(?!(?:(?-i:e)\s|(?-i:E)\s+[+-]))"
+                                r"(?:[eE][+-]?\d+|(?!(?:(?-i:e)\s|(?-i:E)\s+[+-])))"
                                 r"(?:\s*[A-BD-FH-SU-Z]\s*[+-]?"
                                 r"(?:\d+(?:\.\d*)?|\.\d+)"
                                 r"(?:[eE][+-]?\d+)?(?!(?:(?-i:e)(?![+-]?\d)|(?-i:E)(?![+-]?\d|\s+(?:\d|\.\d)))))*)?",
@@ -4785,7 +4792,7 @@ def _parse_drill_text(text: str, source: str) -> list[DrillPoint]:
                          re.IGNORECASE):
                 between_ok, _between_codes, between_tool = \
                     parse_tail_segments(re.sub(
-                        r"G85", "", slot_between,
+                        r"G0*85(?!\d)", "", slot_between,
                         flags=re.IGNORECASE))
                 if not between_ok:
                     coord_specs = coord_specs[:1]
