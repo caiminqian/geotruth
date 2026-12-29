@@ -411,6 +411,20 @@ def _pour_containment_margin(element, pour) -> float | None:
             # 36/72 判未包住，margin 随旋转跳变。
             # 边界点计 0.5 后恰半环恒 36 不过半，
             # 过半/未过半两形态旋转一致。
+            # clearance>0 精确单点判定（Round UP）：
+            # 全部铜边段或全在钻孔内或全在外半径
+            # 外，环带中圆不与铜边相交，连通的中
+            # 圆或整圈在铜区或整圈在铜外——72 点
+            # 取样与单点同决策。椭圆外框采样环可
+            # 达 8192 点，逐点全边扫描是主要成本；
+            # clearance<=0（边穿环带/相切）维持
+            # 72 点+近半加密口径不变。
+            if clearance is not None and clearance > 0:
+                sample = (center[0] + mid, center[1])
+                if _point_in_polygon_region(
+                        sample, pour.points, holes):
+                    return clearance
+                return None
             inside = _annulus_sample_inside(
                 center, mid, boundary_distance,
                 lambda sample: _point_in_polygon_region(
@@ -1446,7 +1460,9 @@ def _polygon_circle_annulus_gap(
     72 点取样、边界点计半、过半在铜区才判包
     住；边净距为正时铜环连通、取样全同侧，
     既有形态（整环包住/整块落孔/舌形穿环）
-    结果不变，旋转一致性 pin 锁定。
+    结果不变，旋转一致性 pin 锁定。边净距为
+    正时改精确单点判定（Round UP，环带中圆
+    不与铜边相交、整圈同侧），决策不变。
     """
     if hole_radius <= 0:
         return _polygon_circle_distance(
@@ -1472,14 +1488,13 @@ def _polygon_circle_annulus_gap(
         clearance = value if clearance is None \
             else min(clearance, value)
     if clearance is not None and clearance > 0:
-        inside = _annulus_sample_inside(
-            center, mid,
-            lambda sample: min(
-                _point_polygon_boundary_distance(sample, ring)
-                for ring in (poly, *holes)),
-            lambda sample: _point_in_polygon_region(
-                sample, poly, holes))
-        if inside > 36:
+        # 精确单点判定（Round UP）：同 POUR
+        # margin——边段全在钻孔内或全在外半径
+        # 外时环带中圆不与铜边相交，整圈同侧，
+        # 单点与 72 点取样同决策；椭圆外框元
+        # 素采样环逐点全边扫描成本免除。
+        sample = (center[0] + mid, center[1])
+        if _point_in_polygon_region(sample, poly, holes):
             return -min(mid - hole_radius, radius - mid)
     return clearance if clearance is not None \
         else float("inf")
