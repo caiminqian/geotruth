@@ -9287,5 +9287,119 @@ def test_wc_wb_cross_residuals():
     assert board.via_drill_unknown_count == 4
 
 
+def test_wd_footprint_layer_arbitration():
+    # Round WD：footprint layer 声明仲裁。合
+    # 成证明改前只取首节点原样 str() 绑定：
+    # 重复静默、空首节点阻断后续合法、空白
+    # " B.Cu " 不判镜像、未知/非铜照绑、数
+    # 值强转、多余/缺节点零信号。现首合法
+    # 铜层名胜逐项计
+    # footprint_layer_unknown_count。
+    # 合法 B.Cu/In1.Cu 零计数、scan 不虚构键。
+    text = _VW_HEAD + (
+        '(footprint "R" (layer "B.Cu") (at 0 0)) '
+        '(footprint "R" (layer "In1.Cu") (at 5 0)))')
+    board, scan = _vw_parse(text)
+    assert [f.layer for f in board.footprints] == [
+        "B.Cu", "In1.Cu"]
+    assert [f.mirrored for f in board.footprints] \
+        == [True, False]
+    assert board.footprint_layer_unknown_count == 0
+    assert "footprint_layer_unknown_count" not in scan
+    # 重复计一首合法胜、重复内部畸形另行逐
+    # 项计；空/未知首节点不阻断后续合法照
+    # 判镜像；非铜不绑；空白去空白绑定判镜
+    # 像计一；多余 token 计一；缺节点/数值
+    # 各计一不猜侧。
+    text = _VW_HEAD + (
+        '(footprint "R" (layer "F.Cu") '
+        '(layer "B.Cu") (at 0 0)) '
+        '(footprint "R" (layer "F.Cu") '
+        '(layer "X.Cu" extra) (at 5 0)) '
+        '(footprint "R" (layer) '
+        '(layer "B.Cu") (at 10 0)) '
+        '(footprint "R" (layer "X.Cu") '
+        '(layer "B.Cu") (at 15 0)) '
+        '(footprint "R" (layer "F.SilkS") '
+        '(at 20 0)) '
+        '(footprint "R" (layer " B.Cu ") '
+        '(at 25 0)) '
+        '(footprint "R" (layer "B.Cu" "F.Cu") '
+        '(at 30 0)) '
+        '(footprint "R" (at 35 0)) '
+        '(footprint "R" (layer 31) (at 40 0)))')
+    board, scan = _vw_parse(text)
+    assert [f.layer for f in board.footprints] == [
+        "F.Cu", "F.Cu", "B.Cu", "B.Cu", "",
+        "B.Cu", "B.Cu", "", ""]
+    assert [f.mirrored for f in board.footprints] \
+        == [False, False, True, True, False,
+            True, True, False, False]
+    # 重复一 + 重复内部未知/多余二 + 空一 +
+    # 未知一 + 非铜一 + 空白一 + 多余一 +
+    # 缺节点一 + 数值一。
+    assert board.footprint_layer_unknown_count == 11
+    assert scan["footprint_layer_unknown_count"] == 11
+
+
+def test_wd_board_edge_dimension_value_slots():
+    # Round WD：板框 dimension type/pts/
+    # height/orientation/leader_length 值槽
+    # 畸形披露。合成证明改前只核子节点名，
+    # 五值槽畸形整段静默 unknown 为零。现逐
+    # 项计 board_edge_unknown_count，条数不
+    # 变、非 Edge.Cuts 不计数。
+    def dim(inner, layer="Edge.Cuts"):
+        return _VW_HEAD + (
+            f'(dimension {inner} '
+            f'(layer "{layer}")))')
+
+    # 合法全形态零计数（height 带符号、
+    # leader_length 非负、pts 三点）。
+    text = dim(
+        '(type aligned) '
+        '(pts (xy 0 0) (xy 10 0) (xy 10 5)) '
+        '(height -2) (orientation 90) '
+        '(leader_length 1.5)')
+    board, scan = _vw_parse(text)
+    assert board.board_edge_dimension_count == 1
+    assert board.board_edge_unknown_count == 0
+    assert "board_edge_unknown_count" not in scan
+    # 畸形逐项：type 未知+多余二、pts 畸形
+    # 子项二、height 非数一、orientation
+    # 非数+多余二、leader_length 负一。
+    text = dim(
+        '(type bogus extra) '
+        '(pts (xy 0 0) (bogus 1 2) stray) '
+        '(height bogus) (orientation x y) '
+        '(leader_length -1)')
+    board, scan = _vw_parse(text)
+    assert board.board_edge_dimension_count == 1
+    assert board.board_edge_unknown_count == 8
+    assert scan["board_edge_unknown_count"] == 8
+    # 空 pts/height/orientation/leader_length
+    # 各计一；重复 type 计一且内部空值照核。
+    text = dim(
+        '(type leader) (pts) (height) '
+        '(orientation) (leader_length) (type)')
+    board, _scan = _vw_parse(text)
+    assert board.board_edge_unknown_count == 6
+    # 重复节点内部照核：重复 type/pts/height
+    # 各计一、内部畸形各计一。
+    text = dim(
+        '(type aligned) (type bogus) '
+        '(pts (xy 0 0)) (pts (xy 1)) '
+        '(height 1) (height x)')
+    board, _scan = _vw_parse(text)
+    assert board.board_edge_unknown_count == 6
+    # 非 Edge.Cuts dimension 值槽畸形不计数。
+    text = dim(
+        '(type bogus) (pts (bogus)) (height x)',
+        layer="F.SilkS")
+    board, _scan = _vw_parse(text)
+    assert board.board_edge_dimension_count == 0
+    assert board.board_edge_unknown_count == 0
+
+
 if __name__ == "__main__":
     _run_all()
