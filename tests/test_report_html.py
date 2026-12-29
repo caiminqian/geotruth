@@ -685,6 +685,39 @@ def test_ti_injection_surfaces_escaped():
     assert text.count("<script>") == 1
 
 
+def test_tk_cli_report_output_path_guards():
+    # Round TK：cli report 输出面横扫。-o 指向输入本身此前
+    # rc=0 覆盖源工程；重复 -o 静默后写胜；"-o -" 静默建
+    # 名为 "-" 的文件。现同文件拒绝 rc=1、重复/"-" 用法
+    # 错误 rc=2；正常输出原子写且不留 .tmp。
+    with _tempdir() as tmp:
+        src = tmp / "board.epcb2"
+        shutil.copyfile(DEMO, src)
+        before = src.read_bytes()
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            rc = cli.main(["report", str(src), "-o", str(src)])
+        assert rc == 1 and src.read_bytes() == before, (rc, err.getvalue())
+        link = tmp / "link.html"
+        link.symlink_to(src)
+        with contextlib.redirect_stderr(io.StringIO()):
+            rc = cli.main(["report", str(src), "-o", str(link)])
+        assert rc == 1 and src.read_bytes() == before, rc
+        for argv in (["report", str(src), "-o", str(tmp / "a.html"),
+                      "-o", str(tmp / "b.html")],
+                     ["report", str(src), "-o", "-"],
+                     ["report", str(src), "--output=-"]):
+            with _chdir(tmp), contextlib.redirect_stderr(io.StringIO()):
+                assert cli.main(argv) == 2, argv
+            assert not (tmp / "-").exists()
+        out = tmp / "sub" / "r.html"
+        with _stdout():
+            rc = cli.main(["report", str(src), "-o", str(out)])
+        assert rc == 0 and out.read_text(encoding="utf-8").startswith(
+            "<!DOCTYPE html>"), rc
+        assert not (tmp / "sub" / "r.html.tmp").exists()
+
+
 if __name__ == "__main__":
     import traceback
 
