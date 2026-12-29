@@ -2338,8 +2338,11 @@ def test_ub_zone_unknown_fill_connect_pads():
             ("(fill yes (bogus 1))", 1, 0),
             ("(fill yes (smoothing fillet) "
              "(island_removal_mode 1))", 0, 0),
-            ("(connect_pads (clearance abc))", 0, 1),
-            ("(connect_pads (clearance))", 0, 1),
+            # Round UD：缺模式另计一项（UB 交叉
+            # 残留），下两形态各 2（缺模式+畸形
+            # clearance）。
+            ("(connect_pads (clearance abc))", 0, 2),
+            ("(connect_pads (clearance))", 0, 2),
             ("(connect_pads bogus (clearance 0.5))", 0, 1),
             ("(connect_pads yes (clearance 0.5) "
              "(clearance 0.9))", 0, 1),
@@ -2418,6 +2421,94 @@ def test_uc_zone_hatch_island_smoothing_disclosure():
         assert summary.get(
             "zone_unknown_hatch_count", 0) == hatch_count, \
             (extra, summary)
+
+
+def test_ud_zone_polygon_unknown_and_ub_residuals():
+    # Round UD：KiCad zone 未知 outline/polygon
+    # 形态披露 + UB 交叉残留。未知 zone 子节点
+    # （outline 误拼）、重复 polygon/pts、多余
+    # 子节点、畸形 xy、环 <3 点、filled 缺
+    # layer 此前全静默；connect_pads 缺模式与
+    # fill/connect 额外裸标量同样静默。现逐项
+    # 计数入 summary，判定口径不变；合法形态不
+    # 计数。
+    head = ('(kicad_pcb (version 1) '
+            '(layers (0 "F.Cu" signal) (31 "B.Cu" signal)) '
+            '(net 1 "GND") ')
+    outline = ('(polygon (pts (xy 0 0) (xy 10 0) '
+               '(xy 10 10) (xy 0 10)))')
+
+    def board_of(zone):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "b.kicad_pcb"
+            path.write_text(head + zone + ")",
+                            encoding="utf-8")
+            return kicad.parse_kicad_pcb(path)
+
+    def zone(extra, poly=outline):
+        return (f'(zone (net 1) (layer "F.Cu") {extra} '
+                f'{poly})')
+
+    cases = (
+        # (zone 文本, polygon 计数, fill 计数,
+        #  connect 计数, hatch 计数)
+        (zone("", "(outline (pts (xy 0 0) (xy 10 0) "
+                  "(xy 10 10)))"), 1, 0, 0, 0),
+        (zone("", outline + " " + outline), 1, 0, 0, 0),
+        (zone("", "(polygon (pts (xy 0 0) (xy 10 0) "
+                  "(xy x y) (xy 0 10)))"), 1, 0, 0, 0),
+        (zone("", "(polygon (pts (xy 0 0) "
+                  "(xy 10 0)))"), 1, 0, 0, 0),
+        (zone("", "(polygon (pts (xy 0 0) (xy 10 0) "
+                  "(xy 10 10) (xy 0 10)) "
+                  "(arc (start 0 0)))"), 1, 0, 0, 0),
+        (zone("", "(polygon (pts (xy 0 0) (xy 10 0) "
+                  "(xy 10 10) (xy 0 10)) "
+                  "(pts (xy 1 1) (xy 2 1) (xy 2 2)))"),
+         1, 0, 0),
+        (zone("(filled_polygon (layer \"F.Cu\") "
+              "(pts (xy 0 0) (xy 5 0)))"), 1, 0, 0, 0),
+        (zone("(filled_polygon "
+              "(pts (xy 0 0) (xy 5 0) (xy 5 5) "
+              "(xy 0 5)))"), 1, 0, 0, 0),
+        (zone("(filled_polygon (layer \"F.Cu\") "
+              "(pts (xy 0 0) (xy 5 0) (xy x y) "
+              "(xy 0 5)))"), 1, 0, 0, 0),
+        (zone("(connect_pads)"), 0, 0, 1, 0),
+        (zone("(connect_pads (clearance 0.5))"),
+         0, 0, 1),
+        (zone("(fill yes bogus)"), 0, 1, 0, 0),
+        (zone("(connect_pads yes bogus)"), 0, 0, 1, 0),
+        # UC 残留：hatch style/pitch 双畸形独立
+        # 计 2、多余项逐项计；island_removal_
+        # mode 合法集 0/1/2（1 不计数）。
+        (zone("(hatch bogus -1)"), 0, 0, 0, 2),
+        (zone("(hatch edge 0.5 extra)"), 0, 0, 0, 1),
+        (zone("(hatch full 0.5)"), 0, 0, 0, 0),
+        (zone("(fill yes (island_removal_mode 1))"),
+         0, 0, 0, 0),
+        (zone("(uuid \"abc\") (name \"z\") (hatch edge "
+              "0.5) (priority 1) (connect_pads yes "
+              "(clearance 0.5)) (fill yes) "
+              "(filled_polygon (layer \"F.Cu\") "
+              "(pts (xy 0 0) (xy 5 0) (xy 5 5) "
+              "(xy 0 5)))"), 0, 0, 0, 0),
+    )
+    for text, poly_count, fill_count, conn_count, \
+            hatch_count in cases:
+        summary = kicad.summarize_board(board_of(text))
+        assert summary.get(
+            "zone_unknown_polygon_count", 0) == poly_count, \
+            (text, summary)
+        assert summary.get(
+            "zone_unknown_fill_count", 0) == fill_count, \
+            (text, summary)
+        assert summary.get(
+            "zone_unknown_connect_pads_count", 0) \
+            == conn_count, (text, summary)
+        assert summary.get(
+            "zone_unknown_hatch_count", 0) \
+            == hatch_count, (text, summary)
 
 
 if __name__ == "__main__":
