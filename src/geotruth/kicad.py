@@ -1062,6 +1062,17 @@ class KicadBoard:
     # 法，缺节点 thru_hole 旧式不计数、非
     # thru_hole 缺节点计一（铜消失披露）。
     pad_layers_unknown_count: int = 0
+    # footprint layer 声明畸形计数（Round
+    # WD）：(layer ...) 此前只取首节点原样
+    # str() 绑定——重复节点静默丢弃，空首节
+    # 点阻断后续合法致 layer 为空，空白
+    # " B.Cu " 不判镜像（pad/fp 板框变换错
+    # 侧）、未知/非铜层名照绑、数值 token
+    # 强转、多余 token 静默、缺节点零信号。
+    # 现首合法铜层名胜逐项计数入披露白名
+    # 单；畸形/未知/非铜不绑定不阻断后续合
+    # 法，空白去空白绑定并计数，缺节点计一。
+    footprint_layer_unknown_count: int = 0
     # 板框段 fill 非 none 计数（Round VY）：
     # Edge.Cuts 图元 (fill solid) 时切割轮廓
     # 与填充面口径含糊（KiCad 板框应为
@@ -2604,6 +2615,7 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
     pad_clearance_count = 0
     pad_clearance_unknown_count = 0
     pad_layers_unknown_count = 0
+    footprint_layer_unknown_count = 0
     board_edge_non_none_fill_count = 0
     pad_rect_delta_unknown_count = 0
     pad_rect_delta_out_of_range_count = 0
@@ -3010,7 +3022,11 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
             seen[name] = seen.get(name, 0) + 1
             if seen[name] > 1:
                 unknown += 1
-                if name != "layer":
+                if name != "layer" and not (
+                        kind == "dimension" and name in (
+                            "type", "pts", "height",
+                            "orientation",
+                            "leader_length")):
                     continue
             if name == "layer":
                 # (layer) 空值计 unknown（Round WA，
@@ -3037,6 +3053,65 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
                 # 节点名。
                 unknown += _edge_dimension_inner_unknown(
                     name, sub)
+            elif kind == "dimension" and name in (
+                    "type", "pts", "height",
+                    "orientation", "leader_length"):
+                # dimension 值槽深核（Round WD）：
+                # WA/WC 只核子节点名与 format/
+                # style 内部，五值槽整段静默——
+                # (type bogus)/(pts 畸形点)/
+                # (height bogus)/(orientation
+                # 多余槽)/(leader_length -1)
+                # 均零计数，标注几何声明偏差无
+                # 从归因。现逐项计同账，条数/
+                # 段表不变，重复节点计一且内部
+                # 照核：type 只认单合法类型名，
+                # pts 只认 1-3 个 (xy x y) 有限
+                # 点（畸形子项逐个计、空计一、
+                # 超三逐个计），height/
+                # orientation 只认单有限带符号
+                # 数，leader_length 只认单非负
+                # 数；缺槽/多余逐槽计。槽缺失
+                # 不计（height/orientation/
+                # leader_length 随 type 而定，
+                # 不虚构必备槽）。
+                vals = sub[1:]
+                if name == "type":
+                    if not vals or str(vals[0]) not in (
+                            "aligned", "orthogonal",
+                            "leader", "center",
+                            "radial", "diameter"):
+                        unknown += 1
+                    unknown += max(0, len(vals) - 1)
+                elif name == "pts":
+                    valid_pts = 0
+                    for point_item in vals:
+                        if isinstance(point_item, list) \
+                                and len(point_item) == 3 \
+                                and str(point_item[0]) \
+                                == "xy" \
+                                and _signed_mm(
+                                    point_item[1]) \
+                                is not None \
+                                and _signed_mm(
+                                    point_item[2]) \
+                                is not None:
+                            valid_pts += 1
+                        else:
+                            unknown += 1
+                    if not vals:
+                        unknown += 1
+                    unknown += max(0, valid_pts - 3)
+                elif name == "leader_length":
+                    if not vals or _size_mm(
+                            vals[0]) is None:
+                        unknown += 1
+                    unknown += max(0, len(vals) - 1)
+                else:
+                    if not vals or _signed_mm(
+                            vals[0]) is None:
+                        unknown += 1
+                    unknown += max(0, len(vals) - 1)
             elif name == "gr_text":
                 # dimension 嵌套标注文本同口径核
                 # 未知子节点（条数不叠加，VV）。
@@ -5093,10 +5168,60 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
             if origin is None:
                 origin = Point(0.0, 0.0)
             angle = _angle_deg(at[3]) if at is not None and len(at) > 3 else 0.0
-            layer_child = _first_child(child, "layer")
-            footprint_mirrored = bool(
-                layer_child and len(layer_child) > 1
-                and str(layer_child[1]) == "B.Cu")
+            # footprint layer 声明仲裁（Round
+            # WD）：此前只取首个 (layer ...) 节
+            # 点原样 str() 绑定——重复节点静默
+            # 丢弃，空首节点阻断后续合法致
+            # layer 为空，空白 " B.Cu " 不判镜
+            # 像（pad/fp 板框变换错侧）、未知/
+            # 非铜层名照绑、数值 token 强转、
+            # 多余 token 静默、缺节点零信号。
+            # 现按文档序首合法铜层名胜（标准
+            # F.Cu/B.Cu/InN.Cu 形态，板层表未
+            # 列不阻断侧别判定；畸形/未知/非
+            # 铜不绑定不阻断后续合法），重复
+            # 节点计一且内部逐项照核，空/缺
+            # 值/非字符串/纯数值/未知/非铜逐
+            # 项计 footprint_layer_unknown_
+            # count，层名空白去空白绑定并计
+            # 数，多余 token 逐个计，缺节点
+            # 计一 layer 为空不猜侧。
+            footprint_layer = ""
+            layer_nodes = _children(child, "layer")
+            if not layer_nodes:
+                footprint_layer_unknown_count += 1
+            for layer_node in layer_nodes:
+                duplicate_layer = bool(footprint_layer)
+                if duplicate_layer:
+                    footprint_layer_unknown_count += 1
+                vals = layer_node[1:]
+                candidate = None
+                if not vals or not isinstance(
+                        vals[0], str) \
+                        or not vals[0].strip() \
+                        or _signed_mm(vals[0]) is not None:
+                    footprint_layer_unknown_count += 1
+                else:
+                    name = vals[0].strip()
+                    copper_name = name in (
+                        "F.Cu", "B.Cu") or (
+                        name.startswith("In")
+                        and name.endswith(".Cu")
+                        and name[2:-3].isdigit())
+                    if not copper_name:
+                        footprint_layer_unknown_count += 1
+                    else:
+                        candidate = name
+                        if name != vals[0]:
+                            footprint_layer_unknown_count \
+                                += 1
+                footprint_layer_unknown_count += max(
+                    0, len(vals) - 1)
+                if candidate is not None \
+                        and not duplicate_layer:
+                    footprint_layer = candidate
+            footprint_mirrored = \
+                footprint_layer == "B.Cu"
             # footprint 内 Edge.Cuts 板框（Round
             # VT）：fp_line/fp_arc（及同族 fp_rect/
             # fp_circle/fp_poly）板框段此前整段忽
@@ -5544,9 +5669,7 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
                 reference=reference, name=fprint_name,
                 at=origin, angle=angle,
                 mirrored=footprint_mirrored,
-                layer=(str(layer_child[1])
-                       if layer_child is not None
-                       and len(layer_child) > 1 else ""),
+                layer=footprint_layer,
                 value=value,
                 dnp=attr_flags["dnp"],
                 exclude_from_bom=(
@@ -6761,6 +6884,8 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
             pad_clearance_unknown_count),
         pad_layers_unknown_count=(
             pad_layers_unknown_count),
+        footprint_layer_unknown_count=(
+            footprint_layer_unknown_count),
         board_edge_non_none_fill_count=(
             board_edge_non_none_fill_count),
         pad_rect_delta_unknown_count=(
@@ -8366,6 +8491,7 @@ ZONE_DISCLOSURE_KEYS = (
     "pad_clearance_count",
     "pad_clearance_unknown_count",
     "pad_layers_unknown_count",
+    "footprint_layer_unknown_count",
     "board_edge_non_none_fill_count",
     "pad_rect_delta_unknown_count",
     "pad_rect_delta_out_of_range_count",
