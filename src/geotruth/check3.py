@@ -1277,6 +1277,12 @@ def _circle_circle_annulus_gap(c1: Point, r1: float, h1: float,
     内、反之——有符号间距取三项最大值：任一分离
     成立时该项为正且即真实间隙，其余为负；铜区
     重叠时三项皆非正。两实心圆退化为原口径。
+    负值量级口径（Round UB，UA 交叉残留）：负值
+    是三分离项的最大者，只判符号（接触/重叠），
+    量级不是重叠深度、跨形态不可比——如异网圆
+    恰切铜环内外边（径向 20–30 全占）负值为
+    -10 而非 0。finding clearance 负值同此口径，
+    不作深度归因。
     """
     d = _dist(c1, c2)
     return max(d - r1 - r2, h1 - d - r2, h2 - d - r1)
@@ -3467,6 +3473,16 @@ def _candidate_indices(elements: Sequence, threshold: float) -> list[set[int]]:
 
 
 def _distance(a, b) -> float:
+    # 无铜环（Round UB）：hole_radius 不小于 radius 时
+    # 钻孔吞全铜，源头 _pad_is_copper_free 已排除建
+    # 元素，但 scan_elements 公开复用面直构元素此前
+    # 仍按环间隙报 SPACING（合成坐实假报 1.0 mil）。
+    # 无铜即无距离归因，恒 inf（同空多边形口径）。
+    for element in (a, b):
+        if isinstance(element, Circle) \
+                and element.hole_radius > 0 \
+                and element.hole_radius >= element.radius:
+            return float("inf")
     # LINE 的几何对象是“线中心线”；间距判定必须使用它的铜包络，
     # 即中心线距离减去两侧（或两端各自的）半宽。宽度为 0 或记录缺失时
     # 仍按零宽度处理，不猜测或臆造铜皮。
