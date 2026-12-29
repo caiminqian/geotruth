@@ -8291,6 +8291,74 @@ def test_ur_annulus_oval_sampled_element_tongue_gap_sampling():
     assert len(small.points) == 18
 
 
+def test_us_cli_kicad_routing_and_trapezoid_custom_tongue_gap():
+    # Round US（提交自查第一优先）：cli check3 对
+    # .kicad_pcb 此前落入 .epcb2 记录解析，整板静默
+    # 零元素零 finding——README 验收用例 1 实测
+    # elements=0/raw_hard=0 与期望 2 条 HARD 不符。
+    # 现按后缀走 kicad 直解进同一判定；六层
+    # fixture 用例 2 口径不变 pin。
+    from geotruth import cli
+    accident = (Path(__file__).parent / "fixtures" / "kicad"
+                / "sht40-bare-accident.kicad_pcb")
+    out = cli.check3(str(accident), min_spacing=6.0)
+    assert out["elements"] == 23, out["elements"]
+    assert out["element_counts"] == {"PAD": 10, "LINE": 13}
+    assert out["raw_hard"] == 2 and out["dispositioned_hard"] == 2
+    assert sorted((f["kind"], f["level"])
+                  for f in out["findings"]) == [
+        ("FOREIGN_NET_SHORT", "HARD"),
+        ("SPACING_VIOLATION", "HARD")]
+    assert "malformed_record_lines" not in out
+    fixed = cli.check3(str(accident.with_name(
+        "sht40-mod-fixed.kicad_pcb")))
+    assert fixed["elements"] == 16 and fixed["findings"] == []
+    six = cli.check3(str(Path(__file__).parent / "fixtures"
+                         / "sixlayer" / "fixed-node-6l.epru"))
+    assert six["elements"] == 68 and len(six["findings"]) == 64
+    assert six["raw_hard"] == 0 and six["dispositioned_hard"] == 0
+    assert all(f["level"] == "WARN" for f in six["findings"])
+    # trapezoid 精确四边形无采样：舌形旋转全角度
+    # gap 恒负半环宽，点数恒 4。
+    from geotruth import kicad
+    mil = kicad.MIL_PER_MM
+
+    def gap(el):
+        return check3_mod._polygon_circle_annulus_gap(
+            el.points, (0.0, 0.0), 30.0, 20.0)
+
+    for rot in range(0, 180, 15):
+        pad = kicad.Pad(
+            "1", "trapezoid",
+            kicad.Point(25.0 / mil, 0.0),
+            (50.0 / mil, 50.0 / mil), net="GND",
+            copper_layer_ids=(0,), footprint_angle=float(rot),
+            rect_delta=(20.0 / mil, 0.0))
+        el = kicad.KicadBoard(
+            pads=(pad,)).to_check3_elements()[0]
+        assert len(el.points) == 4 and gap(el) == -5.0, rot
+    # custom gr_arc 真洞：此前固定 16 步，半径
+    # 25mil 半圆弦切内缩约 0.12mil、整圆约
+    # 0.48mil，舌形 gap 偏大同量级。现步数按弦高
+    # ≤0.02mil 自适应（半圆 40 步），小半径维持
+    # 16 步；元素数 = 锚点 1 + 步数。
+    def arc_count(radius_mil):
+        r = radius_mil / mil
+        prim = kicad.CustomPrimitive(
+            kind="gr_arc",
+            points=(kicad.Point(r, 0.0), kicad.Point(0.0, r),
+                    kicad.Point(-r, 0.0)),
+            width_mm=0.1)
+        pad = kicad.Pad(
+            "1", "custom", kicad.Point(0.0, 0.0),
+            (0.01, 0.01), net="GND", copper_layer_ids=(0,),
+            custom_primitives=(prim,))
+        return len(kicad.KicadBoard(
+            pads=(pad,)).to_check3_elements())
+
+    assert arc_count(25.0) == 41
+    assert arc_count(1.0) == 17
+
 
 if __name__ == "__main__":
     test_clean_fixture_has_no_foreign_net_short()
@@ -8383,4 +8451,5 @@ if __name__ == "__main__":
     test_up_annulus_ellipse_outer_element_tongue_gap_sampling()
     test_uq_annulus_roundrect_sampled_element_tongue_gap_sampling()
     test_ur_annulus_oval_sampled_element_tongue_gap_sampling()
-    print("90 check3 tests passed")
+    test_us_cli_kicad_routing_and_trapezoid_custom_tongue_gap()
+    print("91 check3 tests passed")
