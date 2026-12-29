@@ -57,7 +57,13 @@ _VALUE_BOUND = 1e9
 
 
 def _size_mm(value: object) -> float | None:
-    """尺寸只认有限、非负、界内数；畸形返回 None。"""
+    """尺寸只认有限、非负、界内数；畸形返回 None。
+
+    bool 显式拒绝（Round TG，TF 交叉残留）：float(True)=1.0
+    此前被当 1mm 尺寸静默入几何，与全仓 bool 非数字口径一致。
+    """
+    if isinstance(value, bool):
+        return None
     try:
         number = float(value)  # type: ignore[arg-type]
     except (TypeError, ValueError, OverflowError):
@@ -68,7 +74,11 @@ def _size_mm(value: object) -> float | None:
 
 
 def _angle_deg(value: object) -> float:
-    """角度只认有限界内数；畸形回退 0（双角相加防 inf）。"""
+    """角度只认有限界内数；畸形回退 0（双角相加防 inf）。
+
+    bool 同 _size_mm 显式拒绝（Round TG），不猜 1°。"""
+    if isinstance(value, bool):
+        return 0.0
     try:
         number = float(value)  # type: ignore[arg-type]
     except (TypeError, ValueError, OverflowError):
