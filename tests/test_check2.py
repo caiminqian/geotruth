@@ -529,10 +529,13 @@ _UNMATCHED_SCHEMATIC_BASELINE = [
 
 _EXPECTED_SWAP_D1_SUMMARY = {
     "matched": 2,
-    "error_findings": 3,
+    # Round TJ：交换编号后 pin1 原理图网络 GND 与焊盘 $1N1
+    # 不一致新增 PIN_PAD_NET_MISMATCH，错误数 3 -> 4。
+    "error_findings": 4,
     "info_findings": 0,
     "no_reference": 0,
-    "by_kind": {"PIN_FUNCTION_MISMATCH": 2, "POLARITY_NET_SUSPECT": 1},
+    "by_kind": {"PIN_PAD_NET_MISMATCH": 1,
+                "PIN_FUNCTION_MISMATCH": 2, "POLARITY_NET_SUSPECT": 1},
 }
 
 _EXPECTED_SWAP_D1_COVERAGE = {
@@ -580,10 +583,12 @@ _EXPECTED_SYM_R1_COVERAGE = {
 
 _EXPECTED_COLLAPSE_SUMMARY = {
     "matched": 2,
-    "error_findings": 1,
+    # Round TJ：焊盘 2 改 $1N1 后与原理图 GND 亦不一致，
+    # 新增 PIN_PAD_NET_MISMATCH，错误数 1 -> 2。
+    "error_findings": 2,
     "info_findings": 0,
     "no_reference": 0,
-    "by_kind": {"PIN_NET_COLLAPSE": 1},
+    "by_kind": {"PIN_PAD_NET_MISMATCH": 1, "PIN_NET_COLLAPSE": 1},
 }
 
 _EXPECTED_COLLAPSE_COVERAGE = {
@@ -597,10 +602,12 @@ _EXPECTED_COLLAPSE_COVERAGE = {
 
 _EXPECTED_CATHODE_SUPPLY_SUMMARY = {
     "matched": 2,
-    "error_findings": 1,
+    # Round TJ：焊盘 2 改 VCC 后与原理图 GND 亦不一致，
+    # 新增 PIN_PAD_NET_MISMATCH，错误数 1 -> 2。
+    "error_findings": 2,
     "info_findings": 0,
     "no_reference": 0,
-    "by_kind": {"POLARITY_NET_SUSPECT": 1},
+    "by_kind": {"PIN_PAD_NET_MISMATCH": 1, "POLARITY_NET_SUSPECT": 1},
 }
 
 _EXPECTED_CATHODE_SUPPLY_COVERAGE = {
@@ -649,6 +656,22 @@ _EXPECTED_NO_REFERENCE_COVERAGE = {
 
 def _expected_swap_d1_findings() -> list[dict]:
     return [
+        {
+            # Round TJ 新增：编号交换后 GND 引脚落到 $1N1 焊盘。
+            "kind": "PIN_PAD_NET_MISMATCH",
+            "severity": "error",
+            "message": "器件 D1：引脚 1 原理图网络 'GND' "
+                       "与焊盘网络 '$1N1' 不一致",
+            "net": "$1N1",
+            "x": None,
+            "y": None,
+            "detail": {
+                "designator": "D1",
+                "number": "1",
+                "schematic_net": "GND",
+                "pcb_net": "$1N1",
+            },
+        },
         {
             "kind": "PIN_FUNCTION_MISMATCH",
             "severity": "error",
@@ -870,7 +893,8 @@ def _expected_swap_d1_result(schematic_path: Path) -> dict:
         "unmatched_pcb": [],
         "findings": _expected_swap_d1_findings(),
         "summary": dict(_EXPECTED_SWAP_D1_SUMMARY,
-                        by_kind={"PIN_FUNCTION_MISMATCH": 2,
+                        by_kind={"PIN_PAD_NET_MISMATCH": 1,
+                                 "PIN_FUNCTION_MISMATCH": 2,
                                  "POLARITY_NET_SUSPECT": 1}),
         "coverage": dict(_EXPECTED_SWAP_D1_COVERAGE),
     }
@@ -967,6 +991,26 @@ def _expected_no_reference_result() -> dict:
     }
 
 
+def _expected_collapse_net_mismatch_finding() -> dict:
+    # Round TJ 新增：collapse 场景焊盘 2 网络改 $1N1，
+    # 原理图引脚 2 网络 GND，两侧不一致。
+    return {
+        "kind": "PIN_PAD_NET_MISMATCH",
+        "severity": "error",
+        "message": "器件 D1：引脚 2 原理图网络 'GND' "
+                   "与焊盘网络 '$1N1' 不一致",
+        "net": "$1N1",
+        "x": None,
+        "y": None,
+        "detail": {
+            "designator": "D1",
+            "number": "2",
+            "schematic_net": "GND",
+            "pcb_net": "$1N1",
+        },
+    }
+
+
 def _expected_pin_net_collapse_finding() -> dict:
     return {
         "kind": "PIN_NET_COLLAPSE",
@@ -979,6 +1023,26 @@ def _expected_pin_net_collapse_finding() -> dict:
             "designator": "D1",
             "numbers": ["1", "2"],
             "net": "$1N1",
+        },
+    }
+
+
+def _expected_cathode_net_mismatch_finding() -> dict:
+    # Round TJ 新增：cathode 场景焊盘 2 网络改 VCC，
+    # 原理图引脚 2 网络 GND，两侧不一致。
+    return {
+        "kind": "PIN_PAD_NET_MISMATCH",
+        "severity": "error",
+        "message": "器件 D1：引脚 2 原理图网络 'GND' "
+                   "与焊盘网络 'VCC' 不一致",
+        "net": "VCC",
+        "x": None,
+        "y": None,
+        "detail": {
+            "designator": "D1",
+            "number": "2",
+            "schematic_net": "GND",
+            "pcb_net": "VCC",
         },
     }
 
@@ -1023,9 +1087,11 @@ def _expected_collapse_result(pcb_path: Path) -> dict:
         "matched": 2,
         "unmatched_schematic": [dict(u) for u in _UNMATCHED_SCHEMATIC_BASELINE],
         "unmatched_pcb": [],
-        "findings": [_expected_pin_net_collapse_finding()],
+        "findings": [_expected_collapse_net_mismatch_finding(),
+                     _expected_pin_net_collapse_finding()],
         "summary": dict(_EXPECTED_COLLAPSE_SUMMARY,
-                        by_kind={"PIN_NET_COLLAPSE": 1}),
+                        by_kind={"PIN_PAD_NET_MISMATCH": 1,
+                                 "PIN_NET_COLLAPSE": 1}),
         "coverage": dict(_EXPECTED_COLLAPSE_COVERAGE),
     }
 
@@ -1052,9 +1118,11 @@ def _expected_cathode_supply_result(pcb_path: Path) -> dict:
         "matched": 2,
         "unmatched_schematic": [dict(u) for u in _UNMATCHED_SCHEMATIC_BASELINE],
         "unmatched_pcb": [],
-        "findings": [_expected_cathode_supply_finding()],
+        "findings": [_expected_cathode_net_mismatch_finding(),
+                     _expected_cathode_supply_finding()],
         "summary": dict(_EXPECTED_CATHODE_SUPPLY_SUMMARY,
-                        by_kind={"POLARITY_NET_SUSPECT": 1}),
+                        by_kind={"PIN_PAD_NET_MISMATCH": 1,
+                                 "POLARITY_NET_SUSPECT": 1}),
         "coverage": dict(_EXPECTED_CATHODE_SUPPLY_COVERAGE),
     }
 
@@ -1186,6 +1254,7 @@ def test_swapping_d1_pin_numbers_is_found():
     result = check_pin_mapping(tmp, PCB)
     kinds = _error_kinds(result)
     assert kinds == [
+        "PIN_PAD_NET_MISMATCH",
         "PIN_FUNCTION_MISMATCH",
         "PIN_FUNCTION_MISMATCH",
         "POLARITY_NET_SUSPECT",
@@ -1193,14 +1262,15 @@ def test_swapping_d1_pin_numbers_is_found():
     expected_findings = _expected_swap_d1_findings()
     mismatches = [f for f in result["findings"]
                   if f["kind"] == "PIN_FUNCTION_MISMATCH"]
-    assert mismatches == expected_findings[:2], mismatches
+    assert mismatches == expected_findings[1:3], mismatches
     polarity = [f for f in result["findings"]
                 if f["kind"] == "POLARITY_NET_SUSPECT"]
-    assert polarity == expected_findings[2:], polarity
+    assert polarity == expected_findings[3:], polarity
     assert result["findings"] == expected_findings
     assert result["summary"] == dict(
         _EXPECTED_SWAP_D1_SUMMARY,
-        by_kind={"PIN_FUNCTION_MISMATCH": 2, "POLARITY_NET_SUSPECT": 1})
+        by_kind={"PIN_PAD_NET_MISMATCH": 1,
+                 "PIN_FUNCTION_MISMATCH": 2, "POLARITY_NET_SUSPECT": 1})
     assert result["coverage"] == _EXPECTED_SWAP_D1_COVERAGE
     assert result == _expected_swap_d1_result(tmp)
 
@@ -1259,25 +1329,30 @@ def test_two_pad_component_with_both_pads_on_same_net_collapses():
     assert hits[0]["net"] == "$1N1"
     assert hits[0]["detail"]["designator"] == "D1"
     assert sorted(hits[0]["detail"]["numbers"]) == ["1", "2"]
-    assert result["summary"]["error_findings"] == 1
+    # Round TJ：另有 PIN_PAD_NET_MISMATCH 一条，错误数 2。
+    assert result["summary"]["error_findings"] == 2
     expected_finding = _expected_pin_net_collapse_finding()
     assert hits[0] == expected_finding
-    assert result["findings"] == [expected_finding]
+    assert result["findings"] == [
+        _expected_collapse_net_mismatch_finding(), expected_finding]
     assert result["summary"] == dict(
-        _EXPECTED_COLLAPSE_SUMMARY, by_kind={"PIN_NET_COLLAPSE": 1})
+        _EXPECTED_COLLAPSE_SUMMARY,
+        by_kind={"PIN_PAD_NET_MISMATCH": 1, "PIN_NET_COLLAPSE": 1})
     assert result["coverage"] == _EXPECTED_COLLAPSE_COVERAGE
     assert result == _expected_collapse_result(tmp)
 
 
 def test_pin_net_collapse_detail_exact_kind_and_fields():
-    # 专用回归：D1 两焊盘同接 $1N1 时只报一条 PIN_NET_COLLAPSE，
+    # 专用回归：D1 两焊盘同接 $1N1 时报 PIN_NET_COLLAPSE
+    # （Round TJ 起另有 PIN_PAD_NET_MISMATCH），
     # 且 kind/net/detail 逐字段精确。
     lines = PCB.read_text(encoding="utf-8").splitlines()
     lines = _replace_pad_net(lines, D1_PAD_2_ID, "$1N1")
     tmp = _write_tmp(lines, ".epcb2")
     result = check_pin_mapping(SCHEMATIC, tmp)
-    assert _error_kinds(result) == ["PIN_NET_COLLAPSE"], result["findings"]
-    (finding,) = result["findings"]
+    assert _error_kinds(result) == [
+        "PIN_PAD_NET_MISMATCH", "PIN_NET_COLLAPSE"], result["findings"]
+    finding = result["findings"][1]
     assert finding["kind"] == "PIN_NET_COLLAPSE"
     assert finding["severity"] == "error"
     assert finding["net"] == "$1N1"
@@ -1291,22 +1366,26 @@ def test_pin_net_collapse_detail_exact_kind_and_fields():
     )
     expected_finding = _expected_pin_net_collapse_finding()
     assert finding == expected_finding
-    assert result["findings"] == [expected_finding]
+    assert result["findings"] == [
+        _expected_collapse_net_mismatch_finding(), expected_finding]
     assert result["summary"] == dict(
-        _EXPECTED_COLLAPSE_SUMMARY, by_kind={"PIN_NET_COLLAPSE": 1})
+        _EXPECTED_COLLAPSE_SUMMARY,
+        by_kind={"PIN_PAD_NET_MISMATCH": 1, "PIN_NET_COLLAPSE": 1})
     assert result["coverage"] == _EXPECTED_COLLAPSE_COVERAGE
     assert result == _expected_collapse_result(tmp)
 
 
 def test_polarity_cathode_on_supply_detail_exact_kind_and_fields():
-    # 专用回归：D1 阴极焊盘从 GND 改接 VCC 类网络时只报一条
-    # POLARITY_NET_SUSPECT，且 kind/net/detail 逐字段精确。
+    # 专用回归：D1 阴极焊盘从 GND 改接 VCC 类网络时报
+    # POLARITY_NET_SUSPECT（Round TJ 起另有
+    # PIN_PAD_NET_MISMATCH），且 kind/net/detail 逐字段精确。
     lines = PCB.read_text(encoding="utf-8").splitlines()
     lines = _replace_pad_net(lines, D1_PAD_2_ID, "VCC")
     tmp = _write_tmp(lines, ".epcb2")
     result = check_pin_mapping(SCHEMATIC, tmp)
-    assert _error_kinds(result) == ["POLARITY_NET_SUSPECT"], result["findings"]
-    (finding,) = result["findings"]
+    assert _error_kinds(result) == [
+        "PIN_PAD_NET_MISMATCH", "POLARITY_NET_SUSPECT"], result["findings"]
+    finding = result["findings"][1]
     assert finding["kind"] == "POLARITY_NET_SUSPECT"
     assert finding["severity"] == "error"
     assert finding["net"] == "VCC"
@@ -1317,25 +1396,28 @@ def test_polarity_cathode_on_supply_detail_exact_kind_and_fields():
         "net": "VCC",
         "reason": "cathode_on_supply_like_net",
     }
-    assert result["summary"]["error_findings"] == 1
+    assert result["summary"]["error_findings"] == 2
     expected_finding = _expected_cathode_supply_finding()
     assert finding == expected_finding
-    assert result["findings"] == [expected_finding]
+    assert result["findings"] == [
+        _expected_cathode_net_mismatch_finding(), expected_finding]
     assert result["summary"] == dict(
         _EXPECTED_CATHODE_SUPPLY_SUMMARY,
-        by_kind={"POLARITY_NET_SUSPECT": 1})
+        by_kind={"PIN_PAD_NET_MISMATCH": 1, "POLARITY_NET_SUSPECT": 1})
     assert result["coverage"] == _EXPECTED_CATHODE_SUPPLY_COVERAGE
     assert result == _expected_cathode_supply_result(tmp)
 
 
 def test_polarity_net_suspect_detail_exact_kind_and_fields():
-    # 专用回归：D1 符号引脚 1/2 对调后报两条 PIN_FUNCTION_MISMATCH 与
-    # 一条 POLARITY_NET_SUSPECT，且极性发现的 detail 逐字段精确。
+    # 专用回归：D1 符号引脚 1/2 对调后报一条 PIN_PAD_NET_MISMATCH
+    # （Round TJ）、两条 PIN_FUNCTION_MISMATCH 与一条
+    # POLARITY_NET_SUSPECT，且极性发现的 detail 逐字段精确。
     lines = SCHEMATIC.read_text(encoding="utf-8").splitlines()
     lines = _swap_pin_numbers(lines, D1_PART_ID, {"1": "2", "2": "1"})
     tmp = _write_tmp(lines, ".esch2")
     result = check_pin_mapping(tmp, PCB)
     assert _error_kinds(result) == [
+        "PIN_PAD_NET_MISMATCH",
         "PIN_FUNCTION_MISMATCH",
         "PIN_FUNCTION_MISMATCH",
         "POLARITY_NET_SUSPECT",
@@ -1357,11 +1439,12 @@ def test_polarity_net_suspect_detail_exact_kind_and_fields():
         "极性器件 D1：阳极引脚 2 接到 GND 类网络 'GND'"
     )
     expected_findings = _expected_swap_d1_findings()
-    assert finding == expected_findings[2]
+    assert finding == expected_findings[3]
     assert result["findings"] == expected_findings
     assert result["summary"] == dict(
         _EXPECTED_SWAP_D1_SUMMARY,
-        by_kind={"PIN_FUNCTION_MISMATCH": 2, "POLARITY_NET_SUSPECT": 1})
+        by_kind={"PIN_PAD_NET_MISMATCH": 1,
+                 "PIN_FUNCTION_MISMATCH": 2, "POLARITY_NET_SUSPECT": 1})
     assert result["coverage"] == _EXPECTED_SWAP_D1_COVERAGE
     assert result == _expected_swap_d1_result(tmp)
 
@@ -1619,17 +1702,22 @@ def test_pin_refs_string_booleans_do_not_enable_symmetric_or_polarity():
     lines = PCB.read_text(encoding="utf-8").splitlines()
     tmp = _write_tmp(_replace_pad_net(lines, D1_PAD_2_ID, "VCC"), ".epcb2")
     roles = {"A": "anode", "K": "cathode"}
+    # Round TJ：焊盘改 VCC 与原理图 GND 不一致恒报
+    # PIN_PAD_NET_MISMATCH，与极性判定是否启用无关。
     result = _with_d1_reference(_d1_reference(
         polarity_sensitive="false", polarity_roles=roles), pcb=tmp)
-    assert result["findings"] == [], result["findings"]
+    assert _error_kinds(result) == ["PIN_PAD_NET_MISMATCH"], \
+        result["findings"]
     result = _with_d1_reference(_d1_reference(
         polarity_sensitive=True,
         polarity_roles={"A": "Anode", "K": "Cathode"}), pcb=tmp)
-    assert _error_kinds(result) == ["POLARITY_NET_SUSPECT"], result["findings"]
+    assert _error_kinds(result) == [
+        "PIN_PAD_NET_MISMATCH", "POLARITY_NET_SUSPECT"], result["findings"]
     result = _with_d1_reference(_d1_reference(
         polarity_sensitive=True, polarity_roles=["anode", "cathode"]),
         pcb=tmp)
-    assert result["findings"] == [], result["findings"]
+    assert _error_kinds(result) == ["PIN_PAD_NET_MISMATCH"], \
+        result["findings"]
 
 
 def test_malformed_transform_inputs_counted_not_guessed():
@@ -6071,6 +6159,118 @@ def test_th_reference_loading_malformed_sweep():
         assert check2_mod._as_text(float("inf")) is None
 
 
+def test_tj_symbol_footprint_mapping_sweep():
+    # Round TJ：重复引脚/焊盘号、pin-pad 网络互换、双参照
+    # 型号不一致、单侧重复位号、引脚号形态不猜规范化。
+    pin = check2_mod._SchematicPin
+    pad = check2_mod._PcbPad
+    sym = check2_mod._SchematicComponent(
+        "s1", "p1", "KT-0603R", "D1", 0, 0, 0, False,
+        [pin("pin1", "p1", "1", "A", 0, 0, 0),
+         pin("pin2", "p1", "2", "K", 10, 0, 0)])
+    sym.pins[0].net = "GND"
+    sym.pins[1].net = "VCC"
+    pcb = check2_mod._PcbComponent(
+        "b1", "D1", "KT-0603R", 0, 0, 0, False,
+        {"pad1": pad("pad1", "1", "VCC", 0, 0, (0, 0)),
+         "pad2": pad("pad2", "2", "GND", 10, 0, (10, 0))})
+    findings = []
+    check2_mod._detect_errors(sym, pcb, None, findings)
+    assert [f.kind for f in findings] == ["PIN_PAD_NET_MISMATCH"] * 2, \
+        findings
+    # 同网（大小写差异）不报；一侧未知不猜。
+    pcb.pads["pad1"].net = "gnd"
+    pcb.pads["pad2"].net = None
+    findings = []
+    check2_mod._detect_errors(sym, pcb, None, findings)
+    assert findings == [], findings
+    # 重复号显式报告，不再静默后写覆盖。
+    sym2 = check2_mod._SchematicComponent(
+        "s1", "p1", "M", "R1", 0, 0, 0, False,
+        [pin("pin1", "p1", "1", "A", 0, 0, 0),
+         pin("pin2", "p1", "1", "B", 10, 0, 0),
+         pin("pin3", "p1", "2", "C", 20, 0, 0)])
+    pcb2 = check2_mod._PcbComponent(
+        "b1", "R1", "M", 0, 0, 0, False,
+        {"pad1": pad("pad1", "1", None, 0, 0, (0, 0)),
+         "pad2": pad("pad2", "2", None, 10, 0, (10, 0)),
+         "pad3": pad("pad3", "2", None, 20, 0, (20, 0))})
+    findings = []
+    check2_mod._detect_errors(sym2, pcb2, None, findings)
+    assert [f.kind for f in findings] == [
+        "DUPLICATE_PIN_NUMBER", "DUPLICATE_PAD_NUMBER"], findings
+    # 引脚号形态 "01" 与 "1" 不猜规范化，编号不一致披露。
+    sym2.pins = [pin("pin1", "p1", "01", "A", 0, 0, 0)]
+    pcb2.pads = {"pad1": pad("pad1", "1", None, 0, 0, (0, 0))}
+    findings = []
+    check2_mod._detect_errors(sym2, pcb2, None, findings)
+    assert [f.kind for f in findings] == ["PIN_PAD_NUMBER_MISMATCH"]
+
+    def write(records, suffix):
+        return _write_tmp([_join(h, b) for h, b in records], suffix)
+
+    def schematic(designators, model_part="KT-0603R.1"):
+        records = []
+        for i, designator in enumerate(designators):
+            records.append(({"type": "COMPONENT", "id": f"c{i}"},
+                            {"partId": model_part, "x": 0, "y": 0}))
+            records.append(({"type": "ATTR", "id": f"a{i}"},
+                            {"parentId": f"c{i}", "key": "Designator",
+                             "value": designator}))
+        records.append(({"type": "PIN", "id": "pin1"},
+                        {"partId": model_part, "x": -10, "y": 0}))
+        records.append(({"type": "ATTR", "id": "ap1"},
+                        {"parentId": "pin1", "partId": model_part,
+                         "key": "Pin Number", "value": "1"}))
+        records.append(({"type": "PIN", "id": "pin2"},
+                        {"partId": model_part, "x": 10, "y": 0}))
+        records.append(({"type": "ATTR", "id": "ap2"},
+                        {"parentId": "pin2", "partId": model_part,
+                         "key": "Pin Number", "value": "2"}))
+        return write(records, ".esch2")
+
+    def pcb_file(designator="D1", device="0603WAF1002T5E"):
+        records = [
+            ({"type": "COMPONENT", "id": "b1"}, {"x": 0, "y": 0}),
+            ({"type": "ATTR", "id": "ba1"},
+             {"parentId": "b1", "key": "Designator",
+              "value": designator}),
+            ({"type": "ATTR", "id": "ba2"},
+             {"parentId": "b1", "key": "DeviceName", "value": device}),
+            ({"type": "PAD", "id": "pad1"},
+             {"centerX": -10, "centerY": 0, "num": "1"}),
+            ({"type": "PAD", "id": "pad2"},
+             {"centerX": 10, "centerY": 0, "num": "2"}),
+            ({"type": "PAD_NET",
+              "id": json.dumps(["PAD_NET", "b1", "1", "pad1"])},
+             {"padNet": "GND"}),
+            ({"type": "PAD_NET",
+              "id": json.dumps(["PAD_NET", "b1", "2", "pad2"])},
+             {"padNet": "VCC"}),
+        ]
+        return write(records, ".epcb2")
+
+    # 两侧型号都在参照表且不一致 -> MODEL_MISMATCH。
+    result = check_pin_mapping(schematic(["D1"]), pcb_file())
+    kinds = [f["kind"] for f in result["findings"]]
+    assert "MODEL_MISMATCH" in kinds, result["findings"]
+    # 同型号不报；一侧不在参照表不猜形态差异。
+    result = check_pin_mapping(
+        schematic(["D1"]), pcb_file(device="KT-0603R"))
+    assert "MODEL_MISMATCH" not in [
+        f["kind"] for f in result["findings"]], result["findings"]
+    result = check_pin_mapping(
+        schematic(["D1"]), pcb_file(device="UNKNOWN-XYZ"))
+    assert "MODEL_MISMATCH" not in [
+        f["kind"] for f in result["findings"]], result["findings"]
+    # 单侧重复位号（PCB 无此位号）也报告，不只进 unmatched。
+    result = check_pin_mapping(
+        schematic(["R1", "R1"]), pcb_file(designator="D9"))
+    kinds = [f["kind"] for f in result["findings"]]
+    assert kinds == ["DUPLICATE_DESIGNATOR"], result["findings"]
+    assert len(result["unmatched_schematic"]) == 2
+
+
 if __name__ == "__main__":
     test_baseline_is_handoff_clean()
     test_duplicate_designator_is_reported_not_silently_skipped()
@@ -6124,4 +6324,5 @@ if __name__ == "__main__":
     test_rm_check2_float_sites_overflow_and_overlong_strings()
     test_rp_coordinate_bound_entry_clamp()
     test_th_reference_loading_malformed_sweep()
-    print("52 check2 tests passed")
+    test_tj_symbol_footprint_mapping_sweep()
+    print("53 check2 tests passed")
