@@ -2366,5 +2366,59 @@ def test_ub_zone_unknown_fill_connect_pads():
     assert board.zones[0].connect_pads_clearance_mm == 0.5
 
 
+def test_uc_zone_hatch_island_smoothing_disclosure():
+    # Round UC：zone hatch/island_removal 未应用形
+    # 态披露。zone 级 (hatch style pitch) 此前整段
+    # 忽略；fill 子项 smoothing/island_removal_
+    # mode/island_area_min/radius 此前只认名字不
+    # 验取值。现逐项计数入 summary（hatch 独立
+    # 键），判定口径不变；合法形态不计数。
+    head = ('(kicad_pcb (version 1) '
+            '(layers (0 "F.Cu" signal) (31 "B.Cu" signal)) '
+            '(net 1 "GND") ')
+    outline = ('(polygon (pts (xy 0 0) (xy 10 0) '
+               '(xy 10 10) (xy 0 10)))')
+
+    def board_of(zone):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "b.kicad_pcb"
+            path.write_text(head + zone + ")",
+                            encoding="utf-8")
+            return kicad.parse_kicad_pcb(path)
+
+    def zone(extra):
+        return (f'(zone (net 1) (layer "F.Cu") {extra} '
+                f'{outline})')
+
+    for extra, fill_count, hatch_count in (
+            ("(hatch bogus 0.5)", 0, 1),
+            ("(hatch edge -1)", 0, 1),
+            ("(hatch)", 0, 1),
+            ("(hatch edge 0.5) (hatch full 0.5)", 0, 1),
+            ("(hatch edge 0.5)", 0, 0),
+            ("(hatch none 0.5)", 0, 0),
+            ("(fill yes (island_removal_mode 9))", 1, 0),
+            ("(fill yes (island_removal_mode))", 1, 0),
+            ("(fill yes (island_area_min abc))", 1, 0),
+            ("(fill yes (smoothing bogus))", 1, 0),
+            ("(fill yes (smoothing fillet) (radius -1))",
+             1, 0),
+            ("(fill yes (smoothing fillet) "
+             "(smoothing chamfer))", 1, 0),
+            ("(fill yes (smoothing fillet) (radius 0.1) "
+             "(island_removal_mode 2) "
+             "(island_area_min 0.5))", 0, 0),
+            ("(fill yes (smoothing none) "
+             "(island_removal_mode 0))", 0, 0)):
+        summary = kicad.summarize_board(
+            board_of(zone(extra)))
+        assert summary.get(
+            "zone_unknown_fill_count", 0) == fill_count, \
+            (extra, summary)
+        assert summary.get(
+            "zone_unknown_hatch_count", 0) == hatch_count, \
+            (extra, summary)
+
+
 if __name__ == "__main__":
     _run_all()
