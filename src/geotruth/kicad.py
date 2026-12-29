@@ -869,6 +869,17 @@ class KicadBoard:
     # via_drill 账分账不叠加。
     via_at_unknown_count: int = 0
     via_size_unknown_count: int = 0
+    # via 未知子节点计数（Round WO）：合法附
+    # 属（at/size/drill/layers/net/uuid/
+    # locked/tstamp/free）之外的子节点与空
+    # 节点此前整段静默，uuid/locked/tstamp/
+    # free 值槽畸形亦零信号（同 WN trace 口
+    # 径，via 漏扩）——via 声明与实际绑定偏
+    # 差无从归因，整 via 丢弃时未知类型 token
+    # 亦静默。现逐项计数入披露白名单，绑定
+    # 口径不变；裸标量仍计 via_unknown_type
+    # 账不叠加，类型仲裁先于丢弃执行。
+    via_unknown_count: int = 0
     # segment/arc net 声明畸形计数（Round
     # WJ）：走线 (net id "name") 此前只取首节
     # 点——重复静默、畸形首节点阻断后续合法
@@ -2798,6 +2809,7 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
     via_net_unknown_count = 0
     via_at_unknown_count = 0
     via_size_unknown_count = 0
+    via_unknown_count = 0
     trace_net_unknown_count = 0
     trace_width_unknown_count = 0
     trace_layer_unknown_count = 0
@@ -3767,6 +3779,21 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
             # dimension 不计数（调用方先筛）。
             if not seen.get("gr_text"):
                 unknown += 1
+            # dimension layer/uuid 必备性（Round
+            # WO）：layer/uuid 此前只核在场时值槽
+            # 形态，uuid 节点整体缺失整段静默
+            # （KiCad 规范 dimension 恒写 layer
+            # 与 uuid，同 WM/WN 口径）。现缺 uuid
+            # 计一入同账；缺 layer 由调用方分发
+            # 处计（无 layer 时本函数不被调用，
+            # 见 dimension 分发），此处 seen 无
+            # layer 同计一防御直调。空/畸形节点
+            # 已计一不叠加（seen 在位），重复内
+            # 部照核，非 Edge.Cuts 不计数。
+            if not seen.get("uuid"):
+                unknown += 1
+            if not seen.get("layer"):
+                unknown += 1
         return unknown
     # 内联网名空白形态逐处计数（Round VJ）：
     # body 解析期 _net_name/zone net_name 汇入，
@@ -4559,6 +4586,13 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
                 unknown += 1
             vals = sub[1:]
             if name == "uuid":
+                # uuid 数值串口径明示（Round WO，
+                # WN 交叉残留）：sexpr 原子皆字符
+                # 串、引号不可区分，纯数值串（含
+                # 带引号形态）经 _signed_mm 判定
+                # 计畸形；真实 uuid 含连字符/字母
+                # 不误伤，全数字 uuid 形态只计披
+                # 露 unknown 不改绑定。
                 if not vals or not isinstance(
                         vals[0], str) \
                         or not vals[0].strip() \
@@ -4571,8 +4605,91 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
                     unknown += 1
                 unknown += max(0, len(vals) - 1)
             else:
+                # tstamp 空字符串 token 计畸形
+                # （Round WO，WN 交叉残留）：此前
+                # (tstamp "") 空串照单 token 放行
+                # 零计数；空/纯空白串同缺值计一，
+                # 数值/非空串 token 合法不变。
                 if not vals or isinstance(
-                        vals[0], list):
+                        vals[0], list) or (
+                        isinstance(vals[0], str)
+                        and not vals[0].strip()):
+                    unknown += 1
+                unknown += max(0, len(vals) - 1)
+        return unknown
+
+    def _via_unknown_subnodes(child):
+        # via 未知子节点完整性披露（Round WO）：
+        # drill/layers/net/at/size 仲裁（WA/WB/
+        # WI/WL）只核已知节点，未知附属子节点
+        # 与空节点整段静默——(bogus 1)/() 声明
+        # 偏差零信号，uuid/locked/tstamp/free
+        # 值槽畸形亦然（WN 只扩 segment/arc）。
+        # 现逐项计 via_unknown_count：合法附属
+        # at/size/drill/layers/net/uuid/locked/
+        # tstamp/free；未知子节点/空节点逐个
+        # 计，uuid 只认单非空非数值字符串、
+        # locked 只认裸声明或 yes/no、tstamp
+        # 只认单 token、free 只认裸声明，值槽
+        # 畸形计一、多余 token 逐个计，重复
+        # uuid/locked/tstamp/free 计一且内部照
+        # 核。已知节点重复/畸形已在各自仲裁账
+        # 计，此处不叠加；裸标量计 via_unknown
+        # _type 账不叠加；绑定口径不变。仲裁先
+        # 于整 via 丢弃，丢弃时偏差仍有信号。
+        allowed = {"at", "size", "drill",
+                   "layers", "net", "uuid",
+                   "locked", "tstamp", "free"}
+        unknown = 0
+        seen = {}
+        for sub in child[1:]:
+            if not isinstance(sub, list):
+                continue
+            if not sub:
+                unknown += 1
+                continue
+            name = str(sub[0])
+            if name not in allowed:
+                unknown += 1
+                continue
+            if name not in ("uuid", "locked",
+                            "tstamp", "free"):
+                continue
+            seen[name] = seen.get(name, 0) + 1
+            if seen[name] > 1:
+                unknown += 1
+            vals = sub[1:]
+            if name == "uuid":
+                # uuid 数值串口径明示（Round WO，
+                # WN 交叉残留）：sexpr 原子皆字符
+                # 串、引号不可区分，纯数值串（含
+                # 带引号形态）经 _signed_mm 判定
+                # 计畸形；真实 uuid 含连字符/字母
+                # 不误伤，全数字 uuid 形态只计披
+                # 露 unknown 不改绑定。
+                if not vals or not isinstance(
+                        vals[0], str) \
+                        or not vals[0].strip() \
+                        or _signed_mm(vals[0]) is not None:
+                    unknown += 1
+                unknown += max(0, len(vals) - 1)
+            elif name == "locked":
+                if vals and str(vals[0]) not in (
+                        "yes", "no"):
+                    unknown += 1
+                unknown += max(0, len(vals) - 1)
+            elif name == "free":
+                unknown += len(vals)
+            else:
+                # tstamp 空字符串 token 计畸形
+                # （Round WO，WN 交叉残留）：此前
+                # (tstamp "") 空串照单 token 放行
+                # 零计数；空/纯空白串同缺值计一，
+                # 数值/非空串 token 合法不变。
+                if not vals or isinstance(
+                        vals[0], list) or (
+                        isinstance(vals[0], str)
+                        and not vals[0].strip()):
                     unknown += 1
                 unknown += max(0, len(vals) - 1)
         return unknown
@@ -4645,6 +4762,24 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
                     identifier=f"arc:{arc_index}:{seg_index + 1}",
                 ))
         elif child[0] == "via" and len(child) >= 2:
+            # via 未知子节点 + 类型 token 先行
+            # （Round WO）：未知附属/空节点与
+            # uuid/locked/tstamp/free 值槽畸形逐
+            # 项计 via_unknown_count；类型 token
+            # 仲裁（VQ）此前在整 via 丢弃 continue
+            # 之后，丢弃 via 的未知类型整段静默，
+            # 现先行计数绑定，丢弃时仍有信号。
+            via_unknown_count += \
+                _via_unknown_subnodes(child)
+            via_type = ""
+            for item in child[1:]:
+                if isinstance(item, list):
+                    continue
+                if not via_type and str(item) in (
+                        "micro", "blind", "buried"):
+                    via_type = str(item)
+                else:
+                    via_unknown_type_count += 1
             # via drill 声明仲裁（Round WA）：规范
             # 形态 (drill d2)（Round TR）与旧式
             # (size d d2) 第二值此前只取首声明静
@@ -4905,23 +5040,9 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
             lids = copper_ids_for_layer_names(layer_names)
             if not lids:
                 lids = all_copper_ids
-            # via 类型 token（Round VQ）：(via micro|
-            # blind|buried ...) 首标量此前忽略。
-            # 合法三值绑定供 microvia 规则分流，
-            # 未知标量逐个计数不猜（按通孔判定）。
-            # 多合法 token 口径（Round VR，VQ 交
-            # 叉残留注释对齐）：首合法 token 胜，
-            # 后续合法 token 逐个计 unknown（同
-            # 值重复亦计，类型声明冗余披露）。
-            via_type = ""
-            for item in child[1:]:
-                if isinstance(item, list):
-                    continue
-                if not via_type and str(item) in (
-                        "micro", "blind", "buried"):
-                    via_type = str(item)
-                else:
-                    via_unknown_type_count += 1
+            # via 类型 token 已先行仲裁（Round WO，
+            # VQ/VR 口径不变）：首合法 token 胜，
+            # 后续/未知标量逐个计 unknown。
             vias.append(Via(
                 center=center, diameter_mm=diameter, net=net,
                 net_number=nid, layer_names=layer_names,
@@ -5125,6 +5246,29 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
                 board_edge_unknown_count += \
                     _edge_annotation_unknown_subnodes(
                         child, "dimension")
+            else:
+                # dimension layer 必备性（Round
+                # WO）：无 layer 节点、或 layer 节
+                # 点无合法层名 token（空/纯数值/
+                # 列表）此前整段静默——标注所属层
+                # 无从归因，与合法非 Edge.Cuts 层
+                # 不可区分。现缺/畸形 layer 计一
+                # 入 board_edge_unknown 同账，缺
+                # uuid 另计一（必备性同账），不计
+                # dimension 条数、不核内部（层归
+                # 属不明不猜）；合法非 Edge.Cuts
+                # 层口径不变整段不计数。
+                _dim_layer_tokens = [
+                    token
+                    for sub in _children(child, "layer")
+                    for token in sub[1:]
+                    if isinstance(token, str)
+                    and token.strip()
+                    and _signed_mm(token) is None]
+                if not _dim_layer_tokens:
+                    board_edge_unknown_count += 1
+                    if not _children(child, "uuid"):
+                        board_edge_unknown_count += 1
         elif child[0] == "zone" and len(child) >= 2:
             # zone（Round TP）：此前整段跳过，填充铜皮与
             # keepout 限制对判定完全不可见（异网焊盘落
@@ -7887,6 +8031,7 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
         via_net_unknown_count=via_net_unknown_count,
         via_at_unknown_count=via_at_unknown_count,
         via_size_unknown_count=via_size_unknown_count,
+        via_unknown_count=via_unknown_count,
         trace_net_unknown_count=(
             trace_net_unknown_count),
         trace_width_unknown_count=(
@@ -9569,6 +9714,7 @@ ZONE_DISCLOSURE_KEYS = (
     "via_net_unknown_count",
     "via_at_unknown_count",
     "via_size_unknown_count",
+    "via_unknown_count",
     "trace_net_unknown_count",
     "trace_width_unknown_count",
     "trace_layer_unknown_count",
