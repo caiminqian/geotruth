@@ -736,6 +736,24 @@ def test_tl_cli_report_tmp_symlink_not_followed():
         assert out.read_text(encoding="utf-8").startswith("<!DOCTYPE html>")
 
 
+def test_tm_cli_report_permissions_follow_umask():
+    # Round TM（TL 交叉残留）：mkstemp 恒 0600，replace 后
+    # 报告权限此前被收紧；现按 umask 恢复为 0666 & ~umask。
+    with _tempdir() as tmp:
+        src = tmp / "board.epcb2"
+        shutil.copyfile(DEMO, src)
+        out = tmp / "r.html"
+        old_umask = os.umask(0o022)
+        try:
+            with _stdout():
+                rc = cli.main(["report", str(src), "-o", str(out)])
+        finally:
+            os.umask(old_umask)
+        assert rc == 0, rc
+        assert oct(out.stat().st_mode & 0o777) == "0o644", \
+            oct(out.stat().st_mode & 0o777)
+
+
 if __name__ == "__main__":
     import traceback
 
