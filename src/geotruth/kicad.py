@@ -108,6 +108,11 @@ _CUSTOM_ANCHOR_SHAPES = ("rect", "circle", "oval")
 # KiCad 写出形态，照计披露 unknown，不做取模归一后放行。
 _MODEL_ROTATE_LIMIT_DEG = 360
 
+# 板框标注 at 角度界（Round YB）：同 model rotate
+# 只认 [-360, 360] 度，未归一声明照计披露
+# unknown、不取模放行（口径同上）。
+_ANNOTATION_AT_ANGLE_LIMIT_DEG = 360
+
 # model 路径 Windows 保留设备名集与上标数字归一
 # （Round XQ，XR 交叉残留提模块级）：上标只认
 # ¹²³（U+00B9/U+00B2/U+00B3，Win32 保留名判
@@ -4106,8 +4111,11 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
                     # 外计一入同账（单槽一计、
                     # 多缺陷不叠加）：空/纯空
                     # 白计一，非普通空格空白
-                    # （NBSP/全角空格/垂直制
-                    # 表等）或非空白 Cc/Cf/
+                    # （NBSP/全角空格/\v 垂直
+                    # 制表/\f 换页等；合法空白
+                    # 集仅普通空格/换行/制表/
+                    # 回车，\v/\f 不在集内照
+                    # 计）或非空白 Cc/Cf/
                     # Co/Cn 字符任一在场计一；
                     # 多行换行/制表/回车为标
                     # 注合法形态不收紧（与
@@ -4209,9 +4217,32 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
                     if i >= len(vals) or _signed_mm(
                             vals[i]) is None:
                         unknown += 1
-                if len(vals) > 2 and _signed_mm(
-                        vals[2]) is None:
-                    unknown += 1
+                if len(vals) > 2:
+                    parsed_angle = _signed_mm(
+                        vals[2])
+                    if parsed_angle is None or abs(
+                            parsed_angle) > \
+                            _ANNOTATION_AT_ANGLE_LIMIT_DEG:
+                        # 板框标注 at 角度值域界
+                        # （Round YB）：WE 只认有
+                        # 限带符号数，(at 1 2
+                        # 720)/(at 1 2 -720) 超一
+                        # 整圈未归一角度与合法角
+                        # 度同零计数静默（XH 只扩
+                        # model rotate 分量界）；
+                        # KiCad 写出角度归一在
+                        # [-360, 360] 度内，超界
+                        # 声明方向等价但非写出形
+                        # 态、偏差无从归因。现超
+                        # 界计一入同账（360 整圈
+                        # 合法、畸形角度既有计一
+                        # 不双计，重复 at 逐个
+                        # 判、坐标畸形逐项叠加）；
+                        # dimension 嵌套 gr_text
+                        # 递归同口径，非 Edge.Cuts
+                        # 不计数。只入披露账、非
+                        # finding，不取模归一。
+                        unknown += 1
                 unknown += max(0, len(vals) - 3)
             elif name in ("start", "end"):
                 # gr_text_box 角点值槽深核（Round
@@ -6078,6 +6109,7 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
                 match = re.match(
                     r"%([^\W\d][\w-]*)%",
                     path[index:])
+                closed = match is not None
                 if match is None:
                     match = re.match(
                         r"%([^\W\d][\w-]*)"
@@ -6096,6 +6128,58 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
                 unknown += 1
                 env_spans.append(
                     (index, index + match.end()))
+                if closed:
+                    # model 路径 Windows 环境变量
+                    # 前后邻接拼接形态（Round
+                    # YB）：XV 只计 %VAR% 本体，
+                    # pre%FOO%/a.step 前缀拼接、
+                    # %FOO%bar/a.step 后缀拼接与
+                    # 段界形态 %FOO%/a.step 同只
+                    # 计一静默（XZ/YA 只扩
+                    # ${NAME} 邻接）；拼接形态
+                    # 展开边界（变量值首尾分隔
+                    # 符与否）不可复现。现闭合
+                    # %NAME% 前紧跟字符非
+                    # / \ . % 且非路径首、后紧
+                    # 跟字符非 / \ . 且非路径
+                    # 结尾逐个计一入同账（. 为
+                    # 段界/扩展名界，.%FOO%/
+                    # 隐藏段与 %FOO%.step 主干
+                    # 合法界不变）；相邻双变量
+                    # %FOO%%BAR%/ 后邻接计一、
+                    # 次变量前字 % 豁免不双计
+                    # （同 XZ/YA 两向分账），闭
+                    # 合后余 % 非变量形态
+                    # （%FOO%%/）不另计（XV pin
+                    # 不变）；前后双拼接
+                    # a%FOO%b.step 三账共三（XW
+                    # 期望一更新注明），共享闭
+                    # 合 %FOO%20b.step 后邻接另
+                    # 计一共二（XV 期望一更新
+                    # 注明，编码账仍不双计）。
+                    # 未闭合/空名形态只计本体
+                    # 一不叠邻接。只入披露账、
+                    # 非 finding。
+                    if index and path[index - 1] \
+                            not in "/\\%" and not (
+                            path[index - 1] == "."
+                            and (index == 1 or path[
+                                index - 2]
+                                in "/\\")):
+                        # 点豁免同 YA 收窄（YB
+                        # 残留同口径）：只限段首
+                        # 隐藏段点，a.%FOO%/ 照
+                        # 计前邻接一。
+                        unknown += 1
+                    after = index + match.end()
+                    if after < len(path) and path[
+                            after] not in "/\\.":
+                        if path[after] != "%" or \
+                                re.match(
+                                    r"%([^\W\d]"
+                                    r"[\w-]*)%",
+                                    path[after:]):
+                            unknown += 1
                 index += match.end()
             unknown += sum(
                 1 for found in re.finditer(
@@ -6149,9 +6233,12 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
             # 此处只补非空白 Cc/Cf/Co/Cn；
             # Cs 代理项经 UTF-8 解码不可达
             # （替换为 U+FFFD，类别 So 不
-            # 计）。ZWJ（U+200D，Cf）emoji
-            # 序列文件名不豁免：连接符逐个
-            # 计披露，emoji 本体合法零计。
+            # 计）。ZWJ（U+200D）/ZWNJ
+            # （U+200C）等 Cf 连接符口径
+            # 明示（YB，YA 交叉残留）：
+            # emoji 序列/文字连接形态不豁
+            # 免，连接符逐个计披露，emoji
+            # 本体合法零计。
             unknown += sum(
                 1 for char in path
                 if not char.isspace()
@@ -6308,9 +6395,29 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
                 # 明）。坏 KICAD 变量前缀拼接
                 # 同叠加。只入披露账、非
                 # finding。
-                if index and path[index - 1] \
-                        not in "/\\.{}":
-                    unknown += 1
+                # 前邻接豁免收窄（Round YB，
+                # YA 交叉残留）：. 豁免只限段
+                # 首点（隐藏段 .${FOO}/、
+                # dir/.${FOO}/），字面段后点
+                # a.${FOO}/ 照计一；花括号豁
+                # 免只限相邻变量闭合 } 与嵌
+                # 套外层 ${ 的 {，字面 }/{ 
+                # 前缀拼接照计一。
+                if index:
+                    prev = path[index - 1]
+                    if prev not in "/\\" and not (
+                            prev == "." and (
+                                index == 1 or path[
+                                    index - 2]
+                                in "/\\")) and not (
+                            prev == "{" and index >= 2
+                            and path[index - 2]
+                            == "$") and not (
+                            prev == "}" and re.search(
+                                r"\$\{[A-Za-z0-9_]+"
+                                r"\}$",
+                                path[:index])):
+                        unknown += 1
                 index += match.end()
             # model 路径目录形态（Round XK）：
             # 此前只核扩展名/变量形态，
