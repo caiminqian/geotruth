@@ -32,7 +32,9 @@ KiCad 的原生渲染语义会再加一次足迹原点，得到 63.81 mm（板�
   ``KEEPOUT_VIOLATION``。``gr_rect`` / ``gr_line`` /
   ``gr_text`` / ``fp_line`` / ``fp_text`` 不进铜判定
   （Edge.Cuts 板框段除外，Round VS/VT 绑定供
-  铜边距判定）。
+  铜边距判定；Edge.Cuts 上文字标注计
+  board_edge_text_count 披露、板框未闭合端点
+  计 board_edge_open_endpoint_count，Round VU）。
 - ``arc``（Round TQ）：圆弧走线三点采样折线进判定；
   ``dimension`` 等非铜标注不进判定。
 - 规则面（Round TR/TS）：netclass ``clearance`` /
@@ -826,6 +828,18 @@ class KicadBoard:
     # 表（既有口径，不猜等效圆）。
     setup_min_hole_to_hole: float | None = None
     setup_min_hole_clearance: float | None = None
+    # setup 环宽规则（Round VU，mil）：
+    # (min_annular_width ..) 此前不在 VT 九规则
+    # 名单整段静默——声明 0.15mm 环宽下 via
+    # 外径 0.6/钻孔 0.5（环宽 0.05）、焊盘
+    # 1.0/钻孔 0.8（环宽 0.1）全假绿。现绑定
+    # 入判定：via 环宽=(外径-钻孔)/2、通孔
+    # 焊盘环宽=(短边-钻孔)/2（padstack 逐层
+    # 取最小短边，保守口径），小于声明报
+    # ANNULAR_WIDTH_VIOLATION；NPTH 无铜环、
+    # custom 锚点尺寸非铜外廓不判。零声明
+    # 合法同 min_clearance。
+    setup_min_annular_width: float | None = None
     board_setup_unknown_count: int = 0
     # Edge.Cuts 板框段（Round VS，mm）：顶层
     # gr_line/gr_rect/gr_arc/gr_circle/gr_poly
@@ -837,6 +851,19 @@ class KicadBoard:
     board_edge_segments: tuple[
         tuple[Point, Point], ...] = ()
     board_edge_unknown_count: int = 0
+    # 板框完整性披露（Round VU）：Edge.Cuts
+    # 段表此前只供铜边距判定，板框缺一边
+    # （三边矩形）/段端点悬空整段静默——
+    # 铜边距对缺失边无从判定却零信号。现
+    # 按端点度数奇偶计数未闭合端点（闭合
+    # 环/多环挖孔全偶度为零；单段槽孔两端
+    # 亦计，只披露不报 finding 不猜意图）。
+    # Edge.Cuts 上 gr_text/fp_text 文字标注
+    # 非板框几何此前静默忽略，逐条计
+    # board_edge_text_count 披露（标注不入
+    # 段表、不参与闭合判定）。
+    board_edge_open_endpoint_count: int = 0
+    board_edge_text_count: int = 0
     # attr 安装类型与 pad type 不一致计数（Round
     # VR）：声明 smd 含 thru_hole 电镀焊盘、或
     # 声明 through_hole 只有 smd/connect 焊盘无
@@ -2314,6 +2341,20 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
     board_setup_unknown_count = 0
     board_edge_segments: list[tuple[Point, Point]] = []
     board_edge_unknown_count = 0
+    board_edge_text_count = 0
+
+    def _edge_sampled_segments(samples):
+        # 采样重合段不计数（Round VU，VT 交叉
+        # 残留）：弧/圆采样相邻重合点是采样
+        # 产物非声明退化，静默剔除；解析重合
+        # 点（gr_line/fp_line 起终重合、poly
+        # 相邻 xy 重合）保留入表，收尾逐段计
+        # board_edge_unknown_count 区分。
+        return [(first, second)
+                for first, second in zip(
+                    samples, samples[1:])
+                if first != second]
+
     seen_setup = False
     footprint_mount_type_mismatch_count = 0
     footprint_unknown_pad_type_count = 0
@@ -2450,8 +2491,8 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
                         net_name, 0) + 1
             nets[nid] = net_name
         elif child[0] == "setup":
-            # board setup 全局规则（Round VR/VS/VT）：
-            # 只认九项 min_* 声明，其余 setup 子节点
+            # board setup 全局规则（Round VR/VS/VT/VU）：
+            # 只认十项 min_* 声明，其余 setup 子节点
             # （stackup/pcbplotparams 等合法形态）
             # 不计数不猜。规则首合法胜，重复/缺值/
             # 多余 token/畸形值逐项计 board_setup_
@@ -2477,7 +2518,8 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
                         "min_microvia_drill",
                         "min_copper_edge_clearance",
                         "min_hole_to_hole",
-                        "min_hole_clearance"):
+                        "min_hole_clearance",
+                        "min_annular_width"):
                     continue
                 if len(item) != 2:
                     board_setup_unknown_count += max(
@@ -2490,7 +2532,8 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
                             "min_clearance",
                             "min_copper_edge_clearance",
                             "min_hole_to_hole",
-                            "min_hole_clearance")):
+                            "min_hole_clearance",
+                            "min_annular_width")):
                     board_setup_unknown_count += 1
                     continue
                 if rule_name in setup_rules:
@@ -3045,6 +3088,7 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
             if kind == "gr_poly":
                 pts_child = _first_child(child, "pts")
                 points = []
+                sampled_flags = []
                 bad = 0
                 for item in (pts_child[1:]
                              if pts_child else []):
@@ -3072,6 +3116,8 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
                                 points[-1] == samples[0]:
                             samples = samples[1:]
                         points.extend(samples)
+                        sampled_flags.extend(
+                            [True] * len(samples))
                         continue
                     point = _coord(item) if isinstance(
                         item, list) and item and \
@@ -3080,12 +3126,22 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
                         bad += 1
                     else:
                         points.append(point)
+                        sampled_flags.append(False)
                 board_edge_unknown_count += bad
                 if len(points) < 3:
                     board_edge_unknown_count += 1
                     continue
-                board_edge_segments.extend(zip(
-                    points, points[1:] + points[:1]))
+                # 零长段区分（Round VU）：相邻 xy
+                # 重合是解析退化保留计数，含采样
+                # 点的重合段静默剔除。
+                for _i in range(len(points)):
+                    _j = (_i + 1) % len(points)
+                    if points[_i] == points[_j] and (
+                            sampled_flags[_i]
+                            or sampled_flags[_j]):
+                        continue
+                    board_edge_segments.append(
+                        (points[_i], points[_j]))
                 continue
             named = {
                 "gr_line": ("start", "end"),
@@ -3117,7 +3173,7 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
             elif kind == "gr_arc":
                 samples = _arc_sample_points(*coords)
                 board_edge_segments.extend(
-                    zip(samples, samples[1:]))
+                    _edge_sampled_segments(samples))
             else:  # gr_circle
                 center, rim = coords
                 radius = math.hypot(
@@ -3143,7 +3199,18 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
                         base + 2.0 * math.pi * i / steps))
                     for i in range(steps + 1)]
                 board_edge_segments.extend(
-                    zip(samples, samples[1:]))
+                    _edge_sampled_segments(samples))
+        elif child[0] == "gr_text" and len(child) >= 2:
+            # Edge.Cuts 文字标注（Round VU）：板框
+            # 层上文字非板框几何，此前整段静默，
+            # 与板框段混写时完整性无从归因。逐
+            # 条计 board_edge_text_count 披露，
+            # 不入段表；非 Edge.Cuts 文字不计数。
+            if any(
+                    len(item) > 1 and str(item[1])
+                    == "Edge.Cuts"
+                    for item in _children(child, "layer")):
+                board_edge_text_count += 1
         elif child[0] == "zone" and len(child) >= 2:
             # zone（Round TP）：此前整段跳过，填充铜皮与
             # keepout 限制对判定完全不可见（异网焊盘落
@@ -4137,6 +4204,19 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
                             x * sin_r + y * cos_r)
                 return Point(origin.x + x, origin.y + y)
 
+            # fp_text Edge.Cuts 标注（Round VU）：
+            # 同顶层 gr_text 口径逐条计
+            # board_edge_text_count 披露，不入
+            # 段表；reference/value 绑定照常。
+            for item in child[1:]:
+                if isinstance(item, list) and item \
+                        and str(item[0]) == "fp_text" \
+                        and any(
+                            len(sub) > 1 and str(sub[1])
+                            == "Edge.Cuts"
+                            for sub in _children(
+                                item, "layer")):
+                    board_edge_text_count += 1
             for item in child[1:]:
                 if not isinstance(item, list) or not item \
                         or str(item[0]) not in (
@@ -4162,6 +4242,7 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
                 if kind == "fp_poly":
                     pts_child = _first_child(item, "pts")
                     points = []
+                    sampled_flags = []
                     bad = 0
                     for sub in (pts_child[1:]
                                 if pts_child else []):
@@ -4190,6 +4271,8 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
                                     points[-1] == samples[0]:
                                 samples = samples[1:]
                             points.extend(samples)
+                            sampled_flags.extend(
+                                [True] * len(samples))
                             continue
                         point = _coord(sub) if isinstance(
                             sub, list) and sub and \
@@ -4199,12 +4282,20 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
                         else:
                             points.append(
                                 _fp_edge_point(point))
+                            sampled_flags.append(False)
                     board_edge_unknown_count += bad
                     if len(points) < 3:
                         board_edge_unknown_count += 1
                         continue
-                    board_edge_segments.extend(zip(
-                        points, points[1:] + points[:1]))
+                    # 零长段区分同 gr_poly（Round VU）。
+                    for _i in range(len(points)):
+                        _j = (_i + 1) % len(points)
+                        if points[_i] == points[_j] and (
+                                sampled_flags[_i]
+                                or sampled_flags[_j]):
+                            continue
+                        board_edge_segments.append(
+                            (points[_i], points[_j]))
                     continue
                 named = {
                     "fp_line": ("start", "end"),
@@ -4245,7 +4336,7 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
                 elif kind == "fp_arc":
                     samples = _arc_sample_points(*coords)
                     board_edge_segments.extend(
-                        zip(samples, samples[1:]))
+                        _edge_sampled_segments(samples))
                 else:  # fp_circle
                     center, rim = coords
                     radius = math.hypot(
@@ -4276,7 +4367,7 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
                             / steps))
                         for i in range(steps + 1)]
                     board_edge_segments.extend(
-                        zip(samples, samples[1:]))
+                        _edge_sampled_segments(samples))
             # 位号（Round UT）：fp_text reference 与
             # property "Reference" 两形态首个非空
             # 字符串胜，缺失/畸形为 None 不猜。
@@ -5038,7 +5129,10 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
     # poly 相邻重合点此前成零长段入表，铜边
     # 距按点距离判定且零信号。现逐段计数并
     # 剔除（全零长则无板框段，声明边距的无
-    # 板框 unknown 照常叠加）。
+    # 板框 unknown 照常叠加）。采样重合段已
+    # 在入表前静默剔除不计数（Round VU，VT
+    # 交叉残留：解析重合与采样重合区分），
+    # 此处剩余零长段均为解析声明退化。
     _edge_kept = []
     for _first, _second in board_edge_segments:
         if _first == _second:
@@ -5046,6 +5140,22 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
         else:
             _edge_kept.append((_first, _second))
     board_edge_segments = _edge_kept
+
+    # 板框未闭合端点（Round VU）：段表端点
+    # 度数奇偶计数（坐标 0.1μm 舍入归并，
+    # 弧采样首尾浮点差不误计）。闭合环/多
+    # 环挖孔全偶度为零；缺边矩形两悬空端
+    # 计二、单段槽孔计二，只披露不猜意图。
+    _edge_degree: dict[tuple[float, float], int] = {}
+    for _first, _second in board_edge_segments:
+        for _point in (_first, _second):
+            _key = (round(_point.x, 4),
+                    round(_point.y, 4))
+            _edge_degree[_key] = \
+                _edge_degree.get(_key, 0) + 1
+    board_edge_open_endpoint_count = sum(
+        1 for _degree in _edge_degree.values()
+        if _degree % 2)
 
     return KicadBoard(
         pads=tuple(pads),
@@ -5114,6 +5224,8 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
             "min_hole_to_hole"),
         setup_min_hole_clearance=setup_rules.get(
             "min_hole_clearance"),
+        setup_min_annular_width=setup_rules.get(
+            "min_annular_width"),
         board_setup_unknown_count=(
             board_setup_unknown_count),
         board_edge_segments=tuple(board_edge_segments),
@@ -5127,6 +5239,9 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
                 1 if setup_rules.get(
                     "min_copper_edge_clearance", 0.0)
                 and not board_edge_segments else 0)),
+        board_edge_open_endpoint_count=(
+            board_edge_open_endpoint_count),
+        board_edge_text_count=board_edge_text_count,
         footprint_mount_type_mismatch_count=(
             footprint_mount_type_mismatch_count),
         footprint_unknown_pad_type_count=(
@@ -6402,8 +6517,14 @@ def check_board(
                             hx + hr, hy + hr)
                 for element, element_box in zip(
                         elements, element_boxes):
+                    # element.net 归一空串再比同网
+                    # （Round VU，VT 交叉残留）：
+                    # zone FILL 等元素 net 可为
+                    # None，未连接孔 hnet 为空串，
+                    # 直比不等会把同为未连接的铜
+                    # 误判孔铜距。
                     if element.kind == "POUR" \
-                            or element.net == hnet:
+                            or (element.net or "") == hnet:
                         continue
                     # 包围盒预筛同铜边距口径
                     # （Round VT）。
@@ -6449,6 +6570,65 @@ def check_board(
                             "board_min_hole_clearance":
                                 hole_clearance,
                         }))
+    # setup min_annular_width（Round VU）：环宽
+    # 声明此前整段静默假绿，现报
+    # ANNULAR_WIDTH_VIOLATION。via 环宽=
+    # (外径-钻孔)/2；通孔焊盘=(短边-钻孔)/2
+    # （padstack 逐层取最小短边保守口径）。
+    # NPTH 无铜环、smd 无环、custom 锚点尺寸
+    # 非铜外廓不判；钻孔未声明不猜。等值不报。
+    annular_width = board.setup_min_annular_width or 0.0
+    if annular_width > 0:
+        annular_items = []
+        for via in board.vias:
+            if via.drill_mm is not None:
+                annular_items.append((
+                    "VIA", f"via:{via.net_number}",
+                    via.net, via.center,
+                    via.diameter_mm, via.drill_mm))
+        for pad in board.pads:
+            if not pad.drill or pad.drill <= 0 \
+                    or pad.shape == "custom" \
+                    or pad.pad_type in (
+                        "np_thru_hole", "smd"):
+                continue
+            short_side = min(pad.size)
+            for _layer, _shape, _size in \
+                    pad.padstack_layers:
+                short_side = min(short_side, min(_size))
+            annular_items.append((
+                "PAD",
+                f"pad:{pad.footprint or ''}:{pad.id}",
+                pad.net or "", pad.at,
+                short_side, pad.drill))
+        for kind, pid, net, at, outer, drill in \
+                annular_items:
+            ring_mil = (outer - drill) / 2.0 \
+                * MIL_PER_MM
+            if ring_mil >= annular_width - 1e-6:
+                continue
+            findings.append(PourFinding(
+                "ANNULAR_WIDTH_VIOLATION",
+                f"{kind} {pid!r}（{net!r}）环宽 "
+                f"{ring_mil:.3f} mil 小于声明 "
+                f"{annular_width:g} mil",
+                net=net or None,
+                x=at.x * MIL_PER_MM,
+                y=at.y * MIL_PER_MM,
+                level="HARD",
+                detail={
+                    "kind_a": kind,
+                    "primitive_id_a": pid,
+                    "net_a": net,
+                    "annular_width": round(ring_mil, 3),
+                    "diameter": round(
+                        outer * MIL_PER_MM, 3),
+                    "drill": round(
+                        drill * MIL_PER_MM, 3),
+                    "threshold": annular_width,
+                    "board_min_annular_width":
+                        annular_width,
+                }))
     return findings
 
 
@@ -6484,6 +6664,8 @@ ZONE_DISCLOSURE_KEYS = (
     "netclass_unknown_count",
     "board_setup_unknown_count",
     "board_edge_unknown_count",
+    "board_edge_open_endpoint_count",
+    "board_edge_text_count",
     "footprint_mount_type_mismatch_count",
     "footprint_unknown_pad_type_count",
 )
