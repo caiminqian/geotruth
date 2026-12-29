@@ -5806,7 +5806,6 @@ def test_malformed_check3_line_via_poly_id_counted_not_guessed():
     assert ykey not in out, out
 
 
-
 def test_foreign_lt4_clusters_group_by_shared_element_hub():
     hub = ("POUR", "pour1", "3V3", [0.0, 0.0])
     findings = [
@@ -6442,7 +6441,6 @@ def test_ru_malformed_via_center_skips_via():
     assert stats == {"malformed_via_center_inputs": 5}, stats
 
 
-
 def test_ti_degenerate_geometry_sweep():
     # Round TI：check3 几何面新鲜横扫。零长 LINE width>0 此前
     # 整条静默丢弃（铜点漏报 SHORT，近零长却报）；共线
@@ -6575,7 +6573,6 @@ def test_tk_layer_table_order_and_stackup_sweep():
             line("b", "VCC", 1)]
     els = load_elements(_write_tmp(recs))
     assert [e.layers for e in els] == [(1,), (1,)], els
-
 
 
 def test_tl_layer_before_dochead():
@@ -6825,7 +6822,6 @@ def test_tu_poly_fill_duplicate_ring_parity():
                 if e.kind == "POUR"]) == 1, elements
 
 
-
 def test_tv_arc_poly_ring_parity_and_key():
     # Round TV：弧线 POLY/POUR/FILL path 多环奇偶
     # 复核。弧外环+弧洞环分类（洞内异网只报间距、
@@ -7003,7 +6999,6 @@ def test_tw_intersecting_ring_disclosure():
         load_elements(
             _write_tmp(doc("POUR", rings, (50, 50))), stats)
         assert stats == {}, stats
-
 
 
 def test_tx_intersecting_ring_finding_attribution():
@@ -7834,7 +7829,6 @@ def test_uk_annulus_polygon_element_concave_tongue_sample_boundary():
     assert max(values) - min(values) < 1e-9, values
 
 
-
 def test_ul_annulus_arc_sampled_tongue_margin_sample_boundary():
     # Round UL：环形圆与弧采样元素凹舌 margin
     # 取样边界复核。合成探针全口径正确 pin 锁
@@ -8488,7 +8482,6 @@ def test_ut_cli_scan_report_kicad_routing_and_custom_caps_gap():
                 & set(kicad.ZONE_DISCLOSURE_KEYS))
 
 
-
 def test_uu_annulus_custom_gr_rect_gr_circle_tongue_gap():
     # Round UU：check3 环形圆与 custom gr_rect/
     # gr_circle 舌形 gap 取样边界。gr_rect 半宽外
@@ -8640,7 +8633,6 @@ def test_uv_annulus_custom_gr_arc_tongue_gap():
     assert len(els) == want_steps + 4, (len(els), want_steps)
 
 
-
 def test_uw_annulus_custom_gr_poly_tongue_gap():
     # Round UW：check3 环形圆与 custom gr_poly
     # 舌形 gap 取样边界。(fill none) 此前整多
@@ -8731,8 +8723,6 @@ def test_uw_annulus_custom_gr_poly_tongue_gap():
     rects = [el.points for el in els if hasattr(el, "points")]
     assert any(max(point[0] for point in rect) == 80.0
                for rect in rects), rects
-
-
 
 
 def test_ux_annulus_custom_gr_circle_rect_fill_none_tongue_gap():
@@ -9068,7 +9058,6 @@ def test_va_annulus_custom_anchor_circle_gr_arc_fill_sector_gap():
                        (diag, -diag)) - 4.0) < 0.01
     assert min_gap(elements(True, pts=pts),
                    (-diag, diag)) < 0
-
 
 
 def test_vb_annulus_custom_anchor_rect_gr_poly_fill_none_gap():
@@ -9633,7 +9622,6 @@ def test_vg_annulus_custom_anchor_rect_gr_arc_major_sector_gap():
                    (-11.0, 0.0)) < 0
 
 
-
 def test_vh_annulus_custom_anchor_rect_gr_poly_concave_gap():
     # Round VH：check3 环形圆与 custom anchor
     # rect + gr_poly fill solid 凹多边形舌形
@@ -9871,7 +9859,6 @@ def test_vi_annulus_custom_anchor_circle_gr_poly_concave_gap():
             assert scan[
                 "custom_primitive_malformed_point_count"] \
                 == malformed
-
 
 
 def test_vj_annulus_custom_anchor_circle_gr_line_wide_stroke_gap():
@@ -10126,7 +10113,6 @@ def test_vk_annulus_custom_anchor_rect_gr_line_wide_stroke_gap():
         '(width 0.1)))')
     assert board.malformed_footprint_pad_count == 0
     assert "malformed_footprint_pad_count" not in scan
-
 
 
 def test_vl_annulus_custom_anchor_rect_gr_arc_sector_gap():
@@ -11413,7 +11399,6 @@ def test_vx_roundrect_pad_corner_tongue_gap():
     assert len(board.to_check3_elements()) == 1
 
 
-
 def test_vy_trapezoid_pad_rect_delta_tongue_gap():
     # Round VY：check3 trapezoid 焊盘 rect_delta
     # 舌形 gap。合成复核几何 sound pin 锁定：
@@ -11510,7 +11495,6 @@ def test_vy_trapezoid_pad_rect_delta_tongue_gap():
     assert board.pad_rect_delta_unknown_count == 0
     assert "pad_rect_delta_unknown_count" not in scan
     assert len(board.to_check3_elements()) == 1
-
 
 
 def test_vz_annulus_custom_anchor_rect_gr_poly_fill_solid_gap():
@@ -13055,7 +13039,6 @@ def test_wn_annulus_custom_anchor_oval_gr_arc_offset_fill_none_gap():
     assert len(board.to_check3_elements()) > 2
 
 
-
 def test_wo_annulus_custom_anchor_oval_gr_circle_offset_solid_gap():
     # Round WO：check3 anchor oval 与 gr_circle
     # fill solid 偏移舌形 gap。合成复核几何
@@ -13444,7 +13427,6 @@ def test_wq_annulus_custom_anchor_oval_gr_circle_offset_fill_none_gap():
     assert len(board.to_check3_elements()) == 2
 
 
-
 def test_wr_annulus_custom_anchor_oval_gr_line_offset_gap():
     # Round WR：check3 anchor oval 与
     # gr_line 偏移舌形 gap。合成复核几何
@@ -13583,7 +13565,6 @@ def test_wr_annulus_custom_anchor_oval_gr_line_offset_gap():
     assert "custom_primitive_unknown_count" not in scan
     assert "footprint_unknown_count" not in scan
     assert len(board.to_check3_elements()) == 4
-
 
 
 def test_ws_annulus_custom_anchor_rect_gr_circle_offset_fill_none_gap():
@@ -15008,7 +14989,6 @@ def test_xc_annulus_custom_anchor_oval_gr_poly_offset_fill_solid_gap():
     assert len(board.to_check3_elements()) == 10
 
 
-
 def test_xd_annulus_custom_anchor_circle_gr_arc_offset_fill_solid_gap():
     # Round XD：check3 anchor circle 与
     # gr_arc fill solid 偏移舌形 gap。几
@@ -15773,7 +15753,6 @@ def test_xi_annulus_custom_anchor_circle_gr_poly_ne_offset_fill_solid_gap():
     assert len(board.to_check3_elements()) == 10
 
 
-
 def test_xj_annulus_custom_anchor_oval_gr_poly_ne_offset_fill_solid_gap():
     # Round XJ：check3 anchor oval 与
     # gr_poly fill solid NE 偏移舌形
@@ -15899,6 +15878,135 @@ def test_xj_annulus_custom_anchor_oval_gr_poly_ne_offset_fill_solid_gap():
     assert "custom_primitive_unknown_count" not in scan
     assert "footprint_unknown_count" not in scan
     assert len(board.to_check3_elements()) == 10
+
+
+def test_xk_annulus_custom_anchor_oval_gr_rect_ne_offset_fill_solid_gap():
+    # Round XK：check3 anchor oval 与
+    # gr_rect fill solid NE 偏移舌形
+    # gap。几何 sound pin 锁定（XF 为同
+    # 锚 SW 偏移面、XJ 为同锚 gr_poly
+    # NE 面，本轮 NE 镜像防方向符号漂
+    # 移）：横胶囊 30x10（段 x-10..10
+    # 半径 5）+ NE 偏移矩
+    # (16.5,6.5)..(26.5,16.5) 描边宽 2
+    # fill solid。硬编码坐标推导：块中
+    # 心 (21.5,11.5)、半宽 5+描边半宽
+    # 1 => 实心外廓 15.5..27.5/
+    # 5.5..17.5，舌探针半径 2：北舌心
+    # (21.5,20) 距北边 17.5 为 2.5-2=
+    # 0.5；东舌心 (30,11.5) 距东边
+    # 27.5 同理 0.5；胶囊底舌心
+    # (0,-7.5)、西端帽舌心 (-17.5,0)
+    # 同理 0.5；块心实心负 gap（fill
+    # none 腔心舌 2.0 对照）；宽描边 4
+    # 北舌外移、零宽 solid 仍成块，旋
+    # 转 90° 块随转至 NW。元素 type/
+    # 包围盒逐项断言，文件解析零
+    # unknown。
+    from geotruth import kicad, cli
+    mil = kicad.MIL_PER_MM
+
+    def elements(width=2.0, fill=True, angle=0.0):
+        prim = kicad.CustomPrimitive(
+            "gr_rect",
+            tuple(kicad.Point(x / mil, y / mil)
+                  for x, y in ((16.5, 6.5),
+                               (26.5, 16.5))),
+            width / mil, fill=fill)
+        pad = kicad.Pad(
+            "1", "custom", kicad.Point(0.0, 0.0),
+            (30.0 / mil, 10.0 / mil),
+            net="GND", copper_layer_ids=(0,),
+            custom_anchor="oval",
+            custom_primitives=(prim,),
+            pad_angle=angle)
+        return kicad.KicadBoard(
+            pads=(pad,)).to_check3_elements()
+
+    def min_gap(els, center):
+        return min(
+            check3_mod._distance(
+                el, check3_mod.Circle(
+                    "VCC", center, 2.0, 0,
+                    "tongue", "VIA", (0,)))
+            for el in els)
+
+    els = elements()
+    assert [type(el).__name__ for el in els] == [
+        "Polygon", "Polygon"]
+    assert all(
+        el.kind == "PAD" and el.net == "GND"
+        and el.layers == (0,) for el in els)
+    xs = [p[0] for p in els[0].points]
+    ys = [p[1] for p in els[0].points]
+    assert abs(min(xs) + 15.0) < 1e-9
+    assert abs(max(xs) - 15.0) < 1e-9
+    assert abs(min(ys) + 5.0) < 1e-9
+    assert abs(max(ys) - 5.0) < 1e-9
+    xs = [p[0] for p in els[1].points]
+    ys = [p[1] for p in els[1].points]
+    assert abs(min(xs) - 15.5) < 1e-9
+    assert abs(max(xs) - 27.5) < 1e-9
+    assert abs(min(ys) - 5.5) < 1e-9
+    assert abs(max(ys) - 17.5) < 1e-9
+    assert abs(min_gap(els, (21.5, 20.0))
+               - 0.5) < 1e-9
+    assert abs(min_gap(els, (30.0, 11.5))
+               - 0.5) < 1e-9
+    assert min_gap(els, (21.5, 11.5)) < 0
+    assert abs(min_gap(els, (0.0, -7.5))
+               - 0.5) < 1e-9
+    assert abs(min_gap(els, (-17.5, 0.0))
+               - 0.5) < 1e-9
+    assert abs(min_gap(
+        elements(fill=False), (21.5, 11.5))
+        - 2.0) < 1e-9
+    assert abs(min_gap(
+        elements(width=4.0), (21.5, 21.0))
+        - 0.5) < 1e-9
+    assert min_gap(
+        elements(width=4.0), (21.5, 20.0)) < 0
+    els0 = elements(width=0.0)
+    assert [type(el).__name__ for el in els0] == [
+        "Polygon", "Polygon"]
+    assert abs(min_gap(els0, (21.5, 20.0))
+               - 1.5) < 1e-9
+    assert min_gap(els0, (21.5, 11.5)) < 0
+    # 旋转 90°：块随转至 NW，西舌 0.5、
+    # 块心负 gap，胶囊竖置顶舌 0.5。
+    els = elements(angle=90.0)
+    assert abs(min_gap(els, (-20.0, 21.5))
+               - 0.5) < 1e-9
+    assert min_gap(els, (-11.5, 21.5)) < 0
+    assert abs(min_gap(els, (0.0, 17.5))
+               - 0.5) < 1e-9
+    # 文件解析：anchor oval + NE 偏移
+    # gr_rect fill solid 描边零 unknown，
+    # 二元素，unknown 键不虚构。
+    text = (
+        '(kicad_pcb (version 20240108) '
+        '(layers (0 "F.Cu" signal)) (net 0 "") '
+        '(net 1 "GND") (footprint "X" '
+        '(layer "F.Cu") (at 0 0) (pad "1" smd '
+        'custom (at 0 0) (size 3 1) '
+        '(layers "F.Cu") (net 1 "GND") '
+        '(options (anchor oval)) '
+        '(primitives (gr_rect '
+        '(start 1.65 0.65) '
+        '(end 2.65 1.65) '
+        '(stroke (width 0.2)) '
+        '(fill solid))))))')
+    with tempfile.TemporaryDirectory() as tmp:
+        path = Path(tmp) / "probe.kicad_pcb"
+        path.write_text(text, encoding="utf-8")
+        board = kicad.parse_kicad_pcb(str(path))
+        scan = cli.scan(str(path))
+    assert board.pads[0].custom_anchor == "oval"
+    assert board.custom_primitive_unknown_count == 0
+    assert board.footprint_unknown_count == 0
+    assert "custom_primitive_unknown_count" not in scan
+    assert "footprint_unknown_count" not in scan
+    assert len(board.to_check3_elements()) == 2
 
 
 if __name__ == "__main__":
@@ -16063,6 +16171,7 @@ if __name__ == "__main__":
     test_xh_annulus_custom_anchor_circle_gr_rect_offset_fill_solid_gap()
     test_xi_annulus_custom_anchor_circle_gr_poly_ne_offset_fill_solid_gap()
     test_xj_annulus_custom_anchor_oval_gr_poly_ne_offset_fill_solid_gap()
+    test_xk_annulus_custom_anchor_oval_gr_rect_ne_offset_fill_solid_gap()
     # called==defined 断言（Round WN，WM 交
     # 叉残留）：globals 派生计数只数定义，
     # 未入 __main__ 调用表的测试会静默漏跑
