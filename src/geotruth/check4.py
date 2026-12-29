@@ -3383,6 +3383,17 @@ def parse_gerber(text: str, path: str,
                         # 变 undefined，与 region 内
                         # %ADD 只跳过不销毁口径不一致。
                         malformed_region_command_count += 1
+                    elif ab_capture_stack:
+                        # 模板内 %ABD（Round UK）：嵌套
+                        # 定义只属外层模板体（展开子解
+                        # 析注册），此前照常全局注册——
+                        # 同号覆盖模板外既有定义、闭块
+                        # 后 flash 按模板内几何判，与模
+                        # 板内 %ADD/%AM 不泄漏口径分裂
+                        # （含 %AB 模板 %SR 内定义形
+                        # 态）。仅跳过注册不销毁既有，
+                        # 捕获第五元标记抑制闭合注册。
+                        pass
                     else:
                         apertures[code] = {"shape": "AB", "raw": ""}
                         aperture_units[code] = units
@@ -3408,9 +3419,13 @@ def parse_gerber(text: str, path: str,
                 for capture in ab_capture_stack:
                     capture[1].append(token.group(0))
                 if code is not None:
+                    # 第五元为注册抑制标记：region 内
+                    # （Round UI）或嵌套模板内（Round
+                    # UK，压栈前已有活跃捕获）闭合时
+                    # 不注册模板体到全局表。
                     ab_capture_stack.append(
                         [code, [], units, decimals,
-                         in_region])
+                         in_region or bool(ab_capture_stack)])
                     depth += 1
             else:
                 if depth <= 0:
@@ -3863,11 +3878,18 @@ def parse_gerber(text: str, path: str,
         # 分支尾随段静默忽略零计数，与分行无终止
         # 符 %FS 计 malformed_format_commands 不
         # 一致。现拆出余段插回逻辑行走 %FS 分支
-        # 计数不应用；G04 注释内字样不拆。
+        # 计数不应用。
+        # G04 判定按末段命令（Round UK，UJ 交叉残
+        # 留）：此前 group(1) 任一处含 "G04" 即不
+        # 拆——坐标段前有注释段（G04 a*0 b*X..D03*
+        # %FS）或坐标后注释段（X..D03*G04 note*
+        # %FS）尾随 %FS 漏拆零计数、规范形态亦不
+        # 应用。%FS 恒在 * 块终结之后为独立命令，
+        # 注释内字样（G04 与 %FS 间无 * 分隔）正
+        # 则不匹配不拆，口径不变。
         trailing_fs = re.match(
             r"^(.*\*)\s*(%[Ff][Ss][^*%]*\*?%?)$", line)
-        if trailing_fs and not line.startswith("%") \
-                and "G04" not in trailing_fs.group(1):
+        if trailing_fs and not line.startswith("%"):
             logical_lines.insert(
                 line_index, trailing_fs.group(2))
             line = trailing_fs.group(1)
