@@ -284,6 +284,30 @@ def _point_polygon_boundary_distance(point: Point,
                for a, b in zip(poly, poly[1:] + poly[:1]))
 
 
+def _annulus_sample_inside(center, mid, boundary_distance,
+                           point_inside) -> float:
+    """环带 72 点取样在铜区计数（Round UI/UJ/UK）。
+
+    边界点计半、过半（>36）判包住。短路优化
+    （Round UL，UK 交叉残留）：计数只增不减，
+    已过半或剩余点全内亦不过半时提前结束，
+    过半决策与全量取样一致；弧采样边界凹舌
+    形态下逐点边界距是主要成本。
+    """
+    inside = 0.0
+    for step in range(72):
+        sample = (
+            center[0] + mid * math.cos(step * math.pi / 36.0),
+            center[1] + mid * math.sin(step * math.pi / 36.0))
+        if boundary_distance(sample) <= _TOUCH_EPS:
+            inside += 0.5
+        elif point_inside(sample):
+            inside += 1.0
+        if inside > 36 or inside + (71 - step) <= 36:
+            break
+    return inside
+
+
 def _pour_containment_margin(element, pour) -> float | None:
     """Return the edge-to-pour-boundary margin when ``element`` is enclosed.
 
@@ -358,18 +382,10 @@ def _pour_containment_margin(element, pour) -> float | None:
             # 36/72 判未包住，margin 随旋转跳变。
             # 边界点计 0.5 后恰半环恒 36 不过半，
             # 过半/未过半两形态旋转一致。
-            inside = 0.0
-            for step in range(72):
-                sample = (
-                    center[0] + mid * math.cos(
-                        step * math.pi / 36.0),
-                    center[1] + mid * math.sin(
-                        step * math.pi / 36.0))
-                if boundary_distance(sample) <= _TOUCH_EPS:
-                    inside += 0.5
-                elif _point_in_polygon_region(
-                        sample, pour.points, holes):
-                    inside += 1.0
+            inside = _annulus_sample_inside(
+                center, mid, boundary_distance,
+                lambda sample: _point_in_polygon_region(
+                    sample, pour.points, holes))
             if inside > 36:
                 return clearance
             return None
@@ -1427,21 +1443,13 @@ def _polygon_circle_annulus_gap(
         clearance = value if clearance is None \
             else min(clearance, value)
     if clearance is not None and clearance > 0:
-        inside = 0.0
-        for step in range(72):
-            sample = (
-                center[0] + mid * math.cos(
-                    step * math.pi / 36.0),
-                center[1] + mid * math.sin(
-                    step * math.pi / 36.0))
-            if min(
-                    _point_polygon_boundary_distance(
-                        sample, ring)
-                    for ring in (poly, *holes)) <= _TOUCH_EPS:
-                inside += 0.5
-            elif _point_in_polygon_region(
-                    sample, poly, holes):
-                inside += 1.0
+        inside = _annulus_sample_inside(
+            center, mid,
+            lambda sample: min(
+                _point_polygon_boundary_distance(sample, ring)
+                for ring in (poly, *holes)),
+            lambda sample: _point_in_polygon_region(
+                sample, poly, holes))
         if inside > 36:
             return -min(mid - hole_radius, radius - mid)
     return clearance if clearance is not None \
