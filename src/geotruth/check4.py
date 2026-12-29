@@ -4822,6 +4822,57 @@ def _parse_drill_text(text: str, source: str) -> list[DrillPoint]:
                                 r"(?:[eE][+-]?\d*)?){0,2}",
                                 text[pos:], re.IGNORECASE)
                             pos += axis_skip.end()
+                            # 第二槽端点轴间段（Round SZ）：
+                            # 此前跳段只认轴 token，第二槽
+                            # 端点 X4G91Y4/G93/ZZG91 的轴
+                            # 间段使整尾不匹配——无 T 段时
+                            # 模式码静默丢弃（与第一端点
+                            # 轴间 G91 pending、第二槽尾
+                            # G91 pending 均不一致，序亦
+                            # 倒置），前有合法 T 段时更误
+                            # 触发畸形降级 None。现首轴后
+                            # 段+第二轴延伸跳段（不跨下一
+                            # G85）：合法工具/定义段
+                            # pending/入表、模式码 pending
+                            # 同第一端点口径，畸形工具段
+                            # 仍降级，无 T 垃圾段忽略。
+                            if len(re.findall(
+                                    r"[XY](?=\s*[+-]?"
+                                    r"(?:\d|\.\d))",
+                                    axis_skip.group(0),
+                                    re.IGNORECASE)) == 1:
+                                ext = re.match(
+                                    r"((?:(?![XY]\s*[+-]?"
+                                    r"(?:\d|\.\d)"
+                                    r"|G0*85(?!\d)).)+?)"
+                                    r"([XY]\s*[+-]?(?:"
+                                    r"\d+(?:\.\d*)?|\.\d+)"
+                                    r"(?:[eE][+-]?\d*)?)",
+                                    text[pos:], re.IGNORECASE)
+                                if ext:
+                                    segment = ext.group(1)
+                                    pos += ext.end()
+                                    if re.search(
+                                            r"(?<![A-Za-z])T\d",
+                                            segment,
+                                            re.IGNORECASE):
+                                        seg_ok, seg_codes, \
+                                            seg_tool = \
+                                            parse_tail_segments(
+                                                segment)
+                                        codes.extend(seg_codes)
+                                        if seg_ok:
+                                            tool_text += seg_tool
+                                        else:
+                                            ok = False
+                                            break
+                                    else:
+                                        codes.extend(
+                                            int(code) for code
+                                            in re.findall(
+                                                r"G(\d+)",
+                                                segment,
+                                                re.IGNORECASE))
                             continue
                         codes.append(int(g_match.group(1)))
                         continue
