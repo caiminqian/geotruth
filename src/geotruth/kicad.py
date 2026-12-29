@@ -3890,8 +3890,24 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
                         unknown += 1
                     unknown += max(0, valid_pts - 3)
                 elif name == "leader_length":
-                    if not vals or _size_mm(
-                            vals[0]) is None:
+                    # height/leader_length 值域
+                    # （Round XE）：此前零值与合
+                    # 法值同零计数静默——延伸线
+                    # 高/引线长为零时标注几何退
+                    # 化无从归因。现零值计一入
+                    # 同账（重复零值逐节点计）；
+                    # height 负值方向合法不收
+                    # 紧，leader_length 负值既有
+                    # _size_mm 拒计不变。
+                    parsed = _size_mm(vals[0]) \
+                        if vals else None
+                    if parsed is None or not parsed:
+                        unknown += 1
+                    unknown += max(0, len(vals) - 1)
+                elif name == "height":
+                    parsed = _signed_mm(vals[0]) \
+                        if vals else None
+                    if parsed is None or not parsed:
                         unknown += 1
                     unknown += max(0, len(vals) - 1)
                 else:
@@ -5913,7 +5929,13 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
                 # 首值计畸形一、多余逐个计。
                 # placed 同口径（Round XD）：
                 # 此前不在白名单，合法/畸形同
-                # 计未知一无槽级归因。
+                # 计未知一无槽级归因。跨形态组
+                # 合口径（Round XE，XD 交叉残
+                # 留）：裸 placed 与节点
+                # (placed yes/no) 共用 seen 账，
+                # 任一形态首声明合法、其后任
+                # 一形态逐个计重复一（内部照
+                # 核），locked 同。
                 if vals and str(vals[0]) not in (
                         "yes", "no"):
                     unknown += 1
@@ -5927,10 +5949,14 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
                 # 出形态），缺槽/列表/非十六
                 # 进制计一、多余逐个计，重复
                 # 计一且内部照核（通用 seen
-                # 账）。
+                # 账）。长度上限（Round XE，
+                # XD 交叉残留）：tedit 为 32
+                # 位十六进制时间戳，只认 1-8
+                # 位（前导零省略形态合法），
+                # 超 8 位计一。
                 if not vals or not isinstance(
                         vals[0], str) or not re.fullmatch(
-                        r"[0-9A-Fa-f]+", vals[0]):
+                        r"[0-9A-Fa-f]{1,8}", vals[0]):
                     unknown += 1
                 unknown += max(0, len(vals) - 1)
             else:
@@ -8638,13 +8664,6 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
                         "solder_paste_margin_ratio"] \
                         is not None:
                     pad_solder_paste_margin_ratio_count += 1
-                if pos is None or width is None \
-                        or height is None:
-                    # 畸形焊盘丢弃计数（Round VK）：
-                    # at/size 畸形整焊盘含 custom
-                    # anchor+gr_line 舌形铜静默消失。
-                    malformed_footprint_pad_count += 1
-                    continue
                 # pad drill 仲裁（Round VZ）：oval
                 # 长圆孔 (drill oval w h) 此前
                 # _size_mm("oval") 为 None 整孔静
@@ -8683,16 +8702,45 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
                         token for token in tokens
                         if not isinstance(token, list)]
                     bad = 0
+                    # offset 值槽逐槽审计（Round
+                    # XE）：此前 offset 整项只计
+                    # 一——(offset) 缺双槽、
+                    # (offset 0.1 0 extra more)
+                    # 多余二、(offset bogus also)
+                    # 双畸形、重复 offset 内部畸
+                    # 形全同计一无槽级归因；drill
+                    # 仲裁在 at/size 丢弃之后，
+                    # 丢弃焊盘 offset 偏差整段静
+                    # 默。现仲裁前移至丢弃判定之
+                    # 前（oval 有效计数只计入模
+                    # 焊盘），offset 缺槽逐槽计、
+                    # 畸形坐标逐槽计、多余 token
+                    # 逐个计，重复计一且内部照
+                    # 核；未知子节点整项计一不
+                    # 变，绑定/连坐口径不变。
+                    seen_offset = False
                     for node in offset_nodes:
                         if not node or str(node[0]) \
-                                != "offset" \
-                                or offset is not None:
+                                != "offset":
                             bad += 1
                             continue
-                        offset = _coord(node) \
-                            if len(node) == 3 else None
-                        if offset is None:
+                        if seen_offset:
                             bad += 1
+                        seen_offset = True
+                        vals = node[1:]
+                        bad += max(0, 2 - len(vals))
+                        bad += max(0, len(vals) - 2)
+                        coords = [_signed_mm(v)
+                                  for v in vals[:2]]
+                        bad += sum(
+                            1 for c in coords
+                            if c is None)
+                        if offset is None and len(
+                                vals) == 2 and all(
+                                c is not None
+                                for c in coords):
+                            offset = Point(
+                                coords[0], coords[1])
                     if scalars and str(scalars[0]) \
                             == "oval":
                         dims = [_size_mm(token)
@@ -8715,7 +8763,14 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
                     else:
                         bad += 1
                     pad_drill_unknown_count += bad
-                if drill_oval is not None:
+                if pos is None or width is None \
+                        or height is None:
+                    # 畸形焊盘丢弃计数（Round VK）：
+                    # at/size 畸形整焊盘含 custom
+                    # anchor+gr_line 舌形铜静默消失。
+                    malformed_footprint_pad_count += 1
+                    continue
+                if drill_oval is not None and _pad_survives:
                     pad_oval_drill_count += 1
                 if not layer_ids:
                     # 无铜丢弃专用计数（Round WM B6）。
