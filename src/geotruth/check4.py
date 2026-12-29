@@ -343,6 +343,15 @@ class GerberLayer:
     step_repeat_expanded_region_count: int = 0
     step_repeat_unexpanded_region_count: int = 0
     step_repeat_unexpanded_clear_primitive_count: int = 0
+    # 跨 SR 边界 draw 段未展开数（Round TX）：D02 在
+    # 块外、D01 在块内（或反之）的 draw 段此前随边
+    # 界重置 modal 点整段静默消失——主层走线对账无
+    # 段无披露，%AB 模板 bounds 无几何整块降级
+    # unknown。现与跨界 region 同口径：基础段照常记
+    # 录、实例不展开，已展开块（实例 >1）内逐段计
+    # 此动态键；模板 bounds 见未展开即降级不猜实例
+    # 几何。单实例块基础段即全集、不计。
+    step_repeat_unexpanded_draw_count: int = 0
     # G02/G03 弧线中间采样点（Round NE）：只并入 bbox 计算，
     # 不进 pad 端点候选、counts 或 findings。
     arc_bbox_points: tuple[Point, ...] = ()
@@ -481,6 +490,9 @@ class GerberLayer:
             ),
             "step_repeat_unexpanded_clear_primitives": (
                 self.step_repeat_unexpanded_clear_primitive_count
+            ),
+            "step_repeat_unexpanded_draws": (
+                self.step_repeat_unexpanded_draw_count
             ),
             "outline_strokes": self.outline_stroke_count,
             "unapplied_deprecated_commands": (
@@ -2847,6 +2859,17 @@ def parse_gerber(text: str, path: str,
     step_repeat_expanded_region_count = 0
     step_repeat_unexpanded_region_count = 0
     step_repeat_unexpanded_clear_primitive_count = 0
+    step_repeat_unexpanded_draw_count = 0
+    # 跨 SR 边界 draw（Round TX）：边界 flush 前的
+    # modal 点与闭块实例数；边界后首个操作若是
+    # D01/modal draw 且无块内起点，段起点在边界
+    # 另一侧，基础段记录但不展开（下标入集合供
+    # 闭块过滤/计数）。D02/D03/region/clear 首操
+    # 作即清除，不跨多操作猜连段。
+    boundary_point: Point | None = None
+    boundary_close_instances = 0
+    crossing_draw_operation_indices: set[int] = set()
+    crossing_drawn_segment_indices: set[int] = set()
     # 跨 SR 边界 dark region 标记（Round NR）：SR 开块时已有
     # 未收尾 region（G36 在块外）置 pending，该 region 收尾
     # 入列时记其下标为跨边界、不得展开（环集含块外点）；
@@ -2958,9 +2981,11 @@ def parse_gerber(text: str, path: str,
         # 跨 SR 边界保留，不因 flush 清空。
         nonlocal current_aperture, previous, drawn_previous
         nonlocal step_repeat_track_continuation_watch
+        nonlocal boundary_point
         saved_aperture = current_aperture
         flush_stroke()
         current_aperture = saved_aperture
+        boundary_point = previous
         previous = None
         drawn_previous = None
         step_repeat_track_continuation_watch = True
@@ -3808,6 +3833,14 @@ def parse_gerber(text: str, path: str,
                     # 不受恢复影响。
                     decimals = decimals_at_open
                     units = units_at_open
+                    # 跨出 draw 计数依据（Round TX）：闭
+                    # 块后首个 D01 起点在块内，实例段
+                    # 缺口按本块实例数判（畸形块不计，
+                    # 块级计数已披露）。
+                    boundary_close_instances = (
+                        params[0] * params[1]
+                        if params is not None and not tainted
+                        else 0)
                     if params is not None and not tainted:
                         repeats_x, repeats_y, step_i, step_j = params
                         instances = repeats_x * repeats_y
@@ -3859,10 +3892,14 @@ def parse_gerber(text: str, path: str,
                         ]
                         base_drawn = [
                             seg
-                            for seg
-                            in drawn_track_segments[drawn_start:]
+                            for index, seg in enumerate(
+                                drawn_track_segments[
+                                    drawn_start:],
+                                start=drawn_start)
                             if seg.region_id
                             not in crossing_region_ids
+                            and index not in
+                            crossing_drawn_segment_indices
                         ]
                         # 完全位于块内的 dark region 环集才展开
                         # （Round NR）：跨边界入列者（G36 在块外）
@@ -3889,7 +3926,14 @@ def parse_gerber(text: str, path: str,
                             if _expand_step_repeat_operations
                             else [])
                         base_draw_operations = (
-                            draw_operations[draw_start:]
+                            [
+                                op for index, op in enumerate(
+                                    draw_operations[
+                                        draw_start:],
+                                    start=draw_start)
+                                if index not in
+                                crossing_draw_operation_indices
+                            ]
                             if _expand_step_repeat_operations
                             else [])
                         base_objects = (
@@ -4140,6 +4184,15 @@ def parse_gerber(text: str, path: str,
                                         else 0
                                     )
                                 )
+                                # 跨界 draw 段未展开计数
+                                # （Round TX）：块内跨入段
+                                # 基础段已记录、实例缺口
+                                # 逐段披露。
+                                step_repeat_unexpanded_draw_count += sum(
+                                    1 for index in
+                                    crossing_draw_operation_indices
+                                    if draw_start <= index
+                                    < len(draw_operations))
                     else:
                         step_repeat_malformed_block_count += 1
                         step_repeat_track_suppression_required = True
@@ -4308,6 +4361,10 @@ def parse_gerber(text: str, path: str,
                 layer_name = layer_match.group(1).strip()
             new_section = _section_after_comment(comment, current_section)
             if new_section != current_section:
+                # 区段切换断开跨 SR draw 恢复（Round
+                # TX）：边界点属旧区段，不跨区段连段。
+                boundary_point = None
+                boundary_close_instances = 0
                 flush_stroke()
                 if current_section == "pad":
                     has_pad_section = True
@@ -4498,7 +4555,30 @@ def parse_gerber(text: str, path: str,
             nonlocal previous, drawn_previous, region_arc
             nonlocal clear_region_arc, expanded_aperture_flash_count
             nonlocal malformed_region_command_count
+            nonlocal boundary_point, boundary_close_instances
+            nonlocal step_repeat_unexpanded_draw_count
             recorded_points.append(point)
+            # 跨 SR 边界 draw（Round TX）：边界后首个
+            # 操作是 D01/modal 且块内无起点时，段起点
+            # 为边界另一侧 modal 点——恢复 previous/
+            # drawn_previous 使基础段照常记录，下标
+            # 标记不展开；闭块后跨出者按闭块实例数
+            # 立即计数。region/clear/D02/D03 首操作
+            # 不恢复（环集/挖空/新起点口径不变）。
+            crossing_draw = False
+            if boundary_point is not None:
+                if operation in (None, 1) \
+                        and previous is None \
+                        and not in_region \
+                        and not polarity_clear:
+                    previous = boundary_point
+                    if current_section == "track":
+                        drawn_previous = boundary_point
+                    crossing_draw = True
+                    if boundary_close_instances > 1:
+                        step_repeat_unexpanded_draw_count += 1
+                boundary_point = None
+                boundary_close_instances = 0
             if operation == 3 and in_region:
                 # region 内 D03 flash（Round TV）：region
                 # 语句只许 D01/D02 轮廓，D03 此前照常
@@ -4659,6 +4739,15 @@ def parse_gerber(text: str, path: str,
                     drawn_previous = point
             else:
                 drawn_previous = None
+            if crossing_draw and step_repeat_open:
+                # 块内跨入段：下标标记，闭块展开时过
+                # 滤并按实例数计数（Round TX）。
+                if draw_operations:
+                    crossing_draw_operation_indices.add(
+                        len(draw_operations) - 1)
+                if drawn_track_segments:
+                    crossing_drawn_segment_indices.add(
+                        len(drawn_track_segments) - 1)
             previous = point
             current_points.append(point)
             current_point_region_ids.append(
@@ -4839,6 +4928,9 @@ def parse_gerber(text: str, path: str,
         ),
         step_repeat_unexpanded_clear_primitive_count=(
             step_repeat_unexpanded_clear_primitive_count
+        ),
+        step_repeat_unexpanded_draw_count=(
+            step_repeat_unexpanded_draw_count
         ),
         arc_bbox_points=tuple(arc_bbox_points),
         unapplied_deprecated_command_count=(
@@ -7321,6 +7413,7 @@ def _expanded_aperture_bounds_mm(
             or parsed.step_repeat_malformed_block_count
             or parsed.step_repeat_expansion_downgraded_block_count
             or parsed.step_repeat_unexpanded_region_count
+            or parsed.step_repeat_unexpanded_draw_count
             or parsed.step_repeat_unexpanded_clear_primitive_count):
         return None
 
