@@ -3669,4 +3669,4 @@ if __name__ == "__main__":
     test_vh_kicad_sch_power_unit_style_selection()
     test_vi_kicad_sch_power_mirror_rotation_unit_style()
     test_vj_kicad_sch_power_property_duplicate_malformed()
-    print("51 check1 tests passed")
+    print(f"{sum(1 for _n, _v in list(globals().items()) if _n.startswith('test_') and callable(_v))} check1 tests passed")
