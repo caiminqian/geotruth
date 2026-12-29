@@ -141,6 +141,9 @@ def placements(path: str | Path,
                stats: dict[str, int] | None = None) -> list[Placement]:
     out: list[Placement] = []
     seen: set[tuple[str, float, float, float, bool, str, str]] = set()
+    labels_by_base: dict[
+        tuple[str, float, float, float, bool],
+        set[tuple[str, str]]] = {}
     # 位号/封装标签（Round TN）：同 partId/坐标/姿态但位号或
     # 封装不同是叠放的两个器件/封装变体，此前重复计数误报。
     # ATTR 与 COMPONENT 先后不保证，先扫一遍标签（只认
@@ -217,5 +220,17 @@ def placements(path: str | Path,
             stats["duplicate_placement_inputs"] = \
                 stats.get("duplicate_placement_inputs", 0) + 1
         seen.add(key)
+        # 标签异值披露（Round TO，TN 交叉残留）：同
+        # partId/坐标/姿态但位号/封装标签不同此前只
+        # 免于重复计数、无披露；每新增一种异值标签
+        # 组合计数一次，放置行原样保留。
+        base_key = key[:5]
+        label_key = key[5:]
+        known_labels = labels_by_base.setdefault(base_key, set())
+        if known_labels and label_key not in known_labels \
+                and stats is not None:
+            stats["placement_label_conflicts"] = \
+                stats.get("placement_label_conflicts", 0) + 1
+        known_labels.add(label_key)
         out.append(placement)
     return out
