@@ -307,6 +307,12 @@ class Via:
     layer_names: tuple[str, ...] = ()
     copper_layer_ids: tuple[int, ...] = ()
     drill_mm: float | None = None
+    # via 类型（Round VQ）：(via micro|blind|buried
+    # ...) 标量 token 此前整段忽略，micro via 按
+    # via_dia/via_drill 判定（声明 microvia_* 更
+    # 小时假 HARD、更大时假绿）。缺省通孔为空串，
+    # 未知标量计 via_unknown_type_count 不猜类型。
+    via_type: str = ""
 
 
 def _split_keyhole_ring(
@@ -476,6 +482,16 @@ class FootprintPlacement:
     # 供 check2 PCB 侧型号对账；封装名是封装而非
     # 型号，不冒充。缺失为 None 不猜。
     value: str | None = None
+    # 装配属性（Round VQ）：(attr smd dnp
+    # exclude_from_bom exclude_from_pos_files)
+    # 此前整段忽略，check4 对 DNP/排除 BOM 器件
+    # 照报 BOM_DEVICE_MISSING、排除坐标器件照报
+    # PICKPLACE_DEVICE_MISSING（假 HARD 方向）。
+    # 现逐 token 绑定，未知/重复 token 计
+    # footprint_unknown_attr_count 披露。
+    dnp: bool = False
+    exclude_from_bom: bool = False
+    exclude_from_pos_files: bool = False
 
 
 @dataclass
@@ -514,6 +530,16 @@ class KicadBoard:
     net_via_dias: dict[str, float] = field(
         default_factory=dict)
     net_via_drills: dict[str, float] = field(
+        default_factory=dict)
+    # netclass microvia 规则（Round VQ，mil）：
+    # microvia_dia/microvia_drill（旧版 uvia_*）
+    # 此前计 unknown 不绑定，micro via 按 via_*
+    # 判定双向误判。现同 via_* 口径绑定（零值
+    # 畸形、dia<drill 组合计数、跨类冲突精确归
+    # 因），只判 micro 类型 via。
+    net_microvia_dias: dict[str, float] = field(
+        default_factory=dict)
+    net_microvia_drills: dict[str, float] = field(
         default_factory=dict)
     # padstack 未识别列明层计数（Round TT，TR 交叉
     # 残留）：层名非 "*.Cu" 且不在铜层表/焊盘层内
@@ -681,6 +707,17 @@ class KicadBoard:
     # 逐冲突声明计数（首声明胜、名去空白绑定），
     # 入披露白名单。
     footprint_property_conflict_count: int = 0
+    # footprint attr 未知形态计数（Round VQ）：
+    # (attr ...) 未知 token、重复 token/attr 节
+    # 点、列表形态项此前整段忽略，dnp/排除标志
+    # 是否生效无从归因。现逐项计数入披露白名
+    # 单，合法 token 照常绑定。
+    footprint_unknown_attr_count: int = 0
+    # via 类型未知 token 计数（Round VQ）：(via
+    # <token> ...) 非 blind/buried/micro 标量此
+    # 前静默忽略、按通孔判定。现逐个计数披露，
+    # 不猜类型（仍按通孔 via_* 判定）。
+    via_unknown_type_count: int = 0
     # footprint 焊盘畸形丢弃计数（Round VK）：
     # pad size 缺维/负值/畸形或 at 畸形时整焊盘
     # （含 custom anchor rect + gr_line 舌形铜）
@@ -2154,6 +2191,8 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
     net_diff_pair_widths: dict[str, float] = {}
     net_via_dias: dict[str, float] = {}
     net_via_drills: dict[str, float] = {}
+    net_microvia_dias: dict[str, float] = {}
+    net_microvia_drills: dict[str, float] = {}
     padstack_unrecognized_layer_count = 0
     zone_rule_conflict_count = 0
     malformed_zone_priority_count = 0
@@ -2168,6 +2207,8 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
     zone_unknown_attr_count = 0
     footprint_reference_conflict_count = 0
     footprint_property_conflict_count = 0
+    footprint_unknown_attr_count = 0
+    via_unknown_type_count = 0
     malformed_footprint_pad_count = 0
     custom_primitive_malformed_point_count = 0
     custom_primitive_unknown_count = 0
@@ -2322,6 +2363,8 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
             known_class_children = {
                 "clearance", "track_width", "diff_pair_gap",
                 "diff_pair_width", "via_dia", "via_drill",
+                "microvia_dia", "microvia_drill",
+                "uvia_dia", "uvia_drill",
                 "add_net"}
             class_name = child[1] if isinstance(
                 child[1], str) else None
@@ -2414,9 +2457,17 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
                 add_nets.append(net_name)
             add_net_set = set(add_nets)
 
-            def rule_mm(rule_name: str) -> float | None:
+            def rule_mm(rule_name: str,
+                        *aliases: str) -> float | None:
                 nonlocal class_unknown
+                # 旧版别名（Round VQ）：uvia_dia/
+                # uvia_drill 与 microvia_* 同规则，
+                # 两形态声明合并逐项校验、重复计
+                # 数同口径，首合法胜。
                 rule_children = _children(child, rule_name)
+                for alias in aliases:
+                    rule_children = rule_children + \
+                        _children(child, alias)
                 if len(rule_children) > 1:
                     class_unknown += len(rule_children) - 1
                 # 全声明校验（Round VF）：此前首合
@@ -2478,18 +2529,26 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
             # 加、无冲突网只得摊派，板级计数
             # 为两者之和不重复。
             precise_unknown_by_net: dict[str, int] = {}
-            for rule_name, table, pair_only in (
-                    ("clearance", net_clearances, False),
-                    ("track_width", net_track_widths, False),
-                    ("diff_pair_gap", net_diff_pair_gaps, True),
+            for rule_name, table, pair_only, aliases in (
+                    ("clearance", net_clearances, False, ()),
+                    ("track_width", net_track_widths,
+                     False, ()),
+                    ("diff_pair_gap", net_diff_pair_gaps,
+                     True, ()),
                     ("diff_pair_width",
-                     net_diff_pair_widths, True),
-                    ("via_dia", net_via_dias, False),
-                    ("via_drill", net_via_drills, False)):
-                value_mm = rule_mm(rule_name)
+                     net_diff_pair_widths, True, ()),
+                    ("via_dia", net_via_dias, False, ()),
+                    ("via_drill", net_via_drills, False, ()),
+                    ("microvia_dia", net_microvia_dias,
+                     False, ("uvia_dia",)),
+                    ("microvia_drill", net_microvia_drills,
+                     False, ("uvia_drill",))):
+                value_mm = rule_mm(rule_name, *aliases)
                 if value_mm is None:
                     continue
-                if rule_name in ("via_dia", "via_drill"):
+                if rule_name in (
+                        "via_dia", "via_drill",
+                        "microvia_dia", "microvia_drill"):
                     via_rule_mm[rule_name] = value_mm
                 for net_name in add_nets:
                     if pair_only and _diff_pair_counterpart(
@@ -2525,18 +2584,23 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
                     table[net_name] = max(
                         table.get(net_name, 0.0),
                         value_mm * MIL_PER_MM)
-            if via_rule_mm.get("via_dia") is not None \
-                    and via_rule_mm.get("via_drill") \
-                    is not None \
-                    and via_rule_mm["via_dia"] \
-                    < via_rule_mm["via_drill"]:
-                # via_dia < via_drill（Round VA）：
-                # 物理不可能的规则组合此前静默接
-                # 受。计 unknown 披露，两规则照常
-                # 绑定判定不猜修正。
-                class_unknown += 1
-                netclass_via_impossible_counted.update(
-                    add_nets)
+            for dia_name, drill_name in (
+                    ("via_dia", "via_drill"),
+                    ("microvia_dia", "microvia_drill")):
+                if via_rule_mm.get(dia_name) is not None \
+                        and via_rule_mm.get(drill_name) \
+                        is not None \
+                        and via_rule_mm[dia_name] \
+                        < via_rule_mm[drill_name]:
+                    # via_dia < via_drill（Round VA，
+                    # VQ 扩 microvia）：物理不可能的
+                    # 规则组合此前静默接受。计
+                    # unknown 披露，两规则照常绑定
+                    # 判定不猜修正。
+                    class_unknown += 1
+                    netclass_via_impossible_counted.update(
+                        (dia_name, net_name)
+                        for net_name in add_nets)
             netclass_unknown_count += class_unknown
             netclass_unknown_count += sum(
                 precise_unknown_by_net.values())
@@ -2585,14 +2649,20 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
     # 并后逐网复核，未在类内计数者计 unknown
     # 并逐网归因（priority detail 披露），判
     # 定照常绑定不猜修正。
-    for net_name, dia_mil in net_via_dias.items():
-        drill_mil = net_via_drills.get(net_name)
-        if drill_mil is not None and dia_mil < drill_mil \
-                and net_name not in \
-                netclass_via_impossible_counted:
-            netclass_unknown_count += 1
-            netclass_unknown_by_net[net_name] = \
-                netclass_unknown_by_net.get(net_name, 0) + 1
+    for dia_name, dia_table, drill_table in (
+            ("via_dia", net_via_dias, net_via_drills),
+            ("microvia_dia", net_microvia_dias,
+             net_microvia_drills)):
+        for net_name, dia_mil in dia_table.items():
+            drill_mil = drill_table.get(net_name)
+            if drill_mil is not None \
+                    and dia_mil < drill_mil \
+                    and (dia_name, net_name) not in \
+                    netclass_via_impossible_counted:
+                netclass_unknown_count += 1
+                netclass_unknown_by_net[net_name] = \
+                    netclass_unknown_by_net.get(
+                        net_name, 0) + 1
 
     all_copper_ids = tuple(layer.id for layer in layer_map.values()
                            if layer.is_copper)
@@ -2732,11 +2802,26 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
             lids = copper_ids_for_layer_names(layer_names)
             if not lids:
                 lids = all_copper_ids
+            # via 类型 token（Round VQ）：(via micro|
+            # blind|buried ...) 首标量此前忽略。
+            # 合法三值绑定供 microvia 规则分流，
+            # 未知标量逐个计数不猜（按通孔判定）；
+            # 多标量同计未知。
+            via_type = ""
+            for item in child[1:]:
+                if isinstance(item, list):
+                    continue
+                if not via_type and str(item) in (
+                        "micro", "blind", "buried"):
+                    via_type = str(item)
+                else:
+                    via_unknown_type_count += 1
             vias.append(Via(
                 center=center, diameter_mm=diameter, net=net,
                 net_number=nid, layer_names=layer_names,
                 copper_layer_ids=lids,
                 drill_mm=(float(drill) if drill is not None else None),
+                via_type=via_type,
             ))
         elif child[0] == "zone" and len(child) >= 2:
             # zone（Round TP）：此前整段跳过，填充铜皮与
@@ -3784,6 +3869,39 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
                         fp_props[prop_name] = declared
                     elif declared != fp_props[prop_name]:
                         footprint_property_conflict_count += 1
+            # 装配属性 attr（Round VQ）：(attr smd
+            # through_hole dnp exclude_from_bom
+            # exclude_from_pos_files
+            # allow_missing_courtyard
+            # allow_soldermask_bridges) 此前整段忽
+            # 略。合法 token 绑定 dnp/排除标志供
+            # check4 BOM/PnP 对账；未知 token、列
+            # 表项、重复 token/attr 节点逐项计
+            # footprint_unknown_attr_count。
+            attr_flags = {
+                "dnp": False,
+                "exclude_from_bom": False,
+                "exclude_from_pos_files": False}
+            known_attr_tokens = {
+                "smd", "through_hole",
+                "allow_missing_courtyard",
+                "allow_soldermask_bridges",
+                *attr_flags}
+            seen_attr_tokens: set[str] = set()
+            attr_children = _children(child, "attr")
+            footprint_unknown_attr_count += max(
+                0, len(attr_children) - 1)
+            for attr_child in attr_children:
+                for token in attr_child[1:]:
+                    if not isinstance(token, str) \
+                            or token not in \
+                            known_attr_tokens \
+                            or token in seen_attr_tokens:
+                        footprint_unknown_attr_count += 1
+                        continue
+                    seen_attr_tokens.add(token)
+                    if token in attr_flags:
+                        attr_flags[token] = True
             footprints.append(FootprintPlacement(
                 reference=reference, name=fprint_name,
                 at=origin, angle=angle,
@@ -3791,7 +3909,12 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
                 layer=(str(layer_child[1])
                        if layer_child is not None
                        and len(layer_child) > 1 else ""),
-                value=value))
+                value=value,
+                dnp=attr_flags["dnp"],
+                exclude_from_bom=(
+                    attr_flags["exclude_from_bom"]),
+                exclude_from_pos_files=(
+                    attr_flags["exclude_from_pos_files"])))
             for pad_child in _children(child, "pad"):
                 if len(pad_child) < 4:
                     malformed_footprint_pad_count += 1
@@ -4378,6 +4501,8 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
         net_diff_pair_widths=net_diff_pair_widths,
         net_via_dias=net_via_dias,
         net_via_drills=net_via_drills,
+        net_microvia_dias=net_microvia_dias,
+        net_microvia_drills=net_microvia_drills,
         padstack_unrecognized_layer_count=(
             padstack_unrecognized_layer_count),
         zone_rule_conflict_count=zone_rule_conflict_count,
@@ -4399,6 +4524,9 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
             footprint_reference_conflict_count),
         footprint_property_conflict_count=(
             footprint_property_conflict_count),
+        footprint_unknown_attr_count=(
+            footprint_unknown_attr_count),
+        via_unknown_type_count=via_unknown_type_count,
         malformed_footprint_pad_count=(
             malformed_footprint_pad_count),
         custom_primitive_malformed_point_count=(
@@ -5029,6 +5157,24 @@ def check_board(
             if via_drill > 0:
                 detail.setdefault(
                     f"via_drill_{side}", via_drill)
+            # microvia 规则逐侧披露（Round VQ）：
+            # 同 via 口径，zone 网声明 microvia_
+            # dia/microvia_drill 时逐侧带值，内联
+            # 空白回退绑定后规则是否生效逐区可
+            # 查。只披露不参与间距判定。
+            microvia_dia = (
+                board.net_microvia_dias or {}).get(
+                    zone.net or "", 0.0)
+            if microvia_dia > 0:
+                detail.setdefault(
+                    f"microvia_dia_{side}", microvia_dia)
+            microvia_drill = (
+                board.net_microvia_drills or {}).get(
+                    zone.net or "", 0.0)
+            if microvia_drill > 0:
+                detail.setdefault(
+                    f"microvia_drill_{side}",
+                    microvia_drill)
             # clearance 逐侧披露（Round VO）：同
             # via/diff_pair_width 口径，zone 网
             # 声明 netclass clearance 时逐侧带
@@ -5153,8 +5299,20 @@ def check_board(
     # VIA_DRILL_VIOLATION。等值不报；钻孔未声明不猜。
     via_dias = board.net_via_dias or {}
     via_drills = board.net_via_drills or {}
-    if via_dias or via_drills:
+    microvia_dias = board.net_microvia_dias or {}
+    microvia_drills = board.net_microvia_drills or {}
+    if via_dias or via_drills or microvia_dias \
+            or microvia_drills:
         for via in board.vias:
+            # micro 分流（Round VQ）：micro via 只
+            # 按 microvia_* 判定（无声明不回退
+            # via_*，此前按通孔规则假 HARD/假
+            # 绿）；blind/buried/通孔按 via_*。
+            is_micro = via.via_type == "micro"
+            dia_table = microvia_dias if is_micro \
+                else via_dias
+            drill_table = microvia_drills if is_micro \
+                else via_drills
             # 声明逐项披露（Round VN）：同 VM
             # track-width 口径，detail 此前只剩
             # 本项 threshold，配对声明（via_dia
@@ -5172,11 +5330,19 @@ def check_board(
                               if via.copper_layer_ids
                               else None),
                 }
+                if via.via_type:
+                    detail["via_type"] = via.via_type
                 if via_dias.get(via.net, 0.0) > 0:
                     detail["via_dia"] = via_dias[via.net]
                 if via_drills.get(via.net, 0.0) > 0:
                     detail["via_drill"] = \
                         via_drills[via.net]
+                if microvia_dias.get(via.net, 0.0) > 0:
+                    detail["microvia_dia"] = \
+                        microvia_dias[via.net]
+                if microvia_drills.get(via.net, 0.0) > 0:
+                    detail["microvia_drill"] = \
+                        microvia_drills[via.net]
                 netclass_unknown = \
                     board.netclass_unknown_by_net.get(
                         via.net, 0)
@@ -5185,7 +5351,7 @@ def check_board(
                         netclass_unknown
                 return detail
 
-            required_dia = via_dias.get(via.net, 0.0)
+            required_dia = dia_table.get(via.net, 0.0)
             dia_mil = via.diameter_mm * MIL_PER_MM
             if required_dia and dia_mil < required_dia - 1e-6:
                 findings.append(PourFinding(
@@ -5202,7 +5368,7 @@ def check_board(
                         "diameter": round(dia_mil, 3),
                         "threshold": required_dia,
                     }))
-            required_drill = via_drills.get(via.net, 0.0)
+            required_drill = drill_table.get(via.net, 0.0)
             if required_drill and via.drill_mm is not None:
                 drill_mil = via.drill_mm * MIL_PER_MM
                 if drill_mil < required_drill - 1e-6:
@@ -5420,6 +5586,8 @@ ZONE_DISCLOSURE_KEYS = (
     "zone_unknown_attr_count",
     "footprint_reference_conflict_count",
     "footprint_property_conflict_count",
+    "footprint_unknown_attr_count",
+    "via_unknown_type_count",
     "malformed_footprint_pad_count",
     "custom_primitive_malformed_point_count",
     "custom_primitive_unknown_count",
