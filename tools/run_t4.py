@@ -288,7 +288,11 @@ def main(argv: list[str] | None = None) -> int:
         report_path = ROOT / "reports" / f"t4-{now.date().isoformat().replace('-', '')}.json"
     report_path.parent.mkdir(parents=True, exist_ok=True)
 
-    workspace = Path(tempfile.mkdtemp(prefix="geotruth-t4-", dir="/tmp/opencode"))
+    # 临时目录走系统默认（Round US）：此前硬编码
+    # dir="/tmp/opencode"，干净机器上目录不存在即
+    # FileNotFoundError 裸崩，README 验收用例 3
+    # 在仓库外环境不可运行。
+    workspace = Path(tempfile.mkdtemp(prefix="geotruth-t4-"))
     cases: list[dict[str, Any]] = []
     try:
         injected_cases, manifest = inject.inject_all(fixtures, workspace, seed=args.seed)
