@@ -140,7 +140,24 @@ def _placement_coordinate(value: object) -> float | None:
 def placements(path: str | Path,
                stats: dict[str, int] | None = None) -> list[Placement]:
     out: list[Placement] = []
-    seen: set[tuple[str, float, float, float, bool]] = set()
+    seen: set[tuple[str, float, float, float, bool, str, str]] = set()
+    # 位号/封装标签（Round TN）：同 partId/坐标/姿态但位号或
+    # 封装不同是叠放的两个器件/封装变体，此前重复计数误报。
+    # ATTR 与 COMPONENT 先后不保证，先扫一遍标签（只认
+    # 字符串 parentId/key/value，不猜），去重键纳入两标签；
+    # Placement 字段口径不变。标签扫描不带 stats，避免
+    # 畸形记录行双计。
+    labels: dict[str, dict[str, str]] = {}
+    for rec in iter_records(path):
+        if rec.type != "ATTR":
+            continue
+        pid = rec.body.get("parentId")
+        key = rec.body.get("key")
+        value = rec.body.get("value")
+        if isinstance(pid, str) and pid and key in (
+                "Designator", "Footprint") \
+                and isinstance(value, str):
+            labels.setdefault(pid, {})[key] = value
     for rec in iter_records(path, stats):
         if rec.type != "COMPONENT":
             continue
@@ -174,12 +191,28 @@ def placements(path: str | Path,
             rotation=rotation,
             mirror=_transform_mirror(b.get("isMirror", False), stats),
         )
+        # yAxisDirection 非 "up"（Round TN）：语料恒 "up"、
+        # 此前无人读取；"down" 等变体若翻转 Y 轴，放置
+        # 坐标/姿态语义随之改变，静默按 up 处理会错账。
+        # 无语料证据不猜变换，逐放置计数披露。
+        y_axis = b.get("yAxisDirection")
+        if y_axis is not None and y_axis != "up" \
+                and stats is not None:
+            stats["unhandled_y_axis_direction_inputs"] = \
+                stats.get("unhandled_y_axis_direction_inputs", 0) + 1
         # 完全重复放置行（同 partId/坐标/姿态）此前静默双记，
         # scan 放置表计数翻倍无披露（Round TK）。同 partId
         # 不同坐标是多实例常态不计数；全等行保留原样
         # （不猜是重复记录还是叠放器件），只计数披露。
+        # 位号/封装标签不同者是不同器件/变体，不计重复
+        # （Round TN）。
+        head_id = rec.head.get("id")
+        label = labels.get(head_id, {}) if isinstance(
+            head_id, str) else {}
         key = (placement.part_id, placement.x, placement.y,
-               placement.rotation, placement.mirror)
+               placement.rotation, placement.mirror,
+               label.get("Designator", ""),
+               label.get("Footprint", ""))
         if key in seen and stats is not None:
             stats["duplicate_placement_inputs"] = \
                 stats.get("duplicate_placement_inputs", 0) + 1
