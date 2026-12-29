@@ -140,6 +140,7 @@ def _placement_coordinate(value: object) -> float | None:
 def placements(path: str | Path,
                stats: dict[str, int] | None = None) -> list[Placement]:
     out: list[Placement] = []
+    seen: set[tuple[str, float, float, float, bool]] = set()
     for rec in iter_records(path, stats):
         if rec.type != "COMPONENT":
             continue
@@ -156,13 +157,27 @@ def placements(path: str | Path,
                 stats["malformed_placement_coordinate_inputs"] = \
                     stats.get("malformed_placement_coordinate_inputs", 0) + 1
             continue
-        out.append(
-            Placement(
-                part_id=_placement_part_id(b.get("partId", ""), stats),
-                x=x,
-                y=y,
-                rotation=_transform_angle(b.get("rotation", 0.0), stats),
-                mirror=_transform_mirror(b.get("isMirror", False), stats),
-            )
+        # 角度归一到 [0, 360)（Round TK）：450/-90 与 90/270
+        # 同姿态，此前原样进放置表，下游按值比较/分组会把
+        # 同姿态拆成两类；镜像组合口径不变（先镜像后旋转
+        # 由消费方变换，extract 只给规范姿态）。
+        placement = Placement(
+            part_id=_placement_part_id(b.get("partId", ""), stats),
+            x=x,
+            y=y,
+            rotation=_transform_angle(b.get("rotation", 0.0), stats)
+            % 360.0,
+            mirror=_transform_mirror(b.get("isMirror", False), stats),
         )
+        # 完全重复放置行（同 partId/坐标/姿态）此前静默双记，
+        # scan 放置表计数翻倍无披露（Round TK）。同 partId
+        # 不同坐标是多实例常态不计数；全等行保留原样
+        # （不猜是重复记录还是叠放器件），只计数披露。
+        key = (placement.part_id, placement.x, placement.y,
+               placement.rotation, placement.mirror)
+        if key in seen and stats is not None:
+            stats["duplicate_placement_inputs"] = \
+                stats.get("duplicate_placement_inputs", 0) + 1
+        seen.add(key)
+        out.append(placement)
     return out
