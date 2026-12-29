@@ -9924,5 +9924,227 @@ def test_wh_board_edge_fp_text_box():
     assert board.board_edge_unknown_count == 0
 
 
+def test_wi_via_net_arbitration():
+    # Round WI：via net 声明仲裁。合成证明改
+    # 前只取首节点：重复静默、畸形首节点阻
+    # 断后续合法整 via 消失、小数/负 id 截断
+    # 改写网归属、未知 id 零信号。现首合法
+    # id 胜逐项计 via_net_unknown_count，缺
+    # 节点计一（via 须连网），net 0 空名合法
+    # 绑定后按空名口径丢弃不计数。
+    def via(net, at="10 10"):
+        return ('(via (at ' + at + ') (size 0.8) '
+                '(drill 0.4) (layers "F.Cu" "B.Cu") '
+                + net + ')')
+    # 合法（含无名回退网表）零计数、scan 不
+    # 虚构键；net 0 空名丢弃零计数。
+    board, scan = _vw_parse(_VW_HEAD + (
+        via('(net 1 "GND")') + via('(net 2)', "20 10")
+        + via('(net 0 "")', "30 10") + ')'))
+    assert [(v.net, v.net_number)
+            for v in board.vias] == [
+        ("GND", 1), ("VCC", 2)]
+    assert board.via_net_unknown_count == 0
+    assert "via_net_unknown_count" not in scan
+    # 重复计一首合法胜；畸形首节点不阻断后
+    # 续合法整 via 存活；未知 id 计一内联名
+    # 照绑、无名未知整条丢弃计数在位；小数/
+    # 负/空 id 计一不绑定；缺节点计一；重复
+    # 未知 id 重复与未知分账计二；畸形多余
+    # token 逐个同计。
+    board, scan = _vw_parse(_VW_HEAD + (
+        via('(net 1 "GND") (net 2 "VCC")')
+        + via('(net bogus) (net 1 "GND")', "20 10")
+        + via('(net 99 "FOO")', "30 10")
+        + via('(net 99)', "40 10")
+        + via('(net 1.9 "GND")', "50 10")
+        + via('(net -1 "GND")', "60 10")
+        + via('(net)', "70 10")
+        + via('', "80 10")
+        + via('(net 1 "GND") (net 99 "FOO")',
+              "90 10")
+        + via('(net bogus "GND" extra (bogus 1))',
+              "100 10") + ')'))
+    assert [(v.net, v.net_number)
+            for v in board.vias] == [
+        ("GND", 1), ("GND", 1), ("FOO", 99),
+        ("GND", 1)]
+    # 重复一 + 畸形首一 + 未知一 + 未知无名
+    # 一 + 小数一 + 负一 + 空一 + 缺节点一 +
+    # 重复未知二 + 畸形多余三。
+    assert board.via_net_unknown_count == 13
+    assert scan["via_net_unknown_count"] == 13
+    # 多余 token/内联名冲突仍计 netclass
+    # unknown 同账，不叠加 via_net 账；整 via
+    # 因 at 畸形丢弃时 net 偏差信号仍在位。
+    board, _scan = _vw_parse(_VW_HEAD + (
+        via('(net 1 "VCC" extra)')
+        + via('(net bogus) (net 1 "GND")',
+              "bogus 10") + ')'))
+    assert [v.net for v in board.vias] == ["VCC"]
+    assert board.via_net_unknown_count == 1
+    assert board.netclass_unknown_count == 2
+
+
+def test_wi_board_edge_text_hide_value():
+    # Round WI：板框 Edge.Cuts gr_text/fp_text
+    # 直挂 hide 值槽畸形披露。合成证明改前
+    # fp_text/fp_text_box (hide bogus extra)
+    # 值槽整段静默零计数，gr_text/gr_text_box
+    # 合法 (hide yes) 反被当未知子节点误计。
+    # 现四标注 kind 直挂 hide 同口径：只认裸
+    # 声明或 yes/no，多余逐个计，重复计一且
+    # 内部照核；effects 内 hide 同 WB 不变，
+    # 非 Edge.Cuts 不计数。
+    def gr(body, layer="Edge.Cuts"):
+        return _VW_HEAD + (
+            '(gr_text "T" (at 0 0) (layer "'
+            + layer + '") ' + body + '))')
+    def fp(body, layer="Edge.Cuts"):
+        return _VW_HEAD + (
+            '(footprint "R" (layer "F.Cu") (at 0 0) '
+            '(fp_text reference "R1" (at 0 0) '
+            '(layer "' + layer + '") ' + body
+            + ')))')
+    # 合法形态（裸/yes/no、gr_text_box/
+    # fp_text_box 同）零 unknown、条数一。
+    for text in (
+            gr('(hide yes)'), gr('(hide)'),
+            gr('(hide no)'), fp('(hide yes)'),
+            _VW_HEAD + (
+                '(gr_text_box "T" (start 0 0) '
+                '(end 10 5) (layer "Edge.Cuts") '
+                '(hide yes)))'),
+            _VW_HEAD + (
+                '(footprint "R" (layer "F.Cu") '
+                '(at 0 0) (fp_text_box "T" '
+                '(start 0 0) (end 10 5) '
+                '(layer "Edge.Cuts") '
+                '(hide no))))')):
+        board, _scan = _vw_parse(text)
+        assert board.board_edge_text_count == 1
+        assert board.board_edge_unknown_count == 0
+    # 畸形值计一、多余 token 逐个计；重复
+    # hide 计一且内部畸形照核；列表 token
+    # 畸形计一。
+    board, scan = _vw_parse(fp('(hide bogus extra)'))
+    assert board.board_edge_unknown_count == 2
+    assert scan["board_edge_unknown_count"] == 2
+    board, _scan = _vw_parse(gr('(hide bogus)'))
+    assert board.board_edge_unknown_count == 1
+    board, _scan = _vw_parse(
+        fp('(hide yes) (hide bogus extra)'))
+    # 重复一 + 畸形值一 + 多余一。
+    assert board.board_edge_unknown_count == 3
+    board, _scan = _vw_parse(gr('(hide (yes))'))
+    assert board.board_edge_unknown_count == 1
+    # effects 内 hide 畸形同 WB 口径照计；
+    # 非 Edge.Cuts 标注 hide 畸形不计数。
+    board, _scan = _vw_parse(
+        gr('(effects (hide maybe))'))
+    assert board.board_edge_unknown_count == 1
+    board, _scan = _vw_parse(
+        fp('(hide bogus)', layer="F.SilkS"))
+    assert board.board_edge_text_count == 0
+    assert board.board_edge_unknown_count == 0
+
+
+def test_wi_cross_residuals():
+    # Round WI 追加（WC-WH 合并交叉验证窄残
+    # 留五项）：format/style int_slots 分开
+    # 定义、重复 format/style/effects 内部照
+    # 核、重复判定「绑定后重复才计」口径
+    # pin、text_box layer 全 token 判定、
+    # _strict_net_id 先 int 精确解析。
+    def dim(body, layer='"Edge.Cuts"'):
+        return _VW_HEAD + (
+            '(dimension (type aligned) (layer '
+            + layer + ') ' + body + '))')
+    # int_slots 分开：串槽按未知计一，合法
+    # 槽零计数。
+    board, _scan = _vw_parse(dim(
+        '(format (text_position_mode 1))'))
+    assert board.board_edge_unknown_count == 1
+    board, _scan = _vw_parse(dim('(style (units 1))'))
+    assert board.board_edge_unknown_count == 1
+    board, _scan = _vw_parse(dim(
+        '(format (units 1) (precision 2)) '
+        '(style (text_position_mode 1) '
+        '(thickness 0.1))'))
+    assert board.board_edge_dimension_count == 1
+    assert board.board_edge_unknown_count == 0
+    # 重复 format/style/effects 计一且内部畸
+    # 形照核（重复一 + 内部一）。
+    for text in (
+            dim('(format (units 1)) '
+                '(format (units bogus))'),
+            dim('(style (thickness 0.1)) '
+                '(style (thickness bogus))'),
+            _VW_HEAD + (
+                '(gr_text "T" (at 0 0) '
+                '(layer "Edge.Cuts") '
+                '(effects (font (size 1 1))) '
+                '(effects (font (size 0 1)))))')):
+        board, _scan = _vw_parse(text)
+        assert board.board_edge_unknown_count == 2
+    # text_box 等标注 layer 全 token 判定：
+    # 多余 token 里的 Edge.Cuts 照计条数，
+    # 多余 token 本身计 unknown 一。
+    for text in (
+            _VW_HEAD + (
+                '(gr_text_box "T" (start 0 0) '
+                '(end 10 5) (layer "F.SilkS" '
+                '"Edge.Cuts")))'),
+            _VW_HEAD + (
+                '(gr_text "T" (at 0 0) '
+                '(layer "F.SilkS" "Edge.Cuts")))'),
+            _VW_HEAD + (
+                '(footprint "R" (layer "F.Cu") '
+                '(at 0 0) (fp_text_box "T" '
+                '(start 0 0) (end 10 5) '
+                '(layer "F.SilkS" '
+                '"Edge.Cuts"))))')):
+        board, _scan = _vw_parse(text)
+        assert board.board_edge_text_count == 1
+        assert board.board_edge_unknown_count == 1
+    board, _scan = _vw_parse(dim(
+        '', layer='"F.SilkS" "Edge.Cuts"'))
+    assert board.board_edge_dimension_count == 1
+    assert board.board_edge_unknown_count == 1
+    # _strict_net_id 先 int 精确解析：超
+    # 2^53 整数形态精确绑定（未知 id 计
+    # 一），浮点形态超界/下划线形态不猜整
+    # 条丢弃计数在位，1.0 整数值照绑。
+    def via(net):
+        return _VW_HEAD + (
+            '(via (at 10 10) (size 0.8) '
+            '(drill 0.4) (layers "F.Cu" "B.Cu") '
+            + net + '))')
+    board, _scan = _vw_parse(via(
+        '(net 9007199254740993 "BIG")'))
+    assert [(v.net, v.net_number)
+            for v in board.vias] == [
+        ("BIG", 9007199254740993)]
+    assert board.via_net_unknown_count == 1
+    for net in ('(net 9007199254740993.0 "BIG")',
+                '(net 1_000 "GND")'):
+        board, _scan = _vw_parse(via(net))
+        assert board.vias == ()
+        assert board.via_net_unknown_count == 1
+    board, _scan = _vw_parse(via('(net 1.0 "GND")'))
+    assert [(v.net, v.net_number)
+            for v in board.vias] == [("GND", 1)]
+    assert board.via_net_unknown_count == 0
+    # 重复判定口径 pin（绑定后重复才计）：
+    # 畸形首节点不使后续首合法成重复，绑定
+    # 后再来合法节点才计重复一。
+    board, _scan = _vw_parse(via(
+        '(net bogus) (net 1 "GND") '
+        '(net 2 "VCC")'))
+    assert [(v.net, v.net_number)
+            for v in board.vias] == [("GND", 1)]
+    assert board.via_net_unknown_count == 2
+
+
 if __name__ == "__main__":
     _run_all()
