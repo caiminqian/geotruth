@@ -293,6 +293,11 @@ def _annulus_sample_inside(center, mid, boundary_distance,
     已过半或剩余点全内亦不过半时提前结束，
     过半决策与全量取样一致；弧采样边界凹舌
     形态下逐点边界距是主要成本。
+
+    返回值口径（Round UM，UL 交叉残留）：短路
+    时返回的是已取样部分计数、非全量 72 点计
+    数——调用方只许以 ``> 36`` 判过半，不得把
+    返回值当全量在铜区点数/比例引用。
     """
     inside = 0.0
     for step in range(72):
