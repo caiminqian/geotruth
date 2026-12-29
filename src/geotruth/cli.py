@@ -182,6 +182,39 @@ def check3(path: str, min_spacing: float = DEFAULT_MIN_SPACING,
              "malformed_check3_line_id_inputs": 0,
              "malformed_check3_via_id_inputs": 0,
              "malformed_check3_poly_id_inputs": 0}
+    if p.suffix.lower() == ".kicad_pcb":
+        # KiCad 路由（Round US）：.kicad_pcb 此前落入
+        # .epcb2 记录解析，整板静默零元素零 finding
+        # （README 验收用例 1 实测 elements=0 对期望
+        # 2 条 HARD）。现按后缀走 kicad 直解进同一
+        # check3 判定，输出 schema 不变；zone 披露
+        # 计数非零时动态入结果（同 summarize_board
+        # 口径），零计数不虚构键。
+        from .kicad import check_board, parse_kicad_pcb, \
+            summarize_board
+        board = parse_kicad_pcb(p)
+        elements = board.to_check3_elements()
+        findings = check_board(board, min_spacing, pour_clearance)
+        disposition = summarize_dispositions(findings)
+        result = {
+            "file": str(p),
+            "min_spacing": min_spacing,
+            "pour_clearance": pour_clearance,
+            "elements": len(elements),
+            "element_counts": summarize_elements(elements),
+            "raw_hard": disposition["raw_hard"],
+            "dispositioned_hard": disposition["dispositioned_hard"],
+            "hard_downgrades": disposition["hard_downgrades"],
+            "disposition_counts": disposition["dispositions"],
+            "spacing_bands": summarize_spacing_bands(findings),
+            "findings": [f.to_dict() for f in findings],
+        }
+        disclose_foreign_lt4_clusters(result, findings)
+        for key, value in summarize_board(board).items():
+            if key not in ("pads", "traces", "vias", "nets",
+                           "copper_layers"):
+                result[key] = value
+        return result
     elements = load_elements(p)
     # stats 只传 check_spacing 一处：本函数对同一文件加载两次，
     # 两处都传会把同一畸形值双计。
