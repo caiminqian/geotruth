@@ -12133,6 +12133,78 @@ def test_uf_standard_aperture_param_hole_degenerate_ab():
     assert _aperture_size_mm(layer, 10) == ((2.0, 1.0), "")
 
 
+def test_ug_unit_switch_hole_scaling_ab_bounds():
+    # Round UG：标准光圈单位切换×孔径缩放与 %AB
+    # bounds 组合复核。英制定义孔径光圈切回毫米
+    # 后按定义时单位判尺寸、孔径吞铜边界同口径；
+    # 真洞：畸形 %MO 此前静默忽略、光圈按旧单位
+    # 判小 25.4 倍零披露，region 内 %MO 照常生效
+    # 使环点混缩放。现畸形 %MO 计数不应用、%AB
+    # 模板内畸形 %MO 整块降级，region 内 %MO 按
+    # 畸形 region 命令计数不应用。
+    from geotruth.check4 import _top_layer_summary
+    base = "%FSLAX46Y46*%\n"
+    layer = parse_gerber(
+        base + "%MOIN*%\n%ADD10C,0.1X0.05*%\n%MOMM*%\n"
+        "D10*\nX0Y0D03*\n", "top.gtl")
+    assert _aperture_size_mm(layer, 10) == ((2.54, 2.54), "")
+    assert "malformed_unit_commands" not in \
+        layer.unreconciled_counts
+    layer = parse_gerber(
+        base + "%MOIN*%\n%ADD10C,0.1X0.1*%\n"
+        "D10*\nX0Y0D03*\n", "top.gtl")
+    assert _aperture_size_mm(layer, 10) == (
+        None, "unparsable_aperture_params")
+    for mo in ("%MOINX*%", "%MO IN*%", "%moin*%",
+               "%MO*%", "%MOCM*%"):
+        layer = parse_gerber(
+            base + mo + "\n%ADD10C,0.1X0.05*%\n"
+            "D10*\nX0Y0D03*\n", "top.gtl")
+        assert layer.units == "mm", mo
+        assert layer.unreconciled_counts.get(
+            "malformed_unit_commands") == 1, mo
+    # %AB 模板内规范 %MO 照常展开、畸形整块降级。
+    layer = parse_gerber(
+        base + "%MOMM*%\n%ABD10*%\n%MOIN*%\n"
+        "%ADD11C,0.1X0.05*%\nD11*\nX0Y0D03*\n%AB*%\n"
+        "D10*\nX0Y0D03*\n", "top.gtl")
+    assert _aperture_size_mm(layer, 10) == ((2.54, 2.54), "")
+    layer = parse_gerber(
+        base + "%MOMM*%\n%ABD10*%\n%MOINX*%\n"
+        "%ADD11C,0.1X0.05*%\nD11*\nX0Y0D03*\n%AB*%\n"
+        "D10*\nX0Y0D03*\n", "top.gtl")
+    assert _aperture_size_mm(layer, 10) == (
+        None, "unknown_aperture_shape")
+    assert _top_layer_summary(layer)["bbox_mm"] == [
+        0.0, 0.0, 0.0, 0.0]
+    # region 内 %MO 不应用：环点维持毫米口径、
+    # 其后 flash 同口径，计数披露。
+    layer = parse_gerber(
+        base + "%MOMM*%\nG36*\nX0Y0D02*\n%MOIN*%\n"
+        "X1000000Y0D01*\nX1000000Y1000000D01*\n"
+        "X0Y1000000D01*\nX0Y0D01*\nG37*\n", "top.gtl")
+    assert layer.units == "mm"
+    assert layer.unreconciled_counts.get(
+        "malformed_region_commands") == 1
+    assert layer.regions[0].rings[0][1] == (1.0, 0.0)
+    # UF 交叉残留：多重尾部空段口径 pin——尾部
+    # 空段全剥不计 extra、尺寸照常判；空段前多
+    # 余参数仍计 extra 一项。
+    for add in ("%ADD10C,1X0.5XXX*%", "%ADD10C,1XXX*%",
+                "%ADD10R,2X1X0.5XX*%",
+                "%ADD10P,2X6X30X0.5XX*%"):
+        layer = parse_gerber(
+            base + "%MOMM*%\n" + add + "\nD10*\n"
+            "X0Y0D03*\n", "top.gtl")
+        assert _aperture_size_mm(layer, 10)[1] == "", add
+        assert layer.extra_aperture_parameter_count == 0, add
+    layer = parse_gerber(
+        base + "%MOMM*%\n%ADD10C,1X0.5X9XX*%\n"
+        "D10*\nX0Y0D03*\n", "top.gtl")
+    assert _aperture_size_mm(layer, 10) == ((1.0, 1.0), "")
+    assert layer.extra_aperture_parameter_count == 1
+
+
 if __name__ == "__main__":
     _tests = [
         fn for name, fn in sorted(globals().items())
