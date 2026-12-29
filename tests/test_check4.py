@@ -13327,6 +13327,91 @@ def test_ut_check4_kicad_source_routing():
     assert "BOM_DEVICE_EXTRA" in kinds
 
 
+def test_vq_dnp_exclude_bom_pickplace_reconciliation():
+    # Round VQ：KiCad dnp/in_bom 标志与 check4
+    # BOM 对账披露。合成证明改前：footprint
+    # (attr smd dnp) 与 (attr smd
+    # exclude_from_bom exclude_from_pos_files)
+    # 整段忽略，BOM/坐标文件合法缺席照报
+    # BOM_DEVICE_MISSING/PICKPLACE_DEVICE_
+    # MISSING 假 HARD。现 attr 绑定入模：合法
+    # 缺席不报、位号入 excluded_designators
+    # 动态披露；exclude_from_bom 器件出现在
+    # BOM 报 BOM_DEVICE_EXCLUDED、
+    # exclude_from_pos_files 出现在坐标文件报
+    # PICKPLACE_DEVICE_EXCLUDED；dnp 出现在
+    # BOM/坐标文件只披露不报（BOM 标注 DNP
+    # 合法）。未知/重复 attr token 计数披露。
+    def footprint(ref, x, attr):
+        return (
+            f'(footprint "R_0603" (layer "F.Cu") '
+            f'(at {x} 0) (attr {attr}) '
+            f'(fp_text reference "{ref}" (at 0 0) '
+            f'(layer "F.SilkS")) '
+            f'(pad "1" smd rect (at 0 0) (size 1 1) '
+            f'(layers "F.Cu") (net 1 "GND"))) ')
+
+    pcb = (
+        '(kicad_pcb (version 20240108) '
+        '(layers (0 "F.Cu" signal)) (net 0 "") '
+        '(net 1 "GND") '
+        + footprint("R1", 0, "smd dnp")
+        + footprint("R2", 5, "smd exclude_from_bom "
+                    "exclude_from_pos_files")
+        + footprint("R3", 10, "smd")
+        + footprint("R4", 15, "smd bogus dnp dnp")
+        + ")")
+
+    def run(bom_rows, pnp_rows):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "b.kicad_pcb"
+            path.write_text(pcb, encoding="utf-8")
+            prod = Path(tmp) / "prod"
+            prod.mkdir()
+            (prod / "BOM_x.csv").write_text(
+                "Designator,Quantity\n" + bom_rows,
+                encoding="utf-8")
+            (prod / "PickAndPlace_x.csv").write_text(
+                "Designator,Mid X,Mid Y\n" + pnp_rows,
+                encoding="utf-8")
+            return cli.check4(str(prod), str(path)), \
+                cli.scan(str(path))
+
+    # 合法缺席：零 finding，排除位号动态披露；
+    # scan 放置表带标志，未知/重复 attr 计数。
+    result, scan = run("R3,1\n", "R3,10,0\n")
+    assert result["findings"] == [], result["findings"]
+    assert result["excluded_designators"] == {
+        "bom_missing_excluded": ["R1", "R2", "R4"],
+        "pickplace_missing_excluded": ["R1", "R2", "R4"],
+    }, result.get("excluded_designators")
+    assert "bom_device_excluded" not in result["summary"]
+    placements = {p["reference"]: p
+                  for p in scan["placements"]}
+    assert placements["R1"]["dnp"] is True
+    assert placements["R2"]["exclude_from_bom"] is True
+    assert placements["R2"][
+        "exclude_from_pos_files"] is True
+    assert "dnp" not in placements["R3"]
+    assert scan["footprint_unknown_attr_count"] == 2
+    # 排除器件出现在生产包：报 EXCLUDED；
+    # dnp 出现在 BOM/坐标文件只披露不报。
+    result, _scan = run(
+        "R1,1\nR2,1\nR3,1\n", "R1,0,0\nR2,5,0\nR3,10,0\n")
+    kinds = sorted(f["kind"] for f in result["findings"])
+    assert kinds == ["BOM_DEVICE_EXCLUDED",
+                     "PICKPLACE_DEVICE_EXCLUDED"], kinds
+    assert result["summary"]["bom_device_excluded"] == 1
+    assert result["summary"][
+        "pickplace_device_excluded"] == 1
+    assert result["excluded_designators"] == {
+        "bom_missing_excluded": ["R4"],
+        "pickplace_missing_excluded": ["R4"],
+        "dnp_in_bom": ["R1"],
+        "dnp_in_pickplace": ["R1"],
+    }, result.get("excluded_designators")
+
+
 if __name__ == "__main__":
     _tests = [
         fn for name, fn in sorted(globals().items())
