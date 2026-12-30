@@ -130,7 +130,31 @@ _MODEL_SUPERSCRIPT_DIGITS = {
 # 禁用 <>:"|?*；冒号另有协议/盘符账分账，不入此集。
 # 段首竖线口径（Round YZ）：管道式段首 |a.step 已由此
 # 集逐字计一（段内竖线同计、多竖线逐字计），不并入
-# 段首字符合并账防双计；全角竖线合法。
+# 段首字符合并账防双计；全角竖线合法。段首双引号口径
+# （Round ZD）：引号式段首 "a.step 同由此集逐字计一
+# （段内双引号同计、多双引号逐字计），不并入段首字
+# 符合并账防双计；全角/弯引号合法。
+# 段首冒号口径（Round ZF）：协议/盘符式段
+# 首 :a.step 同由余冒号账逐个计一（首冒号
+# 为 scheme/盘符时扣除入协议/盘符账、余冒
+# 号逐字计，段内冒号同计），不并入段首字
+# 符合并账防双计；全角冒号合法。段首小于
+# 号口径（Round ZG）：重定向式段首 <a.step
+# 同由此集逐字计一（段内小于号同计、多小
+# 于号逐字计），不并入段首字符合并账防双
+# 计；全角小于号合法。段首大于
+# 号口径（Round ZH）：重定向式段首 >a.step
+# 同由此集逐字计一（段内大于号同计、多大
+# 于号逐字计），不并入段首字符合并账防双
+# 计；全角大于号合法。段首问
+# 号口径（Round ZI）：glob 单字符式段首
+# ?a.step 同由此集逐字计一（段内问号同
+# 计、多问号逐字计），不并入段首字符合
+# 并账防双计；全角问号合法。段首星
+# 号口径（Round ZJ）：glob 通配式段首
+# *a.step 同由此集逐字计一（段内星号同
+# 计、多星号逐字计），不并入段首字符合
+# 并账防双计；全角星号合法。
 _MODEL_ILLEGAL_CHARS = '<>"|?*'
 
 # model 路径变量名字符集（Round YC，YB 交叉残留抽常量）：
@@ -3718,7 +3742,8 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
                                     and unicodedata
                                     .category(char)
                                     in ("Cc", "Cf",
-                                        "Co", "Cn"))
+                                        "Co", "Cn",
+                                        "Cs"))
                                 for char
                                 in sub_vals[0]):
                         unknown += 1
@@ -3936,8 +3961,16 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
         # inward/outward。缺槽/畸形/多余逐槽计。
         if len(item) <= 1:
             return 1
-        text_slots = {"prefix", "suffix",
-                      "override_value"}
+        # 文本三槽名单单一常量派生（ZH，
+        # ZG 交叉残留）：text_slots 集合与
+        # 值域 elif 守卫同源于此元组，
+        # 防两处名单漂移；扩员须同步三
+        # 槽全成员 fixture，值域随名单
+        # 同步扩及新槽为显式决策、非静
+        # 默扩域（ZG 显式三槽口径不变）。
+        text_slot_names = ("prefix", "suffix",
+                           "override_value")
+        text_slots = set(text_slot_names)
         # int_slots 分开定义（Round WI，WC-WH
         # 交叉残留）：此前 format/style 共用
         # int_slots，style 内 (units 1)、
@@ -3975,7 +4008,8 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
                 unknown += 1
             vals = inner[1:]
             # text_slots 前置依赖（XY，XX
-            # 交叉残留）：本分支顺序不可
+            # 交叉残留；ZH 单一常量派生）：
+            # 本分支顺序不可
             # 换——缺槽/非字符串守卫在前，
             # override_value 空值账次之，
             # 值域 elif 最后；空/纯空白只
@@ -3999,7 +4033,8 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
                     # 分）。缺槽/列表/多余/重复
                     # 既有口径不变。
                     unknown += 1
-                elif inner_name in text_slots and (
+                elif (inner_name
+                        in text_slot_names) and (
                         (inner_name
                          == "override_value"
                          and vals[0]
@@ -4011,7 +4046,8 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
                                 and unicodedata
                                 .category(char) in (
                                     "Cc", "Cf",
-                                    "Co", "Cn"))
+                                    "Co", "Cn",
+                                    "Cs"))
                             for char in vals[0])):
                     # format prefix/suffix 文本
                     # 值域（Round XW）：此前两
@@ -4183,7 +4219,8 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
                  and char not in " \n\t\r")
                 or (not char.isspace()
                     and unicodedata.category(char)
-                    in ("Cc", "Cf", "Co", "Cn"))
+                    in ("Cc", "Cf", "Co", "Cn",
+                        "Cs"))
                 for char in vals[0]):
             # render_cache 文本值域（Round
             # YA）：WF 只核文本槽单标量在
@@ -4370,7 +4407,8 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
                                     and unicodedata
                                     .category(char) in (
                                         "Cc", "Cf",
-                                        "Co", "Cn"))
+                                        "Co", "Cn",
+                                        "Cs"))
                                 for char in sub)):
                     # gr_text/fp_text 文本值域
                     # （Round XY）：此前文本标
@@ -6338,7 +6376,14 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
             # $ 账逐个计一、括号字面合法，
             # YP pin；旧式算术 $[...] 裸
             # $ 一与字符类一叠加共二，YQ
-            # pin）。路径畸形
+            # pin；段首美元号口径
+            # （Round ZK）：变量展开式段
+            # 首 $a.step 同裸 $ 账逐个计
+            # 一（段内裸 $ 同计、多裸 $
+            # 逐字计），不并入段首字符合
+            # 并账防双计；全角美元号合
+            # 法，${NAME} 段首合法零计）。
+            # 路径畸形
             # 只计路径一不叠加（同必
             # 备性门控）。只入披露账、非
             # finding。
@@ -6564,10 +6609,12 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
             # 免与 XM 空白账双计——空白类
             # Cc（制表/换行/U+0085）与
             # Zs/Zl/Zp 空白已由 XM 逐字计，
-            # 此处只补非空白 Cc/Cf/Co/Cn；
-            # Cs 代理项经 UTF-8 解码不可达
-            # （替换为 U+FFFD，类别 So 不
-            # 计）。ZWJ（U+200D）/ZWNJ
+            # 此处只补非空白 Cc/Cf/Co/Cn/Cs；
+            # Cs 孤立代理经 UTF-8 解码不可
+            # 达（替换为 U+FFFD，类别 So 不
+            # 计），谓词补 Cs 为直构字符串
+            # 防御（ZF，Discovery DeepSeek
+            # XX-XY 批；文本值域五处同补）。ZWJ（U+200D）/ZWNJ
             # （U+200C）等 Cf 连接符口径
             # 明示（YB，YA 交叉残留）：
             # emoji 序列/文字连接形态不豁
@@ -6577,7 +6624,8 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
                 1 for char in path
                 if not char.isspace()
                 and unicodedata.category(char)
-                in ("Cc", "Cf", "Co", "Cn"))
+                in ("Cc", "Cf", "Co", "Cn",
+                    "Cs"))
             # model 路径组合记号/变体选择符
             # 形态（Round XP）：组合记号
             # （类别 Mn/Mc/Me）与变体选择符
@@ -7600,10 +7648,52 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
             # 露账宁宽勿漏。计数循环与既
             # 有段首字符同合并：段首字符互
             # 斥、单段至多计一。
+            # model 路径段首逗号形态
+            # （Round ZE）：此前 ,a.step、
+            # dir/,a/b.step、,model.step 段
+            # 首 ASCII 逗号（列表分隔式段
+            # 首）与合法段内逗号（a,b.step、
+            # a,,b.step）同零计数静默（ZD
+            # 双引号入 XS 非法字符账、逗号
+            # 非 Win32 禁用字符未扩，YK 花
+            # 括号展开只逐组计 {a,b} 组内逗
+            # 号、段首孤逗号不设账）——段首
+            # 逗号在 shell/构建/CSV 列表工具
+            # 链中为分隔记号、易被解析拆分
+            # 改写（裸 ,/,, 段同），模型文
+            # 件声明跨工具不可复现、偏差无
+            # 从归因。现剥离 scheme/盘符后
+            # 的段逐段计一入同账：段以 , 起
+            # 计一（多逗号仍一、尾段与目录
+            # 段同口径）；段内逗号、全角逗
+            # 号（非 ASCII）合法不收紧，段
+            # 首空格/连字符/单引号/右花括
+            # 号后逗号只入既有段首账不双
+            # 计，段首竖线/双引号后逗号只
+            # 入 XS 非法字符账（|,a.step、
+            # ",a.step 一）、逗号后竖线/双
+            # 引号两账叠加共二（,|a.step、
+            # ,"a.step 段首一与非法字符一，
+            # 防双计口径同 YZ/ZA/ZB/ZC/ZD）。
+            # 与既有各账逐项叠加不合并
+            # （C:/,a.step 盘符一与段首一共
+            # 二、,${FOO}.step 段首一与变量
+            # 前邻接一共二、,%FOO%.step 本
+            # 体/前邻接/段首三账共三、
+            # ,{a,b}.step 段首一与展开组一
+            # 共二）；展开组段首为 { 不入本
+            # 账（{a,b}.step 只计展开一、组
+            # 内逗号不另计）。只入披露账、
+            # 非 finding。保守披露口径：非
+            # 列表分隔形态的段首逗号
+            # （,model.step）亦同计一，披
+            # 露账宁宽勿漏。计数循环与既有
+            # 段首字符同合并：段首字符互
+            # 斥、单段至多计一。
             # 段首字符互斥限定（YJ，YI 交叉
             # 残留）：空格段首账（YD 独立循
-            # 环）与 -/!/+/#/@/^/=/(/;/&/)/]/'/}
-            # 合并循环段首字符互斥，单段段
+            # 环）与 -/!/+/#/@/^/=/(/;/&/)/]/'/}/
+            # , 合并循环段首字符互斥，单段段
             # 首账至多计一；互斥只限段首合
             # 并账内，跨账（非法字符/盘符/
             # 变量邻接/扩展名/glob 字符类/
@@ -7614,7 +7704,8 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
                 if segment.startswith(
                         ("-", "!", "+", "#", "@",
                          "^", "=", "(", ";", "&",
-                         ")", "]", "'", "}")):
+                         ")", "]", "'", "}",
+                         ",")):
                     unknown += 1
             # model 路径历史展开段内形态
             # （Round YR）：此前段内 !!
@@ -7968,6 +8059,26 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
             # 路径混合与既有各账逐项叠加
             # （//server/share\a.step 共三）。
             # 只入披露账、非 finding。
+            # 段首反斜杠口径（Round ZL）：
+            # 反斜杠本身即分隔符，纯反斜
+            # 杠相对路径合法零计；段首反
+            # 斜杠只在首部绝对/UNC 或与斜
+            # 杠相邻混合+空段时入账，不设
+            # 段首字符账、不与段首合并账
+            # 双计，全角反斜杠字面合法。
+            # 段首斜杠口径（Round ZM）：
+            # 斜杠本身即分隔符，纯斜杠
+            # 相对路径合法零计；段首斜
+            # 杠只在首部绝对/UNC 或内部
+            # 空段时入账，不设段首字符
+            # 账、不与段首合并账双计，
+            # 全角斜杠字面合法。
+            # 段首点口径（Round ZN）：段
+            # 首点后接非点字符为隐藏段
+            # 合法零计，纯点段只入内部
+            # 点段/上跳/尾随点账，不设
+            # 段首字符账、不与段首合并
+            # 账双计，全角点字面合法。
             # dir_path 前置依赖（XY，XX 交
             # 叉残留）：混合判定读的是上
             # 方 scheme/盘符剥离后的
