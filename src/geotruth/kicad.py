@@ -7301,7 +7301,13 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
             # 角花括号合法。${NAME} 变量形态
             # 豁免本账（变量账另计，
             # ${FOO,bar} 畸形变量只计一不双
-            # 计）。与既有各账逐项叠加不合
+            # 计）。变量体内展开组口径明示
+            # （YL，YK 交叉残留）：豁免只限
+            # 紧跟 $ 的 { 本体，体内再嵌展
+            # 开组照计一与畸形变量账叠加
+            # （${{a,b}}.step、${FOO{a,b}}
+            # .step 各共二），无内组时不双
+            # 计。与既有各账逐项叠加不合
             # 并（C:/{a,b}.step 盘符一与展
             # 开一共二、-{a,b}.step 段首一
             # 与展开一共二、{a,b}%FOO%/
@@ -7328,7 +7334,15 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
                             closing = cursor
                             break
                 if closing < 0:
-                    break
+                    # 未闭合逐字继续扫描（YL，
+                    # YK 交叉残留）：此前 break
+                    # 使未闭合外层后的内层展开
+                    # 组漏计（{a,b{c,d}.step、
+                    # {{a,b}.step 零计）；现未闭
+                    # 合 { 本身字面合法不计、逐
+                    # 字前进，内层闭合组照计一。
+                    brace_index += 1
+                    continue
                 content = dir_path[
                     brace_index + 1:closing]
                 inner_depth = 0
@@ -7343,15 +7357,92 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
                         top_comma = True
                 # 范围端点只认单字母/整数
                 # （{a...z}/{aa..zz} shell 不展
-                # 开、字面合法）。
+                # 开、字面合法）。整数端点/步
+                # 长 + 前缀口径（YL，YK 交叉
+                # 残留）：bash {+1..9}/
+                # {1..+9} 照常展开、照计一，
+                # 此前只认 - 前缀漏计；字母端
+                # 点 + 前缀 {+a..z} bash 不展
+                # 开、字面合法零计，+ 只限整
+                # 数形态。范围形态收窄（YL，
+                # Discovery DeepSeek 席
+                # YJ–YK 批 minor）：混合端点
+                # {a..5}/{5..a} 与字母范围步
+                # 长 {a..z..2} 不计、字面合
+                # 法——字母范围只认无步长形
+                # 态、步长形态只认整数范围，
+                # 披露口径按此收窄 pin。
                 top_range = re.fullmatch(
-                    r"(?:[A-Za-z]|-?[0-9]+)"
-                    r"\.\.(?:[A-Za-z]|-?[0-9]+)"
-                    r"(?:\.\.-?[0-9]+)?",
+                    r"(?:[A-Za-z]\.\.[A-Za-z]"
+                    r"|[+-]?[0-9]+\.\.[+-]?[0-9]+"
+                    r"(?:\.\.[+-]?[0-9]+)?)",
                     content) is not None
                 if top_comma or top_range:
                     unknown += 1
                 brace_index += 1
+            # model 路径命令替换段形态
+            # （Round YL）：$(...) 形态此前
+            # 已由变量扫描裸 $ 账逐个计一
+            # （$(pwd)/a.step、$((1+2))
+            # 算术形态、$() 空形态同计一，
+            # 本轮 pin 不双计），但反引号
+            # 形态 `pwd`/a.step、model`x`
+            # .step、dir/`cmd`/a.step 与合
+            # 法字面段同零计数静默——命令
+            # 替换在 shell/构建工具链中被
+            # 执行展开、KiCad 内不展开，字
+            # 面反引号文件名跨工具不可复
+            # 现、偏差无从归因。现剥离
+            # scheme/盘符后的路径逐对反引
+            # 号计一入同账（空对 `` 照计，
+            # 多对逐项叠加，组内含分隔符
+            # 照计）；未闭合单反引号、转义
+            # \` 字面形态、全角反引号合法
+            # 不收紧（shell 同口径不展
+            # 开）。与既有各账逐项叠加不合
+            # 并（C:/`x`/a.step 盘符一与命
+            # 令替换一共二、-`x`.step 段首
+            # 一与命令替换一共二、嵌套
+            # $(echo `x`).step 裸 $ 一与反
+            # 引号一共二）。只入披露账、非
+            # finding。
+            def _escaped_backtick(pos):
+                # 前置奇数个反斜杠为 shell
+                # 转义字面反引号，不成替换
+                # 界；偶数个（转义反斜杠后）
+                # 照常成界。
+                slashes = 0
+                cursor = pos - 1
+                while cursor >= 0 and \
+                        dir_path[cursor] == "\\":
+                    slashes += 1
+                    cursor -= 1
+                return slashes % 2 == 1
+            tick_index = 0
+            while tick_index < len(dir_path):
+                if dir_path[tick_index] != "`" \
+                        or _escaped_backtick(
+                            tick_index):
+                    tick_index += 1
+                    continue
+                closing = -1
+                for cursor in range(
+                        tick_index + 1,
+                        len(dir_path)):
+                    if dir_path[cursor] == "`" \
+                            and not \
+                            _escaped_backtick(
+                                cursor):
+                        closing = cursor
+                        break
+                if closing < 0:
+                    # 未闭合口径同 glob/花括
+                    # 号：其后反引号全为转义
+                    # 字面、无可闭合对，break
+                    # 与逐字 continue 等价。
+                    break
+                unknown += 1
+                tick_index = closing + 1
             # model 路径 8.3 短文件名波浪号
             # 形态（Round XW）：此前
             # MODEL~1.step、PROGRA~1/a.step、
