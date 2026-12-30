@@ -6313,7 +6313,9 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
             # 引号账，YN pin；本地化翻译引
             # 号 $"..." 同裸 $ 账计一、双引
             # 号由非法字符账逐字计，YO
-            # pin）。路径畸形
+            # pin；算术展开 $((...)) 同裸
+            # $ 账逐个计一、括号字面合法，
+            # YP pin）。路径畸形
             # 只计路径一不叠加（同必
             # 备性门控）。只入披露账、非
             # finding。
