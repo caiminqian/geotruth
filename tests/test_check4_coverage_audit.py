@@ -2622,7 +2622,9 @@ def _run_all():
     # 本模块过滤+72 对账（YK，YJ 交叉残
     # 留）：只收本模块定义的 test_*（导入
     # 的同名 callable 不混入），收集数与
-    # README 分项 72 逐名对账，增删用例须
+    # README 分项 72 计数对账（只核收集
+    # 数、不核名字集，YO 降表述），增删
+    # 用例须
     # 同步更新此数与 README。
     tests = sorted(
         name for name, value in globals().items()
