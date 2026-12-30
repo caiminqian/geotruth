@@ -323,11 +323,23 @@ def _image_unknown(node: Sequence) -> int:
             # 字符逐个计；裸原子（数值或
             # 非数值）逐个计，嵌套列表逐
             # 个计。
+            # 纯填充计一（ACO，ACK-ACN
+            # 网页席 DeepSeek 残差）：空
+            # (data) 零 token 已计一（pin
+            # 落地）；(data "=")/(data
+            # "====") 纯填充无数据静默零
+            # 计。现 token 须为 base64 字
+            # 母表非空串加尾随至多两填充
+            # （中置/超量填充逐个计）；
+            # (data "A") 单字母作分块残片
+            # 口径零计（既有 "ab"/"cd" 分
+            # 块 pin 同口径，不要求单 token
+            # 长度为四的倍数）。
             unknown += sum(
                 1 for v in vals
                 if not isinstance(v, _QuotedStr)
                 or not re.fullmatch(
-                    r"[A-Za-z0-9+/=]+", v))
+                    r"[A-Za-z0-9+/]+={0,2}", v))
         elif name == "locked":
             # 缺值计一（ACD，ABZ-ACC
             # 网页席 DeepSeek 残差）：
@@ -9226,6 +9238,23 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
             # U+A48D..U+A48F and
             # U+A4C7..U+A4CF count one in the
             # unassigned ledger, tiered by
+            # runtime Unicode version. No
+            # segment-leading character ledger
+            # and no double count against the
+            # segment-leading merged ledger.
+            # Segment-leading Javanese caliber
+            # (Round ACO): letters Lo
+            # U+A984..U+A9B2, pangrangkap Lm
+            # U+A9CF, digits Nd U+A9D0..U+A9D9
+            # and punctuation Po
+            # U+A9C1..U+A9CD/U+A9DE..U+A9DF are
+            # identifier-literal forms counting
+            # zero; native combining marks Mn/Mc
+            # count zero word-internal and one
+            # in the orphan ledger
+            # segment-leading; unassigned U+A9CE
+            # and U+A9DA..U+A9DD count one in
+            # the unassigned ledger, tiered by
             # runtime Unicode version. No
             # segment-leading character ledger
             # and no double count against the
