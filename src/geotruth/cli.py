@@ -452,6 +452,11 @@ def scan(path: str) -> dict:
                     **{key: sorted(values)
                        for key, values in pad_margins.get(
                            fp_index, {}).items()},
+                    # 3D model 路径动态披露（Round
+                    # ABP 残留）：声明才入放置表，
+                    # 未声明不虚构键。
+                    **({"model": fp.model}
+                       if fp.model else {}),
                 }
                 for fp_index, fp in enumerate(
                     board.footprints)
