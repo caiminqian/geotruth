@@ -36996,6 +36996,17 @@ def test_abs_annulus_custom_anchor_circle_gr_circle_se_offset_fill_solid_gap():
     assert board.footprint_unknown_count == 0
     assert "custom_primitive_unknown_count" not in scan
     assert "footprint_unknown_count" not in scan
+    # ABU 玻尔残差：文件分支其余
+    # unknown 账零断言与 scan 键缺席。
+    assert board.board_edge_unknown_count == 0
+    assert board.trace_unknown_count == 0
+    assert board.via_unknown_count == 0
+    assert board.root_unknown_count == 0
+    for _key in ("board_edge_unknown_count",
+                 "trace_unknown_count",
+                 "via_unknown_count",
+                 "root_unknown_count"):
+        assert _key not in scan, _key
     els = board.to_check3_elements()
     assert len(els) == 2
     assert [type(el).__name__ for el in els] == [
