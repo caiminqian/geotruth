@@ -7263,12 +7263,38 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
             # 号合法不收紧。与既有各账逐
             # 项叠加不合并。只入披露账、
             # 非 finding。
+            # 历史替换段内形态（Round
+            # YS）：段内 !^（a!^b.step、
+            # dir/a!^b.step、echo!^.step）
+            # 此前同零计数静默——!^ 为历
+            # 史首参记号、段内出现同样被
+            # 展开改写。现与 !! 同一非重
+            # 叠扫描逐处计一：a!^!^ 两
+            # 处、a!^^ 一处，a!!^ 只计
+            # !! 一处不双计（扫描逐字消
+            # 耗）；段首 !^/!!^ 只入段首
+            # 账（仍一），段首连字符后
+            # !^ 照计段内一（-!^.step 共
+            # 二）；段内单 ^（a^b.step）
+            # 合法不收紧。段首连串整串口
+            # 径（YS，YR 交叉残留明示）：
+            # !!!!x 四连整串只入段首账
+            # 一、不按两处 !! 计，连串长
+            # 度不影响段首账，段内扫描自
+            # 连串末起；段首空格后 !!
+            # 非连串（ !!.step 段首空格
+            # 一与段内 !! 一共二）。
             for segment in segments:
                 _bang_run = len(segment) - len(
                     segment.lstrip("!"))
-                _hist_start = max(1, _bang_run)
-                unknown += segment[
-                    _hist_start:].count("!!")
+                _hist_i = max(1, _bang_run)
+                while _hist_i < len(segment) - 1:
+                    if segment[_hist_i:_hist_i + 2] \
+                            in ("!!", "!^"):
+                        unknown += 1
+                        _hist_i += 2
+                    else:
+                        _hist_i += 1
             # model 路径 glob 括号段形态
             # （Round YJ）：此前
             # model[12].step、dir/[abc]/
