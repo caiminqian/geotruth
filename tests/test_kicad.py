@@ -19203,7 +19203,12 @@ def test_yf_board_edge_graphic_stroke_type_enum_domain():
             ("42", 1),
             ("", 1),
             ("solid extra", 1),
-            ("bogus extra more", 1)):
+            ("bogus extra more", 1),
+            # 嵌套 token 显式 isinstance
+            # 判定计一（YG，YF 交叉残
+            # 留），嵌套合法名同计。
+            ("(nested)", 1),
+            ("(solid)", 1)):
         board, scan = _vw_parse(gr(type_node))
         assert board.board_edge_unknown_count \
             == want, type_node
@@ -19248,6 +19253,198 @@ def test_yf_board_edge_graphic_stroke_type_enum_domain():
     assert board.board_edge_unknown_count == 1
     assert board.footprint_unknown_count == 0
     assert scan["board_edge_unknown_count"] == 1
+
+
+def test_yg_footprint_model_path_segment_leading_plus():
+    # Round YG：footprint model 路径段首
+    # 加号（URL 空格编码式段）形态完整
+    # 性披露。合成证明改前真洞：
+    # +model.step、dir/+model.step、
+    # dir/++models/a.step 与合法段内加号
+    # 同零计数静默。现剥离 scheme/盘符
+    # 后逐段计一；段内加号/全角加号合
+    # 法，裸 +/++ 段照计。
+    def fp(model):
+        return _VW_HEAD + (
+            '(footprint "R" (layer "F.Cu") '
+            f'(at 0 0) {model} '
+            '(pad "1" smd rect (at 0 0) '
+            '(size 1 1) (layers "F.Cu") '
+            '(net 1 "GND"))))')
+
+    full = ('(offset (xyz 0 0 0)) '
+            '(scale (xyz 1 1 1)) '
+            '(rotate (xyz 0 0 0)) '
+            '(hide no) (opacity 1)')
+    _bs = chr(92)
+    for raw, want in (
+            # 段内加号/全角加号（非
+            # ASCII）合法零计，合法零计
+            # 不虚构键。
+            ("a.step", 0),
+            ("my+model.step", 0),
+            ("dir-name/a.step", 0),
+            ("dir/my+model.step", 0),
+            ("＋model.step", 0),
+            ("${FOO}/a.step", 0)):
+        esc = raw.replace(_bs, _bs * 2)
+        board, scan = _vw_parse(
+            fp(f'(model "{esc}" {full})'))
+        assert len(board.pads) == 1, raw
+        assert board.footprint_unknown_count \
+            == want, raw
+        assert "footprint_unknown_count" \
+            not in scan, raw
+    for raw, want in (
+            # 段首加号逐段计（多加号仍
+            # 一，裸 +/++ 段照计），反斜
+            # 杠分隔同口径。
+            ("+model.step", 1),
+            ("dir/+model.step", 1),
+            ("dir/++models/a.step", 1),
+            ("+dir/+model.step", 2),
+            ("dir/+/a.step", 1),
+            ("dir/++/a.step", 1),
+            ("+1.step", 1),
+            ("+.hidden/a.step", 1),
+            ("${FOO}/+a.step", 1),
+            (f"dir{_bs}+a.step", 1),
+            # 与既有各账逐项叠加：盘符/
+            # 协议/上跳/UNC/设备/8.3 别
+            # 名/尾随点/尾随空格/变量邻
+            # 接/混合分隔；保留名段首加
+            # 号只计段首一（主干带加号非
+            # 保留名），段首空格/连字符/
+            # 感叹号后加号只入 YD/YE/YF
+            # 账一，段首加号后连字符只计
+            # 段首加号一。
+            ("C:/+a.step", 2),
+            ("C:+a.step", 2),
+            ("http://h/+a.step", 2),
+            ("http://+h/a.step", 2),
+            ("../+a.step", 2),
+            ("./+a.step", 1),
+            ("//+server/share/a.step", 3),
+            ("//./+a.step", 3),
+            ("dir/+CON/a.step", 1),
+            ("dir/+MODEL~1.step", 2),
+            # dir/+a.step. 三账分解同
+            # YE/YF 案：段首加号一 + 段
+            # 尾随点一 + 空扩展名一，
+            # 共三。
+            ("dir/+a.step.", 3),
+            ("dir/+a /b.step", 2),
+            ("dir/ +a.step", 1),
+            ("dir/-+a.step", 1),
+            ("dir/!+a.step", 1),
+            ("dir/+-a.step", 1),
+            ("+${FOO}/a.step", 2),
+            ("%FOO%/+a.step", 2),
+            ("+%FOO%/a.step", 3),
+            (f"dir/+sub{_bs}a.step", 2)):
+        esc = raw.replace(_bs, _bs * 2)
+        board, scan = _vw_parse(
+            fp(f'(model "{esc}" {full})'))
+        assert board.footprint_unknown_count \
+            == want, raw
+        assert scan["footprint_unknown_count"] \
+            == want, raw
+    # 路径畸形只计路径一；重复 model
+    # 逐个判（两段首加号各一共二）。
+    board, _scan = _vw_parse(fp(
+        f'(model 42 {full})'))
+    assert board.footprint_unknown_count == 1
+    board, _scan = _vw_parse(fp(
+        f'(model "+a.step" {full}) '
+        f'(model "dir/+b.step" {full})'))
+    assert board.footprint_unknown_count == 2
+
+
+def test_yg_board_edge_graphic_fill_enum_domain():
+    # Round YG：板框图形 fill 枚举值域
+    # 完整性披露。合成证明改前真洞：首
+    # 合法绑定后重复 fill 只计重复一，
+    # (fill none) (fill bogus) 枚举外
+    # 值、(fill none) (fill solid extra)
+    # 多余 token 与重复合法值同计一静默
+    # （首声明枚举自 VY 起已核、重复内
+    # 部未扩，YF stroke type 重复
+    # dashed 已叠加共二）。现重复一与内
+    # 部畸形一逐项叠加；首畸形后续合法
+    # 补位绑定不变，非 Edge.Cuts 不计。
+    def gr(fill, layer="Edge.Cuts"):
+        return _VW_HEAD + (
+            '(gr_rect (start 0 0) (end 10 10) '
+            '(uuid "g1") '
+            f'(layer "{layer}") '
+            f'(stroke (width 0)){fill}))')
+
+    for fill, want, non_none in (
+            # 五枚举合法零计，none 不入
+            # non-none、余四入一；合法零
+            # 计不虚构键。
+            (" (fill none)", 0, 0),
+            (" (fill solid)", 0, 1),
+            (" (fill hatch)", 0, 1),
+            (" (fill outline)", 0, 1),
+            (" (fill background)", 0, 1),
+            # 首声明枚举外/大小写变体/缺
+            # 槽/多余 token/数值 token 每
+            # 节点计一不绑定；fill 节点整
+            # 体缺失必备性计一（WW）。
+            (" (fill bogus)", 1, 0),
+            (" (fill SOLID)", 1, 0),
+            (" (fill)", 1, 0),
+            (" (fill solid extra)", 1, 0),
+            (" (fill 42)", 1, 0),
+            ("", 1, 0),
+            # 重复 fill：重复一与内部枚
+            # 举外/多余一叠加共二，重复
+            # 合法只计重复一、绑定首胜
+            # 不变；首畸形后续合法补位
+            # 绑定（畸形一、补位非重
+            # 复），双畸形逐个计共二。
+            (" (fill none) (fill bogus)", 2, 0),
+            (" (fill none) (fill solid extra)",
+             2, 0),
+            (" (fill none) (fill)", 2, 0),
+            (" (fill none) (fill none)", 1, 0),
+            (" (fill none) (fill solid)", 1, 0),
+            (" (fill solid) (fill bogus)", 2, 1),
+            (" (fill bogus) (fill none)", 1, 0),
+            (" (fill bogus) (fill solid)", 1, 1),
+            (" (fill bogus) (fill bogus)", 2, 0)):
+        board, scan = _vw_parse(gr(fill))
+        assert board.board_edge_unknown_count \
+            == want, fill
+        assert board.board_edge_non_none_fill_count \
+            == non_none, fill
+        if want:
+            assert scan[
+                "board_edge_unknown_count"] == want
+        else:
+            assert "board_edge_unknown_count" \
+                not in scan, fill
+    # 非 Edge.Cuts 重复枚举外不计数；
+    # fp_rect 同口径（footprint 内板框
+    # 图形共享 _edge_fill）。
+    board, _scan = _vw_parse(gr(
+        " (fill none) (fill bogus)",
+        layer="F.SilkS"))
+    assert board.board_edge_unknown_count == 0
+    board, scan = _vw_parse(_VW_HEAD + (
+        '(footprint "R" (layer "F.Cu") '
+        '(at 0 0) '
+        '(fp_rect (start 0 0) (end 10 10) '
+        '(uuid "f1") (layer "Edge.Cuts") '
+        '(stroke (width 0)) '
+        '(fill none) (fill bogus)) '
+        '(pad "1" smd rect (at 0 0) '
+        '(size 1 1) (layers "F.Cu") '
+        '(net 1 "GND"))))'))
+    assert board.board_edge_unknown_count == 2
+    assert board.footprint_unknown_count == 0
+    assert scan["board_edge_unknown_count"] == 2
 
 
 
