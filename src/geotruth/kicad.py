@@ -686,6 +686,14 @@ class FootprintPlacement:
     # 合法胜。焊盘有效值入 Pad.clearance_mm
     # 照常入间距对阈值判定（同 pad 级口径）。
     clearance_mm: float | None = None
+    # 3D model 路径保留（Round ABP 残留）：
+    # 首个 (model "path" ...) 字符串原样
+    # 绑定，scan 放置表动态披露；此前只
+    # 计披露账、路径本身不保留，合法零计
+    # 与整段未解析不可区分。缺失/非字符串
+    # 首槽为 None 不猜，重复 model 披露账
+    # 口径不变（逐个判、首胜绑定）。
+    model: str | None = None
 
 
 @dataclass
@@ -1141,6 +1149,14 @@ class KicadBoard:
     board_edge_segments: tuple[
         tuple[Point, Point], ...] = ()
     board_edge_unknown_count: int = 0
+    # 未知根节点披露（Round ABP 残留，
+    # ABL-ABO 网页批 Qwen F2）：根级未知
+    # 名节点（裸或带载荷）此前整段零信
+    # 号，现逐个计 root_unknown_count
+    # 披露（不猜语义）；已知根名白名单
+    # 内节点口径不变，fp_* 根级错位仍入
+    # board_edge_unknown 账不双计。
+    root_unknown_count: int = 0
     # 板框完整性披露（Round VU）：Edge.Cuts
     # 段表此前只供铜边距判定，板框缺一边
     # （三边矩形）/段端点悬空整段静默——
@@ -2958,6 +2974,7 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
     board_setup_unknown_count = 0
     board_edge_segments: list[tuple[Point, Point]] = []
     board_edge_unknown_count = 0
+    root_unknown_count = 0
     board_edge_text_count = 0
     board_edge_dimension_count = 0
 
@@ -8678,6 +8695,17 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
             # 账双计，本族与通用组合记号
             # 段首照孤儿账计一，块内未分
             # 配码点照未分配账计一。
+            # 段首沙拉达文口径（Round
+            # ABP）：段首沙拉达文（字母
+            # Lo、组合记号 Mc/Mn、标点
+            # Po、十进制数字 Nd，块内无
+            # 未分配码点）字母/数字/标
+            # 点为标识符字面形态合法零
+            # 计，不设段首字符账、不与段
+            # 首合并账双计，本族与通用组
+            # 合记号段首照孤儿账计一，邻
+            # 块未分配码点照未分配账计
+            # 一。
             # dir_path 前置依赖（XY，XX 交
             # 叉残留）：混合判定读的是上
             # 方 scheme/盘符剥离后的
@@ -9339,6 +9367,38 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
         # (gr_circle)/(gr_poly)/
         # (gr_text_box)：同为零信号，
         # 入 board_edge_unknown 账一。
+        # ABP 残留（ABL-ABO 网页批
+        # DeepSeek）扩裸 (gr_curve) 与
+        # 根级 fp_* 类：fp_line/fp_rect/
+        # fp_arc/fp_circle/fp_poly/
+        # fp_curve/fp_text/fp_text_box 为
+        # footprint 内部图元/标注，落根级
+        # （裸或带载荷）此前整段零信号，
+        # 现逐个计 board_edge_unknown
+        # 账一（错位声明披露，不猜几何、
+        # 不入板框段表）；带载荷 gr_rect
+        # 等根图元无 Edge.Cuts 层仍按非
+        # 板框口径不计数（同下 gr_* 门）。
+        if isinstance(child, list) and child \
+                and str(child[0]).startswith("fp_"):
+            board_edge_unknown_count += 1
+            continue
+        if isinstance(child, list) and child \
+                and str(child[0]) not in (
+                    "version", "generator",
+                    "generator_version", "general",
+                    "paper", "title_block",
+                    "layers", "setup", "net",
+                    "net_class", "segment", "arc",
+                    "via", "gr_line", "gr_rect",
+                    "gr_arc", "gr_circle",
+                    "gr_poly", "gr_curve",
+                    "gr_text", "gr_text_box",
+                    "dimension", "zone",
+                    "footprint", "group",
+                    "embedded_fonts"):
+            root_unknown_count += 1
+            continue
         if isinstance(child, list) \
                 and len(child) == 1 and str(
                     child[0]) in (
@@ -9347,7 +9407,7 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
                         "gr_text", "dimension",
                         "zone", "gr_arc",
                         "gr_rect", "gr_circle",
-                        "gr_poly",
+                        "gr_poly", "gr_curve",
                         "gr_text_box"):
             if str(child[0]) in ("segment", "arc"):
                 trace_unknown_count += 1
@@ -9892,6 +9952,14 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
             # 完整性无从归因。逐条计
             # board_edge_text_count 披露，不入段
             # 表；非 Edge.Cuts 文字不计数。
+            # 口径明示（ABP 残留）：非
+            # Edge.Cuts 层 gr_text/gr_text_box
+            # 的 effects 畸形/重复同整段不计
+            # （板框账只核板框层标注，丝印等
+            # 层标注内部完整性不在本账范围，
+            # 与 dimension 非板框层同口径；
+            # fp_text/property effects 不受
+            # 此门、照计 footprint 账）。
             if _edge_annotation_on_edge_cuts(child):
                 board_edge_text_count += 1
                 # 未知子节点披露（Round WA/WG），
@@ -11536,6 +11604,13 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
                         parsed_clearance
             if footprint_clearance is not None:
                 footprint_clearance_count += 1
+            _model_nodes = _children(child, "model")
+            _model_path = (
+                _model_nodes[0][1]
+                if _model_nodes
+                and len(_model_nodes[0]) > 1
+                and isinstance(_model_nodes[0][1], str)
+                else None)
             footprints.append(FootprintPlacement(
                 reference=reference, name=fprint_name,
                 at=origin, angle=angle,
@@ -11559,7 +11634,8 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
                 solder_paste_margin_ratio=(
                     footprint_margins[
                         "solder_paste_margin_ratio"]),
-                clearance_mm=footprint_clearance))
+                clearance_mm=footprint_clearance,
+                model=_model_path))
             for pad_child in _children(child, "pad"):
                 # pad 未知子节点先行（Round WP）：
                 # 未知附属/裸标量/空节点与 uuid/
@@ -13192,6 +13268,7 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
                 1 if setup_rules.get(
                     "min_copper_edge_clearance", 0.0)
                 and not board_edge_segments else 0)),
+        root_unknown_count=root_unknown_count,
         board_edge_open_endpoint_count=(
             board_edge_open_endpoint_count),
         board_edge_text_count=board_edge_text_count,
@@ -14841,6 +14918,7 @@ ZONE_DISCLOSURE_KEYS = (
     "setup_pad_to_mask_clearance",
     "setup_solder_mask_min_width",
     "board_edge_unknown_count",
+    "root_unknown_count",
     "board_edge_open_endpoint_count",
     "board_edge_text_count",
     "board_edge_dimension_count",
