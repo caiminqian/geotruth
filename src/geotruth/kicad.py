@@ -9438,6 +9438,27 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
             # character ledger and no double
             # count against the segment-leading
             # merged ledger.
+            # Segment-leading Cham caliber
+            # (Round ACX): letters Lo
+            # U+AA00..U+AA28/U+AA40..U+AA42/
+            # U+AA44..U+AA4B, digits Nd
+            # U+AA50..U+AA59 and punctuation Po
+            # U+AA5C..U+AA5F are
+            # identifier-literal forms counting
+            # zero; native combining marks Mn
+            # U+AA29..U+AA2E/U+AA31..U+AA32/
+            # U+AA35..U+AA36/U+AA43/U+AA4C and
+            # Mc U+AA2F..U+AA30/U+AA33..U+AA34/
+            # U+AA4D count zero word-internal
+            # and one in the orphan ledger
+            # segment-leading; unassigned
+            # U+AA37..U+AA3F/U+AA4E..U+AA4F/
+            # U+AA5A..U+AA5B count one in the
+            # unassigned ledger (unicodedata
+            # 15.0.0). No segment-leading
+            # character ledger and no double
+            # count against the segment-leading
+            # merged ledger.
             # dir_path 前置依赖（XY，XX 交
             # 叉残留）：混合判定读的是上
             # 方 scheme/盘符剥离后的
