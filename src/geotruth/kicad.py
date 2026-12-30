@@ -9444,10 +9444,28 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
         # 不入板框段表）；带载荷 gr_rect
         # 等根图元无 Edge.Cuts 层仍按非
         # 板框口径不计数（同下 gr_* 门）。
+        # fp_ 精确八名（ABU 玻尔残差）：
+        # 前缀匹配过宽，未知 fp_future/
+        # fp_lien 等非图元名应入
+        # root_unknown 而非 board_edge；
+        # 只认八个已知 fp 图元/标注名。
         if isinstance(child, list) and child \
-                and str(child[0]).startswith("fp_"):
+                and str(child[0]) in (
+                    "fp_line", "fp_rect",
+                    "fp_arc", "fp_circle",
+                    "fp_poly", "fp_curve",
+                    "fp_text", "fp_text_box"):
             board_edge_unknown_count += 1
             continue
+        # root 白名单（ABU Qwen 残差裁
+        # 决）：image 为 KiCad PCB 真实顶
+        # 层节（板面位图、非铜标注）补入
+        # 白名单零计；lib_symbols/
+        # sheet_instances/no_connect 为
+        # 原理图节、layer/font/rule_area
+        # 非 PCB 顶层节，落 PCB 根级属错
+        # 位声明，照 root_unknown 计一
+        # 不吞没。
         if isinstance(child, list) and child \
                 and str(child[0]) not in (
                     "version", "generator",
@@ -9460,7 +9478,7 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
                     "gr_poly", "gr_curve",
                     "gr_text", "gr_text_box",
                     "dimension", "zone",
-                    "footprint", "group",
+                    "footprint", "group", "image",
                     "embedded_fonts"):
             root_unknown_count += 1
             continue
@@ -11669,13 +11687,22 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
                         parsed_clearance
             if footprint_clearance is not None:
                 footprint_clearance_count += 1
+            # model 绑定口径（ABU 网页残
+            # 差裁决：首合法胜，同 layers/
+            # clearance 仲裁）：文档序首个
+            # 带字符串槽的 model 节点绑定
+            # 原样值（空串照绑、数值 token
+            # 解析为字符串照绑），缺槽/列表
+            # 槽畸形节点不阻断后续合法节
+            # 点；无合法节点绑 None。未知
+            # 账在 _footprint_unknown 逐节
+            # 点判，与绑定互不替代。
             _model_nodes = _children(child, "model")
-            _model_path = (
-                _model_nodes[0][1]
-                if _model_nodes
-                and len(_model_nodes[0]) > 1
-                and isinstance(_model_nodes[0][1], str)
-                else None)
+            _model_path = next(
+                (node[1] for node in _model_nodes
+                 if len(node) > 1
+                 and isinstance(node[1], str)),
+                None)
             footprints.append(FootprintPlacement(
                 reference=reference, name=fprint_name,
                 at=origin, angle=angle,
