@@ -9140,6 +9140,21 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
             # merged ledger. Generic combining
             # marks segment-leading count one
             # in the orphan ledger.
+            # Segment-leading Vai caliber
+            # (Round ACJ): letters Lo, syllable
+            # lengthener Lm, punctuation Po and
+            # digits Nd (no native combining
+            # marks in block; unassigned
+            # U+A62C..U+A63F count one in the
+            # unassigned ledger, tiered by
+            # runtime Unicode version) are
+            # identifier-literal forms counting
+            # zero; no segment-leading character
+            # ledger and no double count against
+            # the segment-leading merged ledger.
+            # Generic combining marks
+            # segment-leading count one in the
+            # orphan ledger.
             # dir_path 前置依赖（XY，XX 交
             # 叉残留）：混合判定读的是上
             # 方 scheme/盘符剥离后的
