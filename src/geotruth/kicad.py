@@ -2995,12 +2995,29 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
         # background（Round VZ，VY 交叉残留）：
         # KiCad 图形 fill 合法形态此前按未知值
         # 计 unknown 且不入 non-none 披露，现
-        # 与 solid 同入 non-none 计数。
+        # 与 solid 同入 non-none 计数。重复
+        # fill 内部枚举照核（Round YG）：此前
+        # 首合法绑定后重复 fill 只计重复一，
+        # (fill none) (fill bogus) 枚举外值、
+        # (fill none) (fill solid extra) 多余
+        # token 与重复合法值同计一静默（YF
+        # stroke type 重复 dashed 重复一与枚
+        # 举外一叠加共二，fill 未扩）——重复
+        # 声明内部偏差无从归因。现重复一与
+        # 内部畸形一逐项叠加；首畸形后续合
+        # 法补位绑定口径不变（畸形不占槽、
+        # 补位非重复），绑定值/non-none 判
+        # 定不变。只入披露账、非 finding。
         fill_value = None
         unknown = 0
         for fill_child in _children(item, "fill"):
             if fill_value is not None:
                 unknown += 1
+                if len(fill_child) != 2 or str(
+                        fill_child[1]) not in (
+                        "none", "solid", "hatch",
+                        "outline", "background"):
+                    unknown += 1
                 continue
             if len(fill_child) != 2 or str(
                     fill_child[1]) not in (
@@ -3365,7 +3382,9 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
                             unknown += 1
                         if inner_name == "type" and (
                                 len(inner) != 2
-                                or str(inner[1]) not in (
+                                or not isinstance(
+                                    inner[1], str)
+                                or inner[1] not in (
                                     "solid", "dash",
                                     "dot", "dash_dot",
                                     "dash_dot_dot",
@@ -3399,8 +3418,13 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
                             # stroke 逐个照核。
                             # 非 Edge.Cuts 不计数
                             # （调用方先筛
-                            # layer）。只入披露
-                            # 账、非 finding。
+                            # layer）。嵌套 token
+                            # (type (nested)) 显式
+                            # isinstance 判定计一
+                            # （YG，YF 交叉残留），
+                            # 不靠 str() 化后偶然
+                            # 不匹配。只入披露账、
+                            # 非 finding。
                             unknown += 1
                         if inner_name == "color":
                             # 板框图形 stroke color
@@ -7025,8 +7049,35 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
             # !%FOO%/a.step 本体/前邻接/
             # 段首三账共三）。只入披露账、
             # 非 finding。
+            # model 路径段首加号形态
+            # （Round YG）：此前
+            # +model.step、dir/+model.step、
+            # dir/++models/a.step 段首 ASCII
+            # 加号（URL 空格编码式段）与合
+            # 法段内加号（my+model.step）同
+            # 零计数静默——段首加号在 URL/
+            # 表单编码工具链中被解码为空格
+            # （裸 + 段同），模型文件声明跨
+            # 工具不可复现、偏差无从归因。
+            # 现剥离 scheme/盘符后的段逐段
+            # 计一入同账：段以 + 起计一（多
+            # 加号仍一、裸 +/++ 段照计、尾
+            # 段与目录段同口径）；段内加
+            # 号、全角加号（非 ASCII）合法
+            # 不收紧，段首空格/连字符/感叹
+            # 号后加号只入 YD/YE/YF 段首账
+            # 不双计。与既有各账逐项叠加不
+            # 合并（C:/+a.step 盘符一与段首
+            # 一共二、+${FOO}/a.step 段首一
+            # 与变量前邻接一共二、
+            # +%FOO%/a.step 本体/前邻接/段
+            # 首三账共三）。只入披露账、非
+            # finding。计数循环与 YE/YF 段
+            # 首连字符/感叹号同合并：段首字
+            # 符互斥、单段至多计一。
             for segment in segments:
-                if segment.startswith(("-", "!")):
+                if segment.startswith(
+                        ("-", "!", "+")):
                     unknown += 1
             # model 路径 8.3 短文件名波浪号
             # 形态（Round XW）：此前
