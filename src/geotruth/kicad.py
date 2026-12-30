@@ -133,7 +133,11 @@ _MODEL_ILLEGAL_CHARS = '<>"|?*'
 # model 路径变量名字符集（Round YC，YB 交叉残留抽常量）：
 # ${NAME} 本体判定与相邻变量 } 前邻接豁免共用同一名字
 # 字符集（ASCII 字母数字下划线），防两处正则漂移致豁免
-# 宽于/窄于本体；%VAR% 环境变量名（Unicode 字母/下划线
+# 宽于/窄于本体；数字首名口径明示（YW，Qwen
+# YB-YC 批残留）：${9}/${9FOO} 数字首名同属合法
+# 变量形态零计（字符集含数字、不收窄为字母
+# 起），与 %VAR% 名首须字母/下划线分账不混；
+# %VAR% 环境变量名（Unicode 字母/下划线
 # 起、词字符/连字符续，XW 口径）闭合/未闭合/相邻判定
 # 三处共用同一常量。Unicode 模式明示（YD，YC 交叉残
 # 留）：str 正则默认 Unicode 模式、未加 re.ASCII，
@@ -6457,15 +6461,33 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
                     # 一不叠邻接。只入披露账、
                     # 非 finding。
                     if index and path[index - 1] \
-                            not in "/\\%" and not (
+                            not in "/\\" and not (
                             path[index - 1] == "."
                             and (index == 1 or path[
                                 index - 2]
-                                in "/\\")):
+                                in "/\\")) and not (
+                            path[index - 1] == "%"
+                            and re.search(
+                                "%("
+                                + _MODEL_ENV_VAR_NAME
+                                + ")%$",
+                                path[:index])):
                         # 点豁免同 YA 收窄（YB
                         # 残留同口径）：只限段首
                         # 隐藏段点，a.%FOO%/ 照
-                        # 计前邻接一。
+                        # 计前邻接一。% 豁免收窄
+                        # （YW，Qwen YB-YC 批残
+                        # 留）：只限有效变量闭合
+                        # %（相邻双变量
+                        # %FOO%%BAR%/ 次变量前字
+                        # % 为首变量闭合、不双
+                        # 计）；空名 %% 的次 % 非
+                        # 有效闭合，%%%FOO%/ 空
+                        # 名一与本体一与前邻接一
+                        # 共三；50%%FOO%/ 空名
+                        # 扫描优先、FOO% 孤儿闭
+                        # 合不另认变量，只计空名
+                        # 一（XV 空名口径不变）。
                         unknown += 1
                     # 后邻接点豁免口径明示
                     # （YC，YB 交叉残留）：后紧
@@ -6912,7 +6934,15 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
                 # 符字符数，每分隔符生一空
                 # 段，设备点段段序恰等于
                 # lead（//./ pos=2、///./
-                # pos=3），两量同值非巧合。
+                # pos=3），两量同值非巧合；
+                # 字符偏移与段索引混用核实
+                # （YW，Qwen YB-YC 批残
+                # 留）：dir_path 未剥离时
+                # lead 个首部分隔符恰生
+                # lead 个空段，////./ 点段
+                # pos=4=lead 照豁免、次点段
+                # pos=5 照计，判别 fixture
+                # 入 YW 测试 pin。
                 if segment == "." and pos > 0 \
                         and pos != device_dot_pos:
                     unknown += 1
@@ -7338,16 +7368,48 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
             # 字符/感叹号/加号/井号/at 符
             # 号/脱字符/等号同合并：段首字
             # 符互斥、单段至多计一。
+            # model 路径段首分号形态
+            # （Round YW）：此前 ;a.step、
+            # dir/;a/b.step、;model.step 段
+            # 首 ASCII 分号（命令分隔式
+            # 段）与合法段内分号
+            # （a;b.step、dir/a;b.step）同
+            # 零计数静默（YV 只扩段首左括
+            # 号）——段首分号在 shell/构建
+            # 工具链中为命令分隔记号、脚本
+            # 工具链中易被解析截断改写（裸
+            # ;/;; 段同），模型文件声明跨
+            # 工具不可复现、偏差无从归因。
+            # 现剥离 scheme/盘符后的段逐段
+            # 计一入同账：段以 ; 起计一
+            # （多分号仍一、尾段与目录段
+            # 同口径）；段内分号、全角分号
+            # （非 ASCII）合法不收紧，段首
+            # 空格/连字符/感叹号/加号/井
+            # 号/at 符号/脱字符/等号/左括
+            # 号后分号只入既有段首账不双
+            # 计。与既有各账逐项叠加不合
+            # 并（C:/;a.step 盘符一与段首
+            # 一共二、;${FOO}.step 段首一
+            # 与变量前邻接一共二、;%FOO%
+            # .step 本体/前邻接/段首三账共
+            # 三）。只入披露账、非
+            # finding。保守披露口径：非命
+            # 令分隔形态的段首分号
+            # （;model.step）亦同计一，披
+            # 露账宁宽勿漏。计数循环与既
+            # 有段首字符同合并：段首字符互
+            # 斥、单段至多计一。
             # 段首字符互斥限定（YJ，YI 交叉
             # 残留）：空格段首账（YD 独立循
-            # 环）与 -/!/+/#/@/^/=/( 合并循
-            # 环段首字符互斥，单段段首账至
-            # 多计一；glob 字符类（下）逐类
-            # 计、不受此限。
+            # 环）与 -/!/+/#/@/^/=/(/; 合并
+            # 循环段首字符互斥，单段段首账
+            # 至多计一；glob 字符类（下）逐
+            # 类计、不受此限。
             for segment in segments:
                 if segment.startswith(
                         ("-", "!", "+", "#", "@",
-                         "^", "=", "(")):
+                         "^", "=", "(", ";")):
                     unknown += 1
             # model 路径历史展开段内形态
             # （Round YR）：此前段内 !!
