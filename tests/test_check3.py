@@ -22824,9 +22824,9 @@ def test_zb_annulus_custom_anchor_rect_gr_arc_nw_offset_fill_solid_gap():
     # -2。宽描边 4 东舌外移、零宽
     # solid 仍成扇区二元素，旋转
     # 90° 矩转竖弧随转至 SW。
-    # rect×gr_arc 四向精确 pin 至此
-    # 闭合（YV SE、ZA NE、ZB NW，
-    # SW 同几何镜像口径）。
+    # rect×gr_arc 精确 pin 已有三向
+    # （YV SE、ZA NE、ZB NW），SW
+    # 待 ZC 补 pin 后四向闭合。
     import math
 
     from geotruth import kicad, cli
