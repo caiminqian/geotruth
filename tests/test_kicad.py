@@ -55039,5 +55039,378 @@ def test_ace_abz_acc_web_residual_image_slots():
                 not in scan, node
 
 
+
+def test_acf_footprint_model_path_segment_leading_makasar():
+    # Round ACF: footprint model path
+    # segment-leading Makasar form
+    # completeness disclosure review.
+    # Synthetic probe conclusion: no silent
+    # hole in the current caliber; this round
+    # is a sound pin. Segment-leading Makasar
+    # (letters Lo U+11EE0..U+11EF2, combining
+    # marks Mn U+11EF3..U+11EF4 and Mc
+    # U+11EF5..U+11EF6, punctuation Po
+    # U+11EF7..U+11EF8, no native digits,
+    # unassigned in block U+11EF9..U+11EFF;
+    # unicodedata 15.0.0 checked) letters
+    # and punctuation are identifier-literal
+    # forms and count zero (four-codepoint
+    # Makasar word as basename, inner
+    # segment, single-char basename U+11EE0,
+    # ANGKA U+11EF2 segment-leading and
+    # word-final, letter A U+11EF1 and SA
+    # U+11EF0, letters RA/PA segment-leading
+    # and word-final, passimbang U+11EF7 and
+    # end-of-section U+11EF8 segment-leading
+    # and word-final, combining marks
+    # word-internal, reserved-name
+    # adjacency, after a variable segment);
+    # no segment-leading character ledger
+    # is created and nothing double-counts
+    # against the segment-leading merged
+    # ledger (caliber as YZ..ACE).
+    # Segment-leading hyphen, pipe and bare
+    # dollar each count one in their own
+    # ledger regardless of Makasar.
+    # Native combining marks Mc U+11EF5/
+    # U+11EF6 and Mn U+11EF3/U+11EF4 and
+    # generic combining marks
+    # segment-leading count one in the
+    # orphan ledger; unassigned codepoints
+    # U+11EF9/U+11EFA/U+11EFB/U+11EFF count
+    # one in the unassigned ledger (Unicode
+    # version tiering as ABU: if a future
+    # runtime assigns them, that case is
+    # skipped rather than false-red on
+    # Cn/non-Cn, with the ACA minimum-run
+    # guard); ZWJ/ZWNJ count one in the Cf
+    # ledger; fullwidth space and NBSP
+    # count one in the whitespace ledger.
+    # Basename without extension, trailing
+    # space, leading space and trailing dot
+    # count one; stacking with absolute/
+    # UNC/drive/scheme/%VAR%/glob/reserved-
+    # name/empty-segment/extension/inner-
+    # dot-segment/up-jump/8.3-alias is
+    # itemised (8.3 prefix of exactly six
+    # chars counts one, seven chars counts
+    # zero as control, the four-codepoint
+    # word counts one). Repeated model
+    # nodes are judged one by one.
+    # Disclosure ledger only, not a finding.
+    # No judging change (caliber comment
+    # only); no existing expectation
+    # updated. README ledger enumeration
+    # gains the segment-leading Makasar
+    # caliber; counts synchronised.
+    def fp(model):
+        return _VW_HEAD + (
+            '(footprint "R" (layer "F.Cu") '
+            f'(at 0 0) {model} '
+            '(pad "1" smd rect (at 0 0) '
+            '(size 1 1) (layers "F.Cu") '
+            '(net 1 "GND"))))')
+
+    full = ('(offset (xyz 0 0 0)) '
+            '(scale (xyz 1 1 1)) '
+            '(rotate (xyz 0 0 0)) '
+            '(hide no) (opacity 1)')
+    _bs = chr(92)
+    _dq = chr(34)
+    w = "".join(map(chr, (
+        0x11EE0, 0x11EF0, 0x11EEE, 0x11EE0)))
+
+    def esc(raw):
+        return raw.replace(
+            _bs, _bs * 2).replace(
+            _dq, _bs + _dq)
+
+    for raw, want in (
+            (w + ".step", 0),
+            ("dir/" + w + "/c.step", 0),
+            (w + "/a.step", 0),
+            (chr(0x11EE0) + ".step", 0),
+            (chr(0x11EF2) + ".step", 0),
+            (chr(0x11EF1) + w + ".step", 0),
+            (w + chr(0x11EF7) + ".step", 0),
+            (chr(0x11EF0) + ".step", 0),
+            (w + chr(0x11EF1) + ".step", 0),
+            (chr(0x11EF7) + ".step", 0),
+            (chr(0x11EED) + ".step", 0),
+            (w + chr(0x11EF2) + ".step", 0),
+            (w + chr(0x11EED) + ".step", 0),
+            (chr(0x11EF8) + ".step", 0),
+            (w + chr(0x11EF8) + ".step", 0),
+            (chr(0x11EE3) + ".step", 0),
+            (w + chr(0x0301) + ".step", 0),
+            (w + "CON/a.step", 0),
+            ("CON" + w + ".step", 0),
+            (w + ".step/b.step", 0),
+            ("./" + w + ".step", 0),
+            ("${FOO}/" + w + ".step", 0),
+            (w + "/${FOO}.step", 0),
+            (f"{w}{_bs}c.step", 0),
+            (f"dir{_bs}{w}{_bs}c.step", 0),
+            (chr(0x11EE0) * 7 + "~1.step", 0)):
+        board, scan = _vw_parse(
+            fp(f'(model "{esc(raw)}" {full})'))
+        assert len(board.pads) == 1, raw
+        assert board.footprints[0].model == raw, raw
+        assert board.footprint_unknown_count == want, raw
+        assert "footprint_unknown_count" not in scan, raw
+    _ran = 0
+    _skipped = 0
+    for raw, want in (
+            (w, 1),
+            (chr(0x11EE0), 1),
+            (w + ".xyz", 1),
+            ("dir/" + w + ".step/", 1),
+            (w + " /c.step", 1),
+            (" " + w + ".step", 1),
+            (w + "./c.step", 1),
+            (w + chr(0x3000) + "/c.step", 1),
+            (chr(0x3000) + w + ".step", 1),
+            (w + chr(0x00A0) + ".step", 1),
+            (chr(0x11EF5) + w + ".step", 1),
+            (chr(0x11EF3) + w + ".step", 1),
+            (chr(0x11EF6) + w + ".step", 1),
+            (chr(0x11EF4) + w + ".step", 1),
+            (chr(0x0301) + w + ".step", 1),
+            (chr(0x0300) + w + ".step", 1),
+            (chr(0x0302) + w + ".step", 1),
+            (chr(0x0303) + w + ".step", 1),
+            (chr(0x0304) + w + ".step", 1),
+            (chr(0x11EF9) + w + ".step", 1),
+            (w + chr(0x11EF9) + ".step", 1),
+            (chr(0x11EFA) + w + ".step", 1),
+            (chr(0x11EFB) + w + ".step", 1),
+            (chr(0x11EFF) + w + ".step", 1),
+            (w + chr(0x200D) + w + ".step", 1),
+            (chr(0x200D) + w + ".step", 1),
+            (chr(0x200C) + w + ".step", 1),
+            ("-" + w + ".step", 1),
+            ("|" + w + ".step", 1),
+            ("$" + w + ".step", 1),
+            (w + "|/c.step", 1),
+            ("/" + w + ".step", 1),
+            ("//" + w + ".step", 2),
+            ("C:/" + w + ".step", 1),
+            ("C:" + w + ".step", 1),
+            ("http://h/" + w + ".step", 1),
+            (w + "//c.step", 1),
+            (w + "/CON/c.step", 1),
+            ("CON/" + w + "/c.step", 1),
+            (w + "/%FOO%/c.step", 1),
+            ("%FOO%/" + w + "/c.step", 1),
+            (w + "/[abc]/c.step", 1),
+            ("~/" + w + ".step", 1),
+            (w + "/dir./c.step", 1),
+            ("dir./" + w + "/c.step", 1),
+            (w + "/./c.step", 1),
+            ("../" + w + ".step", 1),
+            (w + "/../c.step", 1),
+            (chr(0x11EE0) * 6 + "~1.step", 1),
+            (chr(0x11EE0) * 5 + "~1.step", 1),
+            (w + "~1.step", 1)):
+        # Unicode version tiering (ABU): unassigned
+        # codepoints assigned by a future runtime
+        # skip that case instead of false-red.
+        if any(unicodedata.category(c) != "Cn"
+               for c in raw
+               if ord(c) in (0x11EF9, 0x11EFA,
+                             0x11EFB, 0x11EFF)):
+            _skipped += 1
+            continue
+        _ran += 1
+        board, scan = _vw_parse(
+            fp(f'(model "{esc(raw)}" {full})'))
+        assert len(board.pads) == 1, raw
+        assert board.footprints[0].model == raw, raw
+        assert board.footprint_unknown_count == want, raw
+        if want:
+            assert scan[
+                "footprint_unknown_count"] == want, raw
+        else:
+            assert "footprint_unknown_count" not in scan, raw
+    # Minimum-run guard (ACA Qwen residual,
+        # kept in ACE):
+    # tiering may skip at most the five
+    # unassigned-codepoint cases; the rest of
+    # the loop must actually execute.
+    assert _skipped <= 5, _skipped
+    assert _ran >= 40, _ran
+    board, scan = _vw_parse(fp(
+        f'(model "{w}/c.step" {full}) '
+        f'(model "dir/./d.step" {full})'))
+    assert len(board.pads) == 1
+    assert board.footprint_unknown_count == 1
+    assert scan["footprint_unknown_count"] == 1
+    board, scan = _vw_parse(fp(
+        f'(model "{w}.xyz" {full}) '
+        f'(model "{chr(0x11EE0)}" {full})'))
+    assert board.footprint_unknown_count == 2
+    assert scan["footprint_unknown_count"] == 2
+
+
+def test_acf_board_edge_dimension_gr_text_effects_repeat_hide_arbitration():
+    # Round ACF: board-edge dimension gr_text
+    # effects repeated hide node internal
+    # completeness review (ACC strengthened at
+    # higher multiplicities). Single quoted "yes"
+    # counts zero; thirteen repeated good nodes
+    # count twelve; empty and good alternating
+    # ten pairs in either order count nineteen;
+    # twelve bare hide atoms beside a good node
+    # count twelve in either order; eleven
+    # bogus-only nodes count twenty-one;
+    # extra-token nodes with 0..10 extras count
+    # sixty-five (ten repeats plus fifty-five
+    # extras); numeric/quoted/seven bogus count
+    # sixteen; eleven repeats with
+    # double-malformed justify count thirteen;
+    # missing justify/font count eleven.
+    # Leader/center/radial single baselines
+    # one/two/two stack on the same caliber.
+    # Non-Edge.Cuts repeats count zero (board-edge
+    # layer gate); directly hung gr_text/fp_text
+    # five repeats count four per extra node;
+    # property five repeats enter the footprint
+    # ledger four. No judging change.
+    font = ('(font (face "KiCad Font") '
+            '(size 1 1) (thickness 0.15) '
+            '(bold no) (italic no) '
+            '(line_spacing 1.0) '
+            '(color 0 0 0 255))')
+    rc = '(render_cache "T" 0)'
+    fmt = ('(format (prefix "") '
+           '(suffix "") (units 2) '
+           '(units_format 1) '
+           '(precision 2) '
+           '(suppress_zeroes yes))')
+    style = ('(style (thickness 0.1) '
+             '(arrow_length 1) '
+             '(arrow_direction inward) '
+             '(text_position_mode 0) '
+             '(keep_text_aligned yes) '
+             '(extension_height 0.5) '
+             '(extension_offset 0.5))')
+
+    def eff(tail, fnt=None,
+            just='(justify left)'):
+        return (f'(effects '
+                f'{font if fnt is None else fnt} '
+                f'{just} {tail})')
+
+    def dim(inner, typ='aligned',
+            layer='"Edge.Cuts"'):
+        gt = (f'(gr_text "10" (at 5 5) '
+              f'(uuid "t1") (layer {layer}) '
+              f'{inner} {rc})')
+        return _VW_HEAD + (
+            f'(dimension (type {typ}) '
+            '(layer "Edge.Cuts") '
+            '(uuid "d1") '
+            '(pts (xy 0 0) (xy 10 0)) '
+            f'(height 5) {fmt} {style} '
+            f'{gt}))')
+
+    extra = "".join(
+        f'(hide {"no" if i % 2 == 0 else "yes"}'
+        f'{" extra" * i})' for i in range(11))
+    for inner, typ, want in (
+            (eff('(hide "yes")'),
+             'aligned', 0),
+            (eff('(hide no) ' * 13),
+             'aligned', 12),
+            (eff('(hide)(hide no)' * 10),
+             'aligned', 19),
+            (eff('(hide no)(hide)' * 10),
+             'aligned', 19),
+            (eff('hide ' * 12 + '(hide yes)'),
+             'aligned', 12),
+            (eff('(hide yes) ' + 'hide ' * 12),
+             'aligned', 12),
+            (eff('(hide bogus)' * 11),
+             'aligned', 21),
+            (eff(extra),
+             'aligned', 65),
+            (eff('(hide 42)(hide "yes")'
+                 '(hide bogus)(hide bogus)'
+                 '(hide bogus)(hide bogus)'
+                 '(hide bogus)(hide bogus)'
+                 '(hide bogus)'),
+             'aligned', 16),
+            (eff('(hide no) ' * 11,
+                 just='(justify mirror mirror) '
+                      '(justify top bottom)'),
+             'aligned', 13),
+            (eff('(hide no) ' * 11, just=''),
+             'aligned', 11),
+            (eff('(hide no) ' * 11, fnt=''),
+             'aligned', 11),
+            (eff('(hide no) ' * 13),
+             'leader', 13),
+            (eff('(hide)(hide no)' * 10),
+             'leader', 20),
+            (eff('(hide bogus)' * 11),
+             'center', 23),
+            (eff('(hide no) ' * 13),
+             'center', 14),
+            (eff('(hide no) ' * 13),
+             'radial', 14),
+            (eff('hide ' * 12 + '(hide yes)'),
+             'radial', 14)):
+        board, scan = _vw_parse(dim(inner, typ))
+        assert board.board_edge_unknown_count \
+            == want, (typ, inner)
+        assert board.board_edge_dimension_count \
+            == 1, (typ, inner)
+        if want:
+            assert scan[
+                "board_edge_unknown_count"] == want
+        else:
+            assert "board_edge_unknown_count" \
+                not in scan, (typ, inner)
+    board, _scan = _vw_parse(dim(
+        eff('(hide no) (hide yes)'),
+        layer='"F.SilkS"'))
+    assert board.board_edge_unknown_count == 0
+    assert "board_edge_unknown_count" not in _scan
+    assert board.board_edge_dimension_count == 1
+
+    def wrap(inner):
+        return _VW_HEAD + (
+            '(footprint "R" (layer "F.Cu") '
+            f'(at 0 0) {inner} '
+            '(pad "1" smd rect (at 0 0) '
+            '(size 1 1) (layers "F.Cu") '
+            '(net 1 "GND"))))')
+
+    rep = eff('(hide no) (hide yes) '
+              '(hide no) (hide yes) '
+              '(hide no)')
+    board, _scan = _vw_parse(_VW_HEAD + (
+        '(gr_text "hi" (at 0 0) '
+        '(layer "Edge.Cuts") '
+        f'(uuid "u1") {rep} {rc}))'))
+    assert board.board_edge_unknown_count == 4
+    assert _scan["board_edge_unknown_count"] == 4
+    board, _scan = _vw_parse(wrap(
+        '(fp_text user "hi" (at 0 0) '
+        '(layer "Edge.Cuts") '
+        f'(uuid "u1") {rep} {rc})'))
+    assert board.board_edge_unknown_count == 4
+    assert _scan["board_edge_unknown_count"] == 4
+    assert board.footprint_unknown_count == 0
+    assert "footprint_unknown_count" not in _scan
+    board, _scan = _vw_parse(wrap(
+        '(property "Reference" "R1" '
+        '(at 0 0 0) (layer "F.SilkS") '
+        f'(uuid "u1") {rep})'))
+    assert board.footprint_unknown_count == 4
+    assert _scan["footprint_unknown_count"] == 4
+    assert board.board_edge_unknown_count == 0
+    assert "board_edge_unknown_count" not in _scan
+
 if __name__ == "__main__":
     _run_all()
