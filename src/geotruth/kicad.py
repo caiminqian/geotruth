@@ -314,12 +314,20 @@ def _image_unknown(node: Sequence) -> int:
             # (data "1234") 零计，裸数值
             # token (data 42 43) 逐个计
             # 二；嵌套列表 token 逐个计。
+            # 引号垃圾计一（ACK，ACH-ACJ
+            # 网页席 Qwen 残差）：此前引号
+            # 串内容不核，(data "")/(data
+            # " ")/(data "!!!!") 静默零计。
+            # 现 data token 须为引号 base64
+            # 字母表非空串，空/空白/表外
+            # 字符逐个计；裸原子（数值或
+            # 非数值）逐个计，嵌套列表逐
+            # 个计。
             unknown += sum(
                 1 for v in vals
-                if not isinstance(v, str)
-                or (not isinstance(v, _QuotedStr)
-                    and _signed_mm(v)
-                    is not None))
+                if not isinstance(v, _QuotedStr)
+                or not re.fullmatch(
+                    r"[A-Za-z0-9+/=]+", v))
         elif name == "locked":
             # 缺值计一（ACD，ABZ-ACC
             # 网页席 DeepSeek 残差）：
@@ -9155,6 +9163,20 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
             # Generic combining marks
             # segment-leading count one in the
             # orphan ledger.
+            # Segment-leading Bamum caliber
+            # (Round ACK): letters Lo, letter
+            # numbers Nl and punctuation Po
+            # are identifier-literal forms
+            # counting zero; native combining
+            # marks Mn count zero word-internal
+            # and one in the orphan ledger
+            # segment-leading; unassigned
+            # U+A6F8..U+A6FF count one in the
+            # unassigned ledger, tiered by
+            # runtime Unicode version. No
+            # segment-leading character ledger
+            # and no double count against the
+            # segment-leading merged ledger.
             # dir_path 前置依赖（XY，XX 交
             # 叉残留）：混合判定读的是上
             # 方 scheme/盘符剥离后的
