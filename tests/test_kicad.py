@@ -23344,8 +23344,10 @@ def test_yv_footprint_model_path_segment_leading_paren():
     # 括号只入段首账不双计。与盘符/
     # 变量邻接/扩展名/混合分隔符逐项
     # 叠加，重复 model 逐个判。只入披
-    # 露账、非 finding。既有期望无更
-    # 新（无既有用例段首左括号）。
+    # 露账、非 finding。既有期望一处
+    # 更新（YW，YV 交叉残留修正注
+    # 释）：YP ((1)).step 原零计、现
+    # 段首左括号入账计一。
     def fp(model):
         return _VW_HEAD + (
             '(footprint "R" (layer "F.Cu") '
@@ -23606,6 +23608,271 @@ def test_yv_board_edge_annotation_font_repeat_face():
         '(at 0 0) (uuid "p1") '
         f'(layer "F.SilkS") {bad})'))
     assert board.footprint_unknown_count == 2
+    assert board.board_edge_unknown_count == 0
+
+
+def test_yw_footprint_model_path_segment_leading_semicolon():
+    # Round YW：footprint model 路径段
+    # 首分号形态（命令分隔式段首）完
+    # 整性披露复核。合成探针证明真
+    # 洞：段首分号（;a.step、dir/;a/
+    # b.step、;model.step）此前与合法
+    # 段内分号（a;b.step）同零计数静
+    # 默（YV 只扩段首左括号），现段以
+    # ; 起逐段计一（多分号仍一、目
+    # 录段/尾段同口径）；段内/全角分
+    # 号合法，段首连字符后分号只入段
+    # 首账不双计。与盘符/变量邻接/扩
+    # 展名/混合分隔符逐项叠加，重复
+    # model 逐个判。只入披露账、非
+    # finding。既有期望无更新（无既
+    # 有用例段首分号）。追加残留
+    # （Qwen YB-YC 批）：%VAR% 前邻
+    # 接 % 豁免收窄为有效变量闭合
+    # %（%%%FOO%/ 空名一与本体一与
+    # 前邻接一共三，50%%FOO%/ 空名
+    # 扫描优先只计空名一，相邻双变量
+    # %FOO%%BAR%/ 前豁免不变共
+    # 三）；device_dot_pos 判别
+    # fixture（////./ 点段 pos=4=
+    # lead 豁免共二、次点段照计共
+    # 三）；${9} 数字首名合法零计。
+    def fp(model):
+        return _VW_HEAD + (
+            '(footprint "R" (layer "F.Cu") '
+            f'(at 0 0) {model} '
+            '(pad "1" smd rect (at 0 0) '
+            '(size 1 1) (layers "F.Cu") '
+            '(net 1 "GND"))))')
+
+    full = ('(offset (xyz 0 0 0)) '
+            '(scale (xyz 1 1 1)) '
+            '(rotate (xyz 0 0 0)) '
+            '(hide no) (opacity 1)')
+    _bs = chr(92)
+    _dq = chr(34)
+    _fw_semi = chr(0xFF1B)
+
+    def esc(raw):
+        return raw.replace(
+            _bs, _bs * 2).replace(
+            _dq, _bs + _dq)
+
+    for raw, want in (
+            ("a.step", 0),
+            ("${FOO}/a.step", 0),
+            # 段内/全角分号字面合法对照
+            # 不计数；${9} 数字首名合法
+            # 变量形态零计。
+            ("a;b.step", 0),
+            ("dir/a;b.step", 0),
+            ("my;model.step", 0),
+            (_fw_semi + "a.step", 0),
+            ("a" + _fw_semi + "b.step", 0),
+            ("${9}/a.step", 0),
+            ("${9FOO}/a.step", 0)):
+        board, scan = _vw_parse(
+            fp(f'(model "{esc(raw)}" {full})'))
+        assert len(board.pads) == 1, raw
+        assert board.footprint_unknown_count \
+            == want, raw
+        assert "footprint_unknown_count" \
+            not in scan, raw
+    for raw, want in (
+            # 段首分号逐段计一：命令分
+            # 隔式/目录段/多分号仍一，
+            # 两段段首共二，扩展名非白
+            # 名单/无扩展名另计一叠加
+            # （第二项为扩展名账）。
+            (";a.step", 1),
+            ("dir/;a/b.step", 1),
+            (";model.step", 1),
+            (";;model.step", 1),
+            (";.step", 1),
+            ("dir/;a/;b.step", 2),
+            (";a.xyz", 2),
+            (";a", 2),
+            # 段首连字符后分号只入段首
+            # 账不双计；路径首空白与段
+            # 首分号两账叠加共二。
+            ("-;a.step", 1),
+            (" ;a.step", 2),
+            # 与既有各账逐项叠加：盘
+            # 符/变量邻接/混合分隔符/
+            # %VAR% 本体与前邻接。
+            ("C:/;a.step", 2),
+            (";${FOO}.step", 2),
+            ("${FOO};a.step", 1),
+            (f"dir/;a{_bs}b.step", 2),
+            (";%FOO%.step", 3),
+            ("https://;a.step", 2),
+            ("//server/share/;a.step", 3),
+            # Qwen YB-YC 残留：% 前豁
+            # 免收窄（%%%FOO%/ 共三、
+            # 50%%FOO%/ 空名优先共
+            # 一、相邻双变量共三不变）；
+            # device_dot_pos 判别
+            # （////./ 豁免共二、次点
+            # 段照计共三）。
+            ("%%%FOO%/a.step", 3),
+            ("50%%FOO%/a.step", 1),
+            ("%FOO%%BAR%/a.step", 3),
+            ("////./a.step", 2),
+            ("////././a.step", 3)):
+        board, scan = _vw_parse(
+            fp(f'(model "{esc(raw)}" {full})'))
+        assert len(board.pads) == 1, raw
+        assert board.footprint_unknown_count \
+            == want, raw
+        assert scan["footprint_unknown_count"] \
+            == want, raw
+    # 重复 model 逐个判（段首分号一与
+    # 目录段段首一共二）。
+    board, scan = _vw_parse(fp(
+        f'(model "{esc(";a.step")}" '
+        f'{full}) '
+        f'(model "{esc("dir/;b.step")}" '
+        f'{full})'))
+    assert len(board.pads) == 1
+    assert board.footprint_unknown_count == 2
+    assert scan["footprint_unknown_count"] == 2
+
+
+def test_yw_board_edge_annotation_repeat_at():
+    # Round YW：板框标注重复 at 节点
+    # 内部完整性披露复核。合成探针证
+    # 明现行口径无静默洞：gr_text 的
+    # at 重复第二起逐个计一入
+    # board_edge_unknown_count，内部
+    # 照核叠加（重复合法一、三重复
+    # 二、重复畸形坐标共三、重复空
+    # at 共三、重复多余 token 共
+    # 二、重复合法角度一、重复超界角
+    # 度共二）；单畸形计二、缺 at 必
+    # 备性计一对照。跨 fp_text/
+    # dimension 嵌套 gr_text 同账，
+    # gr_text_box/dimension 直挂 at
+    # 非合法子节点逐个计一，footprint
+    # property 入 footprint 账，非
+    # Edge.Cuts 不计数不计条数。对照
+    # YI 重复 stroke 曾整段静默真
+    # 洞，重复 at 面已计、无代码改
+    # 动，pin 防重复判定漂移。既有期
+    # 望无更新。
+    font = ('(font (face "KiCad Font") '
+            '(size 1 1) (thickness 0.15) '
+            '(bold no) (italic no) '
+            '(line_spacing 1.0) '
+            '(color 0 0 0 255))')
+    full = (f'(effects {font} '
+            '(justify left) (hide no))')
+    rc = '(render_cache "T" 0)'
+
+    def gr(at="(at 0 0)", layer="Edge.Cuts"):
+        return _VW_HEAD + (
+            f'(gr_text "T" {at} '
+            '(uuid "g1") '
+            f'(layer "{layer}") {full} '
+            f'{rc}))')
+
+    for at, want in (
+            ("(at 0 0)", 0),
+            ("(at 0 0) (at 1 1)", 1),
+            ("(at 0 0) (at 1 1) (at 2 2)", 2),
+            ("(at 0 0) (at x y)", 3),
+            ("(at 0 0) (at)", 3),
+            ("(at 0 0) (at 1 1 999)", 2),
+            ("(at 0 0) (at 1 1 90)", 1),
+            ("(at 0 0) (at 1 1 720)", 2),
+            ("(at 0 0) (at (1) 1)", 2),
+            # 单畸形计二、缺 at 必备性
+            # 计一（既有口径对照）。
+            ("(at x y)", 2),
+            ("", 1)):
+        board, scan = _vw_parse(gr(at=at))
+        assert board.board_edge_unknown_count \
+            == want, at
+        assert board.board_edge_text_count == 1
+        if want:
+            assert scan[
+                "board_edge_unknown_count"] == want
+        else:
+            assert "board_edge_unknown_count" \
+                not in scan, at
+    # 非 Edge.Cuts 重复不计数、不计条
+    # 数。
+    board, _scan = _vw_parse(gr(
+        at="(at 0 0) (at 1 1)",
+        layer="F.SilkS"))
+    assert board.board_edge_unknown_count == 0
+    assert board.board_edge_text_count == 0
+
+    def wrap(inner):
+        return _VW_HEAD + (
+            '(footprint "R" (layer "F.Cu") '
+            f'(at 0 0) {inner} '
+            '(pad "1" smd rect (at 0 0) '
+            '(size 1 1) (layers "F.Cu") '
+            '(net 1 "GND"))))')
+
+    # fp_text 同口径重复计一、畸形内
+    # 部叠加共三。
+    board, _scan = _vw_parse(wrap(
+        '(fp_text reference "R1" '
+        '(at 0 0) (at x y) '
+        '(uuid "f1") (layer "Edge.Cuts") '
+        f'{full} {rc})'))
+    assert board.board_edge_unknown_count == 3
+    assert board.footprint_unknown_count == 0
+    # gr_text_box 直挂 at 非合法子节
+    # 点逐个计一（重复共二）。
+    board, _scan = _vw_parse(_VW_HEAD + (
+        '(gr_text_box "T" (start 0 0) '
+        '(end 10 10) (at 0 0) (at 1 1) '
+        '(uuid "g1") '
+        f'(layer "Edge.Cuts") {full} {rc}))'))
+    assert board.board_edge_unknown_count == 2
+    # dimension 嵌套 gr_text 同口径；
+    # dimension 直挂 at 逐个计一。
+    def dim(nested_at, direct=""):
+        return _VW_HEAD + (
+            '(dimension (type aligned) '
+            '(layer "Edge.Cuts") (uuid "d1") '
+            f'{direct} '
+            '(pts (xy 0 0) (xy 10 0)) '
+            '(height 5) '
+            '(format (prefix "") (suffix "") '
+            '(units 2) (units_format 1) '
+            '(precision 2) '
+            '(suppress_zeroes yes)) '
+            '(style (thickness 0.1) '
+            '(arrow_length 1) '
+            '(arrow_direction inward) '
+            '(text_position_mode 0) '
+            '(keep_text_aligned yes) '
+            '(extension_height 0.5) '
+            '(extension_offset 0.5)) '
+            '(gr_text "10" (uuid "t1") '
+            f'{nested_at} '
+            '(layer "Edge.Cuts") '
+            f'{full} {rc})))')
+
+    board, _scan = _vw_parse(
+        dim("(at 5 5) (at 6 6)"))
+    assert board.board_edge_unknown_count == 1
+    board, _scan = _vw_parse(dim(
+        "(at 5 5)",
+        direct="(at 0 0) (at 1 1)"))
+    assert board.board_edge_unknown_count == 2
+    # footprint property 的 at 入
+    # footprint 账：重复畸形共三，板
+    # 框账不计。
+    board, _scan = _vw_parse(wrap(
+        '(property "Reference" "R1" '
+        '(at 0 0) (at x y) '
+        '(uuid "p1") '
+        f'(layer "F.SilkS") {full})'))
+    assert board.footprint_unknown_count == 3
     assert board.board_edge_unknown_count == 0
 
 if __name__ == "__main__":
