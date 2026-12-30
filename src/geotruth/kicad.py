@@ -8382,6 +8382,20 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
             # abafili U+07A6、ibifili
             # U+07A8、sukun U+07B0）段
             # 首照孤儿账计一。
+            # 段首叙利亚文口径（Round
+            # AAQ）：段首叙利亚文（字母
+            # U+0710..U+072F 与
+            # U+074D..U+074F，无本族数
+            # 字）为标识符字面形态合法零
+            # 计，不设段首字符账、不与段
+            # 首合并账双计，叙利亚文组合
+            # 记号（Mn U+0711 与
+            # U+0730..U+074A，含 pthaha
+            # U+0730、qushshaya
+            # U+0741）段首照孤儿账计一，
+            # 缩略记号 U+070F（Cf）照 Cf
+            # 账计一，段首标点 U+0700
+            # （Po）合法零计。
             # dir_path 前置依赖（XY，XX 交
             # 叉残留）：混合判定读的是上
             # 方 scheme/盘符剥离后的
