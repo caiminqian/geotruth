@@ -360,6 +360,14 @@ class GerberLayer:
     # 录、实例不展开，已展开块（实例 >1）内逐段计
     # 此动态键；模板 bounds 见未展开即降级不猜实例
     # 几何。单实例块基础段即全集、不计。
+    # 命名表述统一（YK，YJ 交叉残留）：内部
+    # 字段 step_repeat_unexpanded_draw_count
+    # （单数 draw + _count，同 region/clear
+    # 两字段口径），对外 coverage 动态键
+    # step_repeat_unexpanded_draws（复数，
+    # 同 regions/clear_primitives 键口径），
+    # 两名为同一计数、注释引用须按所在层
+    # 区分，不得混写为第三种形态。
     step_repeat_unexpanded_draw_count: int = 0
     # G02/G03 弧线中间采样点（Round NE）：只并入 bbox 计算，
     # 不进 pad 端点候选、counts 或 findings。
