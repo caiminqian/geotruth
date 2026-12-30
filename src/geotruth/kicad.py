@@ -7270,9 +7270,88 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
                     closing = segment.find(
                         "]", cursor)
                     if closing < 0:
+                        # break 口径（YK，YJ 交叉
+                        # 残留）：段内再无 ] 时其后
+                        # 任何 [ 同样未闭合、字面合
+                        # 法，break 与逐字 continue
+                        # 等价，不漏计后续字符类。
                         break
                     unknown += 1
                     index = closing + 1
+            # model 路径花括号展开段形态
+            # （Round YK）：此前 {a,b}.step、
+            # model{a,b}.step、dir/{a,b}/
+            # x.step、{a..z}.step 花括号展开
+            # 形态与合法字面段同零计数静默
+            # （YJ 只扩 glob 字符类）——花括
+            # 号展开在 shell/构建工具链中被
+            # 展开为多路径、字面花括号文件
+            # 名跨工具不可复现、偏差无从归
+            # 因。现剥离 scheme/盘符后的路
+            # 径逐个展开组计一入同账：组内
+            # 顶层逗号（{a,b}）或范围形态
+            # （{a..z}/{1..9}，单字母/整数
+            # 端点）成
+            # 展开组，嵌套组逐个计
+            # （{a,{b,c}} 外内共二），组内含
+            # 分隔符照计（{a/b,c/d}.step 一
+            # 组）；无逗号无范围 {a}/空 {}/
+            # 未闭合 {a,b/孤 } 为字面合法不
+            # 收紧（shell 同口径不展开），全
+            # 角花括号合法。${NAME} 变量形态
+            # 豁免本账（变量账另计，
+            # ${FOO,bar} 畸形变量只计一不双
+            # 计）。与既有各账逐项叠加不合
+            # 并（C:/{a,b}.step 盘符一与展
+            # 开一共二、-{a,b}.step 段首一
+            # 与展开一共二、{a,b}%FOO%/
+            # a.step 展开/本体/后邻接三账共
+            # 三）。只入披露账、非 finding。
+            brace_index = 0
+            while brace_index < len(dir_path):
+                if dir_path[brace_index] != "{" \
+                        or (brace_index > 0
+                            and dir_path[
+                                brace_index - 1]
+                            == "$"):
+                    brace_index += 1
+                    continue
+                depth = 0
+                closing = -1
+                for cursor in range(
+                        brace_index, len(dir_path)):
+                    if dir_path[cursor] == "{":
+                        depth += 1
+                    elif dir_path[cursor] == "}":
+                        depth -= 1
+                        if depth == 0:
+                            closing = cursor
+                            break
+                if closing < 0:
+                    break
+                content = dir_path[
+                    brace_index + 1:closing]
+                inner_depth = 0
+                top_comma = False
+                for char in content:
+                    if char == "{":
+                        inner_depth += 1
+                    elif char == "}":
+                        inner_depth -= 1
+                    elif inner_depth == 0 \
+                            and char == ",":
+                        top_comma = True
+                # 范围端点只认单字母/整数
+                # （{a...z}/{aa..zz} shell 不展
+                # 开、字面合法）。
+                top_range = re.fullmatch(
+                    r"(?:[A-Za-z]|-?[0-9]+)"
+                    r"\.\.(?:[A-Za-z]|-?[0-9]+)"
+                    r"(?:\.\.-?[0-9]+)?",
+                    content) is not None
+                if top_comma or top_range:
+                    unknown += 1
+                brace_index += 1
             # model 路径 8.3 短文件名波浪号
             # 形态（Round XW）：此前
             # MODEL~1.step、PROGRA~1/a.step、
