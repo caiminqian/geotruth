@@ -974,7 +974,13 @@ def test_step_repeat_unexpanded_blocks_keep_track_suppression():
         "%SRX2Y1I300000J0*%\nG01X200000Y0D01*\n"
         "G04 Track End*\n%SR*%\nM02*\n"
     )
-    assert continuation.drawn_track_segments == ()
+    # YJ 期望更新：TX 跨 SR 边界 draw 口径
+    # 为基础段照常记录、实例不展开逐段计
+    # step_repeat_unexpanded_draws（原断言
+    # drawn == () 为 TX 前口径，本文件无
+    # __main__ 从未真跑而陈旧）。
+    assert len(continuation.drawn_track_segments) == 1
+    assert continuation.step_repeat_unexpanded_draw_count == 1
     assert continuation.step_repeat_track_suppression_required is True
     arc = _layer(
         "%SRX2Y1I300000J0*%\n"
@@ -1223,8 +1229,10 @@ def test_step_repeat_region_boundary_and_unexpanded_blocks():
     assert len(over_cap.regions) == 1
     assert over_cap.step_repeat_expansion_downgraded_block_count == 1
     assert over_cap.step_repeat_track_suppression_required is True
-    # 上限边界：31 flash + 1 环集 = 32 基础图元 x 256 实例
-    # = 8192 展开；32 flash + 1 环集超限整块降级。
+    # 上限边界（YJ 期望更新）：UO 起 region 按环点计，
+    # 27 flash + 环集 5 环点 = 32 基础图元 x 256 实例
+    # = 8192 展开；28 flash + 5 环点超限整块降级
+    # （原 31/32 为环集计 1 的 NR 口径）。
     def block(flashes):
         lines = "".join(
             f"G54D{10 if index % 2 == 0 else 13}*\n"
@@ -1237,10 +1245,10 @@ def test_step_repeat_region_boundary_and_unexpanded_blocks():
             + _SR_RING + "%SR*%\nM02*\n"
         )
 
-    at_cap = block(31)
+    at_cap = block(27)
     assert at_cap.step_repeat_expanded_region_count == 255
     assert at_cap.step_repeat_expansion_downgraded_block_count == 0
-    over = block(32)
+    over = block(28)
     assert over.step_repeat_expanded_region_count == 0
     assert len(over.regions) == 1
     assert over.step_repeat_expansion_downgraded_block_count == 1
@@ -1305,12 +1313,20 @@ def test_aperture_size_within_tolerance_and_axis_swap_no_finding():
 
 
 def test_macro_and_unknown_aperture_size_uncovered_counted():
-    # Round NF 降级：宏光圈（%AM%）与未知形状（O obround）不猜测
+    # Round NF 降级：宏光圈（%AM%）与未知形状不猜测
     # 尺寸，D1 两端点计入 pad_size_uncovered_count 并在
     # not_covered/coverage 动态披露，findings 仍为 0。
+    # YJ 期望更新：O obround 已纳入尺寸对账（宽 X 高，
+    # 1.6X1.6 对 0.8 方焊盘报 2 条 mismatch），未知
+    # 形状案改 Z（原 O 案为 NF 口径）。
+    obround = _mutated_result(
+        lambda t: t.replace("%ADD10R,0.8X0.8*%", "%ADD10O,1.6X1.6*%")
+    )
+    assert obround["summary"]["total_findings"] == 2
+    assert "pad_size_uncovered_count" not in obround["pad_comparison"]
     for replacement in (
         "%AMRoundRect*0,1,1,1,0,0,0*%\n%ADD10RoundRect,0.8X0.8*%",
-        "%ADD10O,0.8X0.8*%",
+        "%ADD10Z,0.8X0.8*%",
     ):
         result = _mutated_result(
             lambda t, r=replacement: t.replace("%ADD10R,0.8X0.8*%", r)
@@ -2596,3 +2612,21 @@ def test_malformed_transform_inputs_coverage_dynamic_keys():
             PRODUCTION, _transform_probe_pcb(tmpdir))
     assert result["coverage"]["malformed_rotation_inputs"] == 3
     assert result["coverage"]["malformed_mirror_inputs"] == 2
+
+
+def _run_all():
+    # YJ：本文件此前无 __main__ 入口、plain
+    # runner 直跑为空转 rc=0，三条陈旧期望
+    # 长期未暴露。现同 test_kicad 自动收集
+    # test_* 全跑，plain runner 真绿才算绿。
+    tests = sorted(
+        name for name, value in globals().items()
+        if name.startswith("test_") and callable(value))
+    for name in tests:
+        globals()[name]()
+        print(f"PASS {name}")
+    print(f"{len(tests)} check4 coverage audit tests passed")
+
+
+if __name__ == "__main__":
+    _run_all()
