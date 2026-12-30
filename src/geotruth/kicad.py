@@ -214,6 +214,79 @@ def _signed_mm(value: object) -> float | None:
     return number
 
 
+
+def _image_unknown(node: Sequence) -> int:
+    # image 子树披露（ABZ 残差，ABU-ABY
+    # 网页席 DeepSeek）：image 为真实 PCB
+    # 顶层节入白名单后整棵子树静默接受，
+    # bogus 子节点/畸形槽零信号。现逐子
+    # 节点核：合法形态 (at x y [angle])/
+    # (layer "名")/(scale 正数)/(uuid
+    # "名")/(data "串"...)/(locked
+    # [yes|no]) 零计不收紧（缺子节点不
+    # 计，同既有 (image (at 0 0)) pin），
+    # 未知子节点/裸原子逐个计一，重复
+    # 子节点计一且内部照核，畸形槽计一、
+    # 多余 token 逐个计；裸 (image) 无载
+    # 荷计一。入 root_unknown 账，非
+    # finding、不建模位图几何。
+    if len(node) < 2:
+        return 1
+    unknown = 0
+    seen: set[str] = set()
+    for child in node[1:]:
+        if not isinstance(child, list) or not child:
+            unknown += 1
+            continue
+        name = str(child[0])
+        vals = child[1:]
+        if name in seen:
+            unknown += 1
+        seen.add(name)
+        if name == "at":
+            if len(vals) not in (2, 3) or any(
+                    _signed_mm(v) is None
+                    for v in vals):
+                unknown += 1
+        elif name == "layer":
+            if not vals or not isinstance(
+                    vals[0], str) \
+                    or not vals[0].strip() \
+                    or _signed_mm(vals[0]) \
+                    is not None:
+                unknown += 1
+            unknown += max(0, len(vals) - 1)
+        elif name == "scale":
+            scale = _signed_mm(vals[0]) \
+                if vals else None
+            if not vals or scale is None \
+                    or scale <= 0:
+                unknown += 1
+            unknown += max(0, len(vals) - 1)
+        elif name == "uuid":
+            if not vals or not isinstance(
+                    vals[0], str) \
+                    or not vals[0].strip() \
+                    or _signed_mm(vals[0]) \
+                    is not None:
+                unknown += 1
+            unknown += max(0, len(vals) - 1)
+        elif name == "data":
+            if not vals:
+                unknown += 1
+            unknown += sum(
+                1 for v in vals
+                if not isinstance(v, str))
+        elif name == "locked":
+            if vals and str(vals[0]) not in (
+                    "yes", "no"):
+                unknown += 1
+            unknown += max(0, len(vals) - 1)
+        else:
+            unknown += 1
+    return unknown
+
+
 def _angle_deg(value: object) -> float:
     """角度只认有限界内数；畸形回退 0（双角相加防 inf）。
 
@@ -690,9 +763,11 @@ class FootprintPlacement:
     # 首个 (model "path" ...) 字符串原样
     # 绑定，scan 放置表动态披露；此前只
     # 计披露账、路径本身不保留，合法零计
-    # 与整段未解析不可区分。缺失/非字符串
-    # 首槽为 None 不猜，重复 model 披露账
-    # 口径不变（逐个判、首胜绑定）。
+    # 与整段未解析不可区分。默认 None，
+    # 首合法胜绑定（缺槽/列表槽畸形不阻
+    # 断后续合法节点），无合法节点为
+    # None 不猜，重复 model 披露账口径
+    # 不变（逐个判）。
     model: str | None = None
 
 
@@ -8831,6 +8906,23 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
             # codepoints count one in the
             # unassigned ledger (tiered by
             # runtime Unicode version).
+            # Segment-leading Soyombo
+            # caliber (Round ABZ): letters
+            # Lo, combining marks Mn/Mc and
+            # punctuation Po (no native
+            # digits; unassigned in block
+            # U+11AA3 etc.) are identifier-
+            # literal forms counting zero;
+            # no segment-leading character
+            # ledger and no double count
+            # against the segment-leading
+            # merged ledger. Native and
+            # generic combining marks
+            # segment-leading count one in
+            # the orphan ledger; unassigned
+            # codepoints count one in the
+            # unassigned ledger (tiered by
+            # runtime Unicode version).
             # dir_path 前置依赖（XY，XX 交
             # 叉残留）：混合判定读的是上
             # 方 scheme/盘符剥离后的
@@ -9516,6 +9608,11 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
                     "fp_poly", "fp_curve",
                     "fp_text", "fp_text_box"):
             board_edge_unknown_count += 1
+            continue
+        if isinstance(child, list) and child \
+                and str(child[0]) == "image":
+            root_unknown_count += \
+                _image_unknown(child)
             continue
         # root 白名单（ABU Qwen 残差裁
         # 决）：image 为 KiCad PCB 真实顶
