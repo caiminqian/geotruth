@@ -25327,6 +25327,181 @@ def test_zn_annulus_custom_anchor_oval_gr_circle_sw_offset_fill_solid_gap():
                - 0.5) < 1e-9
 
 
+def test_zo_annulus_custom_anchor_oval_gr_rect_nw_offset_fill_solid_gap():
+    # Round ZO：check3 anchor oval 与
+    # gr_rect fill solid NW 偏移舌形
+    # gap 精确 pin（YO 同几何弱断言
+    # 强化，同 YV/YW/YX/YY/YZ/ZA/
+    # ZB/ZC/ZD/ZE/ZF/ZG/ZH/ZI/ZJ/
+    # ZK/ZL/ZM/ZN 精确口径）：横胶
+    # 囊 30x10 + NW 偏移矩
+    # (-26.5,6.5)..(-16.5,16.5) 描边
+    # 宽 2 fill solid，实心外廓
+    # -27.5..-15.5/5.5..17.5。内存元
+    # 素精确二（胶囊 Polygon + 矩
+    # Polygon，type 序逐项断言），
+    # 北/西/南/东舌心、胶囊底/东端
+    # 帽舌心精确 0.5，块心实心精确
+    # -2；fill none 腔心舌 2.0 对
+    # 照；宽描边 4 北舌外移精确
+    # 0.5、原舌心精确 -0.5，零宽
+    # solid 北舌 1.5、块心 -2，旋转
+    # 90° 块随转至 SW（南舌 0.5、块
+    # 心 -2，胶囊转竖顶舌 0.5，旋转
+    # 后元素数/type 序/块包围盒
+    # -17.5..-5.5/-27.5..-15.5 逐项断
+    # 言）。包围盒胶囊
+    # -15..15/-5..5、矩
+    # -27.5..-15.5/5.5..17.5 逐项断
+    # 言，文件解析同 mm 几何（size
+    # 0.762x0.254、矩
+    # -0.6731/0.1651..-0.4191/0.4191、
+    # 描边宽 0.0508）零 unknown、精
+    # 确二元素并补北/西舌与文件分支
+    # 包围盒精确断言。
+    from geotruth import kicad, cli
+    mil = kicad.MIL_PER_MM
+
+    def elements(width=2.0, fill=True, angle=0.0):
+        prim = kicad.CustomPrimitive(
+            "gr_rect",
+            tuple(kicad.Point(x / mil, y / mil)
+                  for x, y in ((-26.5, 6.5),
+                               (-16.5, 16.5))),
+            width / mil, fill=fill)
+        pad = kicad.Pad(
+            "1", "custom", kicad.Point(0.0, 0.0),
+            (30.0 / mil, 10.0 / mil),
+            net="GND", copper_layer_ids=(0,),
+            custom_anchor="oval",
+            custom_primitives=(prim,),
+            pad_angle=angle)
+        return kicad.KicadBoard(
+            pads=(pad,)).to_check3_elements()
+
+    def min_gap(els, center):
+        return min(
+            check3_mod._distance(
+                el, check3_mod.Circle(
+                    "VCC", center, 2.0, 0,
+                    "tongue", "VIA", (0,)))
+            for el in els)
+
+    def bbox(el):
+        xs = [p[0] for p in el.points]
+        ys = [p[1] for p in el.points]
+        return (min(xs), max(xs),
+                min(ys), max(ys))
+
+    els = elements()
+    assert [type(el).__name__ for el in els] == [
+        "Polygon", "Polygon"]
+    assert all(
+        el.kind == "PAD" and el.net == "GND"
+        and el.layers == (0,) for el in els)
+    assert len(els) == 2
+    assert len(elements(width=0.0)) == 2
+    assert len(elements(angle=90.0)) == 2
+    for got, want in zip(
+            bbox(els[0]),
+            (-15.0, 15.0, -5.0, 5.0)):
+        assert abs(got - want) < 1e-9
+    for got, want in zip(
+            bbox(els[1]),
+            (-27.5, -15.5, 5.5, 17.5)):
+        assert abs(got - want) < 1e-9
+    assert abs(min_gap(els, (-21.5, 20.0))
+               - 0.5) < 1e-9
+    assert abs(min_gap(els, (-30.0, 11.5))
+               - 0.5) < 1e-9
+    assert abs(min_gap(els, (-21.5, 3.0))
+               - 0.5) < 1e-9
+    assert abs(min_gap(els, (-13.0, 11.5))
+               - 0.5) < 1e-9
+    assert abs(min_gap(els, (-21.5, 11.5))
+               + 2.0) < 1e-9
+    assert abs(min_gap(els, (0.0, -7.5))
+               - 0.5) < 1e-9
+    assert abs(min_gap(els, (17.5, 0.0))
+               - 0.5) < 1e-9
+    assert abs(min_gap(
+        elements(fill=False), (-21.5, 11.5))
+        - 2.0) < 1e-9
+    assert abs(min_gap(
+        elements(width=4.0), (-21.5, 21.0))
+        - 0.5) < 1e-9
+    assert abs(min_gap(
+        elements(width=4.0), (-21.5, 20.0))
+        + 0.5) < 1e-9
+    els0 = elements(width=0.0)
+    assert [type(el).__name__ for el in els0] == [
+        "Polygon", "Polygon"]
+    for got, want in zip(
+            bbox(els0[1]),
+            (-26.5, -16.5, 6.5, 16.5)):
+        assert abs(got - want) < 1e-9
+    assert abs(min_gap(els0, (-21.5, 20.0))
+               - 1.5) < 1e-9
+    assert abs(min_gap(els0, (-21.5, 11.5))
+               + 2.0) < 1e-9
+    # 旋转 90°：块随转至 SW，南舌
+    # 0.5、块心 -2，胶囊转竖顶舌
+    # 0.5，元素数/type 序不变。
+    els = elements(angle=90.0)
+    assert [type(el).__name__ for el in els] == [
+        "Polygon", "Polygon"]
+    for got, want in zip(
+            bbox(els[1]),
+            (-17.5, -5.5, -27.5, -15.5)):
+        assert abs(got - want) < 1e-9
+    assert abs(min_gap(els, (-11.5, -30.0))
+               - 0.5) < 1e-9
+    assert abs(min_gap(els, (-11.5, -21.5))
+               + 2.0) < 1e-9
+    assert abs(min_gap(els, (0.0, 17.5))
+               - 0.5) < 1e-9
+    # 文件解析：anchor oval + NW 偏移
+    # gr_rect fill solid 描边零
+    # unknown，精确二元素，unknown
+    # 键不虚构，北/西舌与包围盒精
+    # 确断言。
+    text = (
+        '(kicad_pcb (version 20240108) '
+        '(layers (0 "F.Cu" signal)) (net 0 "") '
+        '(net 1 "GND") (footprint "X" '
+        '(layer "F.Cu") (at 0 0) (pad "1" smd '
+        'custom (at 0 0) (size 0.762 0.254) '
+        '(layers "F.Cu") (net 1 "GND") '
+        '(options (anchor oval)) '
+        '(primitives (gr_rect '
+        '(start -0.6731 0.1651) '
+        '(end -0.4191 0.4191) '
+        '(stroke (width 0.0508)) '
+        '(fill solid))))))')
+    with tempfile.TemporaryDirectory() as tmp:
+        path = Path(tmp) / "probe.kicad_pcb"
+        path.write_text(text, encoding="utf-8")
+        board = kicad.parse_kicad_pcb(str(path))
+        scan = cli.scan(str(path))
+    assert board.pads[0].custom_anchor == "oval"
+    assert board.custom_primitive_unknown_count == 0
+    assert board.footprint_unknown_count == 0
+    assert "custom_primitive_unknown_count" not in scan
+    assert "footprint_unknown_count" not in scan
+    els = board.to_check3_elements()
+    assert len(els) == 2
+    assert [type(el).__name__ for el in els] == [
+        "Polygon", "Polygon"]
+    for got, want in zip(
+            bbox(els[1]),
+            (-27.5, -15.5, 5.5, 17.5)):
+        assert abs(got - want) < 1e-9
+    assert abs(min_gap(els, (-21.5, 20.0))
+               - 0.5) < 1e-9
+    assert abs(min_gap(els, (-30.0, 11.5))
+               - 0.5) < 1e-9
+
+
 if __name__ == "__main__":
     test_clean_fixture_has_no_foreign_net_short()
     test_clean_fixture_models_expected_elements()
@@ -25545,6 +25720,7 @@ if __name__ == "__main__":
     test_zl_annulus_custom_anchor_circle_gr_circle_nw_offset_fill_solid_gap()
     test_zm_annulus_custom_anchor_circle_gr_circle_sw_offset_fill_solid_gap()
     test_zn_annulus_custom_anchor_oval_gr_circle_sw_offset_fill_solid_gap()
+    test_zo_annulus_custom_anchor_oval_gr_rect_nw_offset_fill_solid_gap()
     # called==defined 断言（Round WN，WM 交
     # 叉残留）：globals 派生计数只数定义，
     # 未入 __main__ 调用表的测试会静默漏跑
