@@ -255,6 +255,18 @@ def _image_unknown(node: Sequence) -> int:
                     _signed_mm(v) is None
                     for v in vals[:3]):
                 unknown += 1
+            elif len(vals) >= 3 and abs(
+                    _signed_mm(vals[2])) > \
+                    _ANNOTATION_AT_ANGLE_LIMIT_DEG:
+                # at 角度超一整圈计一（ACE，
+                # ABZ-ACC 网页席 Qwen 残差）：
+                # 此前 (at 0 0 720) 与合法
+                # 角度同零计数静默；同板框
+                # 标注 at 界 [-360, 360]，
+                # 360 整圈合法、畸形角度
+                # 既有计一不双计，多余
+                # token 逐个叠加。
+                unknown += 1
             unknown += max(0, len(vals) - 3)
         elif name == "layer":
             if not vals or not isinstance(
@@ -282,9 +294,16 @@ def _image_unknown(node: Sequence) -> int:
         elif name == "data":
             if not vals:
                 unknown += 1
+            # 非字符串 data token 计一（ACE，
+            # ABZ-ACC 网页席 Qwen 残差）：
+            # 原子 token 皆 str，数值 token
+            # (data 42) 此前静默零计；同
+            # layer/uuid 数值判据，数值形
+            # token 逐个计，base64 串照零计。
             unknown += sum(
                 1 for v in vals
-                if not isinstance(v, str))
+                if not isinstance(v, str)
+                or _signed_mm(v) is not None)
         elif name == "locked":
             # 缺值计一（ACD，ABZ-ACC
             # 网页席 DeepSeek 残差）：
@@ -9016,6 +9035,26 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
             # one in the unassigned ledger
             # (tiered by runtime Unicode
             # version).
+            # Segment-leading Gunjala
+            # Gondi caliber (Round ACE):
+            # letters Lo and digits Nd
+            # (combining marks Mc/Mn only
+            # word-internally zero; no
+            # native punctuation;
+            # unassigned in block
+            # U+11D66 etc.) are
+            # identifier-literal forms
+            # counting zero; no
+            # segment-leading character
+            # ledger and no double count
+            # against the segment-leading
+            # merged ledger. Native and
+            # generic combining marks
+            # segment-leading count one in
+            # the orphan ledger; unassigned
+            # codepoints count one in the
+            # unassigned ledger (tiered by
+            # runtime Unicode version).
             # dir_path 前置依赖（XY，XX 交
             # 叉残留）：混合判定读的是上
             # 方 scheme/盘符剥离后的
