@@ -7368,12 +7368,16 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
                 # Discovery DeepSeek 席
                 # YJ–YK 批 minor）：混合端点
                 # {a..5}/{5..a} 与字母范围步
-                # 长 {a..z..2} 不计、字面合
-                # 法——字母范围只认无步长形
-                # 态、步长形态只认整数范围，
-                # 披露口径按此收窄 pin。
+                # 长 {a..z..2} 不计（YL 收窄
+                # 纠正，YM，YL 交叉残留）：
+                # bash 实测 {a..z..2}/
+                # {a..z..+2}/{a..z..-2} 均照
+                # 常展开，字母范围恢复可选带
+                # 符号步长计数、期望 0→1；
+                # 混合端点仍不计。
                 top_range = re.fullmatch(
                     r"(?:[A-Za-z]\.\.[A-Za-z]"
+                    r"(?:\.\.[+-]?[0-9]+)?"
                     r"|[+-]?[0-9]+\.\.[+-]?[0-9]+"
                     r"(?:\.\.[+-]?[0-9]+)?)",
                     content) is not None
