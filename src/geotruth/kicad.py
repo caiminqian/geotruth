@@ -223,7 +223,7 @@ def _image_unknown(node: Sequence) -> int:
     # 节点核：合法形态 (at x y [angle])/
     # (layer "名")/(scale 正数)/(uuid
     # "名")/(data "串"...)/(locked
-    # [yes|no]) 零计不收紧（缺子节点不
+    # yes|no) 零计不收紧（缺子节点不
     # 计，同既有 (image (at 0 0)) pin），
     # 未知子节点/裸原子逐个计一，重复
     # 子节点计一且内部照核，畸形槽计一、
@@ -244,10 +244,18 @@ def _image_unknown(node: Sequence) -> int:
             unknown += 1
         seen.add(name)
         if name == "at":
-            if len(vals) not in (2, 3) or any(
+            # 多余 token 逐个计（ACD，
+            # ABZ-ACC 网页席 DeepSeek
+            # 残差）：此前 len 不在
+            # (2,3) 折叠计一，(at 0 0
+            # 45 x y) 两多余只计一。
+            # 现前三槽畸形/缺槽计一，
+            # 第四起逐个计。
+            if len(vals) < 2 or any(
                     _signed_mm(v) is None
-                    for v in vals):
+                    for v in vals[:3]):
                 unknown += 1
+            unknown += max(0, len(vals) - 3)
         elif name == "layer":
             if not vals or not isinstance(
                     vals[0], str) \
@@ -278,7 +286,11 @@ def _image_unknown(node: Sequence) -> int:
                 1 for v in vals
                 if not isinstance(v, str))
         elif name == "locked":
-            if vals and str(vals[0]) not in (
+            # 缺值计一（ACD，ABZ-ACC
+            # 网页席 DeepSeek 残差）：
+            # 此前 (locked) 空节点
+            # 静默零计。
+            if not vals or str(vals[0]) not in (
                     "yes", "no"):
                 unknown += 1
             unknown += max(0, len(vals) - 1)
@@ -8912,8 +8924,9 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
             # runtime Unicode version).
             # Segment-leading Soyombo
             # caliber (Round ABZ): letters
-            # Lo, combining marks Mn/Mc and
-            # punctuation Po (no native
+            # Lo and punctuation Po
+            # (combining marks Mn/Mc only
+            # word-internally zero; no native
             # digits; unassigned in block
             # U+11AA3 etc.) are identifier-
             # literal forms counting zero;
@@ -8982,6 +8995,27 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
             # codepoints count one in the
             # unassigned ledger (tiered by
             # runtime Unicode version).
+            # Segment-leading Masaram
+            # Gondi caliber (Round ACD):
+            # letters Lo and digits Nd
+            # (combining marks Mn only
+            # word-internally zero; no
+            # native punctuation;
+            # unassigned in block
+            # U+11D07 etc.) are
+            # identifier-literal forms
+            # counting zero; no
+            # segment-leading character
+            # ledger and no double count
+            # against the segment-leading
+            # merged ledger. Native and
+            # generic combining marks
+            # segment-leading count one in
+            # the orphan ledger;
+            # unassigned codepoints count
+            # one in the unassigned ledger
+            # (tiered by runtime Unicode
+            # version).
             # dir_path 前置依赖（XY，XX 交
             # 叉残留）：混合判定读的是上
             # 方 scheme/盘符剥离后的
