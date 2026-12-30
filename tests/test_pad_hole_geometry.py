@@ -297,9 +297,13 @@ if __name__ == "__main__":
     test_line_through_drill_hole_is_not_a_short()
     test_line_crossing_annular_copper_is_a_short()
     test_line_in_hole_close_to_copper_is_spacing_not_short()
+    # Round ZA 附注处置：本函数此前定
+    # 义 9 个只跑 8 个（本行缺失），
+    # 现补跑、计数口径与定义一致。
+    test_line_envelope_crossing_inner_copper_ring_is_a_short()
     test_polygon_wholly_inside_drill_hole_is_not_a_short()
     test_polygon_crossing_annular_copper_is_a_short()
     test_solid_pad_still_reports_line_through_center()
     test_parsed_plated_pad_carries_drill_radius()
     test_parsed_solid_pad_has_no_drill_radius()
-    print("8 pad-hole geometry tests passed")
+    print("9 pad-hole geometry tests passed")
