@@ -4,7 +4,7 @@
 
 ## 三面裁决
 
-1. **model 路径段首沙拉达文形态：sound pin，无判断变更。** unicodedata 15.0.0 核实：字母 Lo U+11183..U+111B2、U+111C1..U+111C4、U+111DA、U+111DC；组合记号 Mc/Mn；标点 Po；数字 Nd U+111D0..U+111D9；**块内无未分配码点**，相邻 U+111E0 为 Cn 入未分配账。沙拉达文词（U+11191 U+111A0 U+111A9 U+11191）段首合法标识符零计；段首组合记号入孤立账、段首数字/标点合法、未分配段首计数，防双计口径同前。新增 `test_abp_footprint_model_path_segment_leading_sharada_arbitration`。
+1. **model 路径段首沙拉达文形态：sound pin，无判断变更。** unicodedata 15.0.0 核实：字母 Lo U+11183..U+111B2、U+111C1..U+111C4、U+111DA、U+111DC；组合记号 Mc/Mn；标点 Po；数字 Nd U+111D0..U+111D9；**块内无未分配码点**，相邻 U+111E0 为 Cn 入未分配账。沙拉达文词（U+11191 U+111A0 U+111A9 U+11191）段首合法标识符零计；段首组合记号入孤立账、段首数字/标点合法、未分配段首计数，防双计口径同前。新增 `test_abp_footprint_model_path_segment_leading_sharada`。
 2. **dimension 内 gr_text effects 重复 justify：sound pin。** 7 节点=6、空/好双序各 5、6 裸原子各 6、6 bogus=11、5 双畸形=9、数值+引号+双 bogus=6、justify×5+hide 双畸形=7、缺 hide 5/6、缺 font 6；leader/center/radial 单 effects 基线 1/2/2、aligned 0 显式 pin。新增 `test_abp_board_edge_dimension_gr_text_effects_repeat_justify_arbitration`。
 3. **anchor circle×gr_rect SE 偏移舌形 gap 精确 pin（ABL 另一对角+旋转 180° 至 NW 强化面）。** 包围盒 -27.5..-15.5/5.5..17.5，舌 0.5，NW 角 3√2−3。新增 check3 测试 1 个。
 
