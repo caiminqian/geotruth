@@ -3124,13 +3124,25 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
         # 形态账失效。
         unknown = 0
         for index in range(4):
-            parsed = _signed_mm(vals[index]) \
-                if index < len(vals) else None
+            # 缺槽显式 continue + 非 str
+            # 防御（YF，YE 交叉残留）：
+            # 缺槽单槽计一后跳过，不靠
+            # parsed None 与 or 短路耦合
+            # 防 vals[index] 越界；非
+            # str token（嵌套列表等）同
+            # 计一，不靠 str() 化后正则
+            # 偶然不匹配。
+            if index >= len(vals) \
+                    or not isinstance(
+                        vals[index], str):
+                unknown += 1
+                continue
+            parsed = _signed_mm(vals[index])
             if parsed is None or not (
                     0 <= parsed <= 255) \
                     or not re.fullmatch(
                         r"0|[1-9][0-9]*",
-                        str(vals[index])):
+                        vals[index]):
                 unknown += 1
         unknown += max(0, len(vals) - 4)
         return unknown
@@ -3350,6 +3362,45 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
                             stroke_seen.get(
                                 inner_name, 0) + 1
                         if stroke_seen[inner_name] > 1:
+                            unknown += 1
+                        if inner_name == "type" and (
+                                len(inner) != 2
+                                or str(inner[1]) not in (
+                                    "solid", "dash",
+                                    "dot", "dash_dot",
+                                    "dash_dot_dot",
+                                    "default")):
+                            # 板框图形 stroke type
+                            # 枚举值域（Round
+                            # YF）：此前 stroke 内
+                            # type 只核重复，
+                            # (type dashed) 枚举
+                            # 外值、大小写变体、
+                            # 缺槽/多余 token 与
+                            # 合法枚举同零计数静
+                            # 默（pad 自定义图元
+                            # stroke type 自 VM
+                            # 起已核同一枚举，板
+                            # 框图形未扩）——
+                            # KiCad 写出恒为
+                            # solid/dash/dot/
+                            # dash_dot/
+                            # dash_dot_dot/
+                            # default 之一，枚举
+                            # 外声明偏差无从归
+                            # 因。现同 VM 口径每
+                            # type 节点计一入同
+                            # 账（缺槽/多余/枚举
+                            # 外单节点只计一不双
+                            # 计）；type 节点缺失
+                            # 为合法缺省不计，重
+                            # 复 type 重复一与内
+                            # 部枚举账叠加，重复
+                            # stroke 逐个照核。
+                            # 非 Edge.Cuts 不计数
+                            # （调用方先筛
+                            # layer）。只入披露
+                            # 账、非 finding。
                             unknown += 1
                         if inner_name == "color":
                             # 板框图形 stroke color
@@ -6943,9 +6994,39 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
             # 8.3 别名一共二、-${FOO}/
             # a.step 段首一与变量前邻接一共
             # 二）。只入披露账、非
-            # finding。
+            # finding。计数循环与下 YF
+            # 段首感叹号合并（双循环合并，
+            # YF/YE 交叉残留）：段首字符
+            # 互斥、单段至多计一，口径
+            # 不变。
+            # model 路径段首感叹号形态
+            # （Round YF）：此前
+            # !model.step、dir/!model.step、
+            # dir/!!models/a.step 段首 ASCII
+            # 感叹号（shell 历史展开式段）
+            # 与合法段内感叹号
+            # （my!model.step）同零计数静
+            # 默——段首感叹号在交互 shell/
+            # 脚本工具链中易被历史展开吞
+            # 没或改写（裸 ! 段同），模型
+            # 文件声明跨工具不可复现、偏
+            # 差无从归因。现剥离 scheme/
+            # 盘符后的段逐段计一入同账：
+            # 段以 ! 起计一（多感叹号仍
+            # 一、裸 !/!! 段照计、尾段与
+            # 目录段同口径）；段内感叹号、
+            # 全角感叹号（非 ASCII）合法
+            # 不收紧，段首空格/连字符后感
+            # 叹号只入 YD/YE 段首账不双
+            # 计。与既有各账逐项叠加不合
+            # 并（C:/!a.step 盘符一与段首
+            # 一共二、!${FOO}/a.step 段首
+            # 一与变量前邻接一共二、
+            # !%FOO%/a.step 本体/前邻接/
+            # 段首三账共三）。只入披露账、
+            # 非 finding。
             for segment in segments:
-                if segment.startswith("-"):
+                if segment.startswith(("-", "!")):
                     unknown += 1
             # model 路径 8.3 短文件名波浪号
             # 形态（Round XW）：此前
