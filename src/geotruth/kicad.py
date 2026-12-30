@@ -9422,22 +9422,6 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
             # character ledger and no double
             # count against the segment-leading
             # merged ledger.
-            # Segment-leading Rejang caliber
-            # (Round ACW): letters Lo
-            # U+A930..U+A946 and punctuation Po
-            # U+A95F are identifier-literal
-            # forms counting zero; native
-            # combining marks Mn U+A947..U+A951
-            # and Mc U+A952..U+A953 count zero
-            # word-internal and one in the
-            # orphan ledger segment-leading;
-            # unassigned U+A954..U+A95E count
-            # one in the unassigned ledger
-            # (unicodedata 15.0.0); no native
-            # digits. No segment-leading
-            # character ledger and no double
-            # count against the segment-leading
-            # merged ledger.
             # Segment-leading Cham caliber
             # (Round ACX): letters Lo
             # U+AA00..U+AA28/U+AA40..U+AA42/
@@ -9494,6 +9478,24 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
             # No segment-leading character
             # ledger and no double count against
             # the segment-leading merged ledger.
+            # Segment-leading Tai Tham caliber
+            # (Round ADA): letters Lo
+            # U+1A20..U+1A54, modifier letter Lm
+            # U+1AA7, digits Nd
+            # U+1A80..U+1A89/U+1A90..U+1A99 and
+            # punctuation Po U+1AA0..U+1AA6/
+            # U+1AA8..U+1AAD are
+            # identifier-literal forms counting
+            # zero; native combining marks Mc/Mn
+            # count zero word-internal and one
+            # in the orphan ledger
+            # segment-leading; unassigned
+            # U+1A5F counts one in the
+            # unassigned ledger (unicodedata
+            # 15.0.0). No segment-leading
+            # character ledger and no double
+            # count against the segment-leading
+            # merged ledger.
             # dir_path 前置依赖（XY，XX 交
             # 叉残留）：混合判定读的是上
             # 方 scheme/盘符剥离后的
