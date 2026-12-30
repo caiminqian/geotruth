@@ -4014,6 +4014,24 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
         unknown = 0
         seen = {}
         for inner in item[1:]:
+            # 裸 keep_text_aligned（Round AAL，
+            # XH-XI Qwen 交叉残留 B2）：KiCad
+            # 写出 style 内 keep_text_aligned
+            # 为裸原子旗标（无括号/yes 值），
+            # 此前裸原子照未知子节点计一且
+            # seen 未记再计缺槽一共二，比缺
+            # 失一更重、真 KiCad 板误计。现
+            # style 内裸 keep_text_aligned
+            # 认在场（重复照重复账计一，与
+            # 括号形态同账）；format 内裸
+            # suppress_zeroes 非写出形态，
+            # 照未知+缺槽共二不豁免。
+            if name == "style" and \
+                    inner == "keep_text_aligned":
+                seen[inner] = seen.get(inner, 0) + 1
+                if seen[inner] > 1:
+                    unknown += 1
+                continue
             if not isinstance(inner, list) or not inner:
                 unknown += 1
                 continue
@@ -8307,6 +8325,17 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
             # U+0A83 为 Mc、元音符号 i
             # U+0ABF 为 Mc、元音符号 u
             # U+0AC1 为 Mn）段首照孤儿
+            # 账计一。
+            # 段首旁遮普文口径（Round
+            # AAL）：段首旁遮普文（字
+            # 母/独立元音/旁遮普数字）
+            # 为标识符字面形态合法零
+            # 计，不设段首字符账、不与
+            # 段首合并账双计，旁遮普文
+            # 组合记号（含 visarga
+            # U+0A03 为 Mc、元音符号 i
+            # U+0A3F 为 Mc、元音符号 u
+            # U+0A41 为 Mn）段首照孤儿
             # 账计一。
             # dir_path 前置依赖（XY，XX 交
             # 叉残留）：混合判定读的是上
