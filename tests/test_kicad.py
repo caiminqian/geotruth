@@ -38066,5 +38066,283 @@ def test_aal_board_edge_dimension_repeat_layer_arbitration():
     assert board.footprint_unknown_count == 1
     assert board.board_edge_unknown_count == 0
 
+
+def test_aam_footprint_model_path_segment_leading_bengali():
+    # Round AAM: footprint model 路径段首孟加
+    # 拉文形态 (孟加拉文标识符式段首, 段首合
+    # 并账口径) 完整性披露复核。合成探针复核
+    # 结论: 现行口径无静默洞, 本轮为 sound
+    # pin 锁定。段首孟加拉文 (字母/独立元音/
+    # 孟加拉数字) 为标识符字面形态合法零计,
+    # 不设段首字符账、不与段首合并账双计 (口
+    # 径同 YZ..AAL), 段首连字符/竖线/裸 $ 各
+    # 入本账一不因孟加拉文漂移, 孟加拉文组合
+    # 记号 (Mn/Mc, 含 visarga U+0983 为 Mc、
+    # 元音符号 i U+09BF 为 Mc、元音符号 u
+    # U+09C1 为 Mn) 段首照孤儿账计一,
+    # ZWJ/ZWNJ 照 Cf 账计一, 全角空格 U+3000
+    # 与 NBSP 照空白账计一。基名无扩展名账计
+    # 一、尾随空格/首空格/尾随点照计一, 与绝
+    # 对/UNC/盘符/scheme/%VAR%/glob/保留名/
+    # 空段/扩展名/内部点段/上跳/8.3 别名逐项
+    # 叠加 (8.3 前缀恰六字计一、七字合法零计
+    # 对照, 五码点词照计一), 重复 model 逐个
+    # 判。只入披露账、非 finding。无代码改动
+    # (仅口径注释), 既有期望无更新。README
+    # 账目枚举补段首孟加拉文口径, 测试计数行
+    # 同步更新。
+    def fp(model):
+        return _VW_HEAD + (
+            '(footprint "R" (layer "F.Cu") '
+            f'(at 0 0) {model} '
+            '(pad "1" smd rect (at 0 0) '
+            '(size 1 1) (layers "F.Cu") '
+            '(net 1 "GND"))))')
+
+    full = ('(offset (xyz 0 0 0)) '
+            '(scale (xyz 1 1 1)) '
+            '(rotate (xyz 0 0 0)) '
+            '(hide no) (opacity 1)')
+    _bs = chr(92)
+    _dq = chr(34)
+    w = "".join(map(chr, (
+        0x09AC, 0x09BE, 0x0982,
+        0x09B2, 0x09BE)))
+
+    def esc(raw):
+        return raw.replace(
+            _bs, _bs * 2).replace(
+            _dq, _bs + _dq)
+
+    for raw, want in (
+            (w + ".step", 0),
+            ("dir/" + w + "/c.step", 0),
+            (w + "/a.step", 0),
+            (chr(0x0995) + ".step", 0),
+            (w + "CON/a.step", 0),
+            ("CON" + w + ".step", 0),
+            (w + ".step/b.step", 0),
+            ("./" + w + ".step", 0),
+            ("${FOO}/" + w + ".step", 0),
+            (w + "/${FOO}.step", 0),
+            (f"{w}{_bs}c.step", 0),
+            (f"dir{_bs}{w}{_bs}c.step", 0),
+            (chr(0x0985) + ".step", 0),
+            (chr(0x09E7) + ".step", 0),
+            (w + chr(0x09CD) + ".step", 0),
+            (w + chr(0x09BE) + ".step", 0),
+            (w + chr(0x09BF) + ".step", 0),
+            (chr(0x0995) * 7 + "~1.step", 0)):
+        board, scan = _vw_parse(
+            fp(f'(model "{esc(raw)}" {full})'))
+        assert len(board.pads) == 1, raw
+        assert board.footprint_unknown_count \
+            == want, raw
+        assert "footprint_unknown_count" \
+            not in scan, raw
+    for raw, want in (
+            (w, 1),
+            (chr(0x0995), 1),
+            (w + ".xyz", 1),
+            ("dir/" + w + ".step/", 1),
+            (w + " /c.step", 1),
+            (" " + w + ".step", 1),
+            (w + "./c.step", 1),
+            (w + chr(0x3000) + "/c.step", 1),
+            (chr(0x3000) + w + ".step", 1),
+            (w + chr(0x00A0) + ".step", 1),
+            (chr(0x09BF) + w + ".step", 1),
+            (chr(0x09CD) + w + ".step", 1),
+            (chr(0x09BE) + w + ".step", 1),
+            (chr(0x0982) + w + ".step", 1),
+            (chr(0x09C0) + w + ".step", 1),
+            (chr(0x0983) + ".step", 1),
+            (chr(0x0981) + w + ".step", 1),
+            (chr(0x09BC) + w + ".step", 1),
+            (chr(0x09C1) + w + ".step", 1),
+            (chr(0x09C3) + w + ".step", 1),
+            (chr(0x0301) + w + ".step", 1),
+            (w + chr(0x200D) + w + ".step", 1),
+            (chr(0x200D) + w + ".step", 1),
+            (chr(0x200C) + w + ".step", 1),
+            ("-" + w + ".step", 1),
+            ("|" + w + ".step", 1),
+            ("$" + w + ".step", 1),
+            (w + "|/c.step", 1),
+            ("/" + w + ".step", 1),
+            ("//" + w + ".step", 2),
+            ("C:/" + w + ".step", 1),
+            ("C:" + w + ".step", 1),
+            ("http://h/" + w + ".step", 1),
+            (w + "//c.step", 1),
+            (w + "/CON/c.step", 1),
+            ("CON/" + w + "/c.step", 1),
+            (w + "/%FOO%/c.step", 1),
+            ("%FOO%/" + w + "/c.step", 1),
+            (w + "/[abc]/c.step", 1),
+            ("~/" + w + ".step", 1),
+            (w + "/dir./c.step", 1),
+            ("dir./" + w + "/c.step", 1),
+            (w + "/./c.step", 1),
+            ("../" + w + ".step", 1),
+            (w + "/../c.step", 1),
+            (chr(0x0995) * 6 + "~1.step", 1),
+            (chr(0x0995) * 5 + "~1.step", 1),
+            (w + "~1.step", 1)):
+        board, scan = _vw_parse(
+            fp(f'(model "{esc(raw)}" {full})'))
+        assert len(board.pads) == 1, raw
+        assert board.footprint_unknown_count \
+            == want, raw
+        assert scan["footprint_unknown_count"] \
+            == want, raw
+    board, scan = _vw_parse(fp(
+        f'(model "{w}/c.step" {full}) '
+        f'(model "dir/./d.step" {full})'))
+    assert len(board.pads) == 1
+    assert board.footprint_unknown_count == 1
+    assert scan["footprint_unknown_count"] == 1
+    board, scan = _vw_parse(fp(
+        f'(model "{w}.xyz" {full}) '
+        f'(model "{chr(0x0995)}" {full})'))
+    assert board.footprint_unknown_count == 2
+    assert scan["footprint_unknown_count"] == 2
+
+
+def test_aam_board_edge_dimension_repeat_uuid_arbitration():
+    # Round AAM: 板框标注 dimension 重复 uuid
+    # 节点内部完整性披露复核。合成探针复核结
+    # 论: 现行口径无静默洞, 本轮为 sound pin
+    # 锁定。aligned 单挂 uuid (引号/裸值同)
+    # 零计条数一, 重复同值/异值逐个计一、三
+    # 节点共二; 缺失一、空 uuid 一、数值一、
+    # 嵌套一、空串一、多余 token/双值一, 裸
+    # uuid 原子未知+缺失共二, 重复空/数值共
+    # 二、首空重复合法不救共二。leader/center/
+    # radial 单基线一/二/二上同口径 (重复另计
+    # 一、缺失另计一)。dimension 内 gr_text
+    # 重复 uuid 计一、缺失计一; gr_text 直挂
+    # 重复计一、缺失计一, fp_text 直挂重复计
+    # 一, property 重复入 footprint 账一。无
+    # uuid 判定改动, pin 防仲裁判定漂移。既有
+    # 期望无更新。
+    font = ('(font (face "KiCad Font") '
+            '(size 1 1) (thickness 0.15) '
+            '(bold no) (italic no) '
+            '(line_spacing 1.0) '
+            '(color 0 0 0 255))')
+    rc = '(render_cache "T" 0)'
+    eff = (f'(effects {font} '
+           '(justify left) (hide no))')
+    fmt = ('(format (prefix "") '
+           '(suffix "") (units 2) '
+           '(units_format 1) '
+           '(precision 2) '
+           '(suppress_zeroes yes))')
+    style = ('(style (thickness 0.1) '
+             '(arrow_length 1) '
+             '(arrow_direction inward) '
+             '(text_position_mode 0) '
+             '(keep_text_aligned yes) '
+             '(extension_height 0.5) '
+             '(extension_offset 0.5))')
+
+    def dim(uuids='(uuid "d1")', typ='aligned',
+            text_uuid='(uuid "t1")'):
+        return _VW_HEAD + (
+            f'(dimension (type {typ}) '
+            '(layer "Edge.Cuts") '
+            f'{uuids} '
+            '(pts (xy 0 0) (xy 10 0)) '
+            f'(height 5) {fmt} {style} '
+            f'(gr_text "10" (at 5 5) '
+            f'{text_uuid} '
+            '(layer "Edge.Cuts") '
+            f'{eff} {rc})))')
+
+    for uuids, typ, want in (
+            ('(uuid "d1")', 'aligned', 0),
+            ('(uuid d1)', 'aligned', 0),
+            ('(uuid "d1") (uuid "d2")',
+             'aligned', 1),
+            ('(uuid "d1") (uuid "d1")',
+             'aligned', 1),
+            ('(uuid "d1")' * 3, 'aligned', 2),
+            ('', 'aligned', 1),
+            ('(uuid)', 'aligned', 1),
+            ('uuid', 'aligned', 2),
+            ('(uuid 42)', 'aligned', 1),
+            ('(uuid ("d1"))', 'aligned', 1),
+            ('(uuid "d1" extra)', 'aligned', 1),
+            ('(uuid "d1" "d2")', 'aligned', 1),
+            ('(uuid "d1") (uuid)', 'aligned', 2),
+            ('(uuid) (uuid "d1")', 'aligned', 2),
+            ('(uuid "")', 'aligned', 1),
+            ('(uuid "d1") (uuid "")',
+             'aligned', 2),
+            ('(uuid "d1") (uuid 42)',
+             'aligned', 2),
+            ('(uuid "d1")', 'leader', 1),
+            ('(uuid "d1") (uuid "d2")',
+             'leader', 2),
+            ('', 'leader', 2),
+            ('(uuid "d1")', 'center', 2),
+            ('(uuid "d1") (uuid "d2")',
+             'center', 3),
+            ('', 'center', 3),
+            ('(uuid "d1")', 'radial', 2),
+            ('(uuid "d1") (uuid "d2")',
+             'radial', 3)):
+        board, scan = _vw_parse(dim(uuids, typ))
+        assert board.board_edge_unknown_count \
+            == want, (typ, uuids)
+        assert board.board_edge_dimension_count \
+            == 1, (typ, uuids)
+        if want:
+            assert scan[
+                "board_edge_unknown_count"] == want
+        else:
+            assert "board_edge_unknown_count" \
+                not in scan, (typ, uuids)
+    board, _scan = _vw_parse(dim(
+        text_uuid='(uuid "t1") (uuid "t2")'))
+    assert board.board_edge_unknown_count == 1
+    board, _scan = _vw_parse(dim(text_uuid=''))
+    assert board.board_edge_unknown_count == 1
+
+    def wrap(inner):
+        return _VW_HEAD + (
+            '(footprint "R" (layer "F.Cu") '
+            f'(at 0 0) {inner} '
+            '(pad "1" smd rect (at 0 0) '
+            '(size 1 1) (layers "F.Cu") '
+            '(net 1 "GND"))))')
+
+    board, _scan = _vw_parse(_VW_HEAD + (
+        '(gr_text "hi" (at 0 0) '
+        '(layer "Edge.Cuts") '
+        '(uuid "u1") (uuid "u2") '
+        f'{eff} {rc}))'))
+    assert board.board_edge_unknown_count == 1
+    board, _scan = _vw_parse(_VW_HEAD + (
+        '(gr_text "hi" (at 0 0) '
+        '(layer "Edge.Cuts") '
+        f'{eff} {rc}))'))
+    assert board.board_edge_unknown_count == 1
+    board, _scan = _vw_parse(wrap(
+        '(fp_text user "hi" (at 0 0) '
+        '(layer "Edge.Cuts") '
+        '(uuid "u1") (uuid "u2") '
+        f'{eff} {rc})'))
+    assert board.board_edge_unknown_count == 1
+    assert board.footprint_unknown_count == 0
+    board, _scan = _vw_parse(wrap(
+        '(property "Reference" "R1" '
+        '(at 0 0 0) (layer "F.SilkS") '
+        '(uuid "u1") (uuid "u2") '
+        f'{eff})'))
+    assert board.footprint_unknown_count == 1
+    assert board.board_edge_unknown_count == 0
+
 if __name__ == "__main__":
     _run_all()
