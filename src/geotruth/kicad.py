@@ -8536,6 +8536,18 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
             # 用组合记号段首照孤儿账计一，
             # 块内未分配码点照未分配账计
             # 一。
+            # 段首古意大利文口径（Round
+            # ABD）：段首古意大利文（字
+            # 母 U+10300..U+1031F 与
+            # U+1032D..U+1032F、数字 No
+            # U+10320..U+10323，无本族标
+            # 点/组合记号，块内未分配
+            # U+10324..U+1032C）为标识符
+            # 字面形态合法零计，不设段首字
+            # 符账、不与段首合并账双计，通
+            # 用组合记号段首照孤儿账计一，
+            # 块内未分配码点照未分配账计
+            # 一。
             # dir_path 前置依赖（XY，XX 交
             # 叉残留）：混合判定读的是上
             # 方 scheme/盘符剥离后的
@@ -9102,11 +9114,26 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
                         cvals = token[1:]
                         if not cvals or not isinstance(
                                 cvals[0], str) \
-                                or not cvals[0].strip():
+                                or not cvals[0].strip() \
+                                or _signed_mm(
+                                    cvals[0]) is not None:
                             unknown += 1
                         unknown += max(
                             0, len(cvals) - 1)
-                    elif not token.strip():
+                    elif not isinstance(token, str) \
+                            or not token.strip() \
+                            or _signed_mm(token) \
+                            is not None:
+                        # 裸数字类名（Round ABD，
+                        # AAZ-ABC 网页批 Kimi 残
+                        # 留）：(component_classes
+                        # 42) 此前 token 为字符串
+                        # "42"、strip 非空零计静
+                        # 默。现裸 token 与嵌套
+                        # class 首槽同口径：纯数
+                        # 字计一（同 private_layers
+                        # /uuid 数值名口径），非字
+                        # 符串槽亦计一不崩溃。
                         unknown += 1
                 continue
             if name == "uuid":
