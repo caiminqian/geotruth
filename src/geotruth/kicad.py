@@ -8872,37 +8872,41 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
             # 一（按运行时 Unicode 版
             # 本分档）。
             # Segment-leading Nandinagari
-            # caliber (Round ABX): letters
-            # Lo, combining marks Mc/Mn and
-            # punctuation Po (no native
+            # caliber (Round ABX, clarified
+            # ACA Qwen residual): letters Lo
+            # and punctuation Po (no native
             # digits; unassigned in block
             # U+119A8 etc.) are identifier-
-            # literal forms counting zero;
-            # no segment-leading character
+            # literal forms counting zero.
+            # Combining marks Mc/Mn count
+            # zero only word-internal; native
+            # and generic combining marks
+            # segment-leading count one in
+            # the orphan ledger, not zero.
+            # No segment-leading character
             # ledger and no double count
             # against the segment-leading
-            # merged ledger. Native and
-            # generic combining marks
-            # segment-leading count one in
-            # the orphan ledger; unassigned
+            # merged ledger. Unassigned
             # codepoints count one in the
             # unassigned ledger (tiered by
             # runtime Unicode version).
             # Segment-leading Zanabazar
-            # Square caliber (Round ABY):
-            # letters Lo, combining marks
-            # Mn/Mc and punctuation Po (no
-            # native digits; unassigned in
-            # block U+11A48 etc.) are
+            # Square caliber (Round ABY,
+            # clarified ACA Qwen residual):
+            # letters Lo and punctuation Po
+            # (no native digits; unassigned
+            # in block U+11A48 etc.) are
             # identifier-literal forms
-            # counting zero; no segment-
-            # leading character ledger and
-            # no double count against the
-            # segment-leading merged
-            # ledger. Native and generic
+            # counting zero. Combining marks
+            # Mn/Mc count zero only word-
+            # internal; native and generic
             # combining marks segment-
             # leading count one in the
-            # orphan ledger; unassigned
+            # orphan ledger, not zero. No
+            # segment-leading character
+            # ledger and no double count
+            # against the segment-leading
+            # merged ledger. Unassigned
             # codepoints count one in the
             # unassigned ledger (tiered by
             # runtime Unicode version).
@@ -8920,6 +8924,23 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
             # generic combining marks
             # segment-leading count one in
             # the orphan ledger; unassigned
+            # codepoints count one in the
+            # unassigned ledger (tiered by
+            # runtime Unicode version).
+            # Segment-leading Pau Cin Hau
+            # caliber (Round ACA): letters
+            # Lo only (no combining marks,
+            # punctuation or native digits;
+            # unassigned in block U+11AF9
+            # etc.) are identifier-literal
+            # forms counting zero; no
+            # segment-leading character
+            # ledger and no double count
+            # against the segment-leading
+            # merged ledger. Generic
+            # combining marks segment-
+            # leading count one in the
+            # orphan ledger; unassigned
             # codepoints count one in the
             # unassigned ledger (tiered by
             # runtime Unicode version).
