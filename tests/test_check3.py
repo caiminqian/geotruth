@@ -15328,6 +15328,10 @@ def test_xg_annulus_custom_anchor_oval_gr_circle_offset_fill_solid_gap():
             for el in els)
 
     els = elements()
+    # 内存路径元素数精确断言（YL，
+    # Discovery DeepSeek 席 minor）：
+    # 胶囊锚多边形 1 + 圆盘 1。
+    assert len(els) == 2
     assert [type(el).__name__ for el in els] == [
         "Polygon", "Circle"]
     assert all(
@@ -19741,6 +19745,147 @@ def test_yk_annulus_custom_anchor_oval_gr_arc_nw_offset_fill_solid_gap():
     assert len(board.to_check3_elements()) == 30
 
 
+def test_yl_annulus_custom_anchor_oval_gr_circle_nw_offset_fill_solid_gap():
+    # Round YL：check3 anchor oval 与
+    # gr_circle fill solid NW 偏移舌形
+    # gap。几何 sound pin 锁定（XM 为同
+    # 锚同图元 NE 面、XG 为 SW 面、YK
+    # 为同锚 gr_arc NW 面，本轮 NW 镜像
+    # 防方向符号漂移）：横胶囊 30x10 +
+    # NW 偏移圆盘 center (-21.5,11.5)
+    # r5 描边宽 2 fill solid。硬编码坐
+    # 标推导：实心外缘 r5+描边半宽
+    # 1=6，舌探针半径 2：北舌心
+    # (-21.5,20) 距盘顶 17.5 为
+    # 2.5-2=0.5；西舌心 (-30,11.5) 距
+    # 盘西缘 -27.5 同理 0.5；NW 对角舌
+    # 心圆心 + (-8.5,8.5)/sqrt2 距外缘
+    # 为 8.5-6-2=0.5；胶囊底舌心
+    # (0,-7.5)、东端帽舌心 (17.5,0)
+    # 距胶囊外廓同理 0.5；盘心实心负
+    # gap（fill none 环心舌 2.0 对
+    # 照）；宽描边 4 北舌外移、零宽
+    # solid 仍成盘 r5，旋转 90° 盘随转
+    # 至 SW、胶囊转竖。元素 type/盘心/
+    # 半径/包围盒逐项断言，文件解析零
+    # unknown。
+    import math
+
+    from geotruth import kicad, cli
+    mil = kicad.MIL_PER_MM
+
+    def elements(width=2.0, fill=True, angle=0.0):
+        prim = kicad.CustomPrimitive(
+            "gr_circle", (), width / mil,
+            center=kicad.Point(-21.5 / mil,
+                               11.5 / mil),
+            radius_mm=5.0 / mil, fill=fill)
+        pad = kicad.Pad(
+            "1", "custom", kicad.Point(0.0, 0.0),
+            (30.0 / mil, 10.0 / mil),
+            net="GND", copper_layer_ids=(0,),
+            custom_anchor="oval",
+            custom_primitives=(prim,),
+            pad_angle=angle)
+        return kicad.KicadBoard(
+            pads=(pad,)).to_check3_elements()
+
+    def min_gap(els, center):
+        return min(
+            check3_mod._distance(
+                el, check3_mod.Circle(
+                    "VCC", center, 2.0, 0,
+                    "tongue", "VIA", (0,)))
+            for el in els)
+
+    els = elements()
+    assert [type(el).__name__ for el in els] == [
+        "Polygon", "Circle"]
+    assert all(
+        el.kind == "PAD" and el.net == "GND"
+        and el.layers == (0,) for el in els)
+    xs = [p[0] for p in els[0].points]
+    ys = [p[1] for p in els[0].points]
+    assert abs(min(xs) + 15.0) < 1e-9
+    assert abs(max(xs) - 15.0) < 1e-9
+    assert abs(min(ys) + 5.0) < 1e-9
+    assert abs(max(ys) - 5.0) < 1e-9
+    assert abs(els[1].center[0] + 21.5) < 1e-9
+    assert abs(els[1].center[1] - 11.5) < 1e-9
+    assert abs(els[1].radius - 6.0) < 1e-9
+    assert els[1].hole_radius == 0.0
+    # 内存路径元素数精确断言（YL，
+    # Discovery DeepSeek 席 minor）：
+    # 胶囊锚多边形 1 + 圆盘 1，零宽/
+    # 旋转路径同数。
+    assert len(els) == 2
+    assert len(elements(width=0.0)) == 2
+    assert len(elements(angle=90.0)) == 2
+    assert abs(min_gap(els, (-21.5, 20.0))
+               - 0.5) < 1e-9
+    assert abs(min_gap(els, (-30.0, 11.5))
+               - 0.5) < 1e-9
+    diag = 8.5 / math.sqrt(2.0)
+    assert abs(min_gap(
+        els, (-21.5 - diag, 11.5 + diag))
+        - 0.5) < 1e-9
+    assert min_gap(els, (-21.5, 11.5)) < 0
+    assert abs(min_gap(els, (0.0, -7.5))
+               - 0.5) < 1e-9
+    assert abs(min_gap(els, (17.5, 0.0))
+               - 0.5) < 1e-9
+    assert abs(min_gap(
+        elements(fill=False), (-21.5, 11.5))
+        - 2.0) < 1e-9
+    assert abs(min_gap(
+        elements(width=4.0), (-21.5, 21.0))
+        - 0.5) < 1e-9
+    assert min_gap(
+        elements(width=4.0), (-21.5, 20.0)) < 0
+    els0 = elements(width=0.0)
+    assert [type(el).__name__ for el in els0] == [
+        "Polygon", "Circle"]
+    assert abs(els0[1].radius - 5.0) < 1e-9
+    assert abs(min_gap(els0, (-21.5, 20.0))
+               - 1.5) < 1e-9
+    assert min_gap(els0, (-21.5, 11.5)) < 0
+    # 旋转 90°：盘随转至 SW，南舌 0.5、
+    # 盘心负 gap，胶囊转竖顶舌 0.5。
+    els = elements(angle=90.0)
+    assert abs(min_gap(els, (-11.5, -30.0))
+               - 0.5) < 1e-9
+    assert min_gap(els, (-11.5, -21.5)) < 0
+    assert abs(min_gap(els, (0.0, 17.5))
+               - 0.5) < 1e-9
+    # 文件解析：anchor oval + NW 偏移
+    # gr_circle fill solid 描边零
+    # unknown，二元素，unknown 键不虚构。
+    text = (
+        '(kicad_pcb (version 20240108) '
+        '(layers (0 "F.Cu" signal)) (net 0 "") '
+        '(net 1 "GND") (footprint "X" '
+        '(layer "F.Cu") (at 0 0) (pad "1" smd '
+        'custom (at 0 0) (size 3 1) '
+        '(layers "F.Cu") (net 1 "GND") '
+        '(options (anchor oval)) '
+        '(primitives (gr_circle '
+        '(center -2.15 1.15) '
+        '(end -2.65 1.15) '
+        '(stroke (width 0.2)) '
+        '(fill solid))))))')
+    with tempfile.TemporaryDirectory() as tmp:
+        path = Path(tmp) / "probe.kicad_pcb"
+        path.write_text(text, encoding="utf-8")
+        board = kicad.parse_kicad_pcb(str(path))
+        scan = cli.scan(str(path))
+    assert board.pads[0].custom_anchor == "oval"
+    assert board.custom_primitive_unknown_count == 0
+    assert board.footprint_unknown_count == 0
+    assert "custom_primitive_unknown_count" not in scan
+    assert "footprint_unknown_count" not in scan
+    assert len(board.to_check3_elements()) == 2
+
+
 
 if __name__ == "__main__":
     test_clean_fixture_has_no_foreign_net_short()
@@ -19931,6 +20076,7 @@ if __name__ == "__main__":
     test_yi_annulus_custom_anchor_oval_gr_arc_se_offset_fill_solid_gap()
     test_yj_annulus_custom_anchor_oval_gr_arc_sw_offset_fill_solid_gap()
     test_yk_annulus_custom_anchor_oval_gr_arc_nw_offset_fill_solid_gap()
+    test_yl_annulus_custom_anchor_oval_gr_circle_nw_offset_fill_solid_gap()
     # called==defined 断言（Round WN，WM 交
     # 叉残留）：globals 派生计数只数定义，
     # 未入 __main__ 调用表的测试会静默漏跑
