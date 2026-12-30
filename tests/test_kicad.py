@@ -37391,6 +37391,355 @@ def test_aaj_board_edge_dimension_repeat_format_arbitration():
     assert board.board_edge_unknown_count == 0
 
 
+def test_aak_footprint_model_path_segment_leading_gujarati():
+    # Round AAK: footprint model 路径段首古吉
+    # 拉特文形态 (古吉拉特文标识符式段首, 段
+    # 首合并账口径) 完整性披露复核。合成探针复
+    # 核结论: 现行口径无静默洞, 本轮为 sound
+    # pin 锁定。段首古吉拉特文 (字母/独立元
+    # 音/古吉拉特数字) 为标识符字面形态合法零
+    # 计, 不设段首字符账、不与段首合并账双计
+    # (口径同 YZ..AAJ), 段首连字符/竖线/裸 $
+    # 各入本账一不因古吉拉特文漂移, 古吉拉特
+    # 文组合记号 (Mn/Mc, 含 visarga U+0A83
+    # 为 Mc、元音符号 i U+0ABF 为 Mc、元音
+    # 符号 u U+0AC1 为 Mn) 段首照孤儿账计
+    # 一, ZWJ/ZWNJ 照 Cf 账计一, 全角空格
+    # U+3000 与 NBSP 照空白账计一。基名无扩展
+    # 名账计一、尾随空格/首空格/尾随点照计
+    # 一, 与绝对/UNC/盘符/scheme/%VAR%/glob/
+    # 保留名/空段/扩展名/内部点段/上跳/8.3 别
+    # 名逐项叠加 (8.3 前缀恰六字计一、七字合
+    # 法零计对照, 六码点词照计一), 重复
+    # model 逐个判。只入披露账、非 finding。
+    # 无代码改动 (仅混合分隔账处口径注释), 既
+    # 有期望无更新。README 账目枚举补段首古吉
+    # 拉特文口径, 测试计数行同步更新。
+    def fp(model):
+        return _VW_HEAD + (
+            '(footprint "R" (layer "F.Cu") '
+            f'(at 0 0) {model} '
+            '(pad "1" smd rect (at 0 0) '
+            '(size 1 1) (layers "F.Cu") '
+            '(net 1 "GND"))))')
+
+    full = ('(offset (xyz 0 0 0)) '
+            '(scale (xyz 1 1 1)) '
+            '(rotate (xyz 0 0 0)) '
+            '(hide no) (opacity 1)')
+    _bs = chr(92)
+    _dq = chr(34)
+    w = "".join(map(chr, (
+        0x0A97, 0x0AC1, 0x0A9C,
+        0x0AB0, 0x0ABE, 0x0AA4)))
+
+    def esc(raw):
+        return raw.replace(
+            _bs, _bs * 2).replace(
+            _dq, _bs + _dq)
+
+    for raw, want in (
+            # 段首古吉拉特文合法零计: 首段/内部
+            # 段/单字基名/保留名邻接/变量段后; 独
+            # 立元音/古吉拉特数字字面合法对照, 杀
+            # 音符/元音符号后置合法。
+            (w + ".step", 0),
+            ("dir/" + w + "/c.step", 0),
+            (w + "/a.step", 0),
+            (chr(0x0A95) + ".step", 0),
+            (w + "CON/a.step", 0),
+            ("CON" + w + ".step", 0),
+            (w + ".step/b.step", 0),
+            ("./" + w + ".step", 0),
+            ("${FOO}/" + w + ".step", 0),
+            (w + "/${FOO}.step", 0),
+            (f"{w}{_bs}c.step", 0),
+            (f"dir{_bs}{w}{_bs}c.step", 0),
+            (chr(0x0A85) + ".step", 0),
+            (chr(0x0AE7) + ".step", 0),
+            (w + chr(0x0ACD) + ".step", 0),
+            (w + chr(0x0ABE) + ".step", 0),
+            (w + chr(0x0ABF) + ".step", 0),
+            # 8.3 别名前缀七字合法零计对照 (恰六字
+            # 计一见下)。
+            (chr(0x0A95) * 7 + "~1.step", 0)):
+        board, scan = _vw_parse(
+            fp(f'(model "{esc(raw)}" {full})'))
+        assert len(board.pads) == 1, raw
+        assert board.footprint_unknown_count \
+            == want, raw
+        assert "footprint_unknown_count" \
+            not in scan, raw
+    for raw, want in (
+            # 边缘形态照计: 基名无扩展名一、扩展名
+            # 错一、尾随斜杠空段一、尾随空格/首空
+            # 格/尾随点一, 全角空格/NBSP 照空白账
+            # 一, 古吉拉特文组合记号段首一,
+            # ZWJ/ZWNJ 照 Cf 账一, 段首连字符/竖
+            # 线/裸 $ 各入本账一。
+            (w, 1),
+            (chr(0x0A95), 1),
+            (w + ".xyz", 1),
+            ("dir/" + w + ".step/", 1),
+            (w + " /c.step", 1),
+            (" " + w + ".step", 1),
+            (w + "./c.step", 1),
+            (w + chr(0x3000) + "/c.step", 1),
+            (chr(0x3000) + w + ".step", 1),
+            (w + chr(0x00A0) + ".step", 1),
+            (chr(0x0ABF) + w + ".step", 1),
+            (chr(0x0ACD) + w + ".step", 1),
+            (chr(0x0ABE) + w + ".step", 1),
+            (chr(0x0A81) + w + ".step", 1),
+            (chr(0x0AC0) + w + ".step", 1),
+            (chr(0x0A83) + ".step", 1),
+            (chr(0x0A82) + w + ".step", 1),
+            (chr(0x0ABC) + w + ".step", 1),
+            (chr(0x0AC1) + w + ".step", 1),
+            (chr(0x0301) + w + ".step", 1),
+            (w + chr(0x200D) + w + ".step", 1),
+            (chr(0x200D) + w + ".step", 1),
+            (chr(0x200C) + w + ".step", 1),
+            ("-" + w + ".step", 1),
+            ("|" + w + ".step", 1),
+            ("$" + w + ".step", 1),
+            (w + "|/c.step", 1),
+            # 与既有各账逐项叠加: 绝对/UNC/盘符/
+            # scheme 只计本账一, 空段/保留名/
+            # %VAR%/glob/波浪号/尾随点/内部点段/
+            # 上跳/8.3 别名逐项计不合并。
+            ("/" + w + ".step", 1),
+            ("//" + w + ".step", 2),
+            ("C:/" + w + ".step", 1),
+            ("C:" + w + ".step", 1),
+            ("http://h/" + w + ".step", 1),
+            (w + "//c.step", 1),
+            (w + "/CON/c.step", 1),
+            ("CON/" + w + "/c.step", 1),
+            (w + "/%FOO%/c.step", 1),
+            ("%FOO%/" + w + "/c.step", 1),
+            (w + "/[abc]/c.step", 1),
+            ("~/" + w + ".step", 1),
+            (w + "/dir./c.step", 1),
+            ("dir./" + w + "/c.step", 1),
+            (w + "/./c.step", 1),
+            ("../" + w + ".step", 1),
+            (w + "/../c.step", 1),
+            (chr(0x0A95) * 6 + "~1.step", 1),
+            (chr(0x0A95) * 5 + "~1.step", 1),
+            (w + "~1.step", 1)):
+        board, scan = _vw_parse(
+            fp(f'(model "{esc(raw)}" {full})'))
+        assert len(board.pads) == 1, raw
+        assert board.footprint_unknown_count \
+            == want, raw
+        assert scan["footprint_unknown_count"] \
+            == want, raw
+    # 重复 model 逐个判 (段首古吉拉特文零计与
+    # 内部点段一共一; 双非法路径各计一共二)。
+    board, scan = _vw_parse(fp(
+        f'(model "{w}/c.step" {full}) '
+        f'(model "dir/./d.step" {full})'))
+    assert len(board.pads) == 1
+    assert board.footprint_unknown_count == 1
+    assert scan["footprint_unknown_count"] == 1
+    board, scan = _vw_parse(fp(
+        f'(model "{w}.xyz" {full}) '
+        f'(model "{chr(0x0A95)}" {full})'))
+    assert board.footprint_unknown_count == 2
+    assert scan["footprint_unknown_count"] == 2
+
+
+def test_aak_board_edge_dimension_repeat_type_arbitration():
+    # Round AAK: 板框标注 dimension 重复 type
+    # 节点内部完整性披露复核 (WL type 必备槽口
+    # 径的重复/内部畸形扩展面)。合成探针复核结
+    # 论: 现行口径无静默洞, 本轮为 sound pin
+    # 锁定。五类型 aligned/orthogonal/radial/
+    # diameter/leader 单挂合法零计 (各带本型
+    # 专属槽口径)、重复一、重复畸形共二、三节
+    # 点共二、缺失一; center 单基线一上同口径
+    # (单挂一、重复共二、重复畸形共三、三节点
+    # 共三、缺失一)。重复内部畸形逐项叠加:
+    # bogus 值/空 type/多 token/嵌套/数值/大写
+    # 单挂一、重复共二、首畸形重复合法不救共
+    # 二; 引号值合法零计、重复一。type 与专属
+    # 槽错配逐项计: radial 带 height 共二、重
+    # 复 aligned 不救共三, aligned 带
+    # leader_length 共二, orthogonal 缺
+    # orientation 一、重复 aligned 不救共二,
+    # diameter 带 height 一, leader 带
+    # leader_length 一, center 带 height 共
+    # 二, aligned 缺 height 一、重复共二。非
+    # Edge.Cuts 重复不计条数不计数。gr_text/
+    # fp_text/gr_text_box/fp_text_box 直挂逐个
+    # 计一、重复共二不深核内部, property 直挂
+    # 重复共二入 footprint 账。无代码改动,
+    # pin 防仲裁判定漂移。既有期望无更新。
+    font = ('(font (face "KiCad Font") '
+            '(size 1 1) (thickness 0.15) '
+            '(bold no) (italic no) '
+            '(line_spacing 1.0) '
+            '(color 0 0 0 255))')
+    rc = '(render_cache "T" 0)'
+    eff = (f'(effects {font} '
+           '(justify left) (hide no))')
+    fmt = ('(format (prefix "") '
+           '(suffix "") (units 2) '
+           '(units_format 1) '
+           '(precision 2) '
+           '(suppress_zeroes yes))')
+    style = ('(style (thickness 0.1) '
+             '(arrow_length 1) '
+             '(arrow_direction inward) '
+             '(text_position_mode 0) '
+             '(keep_text_aligned yes) '
+             '(extension_height 0.5) '
+             '(extension_offset 0.5))')
+
+    def dim(types, extra="(height 5)",
+            layer="Edge.Cuts"):
+        return _VW_HEAD + (
+            f'(dimension {types} '
+            f'(layer "{layer}") '
+            '(uuid "d1") '
+            '(pts (xy 0 0) (xy 10 0)) '
+            f'{extra} {fmt} {style} '
+            '(gr_text "10" (at 5 5) '
+            '(uuid "t1") '
+            '(layer "Edge.Cuts") '
+            f'{eff} {rc})))')
+
+    cases = []
+    for typ, extra in (
+            ("aligned", "(height 5)"),
+            ("orthogonal",
+             "(height 5) (orientation 0)"),
+            ("radial", "(leader_length 2)"),
+            ("diameter", ""),
+            ("leader", "")):
+        one = f"(type {typ})"
+        cases += [
+            (one, extra, 0),
+            (one + " " + one, extra, 1),
+            (one + " (type bogus)", extra, 2),
+            (" ".join([one] * 3), extra, 2),
+            ("", extra, 1)]
+    one = "(type center)"
+    cases += [
+        (one, "", 1),
+        (one + " " + one, "", 2),
+        (one + " (type bogus)", "", 3),
+        (" ".join([one] * 3), "", 3),
+        ("", "", 1)]
+    for var in (
+            "(type bogus)", "(type)",
+            "(type aligned extra)",
+            "(type (aligned))", "(type 42)",
+            "(type ALIGNED)"):
+        cases += [
+            (var, "(height 5)", 1),
+            ("(type aligned) " + var,
+             "(height 5)", 2),
+            (var + " (type aligned)",
+             "(height 5)", 2)]
+    cases += [
+        ('(type "aligned")', "(height 5)", 0),
+        ('(type "aligned") (type aligned)',
+         "(height 5)", 1),
+        ("(type aligned) (type orthogonal)",
+         "(height 5)", 1),
+        # type 与专属槽错配逐项计, 重复不救。
+        ("(type radial)", "(height 5)", 2),
+        ("(type radial) (type aligned)",
+         "(height 5)", 3),
+        ("(type aligned) (type radial)",
+         "(height 5)", 1),
+        ("(type aligned)",
+         "(leader_length 2)", 2),
+        ("(type orthogonal)", "(height 5)", 1),
+        ("(type orthogonal) (type aligned)",
+         "(height 5)", 2),
+        ("(type aligned) (type orthogonal)",
+         "(height 5) (orientation 0)", 2),
+        ("(type diameter)", "(height 5)", 1),
+        ("(type leader)",
+         "(leader_length 2)", 1),
+        ("(type center)", "(height 5)", 2),
+        ("(type aligned)", "", 1),
+        ("(type aligned) (type aligned)",
+         "", 2)]
+    for types, extra, want in cases:
+        board, scan = _vw_parse(
+            dim(types, extra))
+        assert board.board_edge_unknown_count \
+            == want, (types, extra)
+        assert board.board_edge_dimension_count \
+            == 1, (types, extra)
+        if want:
+            assert scan[
+                "board_edge_unknown_count"] == want
+        else:
+            assert "board_edge_unknown_count" \
+                not in scan, (types, extra)
+    board, _scan = _vw_parse(dim(
+        "(type aligned) (type aligned)",
+        "(height 5)", layer="F.Cu"))
+    assert board.board_edge_unknown_count == 0
+    assert board.board_edge_dimension_count == 0
+
+    def wrap(inner):
+        return _VW_HEAD + (
+            '(footprint "R" (layer "F.Cu") '
+            f'(at 0 0) {inner} '
+            '(pad "1" smd rect (at 0 0) '
+            '(size 1 1) (layers "F.Cu") '
+            '(net 1 "GND"))))')
+
+    for direct, want in (
+            ("", 0), ("(type aligned)", 1),
+            ("(type aligned) (type aligned)", 2),
+            ("(type bogus)", 1)):
+        board, _scan = _vw_parse(_VW_HEAD + (
+            '(gr_text "hi" (at 0 0) '
+            '(layer "Edge.Cuts") '
+            f'(uuid "u1") {direct} '
+            f'{eff} {rc}))'))
+        assert board.board_edge_unknown_count \
+            == want, direct
+        board, _scan = _vw_parse(wrap(
+            '(fp_text user "hi" (at 0 0) '
+            '(layer "Edge.Cuts") '
+            f'(uuid "u1") {direct} '
+            f'{eff} {rc})'))
+        assert board.board_edge_unknown_count \
+            == want, direct
+        assert board.footprint_unknown_count == 0
+        board, _scan = _vw_parse(_VW_HEAD + (
+            '(gr_text_box "hi" (start 0 0) '
+            '(end 10 5) '
+            '(layer "Edge.Cuts") '
+            f'(uuid "u1") {direct} '
+            f'{eff} {rc}))'))
+        assert board.board_edge_unknown_count \
+            == want, direct
+        board, _scan = _vw_parse(wrap(
+            '(fp_text_box "hi" '
+            '(start 0 0) (end 10 5) '
+            '(layer "Edge.Cuts") '
+            f'(uuid "u1") (hide yes) {direct} '
+            f'{eff} {rc})'))
+        assert board.board_edge_unknown_count \
+            == want, direct
+        assert board.footprint_unknown_count == 0
+    board, _scan = _vw_parse(wrap(
+        '(property "Reference" "R1" '
+        '(at 0 0 0) (layer "F.SilkS") '
+        '(uuid "u1") (type aligned) '
+        f'(type aligned) {eff})'))
+    assert board.footprint_unknown_count == 2
+    assert board.board_edge_unknown_count == 0
+
 
 if __name__ == "__main__":
     _run_all()
