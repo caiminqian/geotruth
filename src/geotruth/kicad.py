@@ -145,6 +145,13 @@ _MODEL_ILLEGAL_CHARS = '<>"|?*'
 # 计），与 ${NAME} 的 ASCII 字符集分账不混。
 _MODEL_DOLLAR_VAR_NAME = r"[A-Za-z0-9_]+"
 _MODEL_ENV_VAR_NAME = r"[^\W\d][\w-]*"
+# %VAR% 前邻接 % 豁免正则预编译（YX，YW 交叉
+# 残留）：有效变量闭合 % 结尾判定逐 model 路
+# 径多次调用，预编译常量免每处拼串重编译，
+# 名字字符集与本体共用 _MODEL_ENV_VAR_NAME
+# 不漂移。
+_MODEL_ENV_VAR_CLOSED_RE = re.compile(
+    "%(" + _MODEL_ENV_VAR_NAME + ")%$")
 
 
 def _size_mm(value: object) -> float | None:
@@ -6467,11 +6474,8 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
                                 index - 2]
                                 in "/\\")) and not (
                             path[index - 1] == "%"
-                            and re.search(
-                                "%("
-                                + _MODEL_ENV_VAR_NAME
-                                + ")%$",
-                                path[:index])):
+                            and _MODEL_ENV_VAR_CLOSED_RE
+                            .search(path[:index])):
                         # 点豁免同 YA 收窄（YB
                         # 残留同口径）：只限段首
                         # 隐藏段点，a.%FOO%/ 照
@@ -7400,16 +7404,48 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
             # 露账宁宽勿漏。计数循环与既
             # 有段首字符同合并：段首字符互
             # 斥、单段至多计一。
+            # model 路径段首 & 形态
+            # （Round YX）：此前 &a.step、
+            # dir/&a/b.step、&model.step 段
+            # 首 ASCII &（后台执行式段）与
+            # 合法段内 &（a&b.step、
+            # dir/a&b.step、a&&b.step）同零
+            # 计数静默（YW 只扩段首分
+            # 号）——段首 & 在 shell/构建工
+            # 具链中为后台执行/命令分隔记
+            # 号、脚本工具链中易被解析截断
+            # 改写（裸 &/&& 段同），模型文
+            # 件声明跨工具不可复现、偏差无
+            # 从归因。现剥离 scheme/盘符后
+            # 的段逐段计一入同账：段以 &
+            # 起计一（多 & 仍一、尾段与目
+            # 录段同口径）；段内 &、全角 &
+            # （非 ASCII）合法不收紧，段首
+            # 空格/连字符/感叹号/加号/井
+            # 号/at 符号/脱字符/等号/左括
+            # 号/分号后 & 只入既有段首账不
+            # 双计。与既有各账逐项叠加不合
+            # 并（C:/&a.step 盘符一与段首
+            # 一共二、&${FOO}.step 段首一
+            # 与变量前邻接一共二、&%FOO%
+            # .step 本体/前邻接/段首三账共
+            # 三）。只入披露账、非
+            # finding。保守披露口径：非后
+            # 台执行形态的段首 &
+            # （&model.step）亦同计一，披
+            # 露账宁宽勿漏。计数循环与既
+            # 有段首字符同合并：段首字符互
+            # 斥、单段至多计一。
             # 段首字符互斥限定（YJ，YI 交叉
             # 残留）：空格段首账（YD 独立循
-            # 环）与 -/!/+/#/@/^/=/(/; 合并
-            # 循环段首字符互斥，单段段首账
-            # 至多计一；glob 字符类（下）逐
-            # 类计、不受此限。
+            # 环）与 -/!/+/#/@/^/=/(/;/& 合
+            # 并循环段首字符互斥，单段段首
+            # 账至多计一；glob 字符类（下）
+            # 逐类计、不受此限。
             for segment in segments:
                 if segment.startswith(
                         ("-", "!", "+", "#", "@",
-                         "^", "=", "(", ";")):
+                         "^", "=", "(", ";", "&")):
                     unknown += 1
             # model 路径历史展开段内形态
             # （Round YR）：此前段内 !!
