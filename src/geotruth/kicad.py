@@ -8514,6 +8514,17 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
             # 用组合记号段首照孤儿账计一，
             # 块内未分配码点照未分配账计
             # 一。
+            # 段首铭文巴列维文口径（Round
+            # ABB）：段首铭文巴列维文（字
+            # 母 U+10B60..U+10B72、数字
+            # No U+10B78..U+10B7F，无本族
+            # 标点/组合记号，块内未分配
+            # U+10B73..U+10B77）为标识符
+            # 字面形态合法零计，不设段首字
+            # 符账、不与段首合并账双计，通
+            # 用组合记号段首照孤儿账计一，
+            # 块内未分配码点照未分配账计
+            # 一。
             # dir_path 前置依赖（XY，XX 交
             # 叉残留）：混合判定读的是上
             # 方 scheme/盘符剥离后的
@@ -9059,12 +9070,33 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
                 # 名单逐 token 核：缺槽/空串/
                 # 列表槽逐个计，重复节点计一
                 # 且内部照核。
+                # 嵌套 class 形态（Round ABB，
+                # WR-WT Step 5 席残留）：KiCad
+                # 写出形态为 (component_classes
+                # (class "power") ...)，此前
+                # 列表槽逐个计一、合法声明反计
+                # 未知。现 (class "名") 单非空
+                # 字符串槽合法零计，(class)/
+                # 空串/多余 token 逐项计，非
+                # class 列表节点计一；裸字符串
+                # 类名既有口径不变（不收紧）。
                 if not vals:
                     unknown += 1
-                unknown += sum(
-                    1 for token in vals
-                    if not isinstance(token, str)
-                    or not token.strip())
+                for token in vals:
+                    if isinstance(token, list):
+                        if not token or str(
+                                token[0]) != "class":
+                            unknown += 1
+                            continue
+                        cvals = token[1:]
+                        if not cvals or not isinstance(
+                                cvals[0], str) \
+                                or not cvals[0].strip():
+                            unknown += 1
+                        unknown += max(
+                            0, len(cvals) - 1)
+                    elif not token.strip():
+                        unknown += 1
                 continue
             if name == "uuid":
                 if not vals or not isinstance(
