@@ -8548,6 +8548,19 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
             # 用组合记号段首照孤儿账计一，
             # 块内未分配码点照未分配账计
             # 一。
+            # 段首古匈牙利文口径（Round
+            # ABE）：段首古匈牙利文（大
+            # 写字母 Lu U+10C80..U+10CB2、
+            # 小写字母 Ll U+10CC0..U+10CF2、
+            # 数字 No U+10CFA..U+10CFF，
+            # 无本族标点/组合记号，块内未
+            # 分配 U+10CB3..U+10CBF 与
+            # U+10CF3..U+10CF9）为标识符
+            # 字面形态合法零计，不设段首字
+            # 符账、不与段首合并账双计，通
+            # 用组合记号段首照孤儿账计一，
+            # 块内未分配码点照未分配账计
+            # 一。
             # dir_path 前置依赖（XY，XX 交
             # 叉残留）：混合判定读的是上
             # 方 scheme/盘符剥离后的
@@ -12189,17 +12202,34 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
                         # (直挂与 stroke 内皆无)
                         # 计一; width 在场畸形已由
                         # 下方仲裁计不叠加。
-                        if kind != "gr_line" and not \
-                                _children(item, "width") \
-                                and not any(
-                                    _children(
-                                        stroke_node,
-                                        "width")
-                                    for stroke_node in
-                                    _children(
-                                        item, "stroke")):
-                            custom_primitive_unknown_count \
-                                += 1
+                        # 多 stroke 逐节点计 (Round
+                        # ABE, AAZ-ABC Qwen 残留):
+                        # 此前 any() 只判任一
+                        # stroke 有 width, 第二
+                        # stroke 无 width 声明被
+                        # 首 stroke 洗白只计重复
+                        # 一。现逐 stroke 节点判
+                        # width 声明, 无声明逐个
+                        # 计一与重复计数叠加; 无
+                        # stroke 且无直挂 width
+                        # 仍计一不变。
+                        if kind != "gr_line":
+                            _stroke_nodes = _children(
+                                item, "stroke")
+                            if not _stroke_nodes \
+                                    and not _children(
+                                        item, "width"):
+                                custom_primitive_unknown_count \
+                                    += 1
+                            else:
+                                custom_primitive_unknown_count \
+                                    += sum(
+                                        1
+                                        for stroke_node
+                                        in _stroke_nodes
+                                        if not _children(
+                                            stroke_node,
+                                            "width"))
                         if kind in (
                                 "gr_arc", "gr_circle",
                                 "gr_rect", "gr_poly") \
