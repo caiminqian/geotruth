@@ -9313,6 +9313,21 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
             # segment-leading character ledger
             # and no double count against the
             # segment-leading merged ledger.
+            # Segment-leading Batak caliber
+            # (Round ACR): letters Lo
+            # U+1BC0..U+1BE5 and punctuation Po
+            # U+1BFC..U+1BFF are
+            # identifier-literal forms counting
+            # zero; native combining marks
+            # Mn/Mc U+1BE6..U+1BF3 count zero
+            # word-internal and one in the
+            # orphan ledger segment-leading;
+            # unassigned U+1BF4..U+1BFB count
+            # one in the unassigned ledger; no
+            # native digits. No segment-leading
+            # character ledger and no double
+            # count against the segment-leading
+            # merged ledger.
             # dir_path 前置依赖（XY，XX 交
             # 叉残留）：混合判定读的是上
             # 方 scheme/盘符剥离后的
