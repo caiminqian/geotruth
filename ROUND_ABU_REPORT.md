@@ -12,7 +12,7 @@
 
 ## ABP–ABT 网页席残差裁决（合并去重）
 
-1. **model 空串真洞修（DeepSeek/玻尔/Qwen 共项）**：cli.py placements model 由真值门改 `is not None`，`(model "")` scan 照披露空串，未声明/首节点缺槽仍无键；重复 model 绑定断言、畸形 model 循环补 `footprints[0].model==raw`、绑定注释改准。
+1. **model 空串真洞修（DeepSeek/玻尔/Qwen 共项）**：cli.py placements model 由真值门改 `is not None`，`(model "")` scan 照披露空串，未声明/无合法节点仍无键（首节点缺槽由下条首合法胜后续绑定）；重复 model 绑定断言、畸形 model 循环补 `footprints[0].model==raw`、绑定注释改准。
 2. **model 首合法胜裁决（Qwen）**：首节点缺槽/列表槽畸形不阻断后续合法节点绑定（同 layers/clearance 仲裁），空串首节点照绑不被覆盖；逐项 pin。
 3. **fp_ 精确八名（玻尔）**：根级 fp 图元由前缀匹配改精确八名集合，未知 `fp_future`/`fp_lien` 入 root_unknown 非 board_edge，八已知 fp 名根级错位仍入 board_edge；逐项 pin。
 4. **root 白名单裁决（Qwen）**：`image` 为真实 PCB 顶层节补入白名单零计；`lib_symbols`/`sheet_instances`/`no_connect` 为原理图节、`layer`/`font`/`rule_area` 非 PCB 顶层节，落根级照 root_unknown 计一且 scan 键在位（Kimi 披露键集完整性），不吞没；裸 `(gr_curve)` 路由 pin（board_edge 1、root 0）。
