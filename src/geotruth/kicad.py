@@ -214,6 +214,16 @@ def _signed_mm(value: object) -> float | None:
     return number
 
 
+class _QuotedStr(str):
+    """引号字符串 token 标记（ACH 残差）。
+
+    tokenizer 此前剥引号，引号数字形
+    base64 块 (data "1234") 与裸数值
+    (data 1234) 解析后不可分。子类保持
+    str 等值/哈希/JSON 语义不变，仅供
+    披露口径区分引号/裸两形态。
+    """
+
 
 def _image_unknown(node: Sequence) -> int:
     # image 子树披露（ABZ 残差，ABU-ABY
@@ -251,22 +261,24 @@ def _image_unknown(node: Sequence) -> int:
             # 45 x y) 两多余只计一。
             # 现前三槽畸形/缺槽计一，
             # 第四起逐个计。
+            # 坐标与角度独立检查（ACH，
+            # ACD-ACG 网页席 Qwen 残差）：
+            # 此前 elif 使坐标畸形吞角度
+            # 超圈，(at bogus 0 720) 只计
+            # 一。现坐标槽（前二）畸形/
+            # 缺槽计一，角度槽畸形或超
+            # 一整圈 [-360, 360] 独立计一
+            # （ACE），组合叠加，多余
+            # token 逐个计。
             if len(vals) < 2 or any(
                     _signed_mm(v) is None
-                    for v in vals[:3]):
+                    for v in vals[:2]):
                 unknown += 1
-            elif len(vals) >= 3 and abs(
-                    _signed_mm(vals[2])) > \
-                    _ANNOTATION_AT_ANGLE_LIMIT_DEG:
-                # at 角度超一整圈计一（ACE，
-                # ABZ-ACC 网页席 Qwen 残差）：
-                # 此前 (at 0 0 720) 与合法
-                # 角度同零计数静默；同板框
-                # 标注 at 界 [-360, 360]，
-                # 360 整圈合法、畸形角度
-                # 既有计一不双计，多余
-                # token 逐个叠加。
-                unknown += 1
+            if len(vals) >= 3:
+                _ang = _signed_mm(vals[2])
+                if _ang is None or abs(_ang) > \
+                        _ANNOTATION_AT_ANGLE_LIMIT_DEG:
+                    unknown += 1
             unknown += max(0, len(vals) - 3)
         elif name == "layer":
             if not vals or not isinstance(
@@ -294,16 +306,20 @@ def _image_unknown(node: Sequence) -> int:
         elif name == "data":
             if not vals:
                 unknown += 1
-            # 非字符串 data token 计一（ACE，
-            # ABZ-ACC 网页席 Qwen 残差）：
-            # 原子 token 皆 str，数值 token
-            # (data 42) 此前静默零计；同
-            # layer/uuid 数值判据，数值形
-            # token 逐个计，base64 串照零计。
+            # data token 口径修正（ACH，
+            # ACD-ACG 网页席 DeepSeek+
+            # 玻尔残差）：tokenizer 以
+            # _QuotedStr 保留引号标记，
+            # 引号数字形 base64 块
+            # (data "1234") 零计，裸数值
+            # token (data 42 43) 逐个计
+            # 二；嵌套列表 token 逐个计。
             unknown += sum(
                 1 for v in vals
                 if not isinstance(v, str)
-                or _signed_mm(v) is not None)
+                or (not isinstance(v, _QuotedStr)
+                    and _signed_mm(v)
+                    is not None))
         elif name == "locked":
             # 缺值计一（ACD，ABZ-ACC
             # 网页席 DeepSeek 残差）：
@@ -2664,7 +2680,7 @@ def _tokenize_s_expression(text: str) -> list[str]:
                     break
                 buf.append(ch)
                 i += 1
-            tokens.append("".join(buf))
+            tokens.append(_QuotedStr("".join(buf)))
             continue
         start = i
         while i < n and not text[i].isspace() and text[i] not in '()"':
@@ -9080,6 +9096,25 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
             # (combining marks Mc/Mn only
             # word-internally zero; unassigned
             # in block U+11F11 etc.) are
+            # identifier-literal forms
+            # counting zero; no
+            # segment-leading character
+            # ledger and no double count
+            # against the segment-leading
+            # merged ledger. Native and
+            # generic combining marks
+            # segment-leading count one in
+            # the orphan ledger; unassigned
+            # codepoints count one in the
+            # unassigned ledger (tiered by
+            # runtime Unicode version).
+            # Segment-leading Kaithi caliber
+            # (Round ACH): letters Lo and
+            # punctuation Po (combining marks
+            # Mc/Mn only word-internally zero;
+            # native Cf number signs count one
+            # in the Cf ledger; unassigned in
+            # block U+110C3 etc.) are
             # identifier-literal forms
             # counting zero; no
             # segment-leading character
