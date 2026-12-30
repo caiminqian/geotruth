@@ -9192,6 +9192,25 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
             # Generic combining marks
             # segment-leading count one in the
             # orphan ledger.
+            # Segment-leading Miao caliber
+            # (Round ACM): letters Lo
+            # U+16F00..U+16F4A and U+16F50,
+            # tone letters Lm
+            # U+16F93..U+16F9F (no digits or
+            # punctuation in block) are
+            # identifier-literal forms counting
+            # zero; native combining marks Mn
+            # U+16F4F/U+16F8F..U+16F92 and Mc
+            # U+16F51..U+16F87 count zero
+            # word-internal and one in the
+            # orphan ledger segment-leading;
+            # unassigned U+16F4B..U+16F4E and
+            # U+16F88..U+16F8E count one in
+            # the unassigned ledger, tiered by
+            # runtime Unicode version. No
+            # segment-leading character ledger
+            # and no double count against the
+            # segment-leading merged ledger.
             # dir_path 前置依赖（XY，XX 交
             # 叉残留）：混合判定读的是上
             # 方 scheme/盘符剥离后的
