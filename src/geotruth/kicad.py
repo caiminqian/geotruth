@@ -9211,6 +9211,25 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
             # segment-leading character ledger
             # and no double count against the
             # segment-leading merged ledger.
+            # Segment-leading Yi caliber
+            # (Round ACN): syllable letters Lo
+            # U+A000..U+A014/U+A016..U+A48C,
+            # iteration mark Lm U+A015 and
+            # radicals So U+A490..U+A4C6 (no
+            # native combining marks, digits or
+            # punctuation in block) are
+            # identifier-literal forms counting
+            # zero; generic combining marks
+            # count zero word-internal and one
+            # in the orphan ledger
+            # segment-leading; unassigned
+            # U+A48D..U+A48F and
+            # U+A4C7..U+A4CF count one in the
+            # unassigned ledger, tiered by
+            # runtime Unicode version. No
+            # segment-leading character ledger
+            # and no double count against the
+            # segment-leading merged ledger.
             # dir_path 前置依赖（XY，XX 交
             # 叉残留）：混合判定读的是上
             # 方 scheme/盘符剥离后的
