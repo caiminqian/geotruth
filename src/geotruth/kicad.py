@@ -8348,6 +8348,17 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
             # U+09BF 为 Mc、元音符号 u
             # U+09C1 为 Mn）段首照孤儿
             # 账计一。
+            # 段首奥里亚文口径（Round
+            # AAN）：段首奥里亚文（字
+            # 母/独立元音/奥里亚数字）
+            # 为标识符字面形态合法零
+            # 计，不设段首字符账、不与
+            # 段首合并账双计，奥里亚文
+            # 组合记号（含 visarga
+            # U+0B03 为 Mc、元音符号 i
+            # U+0B3F 为 Mn、元音符号 u
+            # U+0B41 为 Mn）段首照孤儿
+            # 账计一。
             # dir_path 前置依赖（XY，XX 交
             # 叉残留）：混合判定读的是上
             # 方 scheme/盘符剥离后的
