@@ -8414,6 +8414,19 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
             # 未分配码点 U+082E/U+083F
             # （Cn）照未分配账计一，段首
             # 标点 U+0830（Po）合法零计。
+            # 段首曼达文口径（Round
+            # AAS）：段首曼达文（字母
+            # U+0840..U+0858，无本族数
+            # 字）为标识符字面形态合法零
+            # 计，不设段首字符账、不与段
+            # 首合并账双计，曼达文组合记
+            # 号（Mn U+0859 affrication/
+            # U+085A vocalization/
+            # U+085B gemination）段首照
+            # 孤儿账计一，未分配码点
+            # U+085C/U+085D/U+085F
+            # （Cn）照未分配账计一，段首
+            # 标点 U+085E（Po）合法零计。
             # dir_path 前置依赖（XY，XX 交
             # 叉残留）：混合判定读的是上
             # 方 scheme/盘符剥离后的
