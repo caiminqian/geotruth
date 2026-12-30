@@ -9514,6 +9514,23 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
             # segment-leading character ledger
             # and no double count against the
             # segment-leading merged ledger.
+            # Segment-leading Meetei Mayek
+            # Extensions caliber (Round ADC):
+            # letters Lo U+AAE0..U+AAEA/
+            # U+AAF2, modifier letters Lm
+            # U+AAF3..U+AAF4 and punctuation Po
+            # U+AAF0..U+AAF1 are identifier-
+            # literal forms counting zero;
+            # native combining marks Mc/Mn
+            # count zero word-internal and one
+            # in the orphan ledger
+            # segment-leading; unassigned
+            # U+AAF7..U+AAFF count one in the
+            # unassigned ledger; no native
+            # digits (unicodedata 15.0.0). No
+            # segment-leading character ledger
+            # and no double count against the
+            # segment-leading merged ledger.
             # dir_path 前置依赖（XY，XX 交
             # 叉残留）：混合判定读的是上
             # 方 scheme/盘符剥离后的
