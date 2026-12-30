@@ -335,11 +335,31 @@ def _image_unknown(node: Sequence) -> int:
             # 口径零计（既有 "ab"/"cd" 分
             # 块 pin 同口径，不要求单 token
             # 长度为四的倍数）。
+            # 嵌套列表逐叶计（ACP，
+            # ACK-ACN 网页席 Qwen 残差）：
+            # 此前嵌套列表 token 折叠计
+            # 一，(data ("a" "b" "c")) 三
+            # token 只计一，与逐 token 口
+            # 径不符。现嵌套列表逐叶计
+            # （空嵌套列表计一、深嵌套递
+            # 归逐叶），叶 token 不因内容
+            # 合法 base64 而豁免。
+            def _data_bad(v: object,
+                          nested: bool = False) -> int:
+                if isinstance(v, list):
+                    if not v:
+                        return 1
+                    return sum(
+                        _data_bad(x, True)
+                        for x in v)
+                if nested:
+                    return 1
+                return 0 if isinstance(
+                    v, _QuotedStr) and re.fullmatch(
+                    r"[A-Za-z0-9+/]+={0,2}",
+                    v) else 1
             unknown += sum(
-                1 for v in vals
-                if not isinstance(v, _QuotedStr)
-                or not re.fullmatch(
-                    r"[A-Za-z0-9+/]+={0,2}", v))
+                _data_bad(v) for v in vals)
         elif name == "locked":
             # 缺值计一（ACD，ABZ-ACC
             # 网页席 DeepSeek 残差）：
@@ -9256,6 +9276,25 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
             # and U+A9DA..U+A9DD count one in
             # the unassigned ledger, tiered by
             # runtime Unicode version. No
+            # segment-leading character ledger
+            # and no double count against the
+            # segment-leading merged ledger.
+            # Segment-leading Balinese caliber
+            # (Round ACP): letters Lo
+            # U+1B05..U+1B33/U+1B45..U+1B4C,
+            # musical symbols So
+            # U+1B61..U+1B6A/U+1B74..U+1B7C,
+            # digits Nd U+1B50..U+1B59 and
+            # punctuation Po
+            # U+1B5A..U+1B60/U+1B7D..U+1B7E are
+            # identifier-literal forms counting
+            # zero; native combining marks Mn/Mc
+            # count zero word-internal and one
+            # in the orphan ledger
+            # segment-leading; unassigned
+            # U+1B4D..U+1B4F and U+1B7F count one
+            # in the unassigned ledger, tiered
+            # by runtime Unicode version. No
             # segment-leading character ledger
             # and no double count against the
             # segment-leading merged ledger.
