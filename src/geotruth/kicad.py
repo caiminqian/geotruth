@@ -6735,11 +6735,18 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
                     index += 1
                     continue
                 var = match.group(1)
-                if var.startswith("KICAD") \
-                        and "3DMODEL" in var \
+                # 变量名大小写口径（Round
+                # AAI，XJ-XK 交叉残留）：
+                # KICAD 畸形变体判定按
+                # upper 比较，小写/混合畸
+                # 形变体（缺 _DIR/多尾缀）
+                # 同计一不静默逃逸；正确
+                # 形态小写同认合法零计。
+                if var.upper().startswith("KICAD") \
+                        and "3DMODEL" in var.upper() \
                         and not re.fullmatch(
                             r"KICAD\d+_3DMODEL_DIR",
-                            var):
+                            var.upper()):
                     unknown += 1
                 # model 路径变量嵌套/后紧跟非
                 # 分隔符形态（Round XZ）：此前
@@ -8271,6 +8278,15 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
             # 符账、不与段首合并账双计，
             # 泰米尔文组合记号段首照孤
             # 儿账计一。
+            # 段首泰卢固文口径（Round
+            # AAI）：段首泰卢固文（字
+            # 母/独立元音/泰卢固数字）
+            # 为标识符字面形态合法零
+            # 计，不设段首字符账、不与
+            # 段首合并账双计，泰卢固文
+            # 组合记号（含 visarga
+            # U+0C03 为 Mc）段首照孤儿
+            # 账计一。
             # dir_path 前置依赖（XY，XX 交
             # 叉残留）：混合判定读的是上
             # 方 scheme/盘符剥离后的
