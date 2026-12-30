@@ -8813,6 +8813,24 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
             # codepoints count one in the
             # unassigned ledger (tiered by
             # runtime Unicode version).
+            # Segment-leading Zanabazar
+            # Square caliber (Round ABY):
+            # letters Lo, combining marks
+            # Mn/Mc and punctuation Po (no
+            # native digits; unassigned in
+            # block U+11A48 etc.) are
+            # identifier-literal forms
+            # counting zero; no segment-
+            # leading character ledger and
+            # no double count against the
+            # segment-leading merged
+            # ledger. Native and generic
+            # combining marks segment-
+            # leading count one in the
+            # orphan ledger; unassigned
+            # codepoints count one in the
+            # unassigned ledger (tiered by
+            # runtime Unicode version).
             # dir_path 前置依赖（XY，XX 交
             # 叉残留）：混合判定读的是上
             # 方 scheme/盘符剥离后的
