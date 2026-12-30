@@ -2619,9 +2619,18 @@ def _run_all():
     # runner 直跑为空转 rc=0，三条陈旧期望
     # 长期未暴露。现同 test_kicad 自动收集
     # test_* 全跑，plain runner 真绿才算绿。
+    # 本模块过滤+72 对账（YK，YJ 交叉残
+    # 留）：只收本模块定义的 test_*（导入
+    # 的同名 callable 不混入），收集数与
+    # README 分项 72 逐名对账，增删用例须
+    # 同步更新此数与 README。
     tests = sorted(
         name for name, value in globals().items()
-        if name.startswith("test_") and callable(value))
+        if name.startswith("test_")
+        and callable(value)
+        and getattr(value, "__module__", None)
+        == __name__)
+    assert len(tests) == 72, len(tests)
     for name in tests:
         globals()[name]()
         print(f"PASS {name}")
