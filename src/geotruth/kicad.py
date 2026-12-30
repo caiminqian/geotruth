@@ -344,20 +344,34 @@ def _image_unknown(node: Sequence) -> int:
             # （空嵌套列表计一、深嵌套递
             # 归逐叶），叶 token 不因内容
             # 合法 base64 而豁免。
-            def _data_bad(v: object,
-                          nested: bool = False) -> int:
-                if isinstance(v, list):
-                    if not v:
-                        return 1
-                    return sum(
-                        _data_bad(x, True)
-                        for x in v)
-                if nested:
-                    return 1
-                return 0 if isinstance(
-                    v, _QuotedStr) and re.fullmatch(
-                    r"[A-Za-z0-9+/]+={0,2}",
-                    v) else 1
+            # 递归深度封顶（ACT，ACO-ACQ
+            # 网页席 Qwen 残差）：深嵌套
+            # 此前递归逐叶在约五百层
+            # RecursionError 崩溃。现迭代
+            # 栈遍历，嵌套深度超 64 的子
+            # 树降级计一（披露不静默、不
+            # 崩溃），封顶内逐叶口径不变。
+            def _data_bad(v: object) -> int:
+                total = 0
+                stack = [(v, False, 0)]
+                while stack:
+                    node, nested, depth = stack.pop()
+                    if isinstance(node, list):
+                        if not node or depth > 64:
+                            total += 1
+                        else:
+                            stack.extend(
+                                (x, True, depth + 1)
+                                for x in node)
+                    elif nested:
+                        total += 1
+                    elif not (isinstance(
+                            node, _QuotedStr)
+                            and re.fullmatch(
+                                r"[A-Za-z0-9+/]+={0,2}",
+                                node)):
+                        total += 1
+                return total
             unknown += sum(
                 _data_bad(v) for v in vals)
         elif name == "locked":
@@ -9341,6 +9355,22 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
             # unassigned U+1C38..U+1C3A and
             # U+1C4A..U+1C4C count one in the
             # unassigned ledger. No
+            # segment-leading character ledger
+            # and no double count against the
+            # segment-leading merged ledger.
+            # Segment-leading Ol Chiki caliber
+            # (Round ACT): digits Nd
+            # U+1C50..U+1C59, letters Lo
+            # U+1C5A..U+1C77, modifier letters
+            # Lm U+1C78..U+1C7D and punctuation
+            # Po U+1C7E..U+1C7F are
+            # identifier-literal forms counting
+            # zero; block fully assigned in
+            # unicodedata 15.0.0, no native
+            # combining marks and no unassigned
+            # codepoints; generic combining
+            # marks segment-leading count one in
+            # the orphan ledger. No
             # segment-leading character ledger
             # and no double count against the
             # segment-leading merged ledger.
