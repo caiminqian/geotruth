@@ -8474,8 +8474,10 @@ def test_vz_board_edge_unknown_subnodes():
     # 内 bogus/重复 type/stroke 内裸标量/重复
     # uuid 七项，另 rect 无 fill 必备性一
     # （Round WW），共八，段表照常四段。
-    assert board.board_edge_unknown_count == 8
-    assert scan["board_edge_unknown_count"] == 8
+    # YF 更新：重复 type dashed 枚举外一
+    # 与重复一叠加，期望 8→9。
+    assert board.board_edge_unknown_count == 9
+    assert scan["board_edge_unknown_count"] == 9
     assert len(board.board_edge_segments) == 4
     # fp_* 同口径；非 Edge.Cuts 图形未知子节
     # 点不计数；layer 多余 token 计数。
@@ -18913,6 +18915,12 @@ def test_ye_footprint_model_path_segment_leading_hyphen():
             ("//./-a.step", 3),
             ("dir/-CON/a.step", 1),
             ("dir/-MODEL~1.step", 2),
+            # dir/-a.step. 三账分解（YF，
+            # YE 交叉残留）：段首连字符
+            # 一 + 段尾随点一 + 尾点后空
+            # 扩展名一（扩展名白名单账），
+            # 共三；对照 dir/a.step. 尾随
+            # 点与空扩展名共二。
             ("dir/-a.step.", 3),
             ("dir/-a /b.step", 2),
             ("dir/ -a.step", 1),
@@ -19042,6 +19050,198 @@ def test_ye_board_edge_graphic_stroke_color_integer_domain():
         '(uuid "f1") (layer "Edge.Cuts") '
         '(stroke (width 0) (type solid) '
         '(color 1.5 0 0 255))) '
+        '(pad "1" smd rect (at 0 0) '
+        '(size 1 1) (layers "F.Cu") '
+        '(net 1 "GND"))))'))
+    assert board.board_edge_unknown_count == 1
+    assert board.footprint_unknown_count == 0
+    assert scan["board_edge_unknown_count"] == 1
+
+
+def test_yf_footprint_model_path_segment_leading_bang():
+    # Round YF：footprint model 路径段首
+    # 感叹号（shell 历史展开式段）形态
+    # 完整性披露。合成证明改前真洞：
+    # !model.step、dir/!model.step、
+    # dir/!!models/a.step 与合法段内感叹
+    # 号同零计数静默。现剥离 scheme/盘
+    # 符后逐段计一；段内感叹号/全角感
+    # 叹号合法，裸 !/!! 段照计。
+    def fp(model):
+        return _VW_HEAD + (
+            '(footprint "R" (layer "F.Cu") '
+            f'(at 0 0) {model} '
+            '(pad "1" smd rect (at 0 0) '
+            '(size 1 1) (layers "F.Cu") '
+            '(net 1 "GND"))))')
+
+    full = ('(offset (xyz 0 0 0)) '
+            '(scale (xyz 1 1 1)) '
+            '(rotate (xyz 0 0 0)) '
+            '(hide no) (opacity 1)')
+    _bs = chr(92)
+    for raw, want in (
+            # 段内感叹号/全角感叹号（非
+            # ASCII）合法零计，合法零计
+            # 不虚构键。
+            ("a.step", 0),
+            ("my!model.step", 0),
+            ("dir-name/a.step", 0),
+            ("dir/my!model.step", 0),
+            ("！model.step", 0),
+            ("${FOO}/a.step", 0)):
+        esc = raw.replace(_bs, _bs * 2)
+        board, scan = _vw_parse(
+            fp(f'(model "{esc}" {full})'))
+        assert len(board.pads) == 1, raw
+        assert board.footprint_unknown_count \
+            == want, raw
+        assert "footprint_unknown_count" \
+            not in scan, raw
+    for raw, want in (
+            # 段首感叹号逐段计（多感叹号
+            # 仍一，裸 !/!! 段照计），反
+            # 斜杠分隔同口径。
+            ("!model.step", 1),
+            ("dir/!model.step", 1),
+            ("dir/!!models/a.step", 1),
+            ("!dir/!model.step", 2),
+            ("dir/!/a.step", 1),
+            ("dir/!!/a.step", 1),
+            ("!1.step", 1),
+            ("!.hidden/a.step", 1),
+            ("${FOO}/!a.step", 1),
+            (f"dir{_bs}!a.step", 1),
+            # 与既有各账逐项叠加：盘符/
+            # 协议/上跳/UNC/设备/8.3 别
+            # 名/尾随点/尾随空格/变量邻
+            # 接/混合分隔；保留名段首感
+            # 叹号只计段首一（主干带感叹
+            # 号非保留名），段首空格/连字
+            # 符后感叹号只入 YD/YE 账一，
+            # 段首感叹号后连字符只计段首
+            # 感叹号一。
+            ("C:/!a.step", 2),
+            ("C:!a.step", 2),
+            ("http://h/!a.step", 2),
+            ("http://!h/a.step", 2),
+            ("../!a.step", 2),
+            ("./!a.step", 1),
+            ("//!server/share/a.step", 3),
+            ("//./!a.step", 3),
+            ("dir/!CON/a.step", 1),
+            ("dir/!MODEL~1.step", 2),
+            # dir/!a.step. 三账分解同 YE
+            # 案：段首感叹号一 + 段尾随
+            # 点一 + 空扩展名一，共三。
+            ("dir/!a.step.", 3),
+            ("dir/!a /b.step", 2),
+            ("dir/ !a.step", 1),
+            ("dir/-!a.step", 1),
+            ("dir/!-a.step", 1),
+            ("!${FOO}/a.step", 2),
+            ("%FOO%/!a.step", 2),
+            ("!%FOO%/a.step", 3),
+            (f"dir/!sub{_bs}a.step", 2)):
+        esc = raw.replace(_bs, _bs * 2)
+        board, scan = _vw_parse(
+            fp(f'(model "{esc}" {full})'))
+        assert board.footprint_unknown_count \
+            == want, raw
+        assert scan["footprint_unknown_count"] \
+            == want, raw
+    # 路径畸形只计路径一；重复 model
+    # 逐个判（两段首感叹号各一共二）。
+    board, _scan = _vw_parse(fp(
+        f'(model 42 {full})'))
+    assert board.footprint_unknown_count == 1
+    board, _scan = _vw_parse(fp(
+        f'(model "!a.step" {full}) '
+        f'(model "dir/!b.step" {full})'))
+    assert board.footprint_unknown_count == 2
+
+
+def test_yf_board_edge_graphic_stroke_type_enum_domain():
+    # Round YF：板框图形 stroke type 枚
+    # 举值域完整性披露。合成证明改前真
+    # 洞：stroke 内 type 只核重复，
+    # (type dashed) 枚举外值/大小写变
+    # 体/缺槽/多余 token 与合法枚举同
+    # 零计数静默（pad 自定义图元自 VM
+    # 起已核同一枚举）。现同 VM 口径每
+    # type 节点计一；type 缺失合法缺
+    # 省，非 Edge.Cuts 不计。
+    def gr(type_node=None, layer="Edge.Cuts",
+           extra_type="", extra_stroke=""):
+        node = "" if type_node is None \
+            else f" (type {type_node})"
+        return _VW_HEAD + (
+            '(gr_line (start 0 0) (end 10 0) '
+            '(uuid "g1") '
+            f'(layer "{layer}") '
+            f'(stroke (width 0){node}'
+            f'{extra_type})'
+            f'{extra_stroke}))')
+
+    for type_node, want in (
+            # type 缺失合法缺省、六枚举合
+            # 法零计不虚构键。
+            (None, 0),
+            ("solid", 0),
+            ("dash", 0),
+            ("dot", 0),
+            ("dash_dot", 0),
+            ("dash_dot_dot", 0),
+            ("default", 0),
+            # 枚举外/大小写变体/数值 token
+            # 每节点计一；缺槽/多余 token
+            # 单节点只计一不双计。
+            ("dashed", 1),
+            ("SOLID", 1),
+            ("Solid", 1),
+            ("dash-dot", 1),
+            ("42", 1),
+            ("", 1),
+            ("solid extra", 1),
+            ("bogus extra more", 1)):
+        board, scan = _vw_parse(gr(type_node))
+        assert board.board_edge_unknown_count \
+            == want, type_node
+        if want:
+            assert scan[
+                "board_edge_unknown_count"] == want
+        else:
+            assert "board_edge_unknown_count" \
+                not in scan, type_node
+    # 重复 type 重复一与枚举外一叠加
+    # 共二（VZ 既有案 dashed 重复 type
+    # 期望 8→9 同此口径），内部照核；
+    # 重复 stroke 逐个照核（width 重
+    # 复一与 type 枚举外一共二）；非
+    # Edge.Cuts 枚举外不计数。
+    board, _scan = _vw_parse(gr(
+        "solid", extra_type=" (type dashed)"))
+    assert board.board_edge_unknown_count == 2
+    board, _scan = _vw_parse(gr(
+        "dashed", extra_type=" (type solid)"))
+    assert board.board_edge_unknown_count == 2
+    board, _scan = _vw_parse(gr(
+        "solid",
+        extra_stroke=(
+            " (stroke (width 0) "
+            "(type dashed))")))
+    assert board.board_edge_unknown_count == 2
+    board, _scan = _vw_parse(gr(
+        "dashed", layer="F.SilkS"))
+    assert board.board_edge_unknown_count == 0
+    # fp_line 同口径（footprint 内板框
+    # 图形共享 _edge_unknown_subnodes）。
+    board, scan = _vw_parse(_VW_HEAD + (
+        '(footprint "R" (layer "F.Cu") '
+        '(at 0 0) '
+        '(fp_line (start 0 0) (end 10 0) '
+        '(uuid "f1") (layer "Edge.Cuts") '
+        '(stroke (width 0) (type dashed))) '
         '(pad "1" smd rect (at 0 0) '
         '(size 1 1) (layers "F.Cu") '
         '(net 1 "GND"))))'))
