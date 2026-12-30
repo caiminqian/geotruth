@@ -2969,11 +2969,29 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
             width_nodes.extend(
                 _children(stroke_child, "width"))
         width_nodes.extend(_children(item, "width"))
+        # 重复 width 内部值域照核（Round
+        # YH）：此前首合法绑定后重复 width
+        # （含旧式直挂）只计重复一，
+        # (stroke (width 0)) (width abc)
+        # 非数、(width -1) 负值、(width)
+        # 缺槽、(width 0 extra) 多余 token
+        # 与重复合法值同计一静默（YG fill
+        # 重复内部已叠加共二，width 未
+        # 扩）——重复声明内部偏差无从归
+        # 因。现重复一与内部畸形一逐项叠
+        # 加；首畸形后续合法补位绑定口径
+        # 不变（畸形不占槽、补位非重
+        # 复），绑定值/非零判定不变。只入
+        # 披露账、非 finding。
         width_value = None
         unknown = 0
         for width_child in width_nodes:
             if width_value is not None:
                 unknown += 1
+                if len(width_child) != 2 or \
+                        _size_mm(width_child[1]) \
+                        is None:
+                    unknown += 1
                 continue
             if len(width_child) != 2:
                 unknown += 1
@@ -3007,25 +3025,33 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
         # 内部畸形一逐项叠加；首畸形后续合
         # 法补位绑定口径不变（畸形不占槽、
         # 补位非重复），绑定值/non-none 判
-        # 定不变。只入披露账、非 finding。
+        # 定不变。嵌套 token (fill (solid))
+        # 显式 isinstance 判定计一（YH，YG
+        # 交叉残留，首/重复两分支同口径），
+        # 不靠 str() 化后偶然不匹配。只入
+        # 披露账、非 finding。
         fill_value = None
         unknown = 0
         for fill_child in _children(item, "fill"):
             if fill_value is not None:
                 unknown += 1
-                if len(fill_child) != 2 or str(
-                        fill_child[1]) not in (
-                        "none", "solid", "hatch",
-                        "outline", "background"):
+                if len(fill_child) != 2 or not \
+                        isinstance(
+                            fill_child[1], str) or \
+                        fill_child[1] not in (
+                            "none", "solid",
+                            "hatch", "outline",
+                            "background"):
                     unknown += 1
                 continue
-            if len(fill_child) != 2 or str(
-                    fill_child[1]) not in (
-                    "none", "solid", "hatch",
-                    "outline", "background"):
+            if len(fill_child) != 2 or not \
+                    isinstance(fill_child[1], str) \
+                    or fill_child[1] not in (
+                        "none", "solid", "hatch",
+                        "outline", "background"):
                 unknown += 1
                 continue
-            fill_value = str(fill_child[1])
+            fill_value = fill_child[1]
         return fill_value, unknown
 
     def _edge_stroke_fill_necessity(item, kind):
@@ -7075,9 +7101,38 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
             # finding。计数循环与 YE/YF 段
             # 首连字符/感叹号同合并：段首字
             # 符互斥、单段至多计一。
+            # model 路径段首井号形态
+            # （Round YH）：此前
+            # #model.step、dir/#model.step、
+            # dir/##models/a.step 段首 ASCII
+            # 井号（URL fragment 式段）与合
+            # 法段内井号（my#model.step、尾
+            # 片段 a.step#frag 只计扩展名
+            # 一）同零计数静默——段首井号在
+            # URL/脚本工具链中被当 fragment
+            # 起点或注释吞没（裸 # 段同），
+            # 模型文件声明跨工具不可复现、
+            # 偏差无从归因。现剥离 scheme/
+            # 盘符后的段逐段计一入同账：段
+            # 以 # 起计一（多井号仍一、裸
+            # #/## 段照计、尾段与目录段同
+            # 口径）；段内井号、全角井号
+            # （非 ASCII）合法不收紧，段首
+            # 空格/连字符/感叹号/加号后井
+            # 号只入 YD/YE/YF/YG 段首账不
+            # 双计。与既有各账逐项叠加不合
+            # 并（C:/#a.step 盘符一与段首一
+            # 共二、#${FOO}/a.step 段首一与
+            # 变量前邻接一共二、
+            # #%FOO%/a.step 本体/前邻接/段
+            # 首三账共三）。只入披露账、非
+            # finding。计数循环与 YE/YF/YG
+            # 段首连字符/感叹号/加号同合
+            # 并：段首字符互斥、单段至多计
+            # 一。
             for segment in segments:
                 if segment.startswith(
-                        ("-", "!", "+")):
+                        ("-", "!", "+", "#")):
                     unknown += 1
             # model 路径 8.3 短文件名波浪号
             # 形态（Round XW）：此前
