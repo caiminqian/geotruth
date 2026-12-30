@@ -32072,6 +32072,837 @@ def test_aav_annulus_custom_anchor_circle_gr_poly_se_offset_fill_solid_gap():
                - 0.5) < 1e-9
 
 
+
+def test_aaw_annulus_custom_anchor_circle_gr_line_se_offset_fill_solid_gap():
+    # Round AAW: check3 anchor circle 与
+    # gr_line SE 偏移舌形 gap 精确 pin
+    # (AAJ 同几何竖线转置+起终点逆序+旋
+    # 转 90° 强化, 文件分支同 mm 几何):
+    # 锚圆短边半径 5 + SE 偏移竖直描边线
+    # 段 (12.5,-25)-(12.5,-5) 宽 2 (矩
+    # x11.5..13.5/y-25..-5、两端帽 r1,
+    # 端帽序随起终点为 (12.5,-25) 先, 逆
+    # 序端帽序互换外廓不变)。线左/线右/
+    # 下端帽/上端帽/对角舌与锚圆顶/底/
+    # 左/右舌精确 0.5, 线心与锚心精确
+    # -2, 宽描边 4 外移舌 0.5、原舌精确
+    # -0.5, 零宽只剩锚圆锚顶舌 0.5, 旋
+    # 转 90° 线转至 NE 含 type 序/包围
+    # 盒/端帽心逐项断言; 文件解析竖线
+    # start/end 同 mm 几何 (size
+    # 0.762x0.254、线段 0.3175/-0.635 至
+    # 0.3175/-0.127、描边宽 0.0508) 零
+    # unknown, 精确四元素 type 序/矩外
+    # 廓/端帽心半径/南东舌精确断言。
+    import math
+
+    from geotruth import kicad, cli
+    mil = kicad.MIL_PER_MM
+
+    def elements(width=2.0, angle=0.0,
+                 rev=False):
+        pts = (kicad.Point(12.5 / mil,
+                           -25.0 / mil),
+               kicad.Point(12.5 / mil,
+                           -5.0 / mil))
+        if rev:
+            pts = pts[::-1]
+        prim = kicad.CustomPrimitive(
+            "gr_line", pts, width / mil)
+        pad = kicad.Pad(
+            "1", "custom", kicad.Point(0.0, 0.0),
+            (30.0 / mil, 10.0 / mil),
+            net="GND", copper_layer_ids=(0,),
+            custom_anchor="circle",
+            custom_primitives=(prim,),
+            pad_angle=angle)
+        return kicad.KicadBoard(
+            pads=(pad,)).to_check3_elements()
+
+    def min_gap(els, center):
+        return min(
+            check3_mod._distance(
+                el, check3_mod.Circle(
+                    "VCC", center, 2.0, 0,
+                    "tongue", "VIA", (0,)))
+            for el in els)
+
+    def rect_bbox(el):
+        xs = [pt[0] for pt in el.points]
+        ys = [pt[1] for pt in el.points]
+        return (min(xs), max(xs),
+                min(ys), max(ys))
+
+    els = elements()
+    assert [type(el).__name__ for el in els] == [
+        "Circle", "Polygon", "Circle", "Circle"]
+    assert all(
+        el.kind == "PAD" and el.net == "GND"
+        and el.layers == (0,) for el in els)
+    assert els[0].center == (0.0, 0.0)
+    assert abs(els[0].radius - 5.0) < 1e-9
+    assert els[0].hole_radius == 0.0
+    for got, want in zip(
+            rect_bbox(els[1]),
+            (11.5, 13.5, -25.0, -5.0)):
+        assert abs(got - want) < 1e-9
+    assert els[2].center == (12.5, -25.0)
+    assert els[2].radius == 1.0
+    assert els[3].center == (12.5, -5.0)
+    assert els[3].radius == 1.0
+    # 逆序起终点: 端帽序互换, 外廓不变。
+    elsr = elements(rev=True)
+    assert elsr[2].center == (12.5, -5.0)
+    assert elsr[3].center == (12.5, -25.0)
+    for got, want in zip(
+            rect_bbox(elsr[1]),
+            rect_bbox(els[1])):
+        assert abs(got - want) < 1e-9
+    for center in ((9.0, -15.0), (16.0, -15.0),
+                   (12.5, -28.5), (12.5, -1.5),
+                   (0.0, 7.5), (0.0, -7.5),
+                   (7.5, 0.0), (-7.5, 0.0)):
+        assert abs(min_gap(els, center)
+                   - 0.5) < 1e-9, center
+    diag = 3.5 / math.sqrt(2.0)
+    assert abs(min_gap(
+        els, (12.5 + diag, -25.0 - diag))
+        - 0.5) < 1e-9
+    assert abs(min_gap(
+        els, (12.5 + diag, -5.0 + diag))
+        - 0.5) < 1e-9
+    corner = 7.5 / math.sqrt(2.0)
+    assert abs(min_gap(
+        els, (corner, -corner)) - 0.5) < 1e-9
+    assert abs(min_gap(els, (12.5, -15.0))
+               + 2.0) < 1e-9
+    assert abs(min_gap(els, (0.0, 0.0))
+               + 2.0) < 1e-9
+    els = elements(width=4.0)
+    for got, want in zip(
+            rect_bbox(els[1]),
+            (10.5, 14.5, -25.0, -5.0)):
+        assert abs(got - want) < 1e-9
+    assert els[2].radius == 2.0
+    assert els[3].radius == 2.0
+    assert abs(min_gap(els, (17.0, -15.0))
+               - 0.5) < 1e-9
+    assert abs(min_gap(els, (8.0, -15.0))
+               - 0.5) < 1e-9
+    assert abs(min_gap(els, (12.5, -29.5))
+               - 0.5) < 1e-9
+    assert abs(min_gap(els, (16.0, -15.0))
+               + 0.5) < 1e-9
+    assert abs(min_gap(els, (9.0, -15.0))
+               + 0.5) < 1e-9
+    els0 = elements(width=0.0)
+    assert [type(el).__name__
+            for el in els0] == ["Circle"]
+    assert abs(min_gap(els0, (0.0, 7.5))
+               - 0.5) < 1e-9
+    assert abs(min_gap(els0, (0.0, 0.0))
+               + 2.0) < 1e-9
+    # 旋转 90°: 线转至 NE x5..25/
+    # y11.5..13.5, 线顶/线底/两端帽与锚
+    # 圆底舌精确 0.5, type 序/矩外廓/端
+    # 帽心逐项断言。
+    els = elements(angle=90.0)
+    assert [type(el).__name__ for el in els] == [
+        "Circle", "Polygon", "Circle", "Circle"]
+    for got, want in zip(
+            rect_bbox(els[1]),
+            (5.0, 25.0, 11.5, 13.5)):
+        assert abs(got - want) < 1e-9
+    for got, want in zip(
+            els[2].center, (25.0, 12.5)):
+        assert abs(got - want) < 1e-9
+    for got, want in zip(
+            els[3].center, (5.0, 12.5)):
+        assert abs(got - want) < 1e-9
+    assert abs(min_gap(els, (15.0, 16.0))
+               - 0.5) < 1e-9
+    assert abs(min_gap(els, (15.0, 9.0))
+               - 0.5) < 1e-9
+    assert abs(min_gap(els, (28.5, 12.5))
+               - 0.5) < 1e-9
+    assert abs(min_gap(els, (1.5, 12.5))
+               - 0.5) < 1e-9
+    assert abs(min_gap(els, (0.0, -7.5))
+               - 0.5) < 1e-9
+    assert abs(min_gap(els, (15.0, 12.5))
+               + 2.0) < 1e-9
+    # 文件解析竖线 start/end 同 mm 几何零
+    # unknown, 精确四元素, unknown 键不虚
+    # 构, 矩外廓/端帽/南东舌精确断言。
+    text = (
+        '(kicad_pcb (version 20240108) '
+        '(layers (0 "F.Cu" signal)) (net 0 "") '
+        '(net 1 "GND") (footprint "X" '
+        '(layer "F.Cu") (at 0 0) (pad "1" smd '
+        'custom (at 0 0) (size 0.762 0.254) '
+        '(layers "F.Cu") (net 1 "GND") '
+        '(options (anchor circle)) '
+        '(primitives (gr_line '
+        '(start 0.3175 -0.635) '
+        '(end 0.3175 -0.127) '
+        '(stroke (width 0.0508)))))))')
+    with tempfile.TemporaryDirectory() as tmp:
+        path = Path(tmp) / "probe.kicad_pcb"
+        path.write_text(text, encoding="utf-8")
+        board = kicad.parse_kicad_pcb(str(path))
+        scan = cli.scan(str(path))
+    assert board.pads[0].custom_anchor == "circle"
+    assert board.custom_primitive_unknown_count == 0
+    assert board.footprint_unknown_count == 0
+    assert "custom_primitive_unknown_count" not in scan
+    assert "footprint_unknown_count" not in scan
+    els = board.to_check3_elements()
+    assert [type(el).__name__ for el in els] == [
+        "Circle", "Polygon", "Circle", "Circle"]
+    assert abs(els[0].radius - 5.0) < 1e-9
+    for got, want in zip(
+            rect_bbox(els[1]),
+            (11.5, 13.5, -25.0, -5.0)):
+        assert abs(got - want) < 1e-9
+    for got, want in zip(
+            els[2].center, (12.5, -25.0)):
+        assert abs(got - want) < 1e-6
+    for got, want in zip(
+            els[3].center, (12.5, -5.0)):
+        assert abs(got - want) < 1e-6
+    assert abs(els[2].radius - 1.0) < 1e-9
+    assert abs(els[3].radius - 1.0) < 1e-9
+    assert abs(min_gap(els, (12.5, -28.5))
+               - 0.5) < 1e-9
+    assert abs(min_gap(els, (16.0, -15.0))
+               - 0.5) < 1e-9
+
+
+
+def test_aax_annulus_custom_anchor_circle_gr_rect_se_offset_fill_solid_gap():
+    # Round AAX: check3 anchor circle 与
+    # gr_rect fill solid SE 偏移舌形 gap
+    # 精确 pin (AAS 同几何正对角起终点+
+    # 旋转 90° 强化面): 锚圆短边半径 5 +
+    # SE 偏移矩 start (16.5,-16.5) end
+    # (26.5,-6.5) 正对角、描边宽 2 fill
+    # solid, 归一后实心外廓与 AAS 另一
+    # 对角逐项相同 15.5..27.5/-17.5..-5.5。
+    # 舌探针半径 2: 南/东/北/西四舌与锚
+    # 圆顶/对角舌精确 0.5, SE 角外判别
+    # 探针 (29.5,-19.5) 精确 3√2-3, 块心
+    # 与锚心实心精确 -2; fill none 九元
+    # 素腔心舌 2.0, 宽描边 4 南舌外移、
+    # 原舌精确 -0.5, 零宽 solid 仍成二元
+    # 素南舌 1.5, 旋转 90° 块随转至 NE
+    # 北/东/南/西舌精确 0.5、块心 -2、包
+    # 围盒 5.5..17.5/15.5..27.5。元素
+    # type 序/锚圆/包围盒逐项断言, 文件
+    # 解析正对角 start/end 同 mm 几何零
+    # unknown 二元素 type 序与锚圆半径/
+    # 包围盒/南东舌精确断言。
+    import math
+
+    from geotruth import kicad, cli
+    mil = kicad.MIL_PER_MM
+
+    def elements(width=2.0, fill=True,
+                 angle=0.0, diag=False):
+        pts = ((26.5, -16.5), (16.5, -6.5)) \
+            if diag else ((16.5, -16.5),
+                          (26.5, -6.5))
+        prim = kicad.CustomPrimitive(
+            "gr_rect",
+            tuple(kicad.Point(x / mil, y / mil)
+                  for x, y in pts),
+            width / mil, fill=fill)
+        pad = kicad.Pad(
+            "1", "custom", kicad.Point(0.0, 0.0),
+            (30.0 / mil, 10.0 / mil),
+            net="GND", copper_layer_ids=(0,),
+            custom_anchor="circle",
+            custom_primitives=(prim,),
+            pad_angle=angle)
+        return kicad.KicadBoard(
+            pads=(pad,)).to_check3_elements()
+
+    def min_gap(els, center):
+        return min(
+            check3_mod._distance(
+                el, check3_mod.Circle(
+                    "VCC", center, 2.0, 0,
+                    "tongue", "VIA", (0,)))
+            for el in els)
+
+    els = elements()
+    assert [type(el).__name__ for el in els] == [
+        "Circle", "Polygon"]
+    assert all(
+        el.kind == "PAD" and el.net == "GND"
+        and el.layers == (0,) for el in els)
+    assert abs(els[0].radius - 5.0) < 1e-9
+    assert els[0].center == (0.0, 0.0)
+    assert els[0].hole_radius == 0.0
+    xs = [p[0] for p in els[1].points]
+    ys = [p[1] for p in els[1].points]
+    assert abs(min(xs) - 15.5) < 1e-9
+    assert abs(max(xs) - 27.5) < 1e-9
+    assert abs(min(ys) + 17.5) < 1e-9
+    assert abs(max(ys) + 5.5) < 1e-9
+    # 正对角与 AAS 另一对角包围盒相同。
+    other = elements(diag=True)
+    oxs = [p[0] for p in other[1].points]
+    oys = [p[1] for p in other[1].points]
+    assert abs(min(xs) - min(oxs)) < 1e-9
+    assert abs(max(xs) - max(oxs)) < 1e-9
+    assert abs(min(ys) - min(oys)) < 1e-9
+    assert abs(max(ys) - max(oys)) < 1e-9
+    assert abs(min_gap(els, (21.5, -20.0))
+               - 0.5) < 1e-9
+    assert abs(min_gap(els, (30.0, -11.5))
+               - 0.5) < 1e-9
+    assert abs(min_gap(els, (21.5, -3.0))
+               - 0.5) < 1e-9
+    assert abs(min_gap(els, (13.0, -11.5))
+               - 0.5) < 1e-9
+    assert abs(min_gap(els, (21.5, -11.5))
+               + 2.0) < 1e-9
+    assert abs(min_gap(els, (0.0, 0.0))
+               + 2.0) < 1e-9
+    assert abs(min_gap(els, (0.0, 7.5))
+               - 0.5) < 1e-9
+    diag = 7.5 / math.sqrt(2.0)
+    assert abs(min_gap(els, (diag, -diag))
+               - 0.5) < 1e-9
+    assert abs(min_gap(els, (29.5, -19.5))
+               - (3.0 * math.sqrt(2.0) - 3.0)) < 1e-9
+    els_none = elements(fill=False)
+    assert [type(el).__name__
+            for el in els_none] == [
+        "Circle", "Polygon", "Circle",
+        "Polygon", "Circle", "Polygon",
+        "Circle", "Polygon", "Circle"]
+    assert abs(min_gap(els_none, (21.5, -11.5))
+               - 2.0) < 1e-9
+    assert abs(min_gap(
+        elements(width=4.0), (21.5, -21.0))
+        - 0.5) < 1e-9
+    assert abs(min_gap(
+        elements(width=4.0), (21.5, -20.0))
+        + 0.5) < 1e-9
+    els0 = elements(width=0.0)
+    assert [type(el).__name__ for el in els0] == [
+        "Circle", "Polygon"]
+    assert abs(min_gap(els0, (21.5, -20.0))
+               - 1.5) < 1e-9
+    assert abs(min_gap(els0, (21.5, -11.5))
+               + 2.0) < 1e-9
+    # 旋转 90°: 块随转至 NE, 四舌 0.5、
+    # 块心精确 -2, 包围盒
+    # 5.5..17.5/15.5..27.5。
+    els = elements(angle=90.0)
+    assert [type(el).__name__ for el in els] == [
+        "Circle", "Polygon"]
+    xs = [p[0] for p in els[1].points]
+    ys = [p[1] for p in els[1].points]
+    assert abs(min(xs) - 5.5) < 1e-9
+    assert abs(max(xs) - 17.5) < 1e-9
+    assert abs(min(ys) - 15.5) < 1e-9
+    assert abs(max(ys) - 27.5) < 1e-9
+    assert abs(min_gap(els, (11.5, 30.0))
+               - 0.5) < 1e-9
+    assert abs(min_gap(els, (20.0, 21.5))
+               - 0.5) < 1e-9
+    assert abs(min_gap(els, (11.5, 13.0))
+               - 0.5) < 1e-9
+    assert abs(min_gap(els, (3.0, 21.5))
+               - 0.5) < 1e-9
+    assert abs(min_gap(els, (11.5, 21.5))
+               + 2.0) < 1e-9
+    # 文件解析: anchor circle + SE 偏移
+    # gr_rect 正对角 start/end fill solid
+    # 同 mm 几何 (size 0.762x0.254、起终
+    # 点与描边宽 0.0508) 零 unknown, 二
+    # 元素 type 序/锚圆半径/包围盒/南东
+    # 舌精确断言, unknown 键不虚构。
+    text = (
+        '(kicad_pcb (version 20240108) '
+        '(layers (0 "F.Cu" signal)) (net 0 "") '
+        '(net 1 "GND") (footprint "X" '
+        '(layer "F.Cu") (at 0 0) (pad "1" smd '
+        'custom (at 0 0) (size 0.762 0.254) '
+        '(layers "F.Cu") (net 1 "GND") '
+        '(options (anchor circle)) '
+        '(primitives (gr_rect '
+        '(start 0.4191 -0.4191) '
+        '(end 0.6731 -0.1651) '
+        '(stroke (width 0.0508)) '
+        '(fill solid))))))')
+    with tempfile.TemporaryDirectory() as tmp:
+        path = Path(tmp) / "probe.kicad_pcb"
+        path.write_text(text, encoding="utf-8")
+        board = kicad.parse_kicad_pcb(str(path))
+        scan = cli.scan(str(path))
+    assert board.pads[0].custom_anchor == "circle"
+    assert board.custom_primitive_unknown_count == 0
+    assert board.footprint_unknown_count == 0
+    assert "custom_primitive_unknown_count" not in scan
+    assert "footprint_unknown_count" not in scan
+    els = board.to_check3_elements()
+    assert [type(el).__name__ for el in els] == [
+        "Circle", "Polygon"]
+    assert abs(els[0].radius - 5.0) < 1e-9
+    assert els[0].center == (0.0, 0.0)
+    xs = [p[0] for p in els[1].points]
+    ys = [p[1] for p in els[1].points]
+    assert abs(min(xs) - 15.5) < 1e-9
+    assert abs(max(xs) - 27.5) < 1e-9
+    assert abs(min(ys) + 17.5) < 1e-9
+    assert abs(max(ys) + 5.5) < 1e-9
+    assert abs(min_gap(els, (21.5, -20.0))
+               - 0.5) < 1e-9
+    assert abs(min_gap(els, (30.0, -11.5))
+               - 0.5) < 1e-9
+
+
+def test_aay_annulus_custom_anchor_circle_gr_arc_se_offset_fill_solid_gap():
+    # Round AAY: check3 anchor circle 与 gr_arc
+    # fill solid SE 偏移舌形 gap 精确 pin (AAP
+    # 同几何正序起终点+旋转 180° 强化面, 文
+    # 件分支同 mm 几何): 锚圆短边半径 5 + SE
+    # 偏移四分之一弧 center (30,-20) r10 描边
+    # 宽 2, 实心扇区在圆心 SW 象限, 正序
+    # start (20,-20) mid 对角 end (30,-30)。
+    # 内存元素精确二十 (锚圆 Circle + 两端帽
+    # Circle + 扇区十七 Polygon, 扇区填腔多
+    # 边形十八点), 西/南端帽舌心、对角外壁
+    # 舌心、锚圆顶/西/东/底舌心精确 0.5, 锚
+    # 圆对角舌心精确 0.5 为 circle 判别探针,
+    # 圆心/扇区内舌精确 -2, 包围盒
+    # -5..31/-31..5; fill none 精确十九元素、
+    # 圆心舌距弧带内缘约 6.99 区间对照; 宽描
+    # 边 4 西舌外移精确二十元素、零宽 solid
+    # 二元素, 旋转 180° 精确二十元素、弧随转
+    # 至 NW 东/北端帽舌与西/南外壁舌精确
+    # 0.5、圆心转 (-30,20) 舌精确 -2、包围盒
+    # -31..5/-5..31。元素 type 序/端帽/锚圆
+    # 逐项断言, 文件解析正序 start/end 同 mm
+    # 几何 (size 0.762x0.254、弧三点与描边宽
+    # 0.0508) 零 unknown、精确二十元素并补包
+    # 围盒与端帽/舌几何断言。
+    import math
+
+    from geotruth import kicad, cli
+    mil = kicad.MIL_PER_MM
+
+    def elements(width=2.0, fill=True,
+                 angle=0.0):
+        diag = 10.0 / math.sqrt(2.0)
+        pts = tuple(
+            kicad.Point(x / mil, y / mil)
+            for x, y in ((20.0, -20.0),
+                         (30.0 - diag,
+                          -20.0 - diag),
+                         (30.0, -30.0)))
+        prim = kicad.CustomPrimitive(
+            "gr_arc", pts, width / mil,
+            fill=fill)
+        pad = kicad.Pad(
+            "1", "custom", kicad.Point(0.0, 0.0),
+            (30.0 / mil, 10.0 / mil),
+            net="GND", copper_layer_ids=(0,),
+            custom_anchor="circle",
+            custom_primitives=(prim,),
+            pad_angle=angle)
+        return kicad.KicadBoard(
+            pads=(pad,)).to_check3_elements()
+
+    def min_gap(els, center):
+        return min(
+            check3_mod._distance(
+                el, check3_mod.Circle(
+                    "VCC", center, 2.0, 0,
+                    "tongue", "VIA", (0,)))
+            for el in els)
+
+    def bbox(els):
+        xs = []
+        ys = []
+        for el in els:
+            if isinstance(
+                    el, check3_mod.Polygon):
+                xs += [pt[0] for pt in el.points]
+                ys += [pt[1] for pt in el.points]
+            else:
+                xs += [el.center[0] - el.radius,
+                       el.center[0] + el.radius]
+                ys += [el.center[1] - el.radius,
+                       el.center[1] + el.radius]
+        return (min(xs), max(xs),
+                min(ys), max(ys))
+
+    els = elements()
+    assert [type(el).__name__ for el in els] \
+        == ["Circle", "Circle", "Circle"] \
+        + ["Polygon"] * 17
+    assert len(els) == 20
+    assert all(
+        el.kind == "PAD" and el.net == "GND"
+        and el.layers == (0,) for el in els)
+    assert abs(els[0].radius - 5.0) < 1e-9
+    assert els[0].center == (0.0, 0.0)
+    caps = sorted(
+        el.center for el in els[1:]
+        if type(el).__name__ == "Circle")
+    assert caps == [(20.0, -20.0),
+                    (30.0, -30.0)]
+    assert all(
+        el.radius == 1.0 for el in els[1:]
+        if type(el).__name__ == "Circle")
+    assert sorted(
+        len(el.points) for el in els
+        if isinstance(el, check3_mod.Polygon)) \
+        == [4] * 16 + [18]
+    box = bbox(els)
+    assert abs(box[0] + 5.0) < 1e-9
+    assert abs(box[1] - 31.0) < 1e-9
+    assert abs(box[2] + 31.0) < 1e-9
+    assert abs(box[3] - 5.0) < 1e-9
+    assert abs(min_gap(els, (16.5, -20.0))
+               - 0.5) < 1e-9
+    assert abs(min_gap(els, (30.0, -33.5))
+               - 0.5) < 1e-9
+    diag = 13.5 / math.sqrt(2.0)
+    assert abs(min_gap(
+        els, (30.0 - diag, -20.0 - diag))
+        - 0.5) < 1e-9
+    assert abs(min_gap(els, (0.0, 7.5))
+               - 0.5) < 1e-9
+    assert abs(min_gap(els, (-7.5, 0.0))
+               - 0.5) < 1e-9
+    assert abs(min_gap(els, (7.5, 0.0))
+               - 0.5) < 1e-9
+    assert abs(min_gap(els, (0.0, -7.5))
+               - 0.5) < 1e-9
+    diag_anchor = 7.5 / math.sqrt(2.0)
+    assert abs(min_gap(
+        els, (diag_anchor, -diag_anchor))
+        - 0.5) < 1e-9
+    assert abs(min_gap(els, (30.0, -20.0))
+               + 2.0) < 1e-9
+    assert abs(min_gap(els, (23.0, -27.0))
+               + 2.0) < 1e-9
+    els_none = elements(fill=False)
+    assert len(els_none) == 19
+    assert 6.9 < min_gap(
+        els_none, (30.0, -20.0)) < 7.0
+    box = bbox(els_none)
+    assert abs(box[0] + 5.0) < 1e-9
+    assert abs(box[1] - 31.0) < 1e-9
+    assert abs(box[2] + 31.0) < 1e-9
+    assert abs(box[3] - 5.0) < 1e-9
+    assert len(elements(width=4.0)) == 20
+    assert abs(min_gap(elements(width=4.0),
+                       (15.5, -20.0))
+               - 0.5) < 1e-9
+    assert abs(min_gap(elements(width=4.0),
+                       (30.0, -20.0))
+               + 2.0) < 1e-9
+    els0 = elements(width=0.0)
+    assert [type(el).__name__
+            for el in els0] == [
+        "Circle", "Polygon"]
+    assert abs(min_gap(els0, (16.5, -20.0))
+               - 1.5) < 1e-9
+    assert abs(min_gap(els0, (30.0, -20.0))
+               + 2.0) < 1e-9
+    # 旋转 180°: 弧圆心转 (-30,20), 精确二
+    # 十元素, 东/北端帽舌与西/南外壁舌、锚
+    # 圆顶舌精确 0.5, 圆心/扇区内精确 -2,
+    # 包围盒 -31..5/-5..31。端帽心浮点容差
+    # 断言。
+    els = elements(angle=180.0)
+    assert len(els) == 20
+    caps = sorted(
+        el.center for el in els[1:]
+        if type(el).__name__ == "Circle")
+    assert len(caps) == 2
+    assert abs(caps[0][0] + 30.0) < 1e-9
+    assert abs(caps[0][1] - 30.0) < 1e-9
+    assert abs(caps[1][0] + 20.0) < 1e-9
+    assert abs(caps[1][1] - 20.0) < 1e-9
+    assert abs(min_gap(els, (-16.5, 20.0))
+               - 0.5) < 1e-9
+    assert abs(min_gap(els, (-30.0, 33.5))
+               - 0.5) < 1e-9
+    assert abs(min_gap(els, (-33.5, 30.0))
+               - 0.5) < 1e-9
+    assert abs(min_gap(els, (-20.0, 16.5))
+               - 0.5) < 1e-9
+    assert abs(min_gap(els, (0.0, 7.5))
+               - 0.5) < 1e-9
+    assert abs(min_gap(els, (-30.0, 20.0))
+               + 2.0) < 1e-9
+    assert abs(min_gap(els, (-23.0, 27.0))
+               + 2.0) < 1e-9
+    diag_rot = 13.5 / math.sqrt(2.0)
+    assert abs(min_gap(
+        els, (-30.0 + diag_rot,
+              20.0 + diag_rot))
+        - 0.5) < 1e-9
+    box = bbox(els)
+    assert abs(box[0] + 31.0) < 1e-9
+    assert abs(box[1] - 5.0) < 1e-9
+    assert abs(box[2] + 5.0) < 1e-9
+    assert abs(box[3] - 31.0) < 1e-9
+    # 文件解析正序 start/end 同 mm 几何零
+    # unknown, 精确二十元素, 包围盒与端帽/舌
+    # 同内存口径, unknown 键不虚构。
+    text = (
+        '(kicad_pcb (version 20240108) '
+        '(layers (0 "F.Cu" signal)) '
+        '(net 0 "") (net 1 "GND") '
+        '(footprint "X" (layer "F.Cu") '
+        '(at 0 0) (pad "1" smd custom '
+        '(at 0 0) (size 0.762 0.254) '
+        '(layers "F.Cu") (net 1 "GND") '
+        '(options (anchor circle)) '
+        '(primitives (gr_arc '
+        '(start 0.508 -0.508) '
+        '(mid 0.5823948776 '
+        '-0.6876051224) '
+        '(end 0.762 -0.762) '
+        '(stroke (width 0.0508)) '
+        '(fill solid))))))')
+    with tempfile.TemporaryDirectory() as tmp:
+        path = Path(tmp) / "probe.kicad_pcb"
+        path.write_text(text, encoding="utf-8")
+        board = kicad.parse_kicad_pcb(str(path))
+        scan = cli.scan(str(path))
+    assert board.pads[0].custom_anchor == "circle"
+    assert board.custom_primitive_unknown_count \
+        == 0
+    assert board.footprint_unknown_count == 0
+    assert "custom_primitive_unknown_count" \
+        not in scan
+    assert "footprint_unknown_count" not in scan
+    fels = board.to_check3_elements()
+    assert len(fels) == 20
+    assert [type(el).__name__ for el in fels] \
+        == ["Circle", "Circle", "Circle"] \
+        + ["Polygon"] * 17
+    assert abs(fels[0].radius - 5.0) < 1e-9
+    assert fels[0].center == (0.0, 0.0)
+    fcaps = sorted(
+        el.center for el in fels[1:]
+        if type(el).__name__ == "Circle")
+    assert len(fcaps) == 2
+    assert abs(fcaps[0][0] - 20.0) < 1e-9
+    assert abs(fcaps[0][1] + 20.0) < 1e-9
+    assert abs(fcaps[1][0] - 30.0) < 1e-9
+    assert abs(fcaps[1][1] + 30.0) < 1e-9
+    box = bbox(fels)
+    assert abs(box[0] + 5.0) < 1e-9
+    assert abs(box[1] - 31.0) < 1e-9
+    assert abs(box[2] + 31.0) < 1e-9
+    assert abs(box[3] - 5.0) < 1e-9
+    assert abs(min_gap(fels, (16.5, -20.0))
+               - 0.5) < 1e-9
+    assert abs(min_gap(fels, (30.0, -33.5))
+               - 0.5) < 1e-9
+
+
+def test_aaz_annulus_custom_anchor_circle_gr_circle_se_offset_fill_solid_gap():
+    # Round AAZ: check3 anchor circle 与
+    # gr_circle fill solid SE 偏移舌形
+    # gap 精确 pin (AAU 同几何终点北向
+    # 半径方向归一+旋转 90° 强化面):
+    # 锚圆短边半径 5 + SE 偏移圆盘
+    # center (21.5,-11.5) r5 描边宽
+    # 2 fill solid。硬编码坐标推导:
+    # 实心外缘 r5+描边半宽 1=6, 舌探
+    # 针半径 2: 南舌心 (21.5,-20) 距
+    # 盘底 -17.5 为 2.5-2=0.5; 东舌心
+    # (30,-11.5) 距盘东缘 27.5 同理
+    # 0.5; 锚圆顶舌心 (0,7.5)、西舌
+    # 心 (-7.5,0) 距锚圆 r5 同理 0.5;
+    # 锚圆对角舌心 (7.5/√2,-7.5/√2)
+    # 与盘对角舌心精确 0.5 为 circle
+    # 判别探针 (rect/oval 锚则负
+    # gap); 盘心与锚心实心精确 -2
+    # (fill none 环心舌 2.0 对照); 宽
+    # 描边 4 南舌外移精确 0.5、原舌心
+    # 精确 -0.5, 零宽 solid 仍成盘 r5
+    # 南舌 1.5、盘心 -2, 旋转 90° 盘
+    # 随转至 NE center (11.5,21.5)
+    # (北/东舌 0.5、盘心 -2, 旋转后
+    # 元素数/type 序/包围盒逐项断
+    # 言)。包围盒锚圆 -5..5/-5..5、盘
+    # 15.5..27.5/-17.5..-5.5 逐项断
+    # 言, 文件解析同 mm 几何 (size
+    # 0.762x0.254、圆心
+    # 0.5461/-0.2921、终点北向
+    # 0.5461/-0.1651、描边宽
+    # 0.0508) 零 unknown, 二元素并补
+    # 南/东舌与文件分支包围盒精确断
+    # 言。
+    import math
+
+    from geotruth import kicad, cli
+    mil = kicad.MIL_PER_MM
+
+    def elements(width=2.0, fill=True,
+                 angle=0.0):
+        prim = kicad.CustomPrimitive(
+            "gr_circle", (), width / mil,
+            center=kicad.Point(21.5 / mil,
+                               -11.5 / mil),
+            radius_mm=5.0 / mil, fill=fill)
+        pad = kicad.Pad(
+            "1", "custom", kicad.Point(0.0, 0.0),
+            (30.0 / mil, 10.0 / mil),
+            net="GND", copper_layer_ids=(0,),
+            custom_anchor="circle",
+            custom_primitives=(prim,),
+            pad_angle=angle)
+        return kicad.KicadBoard(
+            pads=(pad,)).to_check3_elements()
+
+    def min_gap(els, center):
+        return min(
+            check3_mod._distance(
+                el, check3_mod.Circle(
+                    "VCC", center, 2.0, 0,
+                    "tongue", "VIA", (0,)))
+            for el in els)
+
+    def bbox(el):
+        return (el.center[0] - el.radius,
+                el.center[0] + el.radius,
+                el.center[1] - el.radius,
+                el.center[1] + el.radius)
+
+    els = elements()
+    assert [type(el).__name__ for el in els] == [
+        "Circle", "Circle"]
+    assert all(
+        el.kind == "PAD" and el.net == "GND"
+        and el.layers == (0,) for el in els)
+    assert els[0].center == (0.0, 0.0)
+    assert abs(els[0].radius - 5.0) < 1e-9
+    assert els[0].hole_radius == 0.0
+    assert abs(els[1].center[0] - 21.5) < 1e-9
+    assert abs(els[1].center[1] + 11.5) < 1e-9
+    assert abs(els[1].radius - 6.0) < 1e-9
+    assert els[1].hole_radius == 0.0
+    for got, want in zip(
+            bbox(els[0]), (-5.0, 5.0, -5.0, 5.0)):
+        assert abs(got - want) < 1e-9
+    for got, want in zip(
+            bbox(els[1]),
+            (15.5, 27.5, -17.5, -5.5)):
+        assert abs(got - want) < 1e-9
+    assert abs(min_gap(els, (21.5, -20.0))
+               - 0.5) < 1e-9
+    assert abs(min_gap(els, (30.0, -11.5))
+               - 0.5) < 1e-9
+    assert abs(min_gap(els, (21.5, -11.5))
+               + 2.0) < 1e-9
+    assert abs(min_gap(els, (0.0, 0.0))
+               + 2.0) < 1e-9
+    assert abs(min_gap(els, (0.0, 7.5))
+               - 0.5) < 1e-9
+    assert abs(min_gap(els, (-7.5, 0.0))
+               - 0.5) < 1e-9
+    diag = 7.5 / math.sqrt(2.0)
+    assert abs(min_gap(els, (diag, -diag))
+               - 0.5) < 1e-9
+    ddiag = 8.5 / math.sqrt(2.0)
+    assert abs(min_gap(
+        els, (21.5 + ddiag, -11.5 - ddiag))
+        - 0.5) < 1e-9
+    assert abs(min_gap(
+        elements(fill=False), (21.5, -11.5))
+        - 2.0) < 1e-9
+    assert abs(min_gap(
+        elements(width=4.0), (21.5, -21.0))
+        - 0.5) < 1e-9
+    assert abs(min_gap(
+        elements(width=4.0), (21.5, -20.0))
+        + 0.5) < 1e-9
+    els0 = elements(width=0.0)
+    assert [type(el).__name__ for el in els0] == [
+        "Circle", "Circle"]
+    assert abs(els0[1].radius - 5.0) < 1e-9
+    assert abs(min_gap(els0, (21.5, -20.0))
+               - 1.5) < 1e-9
+    assert abs(min_gap(els0, (21.5, -11.5))
+               + 2.0) < 1e-9
+    # 旋转 90°: 盘随转至 NE center
+    # (11.5,21.5), 北/东舌 0.5、盘心
+    # 精确 -2, 锚圆顶舌 0.5; 旋转后
+    # 二元素 Circle 序、盘包围盒
+    # 5.5..17.5/15.5..27.5 逐项断言。
+    els = elements(angle=90.0)
+    assert [type(el).__name__ for el in els] == [
+        "Circle", "Circle"]
+    assert abs(els[1].center[0] - 11.5) < 1e-9
+    assert abs(els[1].center[1] - 21.5) < 1e-9
+    for got, want in zip(
+            bbox(els[1]),
+            (5.5, 17.5, 15.5, 27.5)):
+        assert abs(got - want) < 1e-9
+    assert abs(min_gap(els, (11.5, 30.0))
+               - 0.5) < 1e-9
+    assert abs(min_gap(els, (20.0, 21.5))
+               - 0.5) < 1e-9
+    assert abs(min_gap(els, (11.5, 21.5))
+               + 2.0) < 1e-9
+    assert abs(min_gap(els, (0.0, 7.5))
+               - 0.5) < 1e-9
+    # 文件解析: anchor circle + SE 偏
+    # 移 gr_circle fill solid 同 mm
+    # 几何 (size 0.762x0.254、圆心
+    # 0.5461/-0.2921、终点北向
+    # 0.5461/-0.1651、描边宽
+    # 0.0508) 零 unknown, 二元素,
+    # unknown 键不虚构, 南/东舌精
+    # 确断言。
+    text = (
+        '(kicad_pcb (version 20240108) '
+        '(layers (0 "F.Cu" signal)) (net 0 "") '
+        '(net 1 "GND") (footprint "X" '
+        '(layer "F.Cu") (at 0 0) (pad "1" smd '
+        'custom (at 0 0) (size 0.762 0.254) '
+        '(layers "F.Cu") (net 1 "GND") '
+        '(options (anchor circle)) '
+        '(primitives (gr_circle '
+        '(center 0.5461 -0.2921) '
+        '(end 0.5461 -0.1651) '
+        '(stroke (width 0.0508)) '
+        '(fill solid))))))')
+    with tempfile.TemporaryDirectory() as tmp:
+        path = Path(tmp) / "probe.kicad_pcb"
+        path.write_text(text, encoding="utf-8")
+        board = kicad.parse_kicad_pcb(str(path))
+        scan = cli.scan(str(path))
+    assert board.pads[0].custom_anchor == "circle"
+    assert board.custom_primitive_unknown_count == 0
+    assert board.footprint_unknown_count == 0
+    assert "custom_primitive_unknown_count" not in scan
+    assert "footprint_unknown_count" not in scan
+    els = board.to_check3_elements()
+    assert len(els) == 2
+    for got, want in zip(
+            bbox(els[1]),
+            (15.5, 27.5, -17.5, -5.5)):
+        assert abs(got - want) < 1e-9
+    assert abs(min_gap(els, (21.5, -20.0))
+               - 0.5) < 1e-9
+    assert abs(min_gap(els, (30.0, -11.5))
+               - 0.5) < 1e-9
+
+
 if __name__ == "__main__":
     test_clean_fixture_has_no_foreign_net_short()
     test_clean_fixture_models_expected_elements()
@@ -32324,6 +33155,10 @@ if __name__ == "__main__":
     test_aat_annulus_custom_anchor_circle_gr_arc_se_offset_fill_solid_gap()
     test_aau_annulus_custom_anchor_circle_gr_circle_se_offset_fill_solid_gap()
     test_aav_annulus_custom_anchor_circle_gr_poly_se_offset_fill_solid_gap()
+    test_aaw_annulus_custom_anchor_circle_gr_line_se_offset_fill_solid_gap()
+    test_aax_annulus_custom_anchor_circle_gr_rect_se_offset_fill_solid_gap()
+    test_aay_annulus_custom_anchor_circle_gr_arc_se_offset_fill_solid_gap()
+    test_aaz_annulus_custom_anchor_circle_gr_circle_se_offset_fill_solid_gap()
     # called==defined 断言（Round WN，WM 交
     # 叉残留）：globals 派生计数只数定义，
     # 未入 __main__ 调用表的测试会静默漏跑
