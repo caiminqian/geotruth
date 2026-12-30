@@ -9391,6 +9391,21 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
             # character ledger and no double
             # count against the segment-leading
             # merged ledger.
+            # Segment-leading Kayah Li caliber
+            # (Round ACV): digits Nd
+            # U+A900..U+A909, letters Lo
+            # U+A90A..U+A925 and punctuation Po
+            # U+A92E..U+A92F are
+            # identifier-literal forms counting
+            # zero; native combining marks Mn
+            # U+A926..U+A92D segment-leading
+            # count one in the orphan ledger;
+            # block fully assigned in
+            # unicodedata 15.0.0, no unassigned
+            # codepoints. No segment-leading
+            # character ledger and no double
+            # count against the segment-leading
+            # merged ledger.
             # dir_path 前置依赖（XY，XX 交
             # 叉残留）：混合判定读的是上
             # 方 scheme/盘符剥离后的
