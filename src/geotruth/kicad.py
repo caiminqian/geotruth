@@ -8287,6 +8287,16 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
             # 组合记号（含 visarga
             # U+0C03 为 Mc）段首照孤儿
             # 账计一。
+            # 段首卡纳达文口径（Round
+            # AAJ）：段首卡纳达文（字
+            # 母/独立元音/卡纳达数字）
+            # 为标识符字面形态合法零
+            # 计，不设段首字符账、不与
+            # 段首合并账双计，卡纳达文
+            # 组合记号（含 visarga
+            # U+0C83 为 Mc、元音符号 i
+            # U+0CBF 为 Mn）段首照孤儿
+            # 账计一。
             # dir_path 前置依赖（XY，XX 交
             # 叉残留）：混合判定读的是上
             # 方 scheme/盘符剥离后的
