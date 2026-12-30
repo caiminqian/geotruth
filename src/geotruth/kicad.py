@@ -3102,6 +3102,39 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
         unknown += max(0, len(vals) - 1)
         return unknown
 
+    def _edge_color_unknown(vals):
+        # color 四通道整数值域共用校验
+        # （Round YE，YD effects font color
+        # 与板框图形 stroke color 同口径）：
+        # 只认规范整数形态 0 或非零起
+        # ASCII 数字串且值在 0..255，逐槽
+        # 计一（1.0/1e2/+1/01/1_0/-0/全角
+        # 数字等整数值非规范形态同计一，
+        # 披露口径宽于值域本身）；畸形/缺
+        # 槽/超界单槽只计一不双计
+        # （256.5 只一），多余 token 逐个
+        # 计。重复 color 计数由各调用方
+        # seen 账另计、内部照核。抽共用防
+        # 两处漂移。原始 token 契约（YE，
+        # YD 交叉残留）：vals 须为 S 表达式
+        # 原始 token 串，规范形态判定读原
+        # 始文本（01/1.0/+1 与 1 值同而形
+        # 异、只原始文本可分）；调用方不得
+        # 先把通道解析成数值再传入，否则
+        # 形态账失效。
+        unknown = 0
+        for index in range(4):
+            parsed = _signed_mm(vals[index]) \
+                if index < len(vals) else None
+            if parsed is None or not (
+                    0 <= parsed <= 255) \
+                    or not re.fullmatch(
+                        r"0|[1-9][0-9]*",
+                        str(vals[index])):
+                unknown += 1
+        unknown += max(0, len(vals) - 4)
+        return unknown
+
     def _edge_unknown_subnodes(item, kind):
         # Edge.Cuts 图元未知子节点披露（Round
         # VZ）：合法附属节点（几何点/pts/layer/
@@ -3318,6 +3351,39 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
                                 inner_name, 0) + 1
                         if stroke_seen[inner_name] > 1:
                             unknown += 1
+                        if inner_name == "color":
+                            # 板框图形 stroke color
+                            # 通道整数值域（Round
+                            # YE）：此前 stroke 内
+                            # color 只核重复，
+                            # (color 1.5 0 0 255)
+                            # 非整数通道、alpha
+                            # 254.5、超界/畸形/缺
+                            # 槽/多余 token 与整数
+                            # 形态同零计数静默
+                            # （YD 只扩 effects
+                            # font color）——KiCad
+                            # 写出四通道恒为
+                            # 0..255 整数，分数通
+                            # 道声明偏差无从归
+                            # 因。现同 YD 口径逐槽
+                            # 计一入同账（共用
+                            # _edge_color_unknown，
+                            # gr_*/fp_* 板框图形同
+                            # 核）；color 节点缺失
+                            # 为合法缺省不计（既有
+                            # stroke 只挂 width/
+                            # type 形态不变），重
+                            # 复 color 重复一与内
+                            # 部逐槽账叠加，重复
+                            # stroke 逐个照核。非
+                            # Edge.Cuts 不计数（调
+                            # 用方先筛 layer）。只
+                            # 入披露账、非
+                            # finding。
+                            unknown += \
+                                _edge_color_unknown(
+                                    inner[1:])
         # 图形图元 uuid 必备性（Round XP）：
         # XN/XO 只扩标注（gr_text/fp_text/
         # text_box），板框图形图元（gr_line/
@@ -3522,19 +3588,12 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
                     # 标注与 footprint property
                     # effects。只入披露账、非
                     # finding。
-                    for index in range(4):
-                        parsed = _signed_mm(
-                            sub_vals[index]) \
-                            if index < len(sub_vals) \
-                            else None
-                        if parsed is None or not (
-                                0 <= parsed <= 255) \
-                                or not re.fullmatch(
-                                    r"0|[1-9][0-9]*",
-                                    str(sub_vals[
-                                        index])):
-                            unknown += 1
-                    unknown += max(0, len(sub_vals) - 4)
+                    # 共用校验（Round YE）：
+                    # 与板框图形 stroke color
+                    # 同一 _edge_color_unknown，
+                    # 两处口径不漂移。
+                    unknown += _edge_color_unknown(
+                        sub_vals)
                 else:
                     # thickness 非负、line_spacing
                     # 正数，单槽。
@@ -6816,8 +6875,12 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
             # 收紧（段首空格 YD 起计披露，
             # 见下）。与既有各账逐项叠加不
             # 合并（CON /a.step 保留名一与
-            # 尾随空格一共二）。只入披露
-            # 账、非 finding。
+            # 尾随空格一共二）。纯空格段计
+            # 数来源即本尾随账（YE，YD 交
+            # 叉残留）：纯空格段以空格结尾
+            # 在此计一，YD 段首账排除纯空
+            # 格段防双计。只入披露账、非
+            # finding。
             for segment in segments:
                 if segment.endswith(" "):
                     unknown += 1
@@ -6833,9 +6896,14 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
             # 段/路径处理中被 trim 吞没、
             # 声明不可复现、偏差无从归
             # 因。现逐段计一入同账：段以
-            # 普通空格起且非纯空格段计一
-            # （多空格仍一；纯空格段已由
-            # XT 尾随账计一不双计）；首
+            # 普通空格（U+0020）起且非纯空
+            # 格段计一（多空格仍一；纯空格
+            # 段计数来源为 XT 段尾随空格
+            # 账、此处排除不双计；段首制
+            # 表/NBSP 等非 U+0020 空白已由
+            # XM 内部非普通空格空白账逐字
+            # 计、此处不另计，U+0020 口径
+            # 明示 YE/YD 交叉残留）；首
             # 段段首空格已由 XM 路径首空
             # 白账计一（path 已 strip，
             # 首段不再以空格起，盘符/
@@ -6849,6 +6917,35 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
             for segment in segments:
                 if segment.startswith(" ") \
                         and segment.strip(" "):
+                    unknown += 1
+            # model 路径段首连字符形态
+            # （Round YE）：此前
+            # -model.step、dir/-model.step、
+            # dir/--models/a.step 段首 ASCII
+            # 连字符（选项式段）与合法段内
+            # 连字符（my-model.step、
+            # dir-name/a.step）同零计数静
+            # 默——段首连字符在命令行/脚本
+            # 工具链中易被当选项吞没（裸 -
+            # 为 stdin 惯例、-- 为选项终止
+            # 符），模型文件声明跨工具不可
+            # 复现、偏差无从归因。现剥离
+            # scheme/盘符后的段逐段计一入
+            # 同账：段以 - 起计一（多连字
+            # 符仍一、裸 -/-- 段照计、尾段
+            # 与目录段同口径）；段内连字符、
+            # Unicode 减号/短横线（非 ASCII
+            # 连字符）合法不收紧，段首空格
+            # 后连字符只入 YD 段首空格账不
+            # 双计。与既有各账逐项叠加不合
+            # 并（C:/-a.step 盘符一与段首一
+            # 共二、-MODEL~1.step 段首一与
+            # 8.3 别名一共二、-${FOO}/
+            # a.step 段首一与变量前邻接一共
+            # 二）。只入披露账、非
+            # finding。
+            for segment in segments:
+                if segment.startswith("-"):
                     unknown += 1
             # model 路径 8.3 短文件名波浪号
             # 形态（Round XW）：此前
