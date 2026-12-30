@@ -1383,6 +1383,16 @@ class KicadBoard:
     # 不在 smd/thru_hole/connect/np_thru_hole 内
     # 此前静默按几何入判定，逐焊盘计数披露。
     footprint_unknown_pad_type_count: int = 0
+    # 非法 UTF-8 解码替换计数（Round AAB 残留，
+    # Discovery XN-XO Qwen/DeepSeek 席同指）：
+    # 读取器 errors=replace 把非法字节/CESU-8
+    # 代理字节静默替换为 U+FFFD（类别 So 不入
+    # 路径账），路径声明静默变异零计数。现逐
+    # 替换计本账入披露白名单，字面 U+FFFD 合法
+    # 不计（原始字节 EF BF BD 区分），判定口径
+    # 不变。Cs 孤代理经 UTF-8 解码不可达、只以
+    # CESU-8 字节形态入本账。
+    decode_replacement_count: int = 0
     version: str = ""
     generator: str = ""
 
@@ -2875,7 +2885,15 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
     path = Path(file_path)
     # 非法 UTF-8 字节按 parse.py 同口径 replace（Round TF）：
     # 此前严格解码让畸形文件 UnicodeDecodeError 崩溃。
-    text = path.read_text(encoding="utf-8", errors="replace")
+    # 替换逐个计数披露（Round AAB 残留）：解码后
+    # U+FFFD 数减原始字节字面 EF BF BD 数（该字节
+    # 序恒解码为字面 U+FFFD、不被更长非法序列吞
+    # 没），余为非法字节/CESU-8 代理字节替换数。
+    raw_bytes = path.read_bytes()
+    text = raw_bytes.decode("utf-8", errors="replace")
+    decode_replacement_count = (
+        text.count("\ufffd")
+        - raw_bytes.count(b"\xef\xbf\xbd"))
     roots = _parse_s_expressions(_tokenize_s_expression(text))
     if not roots:
         raise ValueError(f"{path}: empty KiCad PCB file")
@@ -7039,13 +7057,50 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
             for segment in segments:
                 stem = segment.split(".")[0] \
                     .rstrip(" .")
-                if stem[-1:] in \
-                        _MODEL_SUPERSCRIPT_DIGITS:
-                    stem = stem[:-1] + \
+                # 多上标保留名归一（Round AAA
+                # 残留，Discovery XP-XQ Qwen
+                # 席）：此前只归一末位上标，
+                # COM/LPT 后多上标数字序列
+                # 残留上标致保留账漏计。现整
+                # 段尾随上标序列归一后判：多
+                # 上标 COM/LPT（归一数值非
+                # 零）计一，单上标仍走保留集
+                # 判定，纯 ASCII COM11 等近
+                # 名合法不收紧，COM 上标零/
+                # CLOCK 上标式不计。
+                sup_digits = []
+                while stem and stem[-1] in                         _MODEL_SUPERSCRIPT_DIGITS:
+                    sup_digits.append(
                         _MODEL_SUPERSCRIPT_DIGITS[
-                            stem[-1]]
-                if stem.upper() in \
+                            stem[-1]])
+                    stem = stem[:-1]
+                sup_run = len(sup_digits)
+                if sup_digits:
+                    stem += "".join(
+                        reversed(sup_digits))
+                stem_upper = stem.upper()
+                if stem_upper in \
                         _MODEL_RESERVED_SEGMENTS:
+                    unknown += 1
+                elif sup_run >= 2 and (
+                        stem_upper[:3] in
+                        ("COM", "LPT")
+                        and stem_upper[3:]
+                        and all(
+                            "0" <= ch <= "9"
+                            for ch in stem_upper[3:])
+                        and any(
+                            ch != "0"
+                            for ch in stem_upper[3:])):
+                    # 避 int 转换（Round AAB 残
+                    # 留，AAA 交叉验证三席同
+                    # 指）：isdigit 对圈号数字
+                    # 为真而 int 不可解析、
+                    # 超长上标序列触 int 位数
+                    # 上限，均崩解析。改 ASCII
+                    # 数字判定 + 任一非零字符
+                    # 判保留，畸形只入披露账
+                    # 不崩。
                     unknown += 1
                 if segment.endswith(".") \
                         and segment not in (".", ".."):
@@ -8084,6 +8139,130 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
             # 字面形态合法零计，不设段
             # 首字符账、不与段首合并账
             # 双计，全角下划线字面合法。
+            # 段首数字口径（Round ZP）：
+            # 段首数字为版本/规格字面形
+            # 态合法零计，不设段首字符
+            # 账、不与段首合并账双计，
+            # 全角数字字面合法。
+            # 段首字母口径（Round ZQ）：
+            # 段首字母为标识符字面形态
+            # 合法零计，不设段首字符
+            # 账、不与段首合并账双计，
+            # 全角字母字面合法。
+            # 段首汉字口径（Round ZR）：
+            # 段首汉字为 CJK 标识符字面
+            # 形态合法零计，不设段首字
+            # 符账、不与段首合并账双
+            # 计，假名/谚文/CJK 扩展字
+            # 面合法。
+            # 段首假名口径（Round ZS）：
+            # 段首假名（片假名/平假名/
+            # 半角假名）为标识符字面形
+            # 态合法零计，不设段首字符
+            # 账、不与段首合并账双计，
+            # 孤儿组合记号段首照孤儿账
+            # 计一。
+            # 段首谚文口径（Round ZT）：
+            # 段首谚文（音节块/兼容字
+            # 母/分解字母）为标识符字
+            # 面形态合法零计，不设段首
+            # 字符账、不与段首合并账双
+            # 计，孤儿组合记号段首照孤
+            # 儿账计一。
+            # 段首西里尔口径（Round ZU）：
+            # 段首西里尔（俄文/乌克兰
+            # 文/扩展字母）为标识符字
+            # 面形态合法零计，不设段首
+            # 字符账、不与段首合并账双
+            # 计，西里尔组合记号段首照
+            # 孤儿账计一。
+            # 段首希腊口径（Round ZV）：
+            # 段首希腊（现代希腊/扩展
+            # 希腊/古体字母）为标识符
+            # 字面形态合法零计，不设段
+            # 首字符账、不与段首合并账
+            # 双计，希腊组合记号段首照
+            # 孤儿账计一。
+            # 段首希伯来口径（Round ZW）：
+            # 段首希伯来（字母/尾形/表
+            # 意形式）为标识符字面形态
+            # 合法零计，不设段首字符
+            # 账、不与段首合并账双计，
+            # 希伯来组合记号段首照孤儿
+            # 账计一。
+            # 段首阿拉伯口径（Round ZX）：
+            # 段首阿拉伯（字母/表意形
+            # 式/连字/阿拉伯-印度数字）
+            # 为标识符字面形态合法零
+            # 计，不设段首字符账、不与
+            # 段首合并账双计，阿拉伯组
+            # 合记号段首照孤儿账计一。
+            # 段首天城文口径（Round ZY）：
+            # 段首天城文（字母/独立元
+            # 音/辅音连字/天城数字）为
+            # 标识符字面形态合法零计，
+            # 不设段首字符账、不与段首
+            # 合并账双计，天城文组合记
+            # 号段首照孤儿账计一。
+            # 段首泰文口径（Round ZZ）：
+            # 段首泰文（字母/前置元音/
+            # 重复记号/泰文数字）为标识
+            # 符字面形态合法零计，不设段
+            # 首字符账、不与段首合并账双
+            # 计，泰文组合记号段首照孤儿
+            # 账计一。
+            # 段首老挝文口径（Round AAA）：
+            # 段首老挝文（字母/前置元音/
+            # 重复记号/老挝数字）为标识
+            # 符字面形态合法零计，不设段
+            # 首字符账、不与段首合并账双
+            # 计，老挝文组合记号段首照孤
+            # 儿账计一。
+            # 段首缅甸文口径（Round AAB）：
+            # 段首缅甸文（字母/独立元音/
+            # 小节记号/缅甸数字）为标识
+            # 符字面形态合法零计，不设段
+            # 首字符账、不与段首合并账双
+            # 计，缅甸文组合记号段首照孤
+            # 儿账计一。
+            # 段首高棉文口径（Round AAC）：
+            # 段首高棉文（字母/独立元音/
+            # 小节记号/高棉数字）为标识
+            # 符字面形态合法零计，不设段
+            # 首字符账、不与段首合并账双
+            # 计，高棉文组合记号段首照孤
+            # 儿账计一。
+            # 段首蒙古文口径（Round AAD）：
+            # 段首蒙古文（字母/独立元音/
+            # 小节记号/蒙古数字）为标识
+            # 符字面形态合法零计，不设段
+            # 首字符账、不与段首合并账双
+            # 计，自由变体选择符段首照孤
+            # 儿账计一、元音分隔符照 Cf
+            # 账计一。
+            # 段首藏文口径（Round AAE）：
+            # 段首藏文（字母/音节唵/
+            # 垂符/藏文数字）为标识
+            # 符字面形态合法零计，不设段
+            # 首字符账、不与段首合并账双
+            # 计，藏文组合记号段首照孤
+            # 儿账计一。
+            # 段首僧伽罗文口径（Round
+            # AAF）：段首僧伽罗文（字
+            # 母/独立元音/小节记号/僧
+            # 伽罗数字）为标识符字面形
+            # 态合法零计，不设段首字符
+            # 账、不与段首合并账双计，
+            # 僧伽罗文组合记号段首照孤
+            # 儿账计一。
+            # 段首马拉雅拉姆文口径（Round
+            # AAG）：段首马拉雅拉姆文（字
+            # 母/独立元音/小节记号/马拉雅
+            # 拉姆数字）为标识符字面形态
+            # 合法零计，不设段首字符账、
+            # 不与段首合并账双计，马拉雅
+            # 拉姆文组合记号段首照孤儿账
+            # 计一。
             # dir_path 前置依赖（XY，XX 交
             # 叉残留）：混合判定读的是上
             # 方 scheme/盘符剥离后的
@@ -12576,6 +12755,8 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
             footprint_mount_type_mismatch_count),
         footprint_unknown_pad_type_count=(
             footprint_unknown_pad_type_count),
+        decode_replacement_count=(
+            decode_replacement_count),
         version=version,
         generator=generator,
     )
@@ -14194,6 +14375,7 @@ ZONE_DISCLOSURE_KEYS = (
     "footprint_unknown_count",
     "footprint_mount_type_mismatch_count",
     "footprint_unknown_pad_type_count",
+    "decode_replacement_count",
 )
 
 
