@@ -18182,7 +18182,10 @@ def test_ya_footprint_model_path_variable_prefix_adjacency():
     for raw, want in (
             ("pre${FOO}/a.step", 1),
             ("dir/pre${FOO}/a.step", 1),
-            ("-${FOO}/a.step", 1),
+            # YE 期望更新：-${FOO} 段首连
+            # 字符一与变量前邻接一叠加共
+            # 二（原只计前邻接一）。
+            ("-${FOO}/a.step", 2),
             ("_${FOO}/a.step", 1),
             ("pre${KICAD6_3DMODEL_DIR}/a.step",
              1),
@@ -18368,7 +18371,10 @@ def test_yb_footprint_model_path_env_var_adjacency():
             # 前缀/后缀拼接各另计一。
             ("pre%FOO%/a.step", 2),
             ("dir/pre%FOO%/a.step", 2),
-            ("-%FOO%/a.step", 2),
+            # YE 期望更新：-%FOO% 段首连
+            # 字符一与本体/前邻接叠加共三
+            # （原本体与前邻接共二）。
+            ("-%FOO%/a.step", 3),
             ("%FOO%bar/a.step", 2),
             ("%FOO%-bar/a.step", 2),
             # 前后双拼接三账共三；双前缀
@@ -18833,6 +18839,215 @@ def test_yd_board_edge_effects_font_color_integer_domain():
     board, _scan = _vw_parse(gr(
         "1.5 0 0 255", layer="F.SilkS"))
     assert board.board_edge_unknown_count == 0
+
+
+def test_ye_footprint_model_path_segment_leading_hyphen():
+    # Round YE：footprint model 路径段首
+    # 连字符（选项式段）形态完整性披
+    # 露。合成证明改前真洞：-model.step、
+    # dir/-model.step、dir/--models/a.step
+    # 与合法段内连字符同零计数静默。现
+    # 剥离 scheme/盘符后逐段计一；段内
+    # 连字符/Unicode 减号合法，裸 -/--
+    # 段照计。YD 残留 pin 同入本用例。
+    def fp(model):
+        return _VW_HEAD + (
+            '(footprint "R" (layer "F.Cu") '
+            f'(at 0 0) {model} '
+            '(pad "1" smd rect (at 0 0) '
+            '(size 1 1) (layers "F.Cu") '
+            '(net 1 "GND"))))')
+
+    full = ('(offset (xyz 0 0 0)) '
+            '(scale (xyz 1 1 1)) '
+            '(rotate (xyz 0 0 0)) '
+            '(hide no) (opacity 1)')
+    _bs = chr(92)
+    for raw, want in (
+            # 段内连字符/Unicode 减号与短
+            # 横线（非 ASCII 连字符）合法
+            # 零计，合法零计不虚构键。
+            ("a.step", 0),
+            ("my-model.step", 0),
+            ("dir-name/a.step", 0),
+            ("dir/my-model.step", 0),
+            ("−model.step", 0),
+            ("–model.step", 0),
+            ("${FOO}/a.step", 0)):
+        esc = raw.replace(_bs, _bs * 2)
+        board, scan = _vw_parse(
+            fp(f'(model "{esc}" {full})'))
+        assert len(board.pads) == 1, raw
+        assert board.footprint_unknown_count \
+            == want, raw
+        assert "footprint_unknown_count" \
+            not in scan, raw
+    for raw, want in (
+            # 段首连字符逐段计（多连字符
+            # 仍一，裸 -/-- 段照计），反
+            # 斜杠分隔同口径。
+            ("-model.step", 1),
+            ("dir/-model.step", 1),
+            ("dir/--models/a.step", 1),
+            ("-dir/-model.step", 2),
+            ("dir/-/a.step", 1),
+            ("dir/--/a.step", 1),
+            ("-1.step", 1),
+            ("-.hidden/a.step", 1),
+            ("${FOO}/-a.step", 1),
+            (f"dir{_bs}-a.step", 1),
+            # 与既有各账逐项叠加：盘符/
+            # 协议/上跳/UNC/设备/8.3 别
+            # 名/尾随点/尾随空格/变量邻
+            # 接/混合分隔；保留名段首连
+            # 字符只计段首一（主干带连字
+            # 符非保留名），段首空格后连
+            # 字符只入 YD 段首空格账一。
+            ("C:/-a.step", 2),
+            ("C:-a.step", 2),
+            ("http://h/-a.step", 2),
+            ("http://-h/a.step", 2),
+            ("../-a.step", 2),
+            ("./-a.step", 1),
+            ("//-server/share/a.step", 3),
+            ("//./-a.step", 3),
+            ("dir/-CON/a.step", 1),
+            ("dir/-MODEL~1.step", 2),
+            ("dir/-a.step.", 3),
+            ("dir/-a /b.step", 2),
+            ("dir/ -a.step", 1),
+            ("-${FOO}/a.step", 2),
+            ("%FOO%/-a.step", 2),
+            ("-%FOO%/a.step", 3),
+            (f"dir/-sub{_bs}a.step", 2),
+            # YD 残留：段首空格只认
+            # U+0020（段首制表/NBSP 只入
+            # XM 空白账一）；dir/ ./a.step
+            # 段首空格一与段尾随点一叠加
+            # 共二，dir/./ a.step 内部点
+            # 段一与段首空格一共二；纯空
+            # 格段只入 XT 尾随账一。
+            ("dir/\ta.step", 1),
+            ("dir/\u00a0a.step", 1),
+            ("dir/ ./a.step", 2),
+            ("dir/./ a.step", 2),
+            ("dir/  /a.step", 1)):
+        esc = raw.replace(_bs, _bs * 2)
+        board, scan = _vw_parse(
+            fp(f'(model "{esc}" {full})'))
+        assert board.footprint_unknown_count \
+            == want, raw
+        assert scan["footprint_unknown_count"] \
+            == want, raw
+    # 路径畸形只计路径一；重复 model
+    # 逐个判（两段首连字符各一共二）。
+    board, _scan = _vw_parse(fp(
+        f'(model 42 {full})'))
+    assert board.footprint_unknown_count == 1
+    board, _scan = _vw_parse(fp(
+        f'(model "-a.step" {full}) '
+        f'(model "dir/-b.step" {full})'))
+    assert board.footprint_unknown_count == 2
+
+
+def test_ye_board_edge_graphic_stroke_color_integer_domain():
+    # Round YE：板框图形 stroke color 通
+    # 道整数值域完整性披露。合成证明改
+    # 前真洞：stroke 内 color 只核重复，
+    # (color 1.5 0 0 255) 非整数通道/
+    # alpha 254.5/超界/畸形/缺槽/多余
+    # 与整数形态同零计数静默（YD 只扩
+    # effects font color）。现同 YD 口径
+    # 只认规范整数形态 0..255 逐槽计一
+    # （共用 _edge_color_unknown，原始
+    # token 契约见该函数注释）；color
+    # 缺失合法缺省，非 Edge.Cuts 不计。
+    def gr(color=None, layer="Edge.Cuts",
+           extra_color="", extra_stroke=""):
+        color_node = "" if color is None \
+            else f" (color {color})"
+        return _VW_HEAD + (
+            '(gr_line (start 0 0) (end 10 0) '
+            '(uuid "g1") '
+            f'(layer "{layer}") '
+            '(stroke (width 0) (type solid)'
+            f'{color_node}{extra_color})'
+            f'{extra_stroke}))')
+
+    for color, want in (
+            # color 缺失合法缺省、规范整
+            # 数形态合法零计不虚构键。
+            (None, 0),
+            ("0 0 0 255", 0),
+            ("255 255 255 255", 0),
+            ("10 20 30 40", 0),
+            # 非整数通道逐槽计，alpha 同
+            # 口径；双分数通道共二。
+            ("1.5 0 0 255", 1),
+            ("0 2.5 0 255", 1),
+            ("0 0 0 254.5", 1),
+            ("1.5 2.5 0 255", 2),
+            # 整数值非规范形态同计一。
+            ("1.0 0 0 255", 1),
+            ("1e2 0 0 255", 1),
+            ("+1 0 0 255", 1),
+            ("01 0 0 255", 1),
+            ("1_0 0 0 255", 1),
+            ("-0 0 0 255", 1),
+            # 畸形/缺槽/超界单槽只计一不
+            # 双计（256.5 只一，空 color
+            # 四槽全缺共四）；多余 token
+            # 逐个计叠加。
+            ("256 0 0 255", 1),
+            ("256.5 0 0 255", 1),
+            ("-1 0 0 255", 1),
+            ("bogus 0 0 255", 1),
+            ("0 0 0", 1),
+            ("", 4),
+            ("0 0 0 255 9", 1),
+            ("0 0 0 255 9 8", 2)):
+        board, scan = _vw_parse(gr(color))
+        assert board.board_edge_unknown_count \
+            == want, color
+        if want:
+            assert scan[
+                "board_edge_unknown_count"] == want
+        else:
+            assert "board_edge_unknown_count" \
+                not in scan, color
+    # 重复 color 重复一与非整数一叠加
+    # 共二，内部照核；重复 stroke 逐个
+    # 照核（width 重复一与 color 非整
+    # 数一共二）；非 Edge.Cuts 非整数
+    # 通道不计数。
+    board, _scan = _vw_parse(gr(
+        "0 0 0 255",
+        extra_color=" (color 1.5 0 0 255)"))
+    assert board.board_edge_unknown_count == 2
+    board, _scan = _vw_parse(gr(
+        "0 0 0 255",
+        extra_stroke=(
+            " (stroke (width 0) "
+            "(color 1.5 0 0 255))")))
+    assert board.board_edge_unknown_count == 2
+    board, _scan = _vw_parse(gr(
+        "1.5 0 0 255", layer="F.SilkS"))
+    assert board.board_edge_unknown_count == 0
+    # fp_line 同口径（footprint 内板框
+    # 图形共享 _edge_unknown_subnodes）。
+    board, scan = _vw_parse(_VW_HEAD + (
+        '(footprint "R" (layer "F.Cu") '
+        '(at 0 0) '
+        '(fp_line (start 0 0) (end 10 0) '
+        '(uuid "f1") (layer "Edge.Cuts") '
+        '(stroke (width 0) (type solid) '
+        '(color 1.5 0 0 255))) '
+        '(pad "1" smd rect (at 0 0) '
+        '(size 1 1) (layers "F.Cu") '
+        '(net 1 "GND"))))'))
+    assert board.board_edge_unknown_count == 1
+    assert board.footprint_unknown_count == 0
+    assert scan["board_edge_unknown_count"] == 1
 
 
 
