@@ -8503,6 +8503,17 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
             # 族与通用组合记号段首照孤儿账
             # 计一，块内未分配码点照未分配
             # 账计一。
+            # 段首阿维斯陀文口径（Round
+            # ABA）：段首阿维斯陀文（字母
+            # U+10B00..U+10B35、标点 Po
+            # U+10B39..U+10B3F，无本族数
+            # 字/组合记号，块内未分配
+            # U+10B36..U+10B38）为标识符
+            # 字面形态合法零计，不设段首字
+            # 符账、不与段首合并账双计，通
+            # 用组合记号段首照孤儿账计一，
+            # 块内未分配码点照未分配账计
+            # 一。
             # dir_path 前置依赖（XY，XX 交
             # 叉残留）：混合判定读的是上
             # 方 scheme/盘符剥离后的
@@ -12097,10 +12108,26 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
                         # 无 fill 节点计一；节点在场
                         # 畸形已由 width/fill 仲裁计
                         # 数不叠加，几何口径不变。
+                        # stroke 在场无 width 声明
+                        # 必备性 (Round ABA, WU-WW
+                        # Qwen 残留): 此前 (stroke)
+                        # 空节点/(stroke (type
+                        # solid)) 零计, 描边宽按零
+                        # 猜无信号, 与板框无 width
+                        # 声明计一口径不一致。现非
+                        # gr_line 无 width 声明
+                        # (直挂与 stroke 内皆无)
+                        # 计一; width 在场畸形已由
+                        # 下方仲裁计不叠加。
                         if kind != "gr_line" and not \
-                                _children(item, "stroke") \
-                                and not _children(
-                                    item, "width"):
+                                _children(item, "width") \
+                                and not any(
+                                    _children(
+                                        stroke_node,
+                                        "width")
+                                    for stroke_node in
+                                    _children(
+                                        item, "stroke")):
                             custom_primitive_unknown_count \
                                 += 1
                         if kind in (
