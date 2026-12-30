@@ -2982,13 +2982,19 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
         # 加；首畸形后续合法补位绑定口径
         # 不变（畸形不占槽、补位非重
         # 复），绑定值/非零判定不变。只入
-        # 披露账、非 finding。
+        # 披露账、非 finding。嵌套 token
+        # (width (0)) 显式 isinstance 判定
+        # 计一（YI，YH 交叉残留，首/重复
+        # 两分支同口径），不靠 _size_mm
+        # 对 list 返回 None 的偶然路径。
         width_value = None
         unknown = 0
         for width_child in width_nodes:
             if width_value is not None:
                 unknown += 1
-                if len(width_child) != 2 or \
+                if len(width_child) != 2 or not \
+                        isinstance(
+                            width_child[1], str) or \
                         _size_mm(width_child[1]) \
                         is None:
                     unknown += 1
@@ -2996,7 +3002,9 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
             if len(width_child) != 2:
                 unknown += 1
                 continue
-            parsed = _size_mm(width_child[1])
+            parsed = _size_mm(width_child[1]) \
+                if isinstance(width_child[1], str) \
+                else None
             if parsed is None:
                 unknown += 1
                 continue
@@ -3390,6 +3398,31 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
                     unknown += 1
                 unknown += max(0, len(sub) - 2)
             elif name == "stroke":
+                # 板框图形重复 stroke 节点
+                # （Round YI）：此前重复 stroke
+                # 本体不计数——首 stroke 合法
+                # 绑定后第二 stroke 只挂合法
+                # type/color、空 stroke、或与
+                # 直挂 width 并存的 type-only
+                # stroke 均零计数静默（width
+                # 重复自 VX/YH、type/color 内
+                # 部自 YF/YE 已核，但 stroke
+                # 声明本身重复、哪份生效无从
+                # 归因）。现第二起 stroke 逐
+                # 个计一入同账，内部 width/
+                # type/color/未知子节点/裸
+                # token 照核逐项叠加不合并；
+                # 首 stroke 空/畸形补位口径
+                # 不变（空首 stroke 后合法
+                # stroke 计重复一、绑定照常，
+                # 同 fill/width 畸形不占槽而
+                # stroke 容器在场即声明在
+                # 场）。非 Edge.Cuts 不计数
+                # （调用方先筛 layer）。只入
+                # 披露账、非 finding。
+                seen[name] = seen.get(name, 0) + 1
+                if seen[name] > 1:
+                    unknown += 1
                 stroke_seen = {}
                 for inner in sub[1:]:
                     if not isinstance(inner, list) \
@@ -7130,9 +7163,39 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
             # 段首连字符/感叹号/加号同合
             # 并：段首字符互斥、单段至多计
             # 一。
+            # model 路径段首 at 符号形态
+            # （Round YI）：此前
+            # @model.step、dir/@model.step、
+            # dir/@@models/a.step 段首 ASCII
+            # at 符号（提及式段）与合法段内
+            # at 符号（my@model.step）同零
+            # 计数静默——段首 at 符号在
+            # shell/构建工具链中被当响应文
+            # 件、作用域包或提及标记吞没改
+            # 写（裸 @/@@ 段同），模型文件
+            # 声明跨工具不可复现、偏差无从
+            # 归因。现剥离 scheme/盘符后的
+            # 段逐段计一入同账：段以 @ 起
+            # 计一（多 at 符号仍一、裸
+            # @/@@ 段照计、尾段与目录段同
+            # 口径）；段内 at 符号、全角 at
+            # 符号（非 ASCII）合法不收紧，
+            # 段首空格/连字符/感叹号/加号/
+            # 井号后 at 符号只入
+            # YD/YE/YF/YG/YH 段首账不双
+            # 计。与既有各账逐项叠加不合
+            # 并（C:/@a.step 盘符一与段首
+            # 一共二、@${FOO}/a.step 段首一
+            # 与变量前邻接一共二、
+            # @%FOO%/a.step 本体/前邻接/段
+            # 首三账共三）。只入披露账、非
+            # finding。计数循环与
+            # YE/YF/YG/YH 段首连字符/感叹
+            # 号/加号/井号同合并：段首字符
+            # 互斥、单段至多计一。
             for segment in segments:
                 if segment.startswith(
-                        ("-", "!", "+", "#")):
+                        ("-", "!", "+", "#", "@")):
                     unknown += 1
             # model 路径 8.3 短文件名波浪号
             # 形态（Round XW）：此前
