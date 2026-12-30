@@ -2964,11 +2964,14 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
         # ——两形态并存时 stroke 形态首合法
         # 胜、直挂声明计重复 unknown（新版
         # 形态优先于旧式直挂）。
+        stroke_nodes = _children(item, "stroke")
         width_nodes = []
-        for stroke_child in _children(item, "stroke"):
+        for stroke_child in stroke_nodes:
             width_nodes.extend(
                 _children(stroke_child, "width"))
-        width_nodes.extend(_children(item, "width"))
+        stroke_width_count = len(width_nodes)
+        direct_width_nodes = _children(item, "width")
+        width_nodes.extend(direct_width_nodes)
         # 重复 width 内部值域照核（Round
         # YH）：此前首合法绑定后重复 width
         # （含旧式直挂）只计重复一，
@@ -3009,6 +3012,22 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
                 unknown += 1
                 continue
             width_value = parsed
+        # 直挂 width 与 stroke 并存形态
+        # （Round YJ）：此前直挂 (width W)
+        # 与无 width 的 stroke（type/color
+        # only 或空 stroke）并存零计数静
+        # 默——旧式直挂与新版 stroke 声明
+        # 混写、哪份生效跨工具不一致（只
+        # 认 stroke 的读者丢直挂宽度），偏
+        # 差无从归因。现并存计一入同账；
+        # stroke 内已有 width 时直挂已计
+        # 重复（YH 内部照核叠加）、不另计
+        # 并存防双计，绑定/非零判定不变
+        # （直挂首合法仍绑定）。只入披露
+        # 账、非 finding。
+        if direct_width_nodes and stroke_nodes \
+                and not stroke_width_count:
+            unknown += 1
         return width_value, unknown
 
     def _edge_fill(item):
@@ -3230,6 +3249,10 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
             "layer", "stroke", "width", "fill",
             "uuid", "hide"}
         unknown = 0
+        # seen 作用域（YJ，YI 交叉残留）：
+        # 单图元单次调用内计数，跨图元不
+        # 累计——重复判定只认同一 item 内
+        # 第二起声明。
         seen = {}
         for sub in item[1:]:
             if not isinstance(sub, list) or not sub:
@@ -7193,10 +7216,63 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
             # YE/YF/YG/YH 段首连字符/感叹
             # 号/加号/井号同合并：段首字符
             # 互斥、单段至多计一。
+            # 段首字符互斥限定（YJ，YI 交叉
+            # 残留）：空格段首账（YD 独立循
+            # 环）与 -/!/+/#/@ 合并循环段首
+            # 字符互斥，单段段首账至多计
+            # 一；glob 字符类（下）逐类计、
+            # 不受此限。
             for segment in segments:
                 if segment.startswith(
                         ("-", "!", "+", "#", "@")):
                     unknown += 1
+            # model 路径 glob 括号段形态
+            # （Round YJ）：此前
+            # model[12].step、dir/[abc]/
+            # a.step、[a-z]model.step 字符
+            # 类形态与合法字面段同零计数静
+            # 默（* ? 通配符已由 XS 非法字
+            # 符账逐字计，括号字符类未扩）
+            # ——字符类在 shell/glob 工具链
+            # 中被展开匹配、字面括号文件名
+            # 跨工具不可复现、偏差无从归
+            # 因。现剥离 scheme/盘符后的段
+            # 逐个字符类计一入同账：[ 后可
+            # 选 !/^ 否定、紧跟的 ] 为字面
+            # 成员（[]]、[!]] 照计），其后
+            # 须有非空内容与闭合 ] 才成类
+            # （[a-z][0-9] 两类共二）；未闭
+            # 合 [abc、空 []、孤 ] 为字面
+            # 合法不收紧（glob 同口径不展
+            # 开），全角括号（非 ASCII）合
+            # 法。与既有各账逐项叠加不合并
+            # （C:/[abc].step 盘符一与字符
+            # 类一共二、-[abc].step 段首一
+            # 与字符类一共二、${FOO}[abc]
+            # .step 变量后邻接一与字符类一
+            # 共二）。只入披露账、非
+            # finding。
+            for segment in segments:
+                index = 0
+                while index < len(segment):
+                    if segment[index] != "[":
+                        index += 1
+                        continue
+                    cursor = index + 1
+                    if cursor < len(segment) \
+                            and segment[cursor] \
+                            in ("!", "^"):
+                        cursor += 1
+                    if cursor < len(segment) \
+                            and segment[cursor] \
+                            == "]":
+                        cursor += 1
+                    closing = segment.find(
+                        "]", cursor)
+                    if closing < 0:
+                        break
+                    unknown += 1
+                    index = closing + 1
             # model 路径 8.3 短文件名波浪号
             # 形态（Round XW）：此前
             # MODEL~1.step、PROGRA~1/a.step、
