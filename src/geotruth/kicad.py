@@ -9477,6 +9477,23 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
             # segment-leading character ledger
             # and no double count against the
             # segment-leading merged ledger.
+            # Segment-leading Myanmar
+            # Extended-B caliber (Round ACZ):
+            # letters Lo U+A9E0..U+A9E4/
+            # U+A9E7..U+A9EF/U+A9FA..U+A9FE,
+            # modifier letter Lm U+A9E6 and
+            # digits Nd U+A9F0..U+A9F9 are
+            # identifier-literal forms counting
+            # zero; native combining mark Mn
+            # U+A9E5 counts zero word-internal
+            # and one in the orphan ledger
+            # segment-leading; unassigned
+            # U+A9FF counts one in the
+            # unassigned ledger; no native
+            # punctuation (unicodedata 15.0.0).
+            # No segment-leading character
+            # ledger and no double count against
+            # the segment-leading merged ledger.
             # dir_path 前置依赖（XY，XX 交
             # 叉残留）：混合判定读的是上
             # 方 scheme/盘符剥离后的
