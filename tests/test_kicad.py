@@ -25132,6 +25132,7 @@ def test_zb_footprint_model_path_segment_leading_single_quote():
             ("dir/'a/b.step", 1),
             ("'model.step", 1),
             ("''model.step", 1),
+            ("''a.step", 1),
             ("'.step", 1),
             ("dir/'a/'b.step", 2),
             ("'a'b.step", 1),
