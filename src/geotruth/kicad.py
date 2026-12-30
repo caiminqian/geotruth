@@ -9374,6 +9374,23 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
             # segment-leading character ledger
             # and no double count against the
             # segment-leading merged ledger.
+            # Segment-leading Saurashtra caliber
+            # (Round ACU): letters Lo
+            # U+A882..U+A8B3, punctuation Po
+            # U+A8CE..U+A8CF and digits Nd
+            # U+A8D0..U+A8D9 are
+            # identifier-literal forms counting
+            # zero; native combining marks Mc
+            # U+A880..U+A881 and U+A8B4..U+A8C3,
+            # Mn U+A8C4..U+A8C5 segment-leading
+            # count one in the orphan ledger;
+            # unassigned U+A8C6..U+A8CD and
+            # U+A8DA..U+A8DF count one in the
+            # unassigned ledger (unicodedata
+            # 15.0.0). No segment-leading
+            # character ledger and no double
+            # count against the segment-leading
+            # merged ledger.
             # dir_path 前置依赖（XY，XX 交
             # 叉残留）：混合判定读的是上
             # 方 scheme/盘符剥离后的
