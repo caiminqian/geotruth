@@ -43056,6 +43056,255 @@ def test_acr_annulus_custom_anchor_circle_gr_circle_se_offset_fill_solid_gap():
         els, rot((0.0, 7.5), 174.375),
         0.5, 0, tol=1e-6)
 
+def test_acs_annulus_custom_anchor_circle_gr_poly_se_offset_fill_solid_gap():
+    # Round ACS: anchor circle with gr_poly
+    # SE offset tongue gap exact pin,
+    # rotation variant strengthening (ACN
+    # thirty-second-turn rotations extended
+    # to sixty-fourth-turn 2.8125/47.8125/
+    # 92.8125/137.8125/182.8125/227.8125/
+    # 272.8125/317.8125 degrees, with argmin
+    # provenance for south/anchor-top
+    # tongues). SE offset square four points
+    # stroke 2 fill solid, outer 15.5..27.5/
+    # -17.5..-5.5, south/east/north/west
+    # tongues plus anchor top/west tongues
+    # exactly 0.5, four corner diagonal
+    # tongues exactly sqrt(2)-0.5,
+    # block/anchor centres -2, fill none
+    # nine elements cavity centre tongue
+    # 2.0, wide stroke south tongue moves
+    # out and the original tongue reads
+    # -0.5, zero width two elements south
+    # tongue 1.5. At each sixty-fourth-turn
+    # rotation every rotated tongue stays
+    # exactly 0.5, corner tongues stay
+    # sqrt(2)-0.5 and centre/fill-none/wide/
+    # zero readings are rotation-invariant;
+    # element type order stays ten. File
+    # parsing with footprint rotated 174.375
+    # degrees gives the same mm geometry,
+    # zero unknown counts, ten elements,
+    # anchor centre/radius and rotated
+    # south/east tongues exact.
+    import math
+
+    from geotruth import kicad, cli
+    mil = kicad.MIL_PER_MM
+
+    def elements(width=2.0, fill=True,
+                 angle=0.0):
+        xy = ((16.5, -16.5), (26.5, -16.5),
+              (26.5, -6.5), (16.5, -6.5))
+        pts = tuple(
+            kicad.Point(x / mil, y / mil)
+            for x, y in xy)
+        prim = kicad.CustomPrimitive(
+            "gr_poly", pts, width / mil,
+            fill=fill)
+        pad = kicad.Pad(
+            "1", "custom", kicad.Point(0.0, 0.0),
+            (30.0 / mil, 10.0 / mil),
+            net="GND", copper_layer_ids=(0,),
+            custom_anchor="circle",
+            custom_primitives=(prim,),
+            pad_angle=angle)
+        return kicad.KicadBoard(
+            pads=(pad,)).to_check3_elements()
+
+    def min_gap(els, center):
+        return min(
+            check3_mod._distance(
+                el, check3_mod.Circle(
+                    "VCC", center, 2.0, 0,
+                    "tongue", "VIA", (0,)))
+            for el in els)
+
+    def min_gap_argmin(els, center):
+        gaps = [
+            check3_mod._distance(
+                el, check3_mod.Circle(
+                    "VCC", center, 2.0, 0,
+                    "tongue", "VIA", (0,)))
+            for el in els]
+        return gaps.index(min(gaps))
+
+    def bbox(els):
+        xs, ys = [], []
+        for el in els:
+            if isinstance(
+                    el, check3_mod.Polygon):
+                xs += [q[0] for q in el.points]
+                ys += [q[1] for q in el.points]
+            elif isinstance(
+                    el, check3_mod.Circle):
+                xs += [el.center[0] - el.radius,
+                       el.center[0] + el.radius]
+                ys += [el.center[1] - el.radius,
+                       el.center[1] + el.radius]
+            else:
+                raise AssertionError(type(el))
+        return (min(xs), max(xs),
+                min(ys), max(ys))
+
+    def rot(point, angle):
+        rad = math.radians(angle)
+        return (point[0] * math.cos(rad)
+                - point[1] * math.sin(rad),
+                point[0] * math.sin(rad)
+                + point[1] * math.cos(rad))
+
+    els = elements()
+    assert [type(el).__name__ for el in els] == [
+        "Circle", "Polygon", "Polygon",
+        "Circle", "Polygon", "Circle",
+        "Polygon", "Circle", "Polygon",
+        "Circle"]
+    assert all(
+        el.kind == "PAD" and el.net == "GND"
+        and el.layers == (0,) for el in els)
+    assert els[0].center == (0.0, 0.0)
+    assert abs(els[0].radius - 5.0) < 1e-9
+    for got, want in zip(
+            bbox(els),
+            (-5.0, 27.5, -17.5, 5.0)):
+        assert abs(got - want) < 1e-9
+    tongues = [(21.5, -20.0), (30.0, -11.5),
+               (21.5, -3.0), (13.0, -11.5),
+               (0.0, 7.5), (-7.5, 0.0)]
+    d = 2.5 / math.sqrt(2.0)
+    corner = math.sqrt(2.0) - 0.5
+    corners = [(27.5 + d, -17.5 - d),
+               (15.5 - d, -17.5 - d),
+               (27.5 + d, -5.5 + d),
+               (15.5 - d, -5.5 + d)]
+    for tongue in tongues:
+        assert abs(min_gap(els, tongue)
+                   - 0.5) < 1e-9, tongue
+    for point in corners:
+        assert abs(min_gap(els, point)
+                   - corner) < 1e-9, point
+    assert abs(min_gap(els, (21.5, -11.5))
+               + 2.0) < 1e-9
+    assert abs(min_gap(els, (0.0, 0.0))
+               + 2.0) < 1e-9
+    assert len(elements(fill=False)) == 9
+    assert abs(min_gap(
+        elements(fill=False), (21.5, -11.5))
+        - 2.0) < 1e-9
+    assert abs(min_gap(
+        elements(width=4.0), (21.5, -21.0))
+        - 0.5) < 1e-9
+    assert abs(min_gap(
+        elements(width=4.0), (21.5, -20.0))
+        + 0.5) < 1e-9
+    els0 = elements(width=0.0)
+    assert [type(el).__name__ for el in els0] == [
+        "Circle", "Polygon"]
+    assert abs(min_gap(els0, (21.5, -20.0))
+               - 1.5) < 1e-9
+    assert abs(min_gap(els0, (21.5, -11.5))
+               + 2.0) < 1e-9
+    for angle in (2.8125, 47.8125, 92.8125, 137.8125,
+                  182.8125, 227.8125, 272.8125, 317.8125):
+        els = elements(angle=angle)
+        assert len(els) == 10, angle
+        assert [type(el).__name__
+                for el in els] == [
+            "Circle", "Polygon", "Polygon",
+            "Circle", "Polygon", "Circle",
+            "Polygon", "Circle", "Polygon",
+            "Circle"], angle
+        assert els[0].center == (0.0, 0.0), angle
+        assert abs(els[0].radius - 5.0) < 1e-9, angle
+        for tongue in tongues:
+            assert abs(min_gap(
+                els, rot(tongue, angle))
+                - 0.5) < 1e-9, (angle, tongue)
+        assert min_gap_argmin(
+            els, rot(tongues[0], angle)) in (
+            1, 2, 3), angle
+        assert min_gap_argmin(
+            els, rot(tongues[4], angle)) == 0, angle
+        for point in corners:
+            assert abs(min_gap(
+                els, rot(point, angle))
+                - corner) < 1e-9, (angle, point)
+        assert abs(min_gap(
+            els, rot((21.5, -11.5), angle))
+            + 2.0) < 1e-9, angle
+        assert len(elements(
+            fill=False, angle=angle)) == 9, angle
+        assert abs(min_gap(
+            elements(fill=False, angle=angle),
+            rot((21.5, -11.5), angle))
+            - 2.0) < 1e-9, angle
+        assert abs(min_gap(
+            elements(width=4.0, angle=angle),
+            rot((21.5, -21.0), angle))
+            - 0.5) < 1e-9, angle
+        assert abs(min_gap(
+            elements(width=4.0, angle=angle),
+            rot((21.5, -20.0), angle))
+            + 0.5) < 1e-9, angle
+        els0 = elements(width=0.0, angle=angle)
+        assert [type(el).__name__
+                for el in els0] == [
+            "Circle", "Polygon"], angle
+        assert abs(min_gap(
+            els0, rot((21.5, -20.0), angle))
+            - 1.5) < 1e-9, angle
+    text = (
+        '(kicad_pcb (version 20240108) '
+        '(layers (0 "F.Cu" signal)) (net 0 "") '
+        '(net 1 "GND") (footprint "X" '
+        '(layer "F.Cu") (at 0 0 174.375) (pad "1" smd '
+        'custom (at 0 0) (size 0.762 0.254) '
+        '(layers "F.Cu") (net 1 "GND") '
+        '(options (anchor circle)) '
+        '(primitives (gr_poly (pts '
+        '(xy 0.4191 -0.4191) '
+        '(xy 0.6731 -0.4191) '
+        '(xy 0.6731 -0.1651) '
+        '(xy 0.4191 -0.1651)) '
+        '(stroke (width 0.0508)) '
+        '(fill solid))))))')
+    with tempfile.TemporaryDirectory() as tmp:
+        path = Path(tmp) / "probe.kicad_pcb"
+        path.write_text(text, encoding="utf-8")
+        board = kicad.parse_kicad_pcb(str(path))
+        scan = cli.scan(str(path))
+    assert board.pads[0].custom_anchor == "circle"
+    assert board.custom_primitive_unknown_count == 0
+    assert board.board_edge_unknown_count == 0
+    assert board.trace_unknown_count == 0
+    assert board.via_unknown_count == 0
+    assert board.root_unknown_count == 0
+    for _key in ("board_edge_unknown_count",
+                 "trace_unknown_count",
+                 "via_unknown_count",
+                 "root_unknown_count"):
+        assert _key not in scan, _key
+    assert board.footprint_unknown_count == 0
+    assert "custom_primitive_unknown_count" not in scan
+    assert "footprint_unknown_count" not in scan
+    els = board.to_check3_elements()
+    assert len(els) == 10
+    assert [type(el).__name__ for el in els] == [
+        "Circle", "Polygon", "Polygon",
+        "Circle", "Polygon", "Circle",
+        "Polygon", "Circle", "Polygon",
+        "Circle"]
+    assert els[0].center == (0.0, 0.0)
+    assert abs(els[0].radius - 5.0) < 1e-9
+    assert abs(min_gap(
+        els, rot((21.5, -20.0), 174.375))
+        - 0.5) < 1e-6
+    assert abs(min_gap(
+        els, rot((30.0, -11.5), 174.375))
+        - 0.5) < 1e-6
+
+
 if __name__ == "__main__":
     test_clean_fixture_has_no_foreign_net_short()
     test_clean_fixture_models_expected_elements()
@@ -43356,6 +43605,7 @@ if __name__ == "__main__":
     test_acp_annulus_custom_anchor_circle_gr_line_se_offset_fill_solid_gap()
     test_acq_annulus_custom_anchor_circle_gr_arc_se_offset_fill_solid_gap()
     test_acr_annulus_custom_anchor_circle_gr_circle_se_offset_fill_solid_gap()
+    test_acs_annulus_custom_anchor_circle_gr_poly_se_offset_fill_solid_gap()
     # called==defined 断言（Round WN，WM 交
     # 叉残留）：globals 派生计数只数定义，
     # 未入 __main__ 调用表的测试会静默漏跑
