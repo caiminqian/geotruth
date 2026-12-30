@@ -8371,6 +8371,17 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
             # U+09BF 为 Mc、元音符号 u
             # U+09C1 为 Mn）段首照孤儿
             # 账计一。
+            # 段首马尔代夫文口径（Round
+            # AAP）：段首马尔代夫文（字
+            # 母 U+0780..U+07A5 与
+            # U+07B1，无本族数字）为标识
+            # 符字面形态合法零计，不设段
+            # 首字符账、不与段首合并账双
+            # 计，马尔代夫文元音记号（Mn
+            # U+07A6..U+07B0，含
+            # abafili U+07A6、ibifili
+            # U+07A8、sukun U+07B0）段
+            # 首照孤儿账计一。
             # dir_path 前置依赖（XY，XX 交
             # 叉残留）：混合判定读的是上
             # 方 scheme/盘符剥离后的
