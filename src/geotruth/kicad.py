@@ -7236,6 +7236,39 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
                 if segment.startswith(
                         ("-", "!", "+", "#", "@")):
                     unknown += 1
+            # model 路径历史展开段内形态
+            # （Round YR）：此前段内 !!
+            # （a!!b.step、dir/a!!b.step、
+            # echo!!.step）与合法段内单感
+            # 叹号（my!model.step）同零计
+            # 数静默（YF 只扩段首感叹
+            # 号）——!! 为交互 shell 历史
+            # 展开记号、段内出现同样被展
+            # 开改写，字面双感叹号文件名
+            # 跨工具不可复现、偏差无从归
+            # 因。现剥离 scheme/盘符后的
+            # 段逐处计一入同账：段内 !!
+            # 非重叠逐处计（a!!!!b 两
+            # 处、a!!!b 一处）；段首感叹
+            # 号连串只入 YF 段首账不双计
+            # （!!!.step 仍一、!!x!! 段首
+            # 一与段内一共二），段首空格/
+            # 连字符后 !! 照计段内一
+            # （-!!.step 段首一与段内一共
+            # 二）。!$ 段内形态由裸 $ 账
+            # 计一不另设账（a!$.step 一、
+            # 同 YL $(...) 裸 $ 口径），段
+            # 首 !$ 由段首一与裸 $ 一共
+            # 二；段内单感叹号、全角感叹
+            # 号合法不收紧。与既有各账逐
+            # 项叠加不合并。只入披露账、
+            # 非 finding。
+            for segment in segments:
+                _bang_run = len(segment) - len(
+                    segment.lstrip("!"))
+                _hist_start = max(1, _bang_run)
+                unknown += segment[
+                    _hist_start:].count("!!")
             # model 路径 glob 括号段形态
             # （Round YJ）：此前
             # model[12].step、dir/[abc]/
