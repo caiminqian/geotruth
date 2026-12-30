@@ -9127,6 +9127,19 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
             # codepoints count one in the
             # unassigned ledger (tiered by
             # runtime Unicode version).
+            # Segment-leading Lisu caliber
+            # (Round ACI): letters Lo, tone
+            # letters Lm and punctuation Po
+            # (no native combining marks,
+            # digits or unassigned codepoints
+            # in block) are identifier-literal
+            # forms counting zero; no
+            # segment-leading character
+            # ledger and no double count
+            # against the segment-leading
+            # merged ledger. Generic combining
+            # marks segment-leading count one
+            # in the orphan ledger.
             # dir_path 前置依赖（XY，XX 交
             # 叉残留）：混合判定读的是上
             # 方 scheme/盘符剥离后的
