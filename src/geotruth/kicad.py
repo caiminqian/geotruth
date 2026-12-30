@@ -6307,8 +6307,11 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
             # KICAD<数字>_3DMODEL_DIR
             # （旧式 KISYS3DMOD 与通用环境
             # 变量 ${FOO} 合法不收紧）；
-            # 未闭合/空名/裸 $ 逐个计。路
-            # 径畸形只计路径一不叠加（同必
+            # 未闭合/空名/裸 $ 逐个计
+            # （ANSI-C 引号 $'...' 同裸 $
+            # 账计一、单引号字面合法不另设
+            # 引号账，YN pin）。路径畸形
+            # 只计路径一不叠加（同必
             # 备性门控）。只入披露账、非
             # finding。
             path = vals[0].strip()
@@ -7374,7 +7377,10 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
                 # {a..z..+2}/{a..z..-2} 均照
                 # 常展开，字母范围恢复可选带
                 # 符号步长计数、期望 0→1；
-                # 混合端点仍不计。
+                # 混合端点仍不计。零步长
+                # {a..z..0}/{1..9..0} bash
+                # 按步长 1 展开、同计一
+                # （YN pin，YM 交叉残留）。
                 top_range = re.fullmatch(
                     r"(?:[A-Za-z]\.\.[A-Za-z]"
                     r"(?:\.\.[+-]?[0-9]+)?"
