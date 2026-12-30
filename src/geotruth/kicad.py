@@ -9328,6 +9328,22 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
             # character ledger and no double
             # count against the segment-leading
             # merged ledger.
+            # Segment-leading Lepcha caliber
+            # (Round ACS): letters Lo
+            # U+1C00..U+1C23/U+1C4D..U+1C4F,
+            # punctuation Po U+1C3B..U+1C3F and
+            # digits Nd U+1C40..U+1C49 are
+            # identifier-literal forms counting
+            # zero; native combining marks
+            # Mc/Mn U+1C24..U+1C37 count zero
+            # word-internal and one in the
+            # orphan ledger segment-leading;
+            # unassigned U+1C38..U+1C3A and
+            # U+1C4A..U+1C4C count one in the
+            # unassigned ledger. No
+            # segment-leading character ledger
+            # and no double count against the
+            # segment-leading merged ledger.
             # dir_path 前置依赖（XY，XX 交
             # 叉残留）：混合判定读的是上
             # 方 scheme/盘符剥离后的
