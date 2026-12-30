@@ -94,7 +94,7 @@ kicad 251→253，总函数 915→918。结案门：
 
 KiCad footprint model 路径段首右括号形态
 （子 shell 闭合式段首）完整性披露 + 板框标
-注重� layer 节点内部完整性披露 + check3
+注重重复 layer 节点内部完整性披露 + check3
 anchor oval 与 gr_arc SW 偏移舌形 gap 精确
 pin（同 YV/YW/YX 精确口径补 YJ 弱断言），
 三面实质复核。
