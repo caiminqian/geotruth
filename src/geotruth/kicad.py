@@ -8585,6 +8585,16 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
             # 段首合并账双计，通用组合记号
             # 段首照孤儿账计一，块内未分配
             # 码点照未分配账计一。
+            # 段首吕基亚文口径（Round
+            # ABH）：段首吕基亚文（字母
+            # Lo U+10280..U+1029C，无本族
+            # 标点/数字/组合记号，块内未
+            # 分配 U+1029D..U+1029F）为标
+            # 识符字面形态合法零计，不设段
+            # 首字符账、不与段首合并账双
+            # 计，通用组合记号段首照孤儿账
+            # 计一，块内未分配码点照未分配
+            # 账计一。
             # dir_path 前置依赖（XY，XX 交
             # 叉残留）：混合判定读的是上
             # 方 scheme/盘符剥离后的
@@ -9235,18 +9245,29 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
         # (arc)/(via)/(footprint) 此前被
         # len>=2 门整段跳过零信号。现无体
         # 节点逐个计入各自 unknown 账一，
-        # 不绑定不猜。
+        # 不绑定不猜。ABH 残留扩
+        # (gr_line)/(gr_text)/(dimension)/
+        # (zone)：同为 len>=2 门跳过零信
+        # 号，前三入 board_edge_unknown
+        # 账一，zone 入 zone_unknown_net_
+        # layer 账一（无网无层口径）。
         if isinstance(child, list) \
                 and len(child) == 1 and str(
                     child[0]) in (
                         "segment", "arc", "via",
-                        "footprint"):
+                        "footprint", "gr_line",
+                        "gr_text", "dimension",
+                        "zone"):
             if str(child[0]) in ("segment", "arc"):
                 trace_unknown_count += 1
             elif str(child[0]) == "via":
                 via_unknown_count += 1
-            else:
+            elif str(child[0]) == "footprint":
                 footprint_unknown_count += 1
+            elif str(child[0]) == "zone":
+                zone_unknown_net_layer_count += 1
+            else:
+                board_edge_unknown_count += 1
             continue
         if child[0] == "segment" and len(child) >= 2:
             trace_unknown_count += \
