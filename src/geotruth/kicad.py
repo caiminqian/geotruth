@@ -8359,6 +8359,18 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
             # U+0B3F 为 Mn、元音符号 u
             # U+0B41 为 Mn）段首照孤儿
             # 账计一。
+            # 段首阿萨姆文口径（Round
+            # AAO）：段首阿萨姆文（字
+            # 母/独立元音/阿萨姆数字，
+            # 含特有字母 U+09F0/U+09F1）
+            # 为标识符字面形态合法零
+            # 计，不设段首字符账、不与
+            # 段首合并账双计，阿萨姆文
+            # 组合记号（含 visarga
+            # U+0983 为 Mc、元音符号 i
+            # U+09BF 为 Mc、元音符号 u
+            # U+09C1 为 Mn）段首照孤儿
+            # 账计一。
             # dir_path 前置依赖（XY，XX 交
             # 叉残留）：混合判定读的是上
             # 方 scheme/盘符剥离后的
