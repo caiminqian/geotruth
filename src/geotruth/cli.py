@@ -453,10 +453,17 @@ def scan(path: str) -> dict:
                        for key, values in pad_margins.get(
                            fp_index, {}).items()},
                     # 3D model 路径动态披露（Round
-                    # ABP 残留）：声明才入放置表，
-                    # 未声明不虚构键。
+                    # ABP 残留、ABU 网页残差）：
+                    # 首 model 节点字符串槽绑定
+                    # （空串亦为声明、照披露空
+                    # 串），未声明/首节点无字符
+                    # 串槽不虚构键；重复 model
+                    # 后续节点不改绑定（未知账
+                    # 逐个判）。不用真值门，空串
+                    # 不得静默消失。
                     **({"model": fp.model}
-                       if fp.model else {}),
+                       if fp.model is not None
+                       else {}),
                 }
                 for fp_index, fp in enumerate(
                     board.footprints)
