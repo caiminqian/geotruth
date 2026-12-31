@@ -9552,6 +9552,26 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
             # character ledger and no double
             # count against the segment-leading
             # merged ledger.
+            # Segment-leading Ethiopic
+            # Extended-A caliber (Round ADE):
+            # letters Lo U+AB01..U+AB06/
+            # U+AB09..U+AB0E/U+AB11..U+AB16/
+            # U+AB20..U+AB26/U+AB28..U+AB2E
+            # are identifier-literal forms
+            # counting zero; generic combining
+            # marks count zero word-internal
+            # and one in the orphan ledger
+            # segment-leading; unassigned
+            # U+AB00/U+AB07..U+AB08/
+            # U+AB0F..U+AB10/U+AB17..U+AB1F/
+            # U+AB27/U+AB2F count one in the
+            # unassigned ledger; no native
+            # combining marks, digits or
+            # punctuation (unicodedata
+            # 15.0.0). No segment-leading
+            # character ledger and no double
+            # count against the segment-leading
+            # merged ledger.
             # dir_path 前置依赖（XY，XX 交
             # 叉残留）：混合判定读的是上
             # 方 scheme/盘符剥离后的
