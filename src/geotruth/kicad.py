@@ -9521,7 +9521,9 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
             # U+AAF3..U+AAF4 and punctuation Po
             # U+AAF0..U+AAF1 are identifier-
             # literal forms counting zero;
-            # native combining marks Mc/Mn
+            # native combining marks Mc
+            # U+AAEB/U+AAEE/U+AAF5 and Mn
+            # U+AAEC..U+AAED/U+AAEF/U+AAF6
             # count zero word-internal and one
             # in the orphan ledger
             # segment-leading; unassigned
@@ -9640,6 +9642,24 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
             # character ledger and no double
             # count against the segment-
             # leading merged ledger.
+            # Segment-leading Unified Canadian
+            # Aboriginal Syllabics Extended
+            # caliber (Round ADJ): letters Lo
+            # U+18B0..U+18F5 are
+            # identifier-literal forms
+            # counting zero; generic
+            # combining marks count zero
+            # word-internal and one in the
+            # orphan ledger segment-leading;
+            # no native combining marks,
+            # digits or punctuation;
+            # unassigned U+18F6..U+18FF count
+            # one in the unassigned ledger
+            # (unicodedata 15.0.0). No
+            # segment-leading character
+            # ledger and no double count
+            # against the segment-leading
+            # merged ledger.
             # dir_path 前置依赖（XY，XX 交
             # 叉残留）：混合判定读的是上
             # 方 scheme/盘符剥离后的
