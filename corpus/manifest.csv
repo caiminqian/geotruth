@@ -35,3 +35,7 @@ baram-ecat-som,6,https://github.com/chcbaram/baram-ecat-h6e/blob/main/hardware/B
 atrium-pod,6,https://github.com/Het-Bhavsar/Atrium/blob/main/hardware/easyeda/Atrium_EVT.epro2,https,def06448803a72daa5e700050d9b97a7f2b1a9a9b1f843b7bea7e5ed45936577,2026-12-31,real
 auroraos-clock,6,https://github.com/JenCao-Studio/AuroraOS-EDA/blob/main/project/ProPrj_auroraos-all_V1.0.epro2,https,d38d80e547ed9353b4bc72736b1072c3ffbe0f122639e5eadceee14ce2e8b7e6,2026-12-31,real
 fm30-transmitter,4,https://github.com/LuyangLyu/30MHz-FM-Transmitter/blob/main/hardware/30MHz_FM_Transmitter_4Layer/pcb/PCB1.epcb2,https,60ac504608b4019b46297aa97bc0e005564df8e78aa53a6d527e95fc58731da3,2026-12-31,real
+pocketsdr-a24,6,https://github.com/KamijoToma/PocketSDR/blob/main/hardware/pcb/A24.epcb2,https,0d25ee5efacb1612e63e4168404f791ee565b854c992cf7a003eea8d93f545a7,2026-12-31,real
+openemg-dualboard,6,https://github.com/makoshan/OpenEMG/blob/main/hardware/16ch-afe-hirose-1mm-1nf/OpenEMG_v0.01_DualBoard.epro2,https,70f534e358555f26b07110be8ac9ac76e65fea0904045cffd4dec6faadcf8a24,2026-12-31,real
+optochess-v2-r12,6,https://github.com/linbing-wolf/optochess-v2/blob/main/hardware/optochess-v2-r12/pcb/pcb1.epcb2,https,618a4d10daf959e62837ae4e144c272c83808ca34382a3d5d58a2ce4db11d2f7,2026-12-31,real
+bldc-esc-single,4,https://github.com/Prateek-elec/single-channel-bldc-esc/blob/main/easyeda/single-channel-bldc-esc.epro2,https,ab2a6c7aead6c336e43793a8693b07c0a3a43acf368e6db8dfdf5d27d4b0cd09,2026-12-31,real
