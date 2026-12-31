@@ -9590,6 +9590,21 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
             # character ledger and no double
             # count against the segment-leading
             # merged ledger.
+            # Segment-leading Cherokee
+            # Supplement caliber (Round ADG):
+            # small letters Ll U+AB70..U+ABBF
+            # (whole block fully assigned) are
+            # identifier-literal forms counting
+            # zero; generic combining marks
+            # count zero word-internal and one
+            # in the orphan ledger segment-
+            # leading; no native combining
+            # marks, digits, punctuation or
+            # unassigned codepoints in the
+            # block (unicodedata 15.0.0). No
+            # segment-leading character ledger
+            # and no double count against the
+            # segment-leading merged ledger.
             # dir_path 前置依赖（XY，XX 交
             # 叉残留）：混合判定读的是上
             # 方 scheme/盘符剥离后的
