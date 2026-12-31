@@ -9660,6 +9660,42 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
             # ledger and no double count
             # against the segment-leading
             # merged ledger.
+            # Segment-leading Unified Canadian
+            # Aboriginal Syllabics Extended-A
+            # caliber (Round ADK): letters Lo
+            # U+11AB0..U+11ABF (whole block
+            # assigned) are identifier-literal
+            # forms counting zero; generic
+            # combining marks count zero
+            # word-internal and one in the
+            # orphan ledger segment-leading;
+            # no native combining marks,
+            # digits, punctuation or
+            # unassigned codepoints
+            # (unicodedata 15.0.0). No
+            # segment-leading character
+            # ledger and no double count
+            # against the segment-leading
+            # merged ledger.
+            # Segment-leading Ogham caliber
+            # (Round ADL): letters Lo
+            # U+1681..U+169A, feather mark Ps
+            # U+169B and reversed feather mark
+            # Pe U+169C are identifier-literal
+            # forms counting zero; space mark
+            # Zs U+1680 counts one in the
+            # whitespace ledger; unassigned
+            # U+169D..U+169F count one in the
+            # unassigned ledger; generic
+            # combining marks count zero
+            # word-internal and one in the
+            # orphan ledger segment-leading;
+            # no native combining marks or
+            # digits (unicodedata 15.0.0). No
+            # segment-leading character
+            # ledger and no double count
+            # against the segment-leading
+            # merged ledger.
             # dir_path 前置依赖（XY，XX 交
             # 叉残留）：混合判定读的是上
             # 方 scheme/盘符剥离后的
