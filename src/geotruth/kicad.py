@@ -9715,6 +9715,26 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
             # ledger and no double count
             # against the segment-leading
             # merged ledger.
+            # Segment-leading Tagalog caliber
+            # (Round ADN): letters Lo
+            # U+1700..U+1711 and U+171F are
+            # identifier-literal forms
+            # counting zero; native combining
+            # marks Mn U+1712..U+1714 and Mc
+            # U+1715 count zero word-internal
+            # and one in the orphan ledger
+            # segment-leading; unassigned
+            # U+1716..U+171E count one in the
+            # unassigned ledger; generic
+            # combining marks count zero
+            # word-internal and one in the
+            # orphan ledger segment-leading;
+            # no native digits or punctuation
+            # (unicodedata 15.0.0). No
+            # segment-leading character
+            # ledger and no double count
+            # against the segment-leading
+            # merged ledger.
             # dir_path 前置依赖（XY，XX 交
             # 叉残留）：混合判定读的是上
             # 方 scheme/盘符剥离后的
