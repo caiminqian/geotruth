@@ -9622,6 +9622,24 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
             # leading character ledger and no
             # double count against the segment-
             # leading merged ledger.
+            # Segment-leading Unified Canadian
+            # Aboriginal Syllabics caliber
+            # (Round ADI): letters Lo
+            # U+1401..U+166C/U+166F..U+167F,
+            # native hyphen Pd U+1400, chi
+            # sign So U+166D and full stop Po
+            # U+166E are identifier-literal
+            # forms counting zero; generic
+            # combining marks count zero
+            # word-internal and one in the
+            # orphan ledger segment-leading;
+            # no native combining marks,
+            # digits or unassigned codepoints
+            # in the block (unicodedata
+            # 15.0.0). No segment-leading
+            # character ledger and no double
+            # count against the segment-
+            # leading merged ledger.
             # dir_path 前置依赖（XY，XX 交
             # 叉残留）：混合判定读的是上
             # 方 scheme/盘符剥离后的
