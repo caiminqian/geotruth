@@ -46185,6 +46185,264 @@ def test_add_annulus_custom_anchor_circle_gr_rect_se_offset_fill_solid_gap():
 
 
 
+
+
+def test_ade_annulus_custom_anchor_circle_gr_line_se_offset_fill_solid_gap():
+    # Round ADE: check3 anchor circle with
+    # gr_line SE offset tongue gap exact pin,
+    # rotation variant strengthening (ACZ
+    # one-
+    # hundred-twenty-eighth-turn extended
+    # to two-hundred-fifty-sixth-turn
+    # 0.703125/45.703125/90.703125/
+    # 135.703125/180.703125/225.703125/
+    # 270.703125/315.703125 degrees, with
+    # argmin
+    # provenance). SE diagonal segment
+    # (12.5,-25)-(22.5,-15) width 2; every
+    # two-hundred-fifty-sixth-turn
+    # rotation keeps both side tongues
+    # (argmin the segment polygon, element
+    # 1), both end-cap tongues and the
+    # anchor tongues (anchor top tongue
+    # argmin element 0) at exactly 0.5,
+    # segment centre and anchor centre at
+    # exactly -2, element type order and
+    # cap radius unchanged; reversed
+    # endpoints swap cap order only (both
+    # side tongues re-checked). Wide
+    # stroke 4 moves side tongues out and
+    # the original cap tongues read exactly
+    # -0.5 at every rotation; zero width
+    # leaves only the anchor circle. File
+    # branch: footprint rotated 174.375
+    # degrees, same mm geometry, zero
+    # unknown, four elements, anchor
+    # centre/radius, rotated cap centres
+    # and rotated side/anchor-top tongues
+    # with argmin provenance asserted,
+    # unknown keys not fabricated.
+    import math
+
+    from geotruth import kicad, cli
+    mil = kicad.MIL_PER_MM
+
+    def elements(width=2.0, angle=45.0,
+                 rev=False):
+        pts = (kicad.Point(12.5 / mil,
+                           -25.0 / mil),
+               kicad.Point(22.5 / mil,
+                           -15.0 / mil))
+        if rev:
+            pts = pts[::-1]
+        prim = kicad.CustomPrimitive(
+            "gr_line", pts, width / mil)
+        pad = kicad.Pad(
+            "1", "custom", kicad.Point(0.0, 0.0),
+            (30.0 / mil, 10.0 / mil),
+            net="GND", copper_layer_ids=(0,),
+            custom_anchor="circle",
+            custom_primitives=(prim,),
+            pad_angle=angle)
+        return kicad.KicadBoard(
+            pads=(pad,)).to_check3_elements()
+
+    def gaps(els, center):
+        return [check3_mod._distance(
+                    el, check3_mod.Circle(
+                        "VCC", center, 2.0, 0,
+                        "tongue", "VIA", (0,)))
+                for el in els]
+
+    def min_gap(els, center):
+        return min(gaps(els, center))
+
+    def rot(x, y, angle):
+        th = math.radians(angle)
+        return (x * math.cos(th)
+                - y * math.sin(th),
+                x * math.sin(th)
+                + y * math.cos(th))
+
+    for angle in (0.703125, 45.703125,
+                  90.703125, 135.703125,
+                  180.703125, 225.703125,
+                  270.703125, 315.703125):
+        els = elements(angle=angle)
+        assert [type(el).__name__
+                for el in els] == [
+            "Circle", "Polygon",
+            "Circle", "Circle"], angle
+        assert all(
+            el.kind == "PAD" and el.net == "GND"
+            and el.layers == (0,)
+            for el in els), angle
+        assert els[0].center == (0.0, 0.0)
+        assert abs(els[0].radius - 5.0) < 1e-9
+        assert els[0].hole_radius == 0.0
+        for el, (ex, ey) in zip(
+                els[2:], ((12.5, -25.0),
+                          (22.5, -15.0))):
+            for got, want in zip(
+                    el.center, rot(ex, ey, angle)):
+                assert abs(got - want) < 1e-9, angle
+            assert abs(el.radius - 1.0) < 1e-9
+        mid = rot(17.5, -20.0, angle)
+        # Side tongues: midpoint plus rotated
+        # unit normal (1,-1)/sqrt(2) scaled 3.5
+        # (half width 1 + tongue radius 2 + gap
+        # 0.5), and its negation.
+        for nx, ny in ((1.0, -1.0), (-1.0, 1.0)):
+            ox, oy = rot(
+                nx / math.sqrt(2.0) * 3.5,
+                ny / math.sqrt(2.0) * 3.5, angle)
+            assert abs(min_gap(
+                els, (mid[0] + ox, mid[1] + oy))
+                - 0.5) < 1e-9, angle
+        _ox, _oy = rot(
+            3.5 / math.sqrt(2.0),
+            -3.5 / math.sqrt(2.0), angle)
+        _g = gaps(els, (mid[0] + _ox,
+                        mid[1] + _oy))
+        assert _g.index(min(_g)) == 1, (angle, _g)
+        _g = gaps(els, (0.0, 7.5))
+        assert _g.index(min(_g)) == 0, (angle, _g)
+        # End-cap tongues along the segment axis.
+        for ex, ey, dx, dy in (
+                (12.5, -25.0, -1.0, -1.0),
+                (22.5, -15.0, 1.0, 1.0)):
+            cx, cy = rot(ex, ey, angle)
+            ox, oy = rot(
+                dx / math.sqrt(2.0) * 3.5,
+                dy / math.sqrt(2.0) * 3.5, angle)
+            assert abs(min_gap(
+                els, (cx + ox, cy + oy))
+                - 0.5) < 1e-9, angle
+        for center in ((0.0, 7.5), (0.0, -7.5),
+                       (7.5, 0.0), (-7.5, 0.0)):
+            assert abs(min_gap(els, center)
+                       - 0.5) < 1e-9, angle
+        assert abs(min_gap(els, mid)
+                   + 2.0) < 1e-9, angle
+        assert abs(min_gap(els, (0.0, 0.0))
+                   + 2.0) < 1e-9, angle
+        # Reversed endpoints: cap order swaps,
+        # side tongues unchanged.
+        elsr = elements(angle=angle, rev=True)
+        # ACO-ACQ web residual (Bohrium):
+        # type order asserted before the zip
+        # so a truncated or retyped element
+        # list cannot pass silently.
+        assert [type(el).__name__
+                for el in elsr] == [
+            "Circle", "Polygon", "Circle",
+            "Circle"], angle
+        for el, (ex, ey) in zip(
+                elsr[2:], ((22.5, -15.0),
+                           (12.5, -25.0))):
+            for got, want in zip(
+                    el.center, rot(ex, ey, angle)):
+                assert abs(got - want) < 1e-9, angle
+        for nx, ny in ((1.0, -1.0), (-1.0, 1.0)):
+            ox, oy = rot(
+                nx / math.sqrt(2.0) * 3.5,
+                ny / math.sqrt(2.0) * 3.5, angle)
+            assert abs(min_gap(
+                elsr, (mid[0] + ox, mid[1] + oy))
+                - 0.5) < 1e-9, angle
+        # Wide stroke 4: side tongues move out
+        # to 4.5 offset, original cap tongues
+        # read exactly -0.5.
+        els4 = elements(width=4.0, angle=angle)
+        assert abs(els4[2].radius - 2.0) < 1e-9
+        assert abs(els4[3].radius - 2.0) < 1e-9
+        for nx, ny in ((1.0, -1.0), (-1.0, 1.0)):
+            ox, oy = rot(
+                nx / math.sqrt(2.0) * 4.5,
+                ny / math.sqrt(2.0) * 4.5, angle)
+            assert abs(min_gap(
+                els4, (mid[0] + ox, mid[1] + oy))
+                - 0.5) < 1e-9, angle
+        for ex, ey, dx, dy in (
+                (12.5, -25.0, -1.0, -1.0),
+                (22.5, -15.0, 1.0, 1.0)):
+            cx, cy = rot(ex, ey, angle)
+            ox, oy = rot(
+                dx / math.sqrt(2.0) * 3.5,
+                dy / math.sqrt(2.0) * 3.5, angle)
+            assert abs(min_gap(
+                els4, (cx + ox, cy + oy))
+                + 0.5) < 1e-9, angle
+        els0 = elements(width=0.0, angle=angle)
+        assert [type(el).__name__
+                for el in els0] == ["Circle"], angle
+        assert abs(min_gap(els0, (0.0, 7.5))
+                   - 0.5) < 1e-9, angle
+        assert abs(min_gap(els0, (0.0, 0.0))
+                   + 2.0) < 1e-9, angle
+    # File branch: footprint rotated 174.375 degrees,
+    # same mm geometry (size 0.762x0.254, segment
+    # 0.3175/-0.635 to 0.5715/-0.381, stroke width
+    # 0.0508), zero unknown, exact four elements,
+    # unknown keys not fabricated.
+    text = (
+        '(kicad_pcb (version 20240108) '
+        '(layers (0 "F.Cu" signal)) (net 0 "") '
+        '(net 1 "GND") (footprint "X" '
+        '(layer "F.Cu") (at 0 0 174.375) (pad "1" smd '
+        'custom (at 0 0) (size 0.762 0.254) '
+        '(layers "F.Cu") (net 1 "GND") '
+        '(options (anchor circle)) '
+        '(primitives (gr_line '
+        '(start 0.3175 -0.635) '
+        '(end 0.5715 -0.381) '
+        '(stroke (width 0.0508)))))))')
+    with tempfile.TemporaryDirectory() as tmp:
+        path = Path(tmp) / "probe.kicad_pcb"
+        path.write_text(text, encoding="utf-8")
+        board = kicad.parse_kicad_pcb(str(path))
+        scan = cli.scan(str(path))
+    assert board.pads[0].custom_anchor == "circle"
+    assert board.custom_primitive_unknown_count == 0
+    assert board.board_edge_unknown_count == 0
+    assert board.trace_unknown_count == 0
+    assert board.via_unknown_count == 0
+    assert board.root_unknown_count == 0
+    for _key in ("board_edge_unknown_count",
+                 "trace_unknown_count",
+                 "via_unknown_count",
+                 "root_unknown_count",
+                 "custom_primitive_unknown_count",
+                 "footprint_unknown_count"):
+        assert _key not in scan, _key
+    assert board.footprint_unknown_count == 0
+    els = board.to_check3_elements()
+    assert [type(el).__name__ for el in els] == [
+        "Circle", "Polygon", "Circle", "Circle"]
+    assert abs(els[0].radius - 5.0) < 1e-9
+    assert els[0].center == (0.0, 0.0)
+    assert els[0].hole_radius == 0.0
+    for el, (ex, ey) in zip(
+            els[2:], ((12.5, -25.0),
+                      (22.5, -15.0))):
+        for got, want in zip(
+                el.center, rot(ex, ey, 174.375)):
+            assert abs(got - want) < 1e-6
+        assert abs(el.radius - 1.0) < 1e-9
+    mid = rot(17.5, -20.0, 174.375)
+    for nx, ny in ((1.0, -1.0), (-1.0, 1.0)):
+        ox, oy = rot(
+            nx / math.sqrt(2.0) * 3.5,
+            ny / math.sqrt(2.0) * 3.5, 174.375)
+        assert abs(min_gap(
+            els, (mid[0] + ox, mid[1] + oy))
+            - 0.5) < 1e-6
+        _g = gaps(els, (mid[0] + ox, mid[1] + oy))
+        assert _g.index(min(_g)) == 1, _g
+    _g = gaps(els, (0.0, 7.5))
+    assert abs(min(_g) - 0.5) < 1e-6, _g
+    assert _g.index(min(_g)) == 0, _g
+
 if __name__ == "__main__":
     test_clean_fixture_has_no_foreign_net_short()
     test_clean_fixture_models_expected_elements()
@@ -46497,6 +46755,7 @@ if __name__ == "__main__":
     test_adb_annulus_custom_anchor_circle_gr_circle_se_offset_fill_solid_gap()
     test_adc_annulus_custom_anchor_circle_gr_poly_se_offset_fill_solid_gap()
     test_add_annulus_custom_anchor_circle_gr_rect_se_offset_fill_solid_gap()
+    test_ade_annulus_custom_anchor_circle_gr_line_se_offset_fill_solid_gap()
     # called==defined 断言（Round WN，WM 交
     # 叉残留）：globals 派生计数只数定义，
     # 未入 __main__ 调用表的测试会静默漏跑
