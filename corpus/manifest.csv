@@ -39,3 +39,5 @@ pocketsdr-a24,6,https://github.com/KamijoToma/PocketSDR/blob/main/hardware/pcb/A
 openemg-dualboard,6,https://github.com/makoshan/OpenEMG/blob/main/hardware/16ch-afe-hirose-1mm-1nf/OpenEMG_v0.01_DualBoard.epro2,https,70f534e358555f26b07110be8ac9ac76e65fea0904045cffd4dec6faadcf8a24,2026-12-31,real
 optochess-v2-r12,6,https://github.com/linbing-wolf/optochess-v2/blob/main/hardware/optochess-v2-r12/pcb/pcb1.epcb2,https,618a4d10daf959e62837ae4e144c272c83808ca34382a3d5d58a2ce4db11d2f7,2026-12-31,real
 bldc-esc-single,4,https://github.com/Prateek-elec/single-channel-bldc-esc/blob/main/easyeda/single-channel-bldc-esc.epro2,https,ab2a6c7aead6c336e43793a8693b07c0a3a43acf368e6db8dfdf5d27d4b0cd09,2026-12-31,real
+yote,8,https://github.com/ninjasource/yote/blob/main/kicad/yote/yote.kicad_pcb,https,361e9c3f10e3ef79c6ccb84e1a955b1df365fbe24b7111114d11c5e3b86474d3,2026-12-31,real
+zynq-som-7020,8,https://github.com/pinguz97/Zynq-SoM/blob/master/Zynq_SoM.kicad_pcb,https,35bdb391b1d4c6bc5c60e27e1a4c9378aa1796ea270fef3d52b2730b4f8f8c0b,2026-12-31,real
