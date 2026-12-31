@@ -9756,6 +9756,26 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
             # ledger and no double count
             # against the segment-leading
             # merged ledger.
+            # Segment-leading Buhid caliber
+            # (Round ADP): letters Lo
+            # U+1740..U+1751 are
+            # identifier-literal forms
+            # counting zero; native combining
+            # marks Mn U+1752..U+1753 count
+            # zero word-internal and one in
+            # the orphan ledger
+            # segment-leading; unassigned
+            # U+1754..U+175F count one in the
+            # unassigned ledger; generic
+            # combining marks count zero
+            # word-internal and one in the
+            # orphan ledger segment-leading;
+            # no native digits or punctuation
+            # (unicodedata 15.0.0). No
+            # segment-leading character
+            # ledger and no double count
+            # against the segment-leading
+            # merged ledger.
             # dir_path 前置依赖（XY，XX 交
             # 叉残留）：混合判定读的是上
             # 方 scheme/盘符剥离后的
