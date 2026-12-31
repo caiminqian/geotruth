@@ -9796,6 +9796,32 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
             # character ledger and no double
             # count against the segment-leading
             # merged ledger.
+            # Segment-leading Limbu caliber
+            # (Round ADR): letters Lo
+            # U+1900..U+191E, sign So U+1940,
+            # punctuation Po U+1944..U+1945
+            # and digits Nd U+1946..U+194F
+            # are identifier-literal forms
+            # counting zero; native combining
+            # marks Mn U+1920..U+1922/
+            # U+1927..U+1928/U+1932/
+            # U+1939..U+193B and Mc
+            # U+1923..U+1926/U+1929..U+192B/
+            # U+1930..U+1931/U+1933..U+1938
+            # count zero word-internal and
+            # one in the orphan ledger
+            # segment-leading; unassigned
+            # U+191F/U+192C..U+192F/
+            # U+193C..U+193F/U+1941..U+1943
+            # count one in the unassigned
+            # ledger; generic combining marks
+            # count zero word-internal and one
+            # in the orphan ledger segment-
+            # leading (unicodedata 15.0.0).
+            # No segment-leading character
+            # ledger and no double count
+            # against the segment-leading
+            # merged ledger.
             # dir_path 前置依赖（XY，XX 交
             # 叉残留）：混合判定读的是上
             # 方 scheme/盘符剥离后的
