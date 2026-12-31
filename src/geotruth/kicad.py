@@ -9735,6 +9735,27 @@ def parse_kicad_pcb(file_path: Union[str, Path]) -> KicadBoard:
             # ledger and no double count
             # against the segment-leading
             # merged ledger.
+            # Segment-leading Hanunoo caliber
+            # (Round ADO): letters Lo
+            # U+1720..U+1731 and punctuation
+            # Po U+1735..U+1736 are
+            # identifier-literal forms
+            # counting zero; native combining
+            # marks Mn U+1732..U+1733 and Mc
+            # U+1734 count zero word-internal
+            # and one in the orphan ledger
+            # segment-leading; unassigned
+            # U+1737..U+173F count one in the
+            # unassigned ledger; generic
+            # combining marks count zero
+            # word-internal and one in the
+            # orphan ledger segment-leading;
+            # no native digits
+            # (unicodedata 15.0.0). No
+            # segment-leading character
+            # ledger and no double count
+            # against the segment-leading
+            # merged ledger.
             # dir_path 前置依赖（XY，XX 交
             # 叉残留）：混合判定读的是上
             # 方 scheme/盘符剥离后的
